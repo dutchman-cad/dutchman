@@ -55,6 +55,39 @@ pub(in crate::history) fn thinned(points: &[P2]) -> (Vec<P2>, f64) {
     (out, error)
 }
 
+/// How far lines may lie from a spline that needs too many finer ones (mm).
+const COARSE: [f64; 2] = [1e-3, 1e-2];
+
+/// The corners of a box that a whole curve stays in, for a curve that [`drawn`] cannot follow.
+/// `None` when only following it could tell.
+pub(in crate::history) fn extent(entity: &Value) -> Option<[P2; 2]> {
+    let geometry = entity.get("geometry")?;
+    if geometry.get("kind")?.as_str()? != "nurbs" {
+        return None;
+    }
+    let poles = geometry.pointer("/curve/poles")?;
+    let rational = poles.get("kind").and_then(Value::as_str) == Some("rational");
+    let mut corners = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+    let [low, high] = &mut corners;
+    let rows = poles.get("points")?.as_array()?;
+    for row in rows {
+        // With weights of one sign a spline stays among its poles.
+        if rational && number(row.get("weight"))? <= 0.0 {
+            return None;
+        }
+        let pole = super::super::sketch::p2(if rational {
+            row.get("point")
+        } else {
+            Some(row)
+        })?;
+        for ((least, most), at) in low.iter_mut().zip(high.iter_mut()).zip(pole) {
+            *least = least.min(at);
+            *most = most.max(at);
+        }
+    }
+    (!rows.is_empty()).then_some(corners)
+}
+
 /// The points along a whole curve of a sketch. `None` for one that cannot be followed.
 pub(in crate::history) fn drawn(entity: &Value) -> Option<Drawn> {
     /// Points along a full ellipse.
@@ -62,7 +95,12 @@ pub(in crate::history) fn drawn(entity: &Value) -> Option<Drawn> {
     let geometry = entity.get("geometry")?;
     let (points, error) = match geometry.get("kind")?.as_str()? {
         "nurbs" => super::super::sketch::spline_boundary(geometry.get("curve"))
-            .or_else(|| super::super::sketch::conic_boundary(geometry))?,
+            .or_else(|| super::super::sketch::conic_boundary(geometry))
+            .or_else(|| {
+                COARSE.into_iter().find_map(|tolerance| {
+                    super::super::sketch::spline_boundary_within(geometry.get("curve"), tolerance)
+                })
+            })?,
         "parabola" | "hyperbola" => super::super::sketch::conic_boundary(geometry)?,
         "ellipse" => {
             let (from, to) = ellipse_range(geometry)?;

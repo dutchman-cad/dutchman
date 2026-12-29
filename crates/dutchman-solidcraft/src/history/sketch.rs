@@ -2099,7 +2099,16 @@ fn uniform(knots: &[f64], order: usize, tolerance: f64) -> bool {
 /// maximum pole distance to its chord bounds the entire span's chord error.
 /// Subdivision preserves the curve and makes this bound tighter.
 pub(super) fn spline_boundary(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
-    let (points, _, error) = spline_chords(curve, SPLINE_CHORD)?;
+    spline_boundary_within(curve, SPLINE_CHORD)
+}
+
+/// [`spline_boundary`] with chords that may lie `tolerance` from the spline: a long one with many
+/// bends needs too many finer ones.
+pub(super) fn spline_boundary_within(
+    curve: Option<&Value>,
+    tolerance: f64,
+) -> Option<(Vec<P2>, f64)> {
+    let (points, _, error) = spline_chords(curve, tolerance)?;
     Some((points, error + 2.0 * COINCIDENT))
 }
 

@@ -2292,8 +2292,8 @@ fn region_rings(
 
 /// `points`, one for each of `regions`, with a point in every part of a region that solid curves
 /// of the written sketch divide: SolidCraft takes only the part around a point. Where a curve
-/// cannot be followed, they are too many to compare, or a part is too narrow for a point, the
-/// one point stays.
+/// that can reach the region cannot be followed, they are too many to compare, or a part is too
+/// narrow for a point, the one point stays.
 fn in_every_part(
     regions: &[Value],
     points: Vec<P2>,
@@ -2301,7 +2301,7 @@ fn in_every_part(
     sketch: &str,
     mapped: &Mapped,
 ) -> Option<Vec<P2>> {
-    use super::crossing::parts::{drawn, points_in_parts, Drawn};
+    use super::crossing::parts::{drawn, extent, points_in_parts, Drawn};
     let entities = sketch_entities(ctx, sketch);
     let Some((rings, error)) = region_rings(regions, ctx, sketch, &entities) else {
         return Some(points);
@@ -2309,6 +2309,8 @@ fn in_every_part(
     let source = ctx.row("sketches", sketch)?;
     let demoted = super::crossing::demoted(source, &entities, ctx.arena("features"), true);
     let mut curves: Vec<Drawn> = Vec::new();
+    // Where the curves lie that cannot be followed.
+    let mut unread: Vec<[P2; 2]> = Vec::new();
     for entity in &entities {
         let kind = entity.pointer("/geometry/kind").and_then(Value::as_str);
         let solid = entity.get("construction").and_then(Value::as_bool) != Some(true)
@@ -2320,10 +2322,13 @@ fn in_every_part(
                     && matches!(mapped.shapes.get(id), Some(Shape::Curve(_)))
             });
         if solid {
-            let Some(curve) = drawn(entity) else {
+            if let Some(curve) = drawn(entity) {
+                curves.push(curve);
+            } else if let Some(corners) = extent(entity) {
+                unread.push(corners);
+            } else {
                 return Some(points);
-            };
-            curves.push(curve);
+            }
         }
     }
     let mut left = super::crossing::NARROW_WORK;
@@ -2331,7 +2336,13 @@ fn in_every_part(
     let mut out = Vec::with_capacity(points.len());
     for ((outer, holes), point) in rings.iter().zip(points) {
         let bounds = (error, mapped.point_displacement * 3.0);
-        let Some(named) = points_in_parts(outer, holes, &curves, bounds, &mut left) else {
+        let reached = unread
+            .iter()
+            .any(|corners| !super::crossing::disjoint(corners, outer, error));
+        let named = (!reached)
+            .then(|| points_in_parts(outer, holes, &curves, bounds, &mut left))
+            .flatten();
+        let Some(named) = named else {
             out.push(point);
             continue;
         };
@@ -3331,13 +3342,13 @@ mod tests {
         json!({"entity": id, "parameter_range": [from, to], "reversed": false})
     }
 
-    /// What one trimmed region of this sketch is named by: its point, or the refusal.
-    fn picked_for(
+    /// What one trimmed region of this sketch is named by: its points, or the refusal.
+    fn points_for(
         curves: &[(&str, Value)],
         outer: &[Value],
         holes: &[Vec<Value>],
         target: &str,
-    ) -> Result<P2, String> {
+    ) -> Result<Vec<P2>, String> {
         let (model, mapped) = drawing(curves);
         let mut ctx = Context::testing(&model);
         ctx.target_version = target.parse().unwrap();
@@ -3350,11 +3361,19 @@ mod tests {
             &ctx,
         )?;
         let points = selection["points"].as_array().unwrap();
-        assert_eq!(points.len(), 1, "{selection}");
-        Ok([
-            points[0][0].as_f64().unwrap(),
-            points[0][1].as_f64().unwrap(),
-        ])
+        let at = |point: &Value, axis: usize| point[axis].as_f64().unwrap();
+        Ok(points.iter().map(|p| [at(p, 0), at(p, 1)]).collect())
+    }
+
+    fn picked_for(
+        curves: &[(&str, Value)],
+        outer: &[Value],
+        holes: &[Vec<Value>],
+        target: &str,
+    ) -> Result<P2, String> {
+        let points = points_for(curves, outer, holes, target)?;
+        assert_eq!(points.len(), 1, "{points:?}");
+        Ok(points[0])
     }
 
     fn picked(
@@ -3377,6 +3396,54 @@ mod tests {
             ("left high", straight([0.0, 20.0], [0.0, 10.0])),
             ("left low", straight([0.0, 10.0], [0.0, 0.0])),
         ]
+    }
+
+    /// A spline with 120 poles that go up and down by `height`, from `x` on.
+    fn wave(x: f64, height: f64) -> Value {
+        let poles: Vec<Value> = (0..120)
+            .map(|k| {
+                let up = if k % 2 == 0 { height } else { -height };
+                json!({"u": x + 5.0 * f64::from(k), "v": 10.0 + up})
+            })
+            .collect();
+        let knots: Vec<f64> = (0..124)
+            .map(|k| f64::from((k - 3).clamp(0, 117)) / 117.0)
+            .collect();
+        json!({"kind": "nurbs", "curve": {"degree": 3, "periodic": false, "knots": knots,
+            "poles": {"kind": "polynomial", "points": poles}}})
+    }
+
+    #[test]
+    fn a_long_spline_elsewhere_in_the_sketch_leaves_no_part_out() {
+        let around = [
+            "bottom",
+            "right low",
+            "right high",
+            "top",
+            "left high",
+            "left low",
+        ]
+        .map(along_line);
+        let named = |spline: Value| {
+            let mut curves = divided_square();
+            curves.push(("across", straight([0.0, 5.0], [20.0, 5.0])));
+            curves.push(("spline", spline));
+            let mut points = points_for(&curves, &around, &[], "0.69.0").unwrap();
+            points.sort_by(|a, b| a[1].total_cmp(&b[1]));
+            points
+        };
+        let in_both = |points: &[P2]| points.len() == 2 && points[0][1] < 5.0 && points[1][1] > 5.0;
+        // Too long to follow as closely as others.
+        let far = wave(100.0, 1.0);
+        assert!(super::super::sketch::spline_boundary(far.get("curve")).is_none());
+        assert!(in_both(&named(far)));
+        // Too long to follow at all, first beside the region, then through it.
+        let followed = |spline: Value| {
+            super::super::crossing::parts::drawn(&json!({"geometry": spline})).is_some()
+        };
+        assert!(followed(wave(100.0, 1.0)) && !followed(wave(100.0, 1000.0)));
+        assert!(in_both(&named(wave(100.0, 1000.0))));
+        assert_eq!(named(wave(-100.0, 1000.0)).len(), 1);
     }
 
     #[test]

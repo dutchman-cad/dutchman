@@ -601,9 +601,9 @@ crosses a selected loop as construction geometry. Trimmed selections, which take
 curves, continue to use the shared sketch. SolidCraft takes only the undivided area around a
 point, so a trimmed region that solid curves divide is named by a point in each part. A helix
 takes one area only and is refused then. One point stays for a region when a curve of the sketch
-cannot be followed, when the region holds too much to compare (some 50 to 100 round holes), or
-when a part is too narrow to hold a point. Each selected boundary must still match exactly one
-SolidCraft region; unavailable or ambiguous boundaries remain history blockers.
+that can reach it cannot be followed, when the region holds too much to compare (some 50 to 100
+round holes), or when a part is too narrow to hold a point. Each selected boundary must still
+match exactly one SolidCraft region; unavailable or ambiguous boundaries remain history blockers.
 
 Resolved `to_plane` extrude ends map before any body-building feature when the terminating
 plane is parallel to the sketch. The plane origin becomes a fixed SolidCraft To Object point;
