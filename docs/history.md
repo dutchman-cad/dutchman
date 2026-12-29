@@ -933,6 +933,8 @@ Chained stages require a target of SolidCraft 0.25 patch 1 or newer; older targe
 `needs SolidCraft 0.25 patch 1 or newer` and keep the original geometry. Single-stage mirrors
 and patterns still map on every supported target.
 Full-turn circular angles that repeat the seed endpoint keep only the distinct locations.
+In an assembly, a pattern or mirror names the step it repeats by its id where several parts have a
+step with that name, because SolidCraft looks a name up in the whole design.
 Composite mirror chains allow up to 32 stages; patterns are limited to 10,000 instances,
 including the product of the counts in a chain. For mirror chains and repeated full-turn
 endpoints, an attempted replay that cannot finish keeps the original geometry and reports

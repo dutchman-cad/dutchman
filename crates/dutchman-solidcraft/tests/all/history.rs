@@ -10221,6 +10221,29 @@ fn solidcraft_rebuilds_each_parts_history_in_the_assembly() {
 }
 
 #[test]
+fn solidcraft_repeats_each_parts_own_step_in_the_assembly() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    // Both parts have a "Block" and a pattern that repeats it.
+    let mut model = assembly_of_histories();
+    let copies = patterned(
+        json!({"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+        "spacing": 40.0, "count": 2, "omitted_instances": [], "symmetric": false}),
+    );
+    let assembly = model.assembly.as_mut().unwrap();
+    for part in assembly.parts.iter_mut() {
+        part.ir = copies.ir.clone();
+    }
+    let (bytes, _) = written(&model);
+    let total = |bytes: &[u8]| volumes(&cli, bytes).iter().sum::<f64>();
+    let whole = total(&bytes);
+    assert!((whole - 6000.0).abs() < 1e-6, "{whole}");
+    // Only the second part grows, which is placed twice, and its copies with it.
+    let grown = total(&with_param(&bytes, "Second_side", "20 mm"));
+    assert!((grown - 18000.0).abs() < 1e-6, "{grown}");
+}
+
+#[test]
 fn inspecting_an_assembly_maps_each_parts_history() {
     let _integration_test = crate::parallel_test();
     let mut report = Report::default();
