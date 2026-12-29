@@ -92,7 +92,7 @@ mod tests {
             end: [0.0; 3],
             mid: [0.0; 3],
             length: 1.0,
-            name: None,
+            name: "side|top".to_owned(),
             index: Some(0),
             circle: round.then_some(ReplayedCircle {
                 center: [0.0; 3],
