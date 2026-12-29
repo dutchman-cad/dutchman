@@ -268,13 +268,13 @@ A flexible part has a shape that the assembly solves for one placement. No file 
 the assembly keeps only the edges that the part's sketches follow there, the faces that its
 extrudes end at, and a display mesh. Dutchman rebuilds the solid from the part's own steps, with
 those edges and faces, and writes it as a component of its own, named after the part with
-`(flexible 1)`. Two placements that follow the same edges and faces share one component. The solid counts only when its volume, area, and box match the
-display mesh.
+`(flexible 1)`. Two placements that follow the same edges and faces share one component. The solid
+counts only when its volume, area, and box match the display mesh.
 
 This needs SolidCraft on the computer and a part of one solid whose steps all rebuild. Its
-sketches can follow circular and straight edges, and its extrudes can end at flat faces parallel
-to their sketch. Otherwise the placement comes over with the shape of the part's own
-file. The report then names the component under `missing_geometry` with `flexible_part: true`, a
+sketches can follow circular and straight edges, the ends of a sketch line can lie on straight
+edges (the path of a spring between two parts), and its extrudes can end at flat faces parallel to
+their sketch. Otherwise the placement comes over with the shape of the part's own file. The report then names the component under `missing_geometry` with `flexible_part: true`, a
 note says why, and the conversion returns exit code 3. A flexible sub-assembly is something else:
 its parts keep their shape, and only their placements are solved.
 

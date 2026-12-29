@@ -26,6 +26,8 @@ const FLEXED: &str = "dutchman:flexed:";
 const ARENA: &str = "assembly_flexible_parts";
 /// The relation of a sketch curve that was converted from an edge outside the sketch.
 const CONVERTED: &str = "sldprt:sketch-relation:32";
+/// The kind of the sketch relation that holds a point on a line.
+const ON_LINE: &str = "sldprt:sketch-relation:9";
 /// How far, in millimeters, two readings of one length in the same file can differ.
 const SAME_MM: f64 = 1e-6;
 
@@ -242,11 +244,25 @@ fn flexed(record: &Value, at: &Placement3x4, part: &Model) -> Option<(String, Ca
         return None;
     }
     let mut followed: Vec<(String, Vec<f64>)> = Vec::new();
-    for reference in references {
+    for (index, reference) in references.iter().enumerate() {
         let (changed, values) = if let Some(edge) = reference.get("circle") {
             follow_circle(part, &mut design, reference, edge, &into_part)?
         } else if let Some(edge) = reference.get("line") {
-            follow_line(part, &mut design, reference, edge, &into_part)?
+            let sketch = converting_sketch(part, &design, reference)?;
+            if converts(&design, &sketch) {
+                follow_line(part, &mut design, reference, edge, &into_part)?
+            } else {
+                let holder = |other: &Value| {
+                    ["feature_source_id", "feature"].map(|key| other.get(key).cloned())
+                };
+                let same = |other: &&Value| holder(other) == holder(reference);
+                if references.iter().take(index).any(|other| same(&other)) {
+                    // The first reference of the sketch moved the ends of all of them.
+                    continue;
+                }
+                let edges: Vec<_> = references.iter().filter(same).collect();
+                follow_ends(&mut design, &sketch, &edges, &into_part)?
+            }
         } else {
             follow_plane(part, &mut design, reference, &into_part)?
         };
@@ -321,8 +337,14 @@ fn follow_line(
     if x.hypot(y) <= SAME_MM {
         return None;
     }
+    set_line(design, &entity, ends)?;
+    Some((entity, ends.concat()))
+}
+
+/// Gives the line `entity` and the points at its ends the place `ends`.
+fn set_line(design: &mut Value, entity: &str, ends: [[f64; 2]; 2]) -> Option<()> {
     let [start, stop] = ends.map(|[u, v]| json!({"u": u, "v": v}));
-    *entity_row(design, &entity)?.pointer_mut("/definition/value/value")? =
+    *entity_row(design, entity)?.pointer_mut("/definition/value/value")? =
         json!({"start": start, "end": stop});
     for (role, at) in [("start", start), ("end", stop)] {
         let ends_line = json!({"of": entity, "role": {"kind": role}});
@@ -334,7 +356,124 @@ fn follow_line(
             }
         }
     }
+    Some(())
+}
+
+/// Moves the ends of the one line of `sketch` that lie on the straight `edges` of other parts,
+/// and gives its id and where it is now. The line keeps its direction, and each end goes along it
+/// to its edge.
+fn follow_ends(
+    design: &mut Value,
+    sketch: &str,
+    edges: &[&Value],
+    into_part: &Placement3x4,
+) -> Option<(String, Vec<f64>)> {
+    let frame = Frame::of(design, sketch)?;
+    let held = points_on_edges(design, sketch)?;
+    // The relations number the edges in the order in which the assembly keeps them.
+    if held.len() != edges.len() {
+        return None;
+    }
+    let mut line_at: Option<(String, [[f64; 2]; 2])> = None;
+    let mut moved = [false; 2];
+    for (point_id, reference) in held.iter().zip(edges) {
+        let (entity, side) = line_end(design, point_id)?;
+        let edge = reference.get("line")?;
+        let end = |name| Some(frame.coordinates(turn(into_part, point(edge.get(name)?)?, true)));
+        let edge = [end("start")?, end("end")?];
+        let (known, ends) = match &mut line_at {
+            Some(known) => known,
+            None => line_at.insert((entity.clone(), line(entity_row(design, &entity)?)?)),
+        };
+        let side_moved = moved.get_mut(side)?;
+        if *known != entity || *side_moved {
+            return None;
+        }
+        *side_moved = true;
+        let target = crossing(*ends, edge)?;
+        *ends.get_mut(side)? = target;
+    }
+    let (entity, ends) = line_at?;
+    let along = |[[a, b], [c, d]]: [[f64; 2]; 2]| [c - a, d - b];
+    let ([x, y], [was_x, was_y]) = (along(ends), along(line(entity_row(design, &entity)?)?));
+    // A line that is gone or turned round says that the ends are not told apart.
+    if x.hypot(y) <= SAME_MM || x * was_x + y * was_y <= 0.0 {
+        return None;
+    }
+    set_line(design, &entity, ends)?;
     Some((entity, ends.concat()))
+}
+
+/// The points of `sketch` that relations hold on edges outside it, in the order of the numbers
+/// that the relations give the edges.
+fn points_on_edges(design: &Value, sketch: &str) -> Option<Vec<String>> {
+    let mut held = BTreeMap::new();
+    for row in rows(design, "sketch_constraints") {
+        let relation = row.pointer("/relation/value");
+        let kind = relation.and_then(|relation| text(relation, "kind"));
+        if text(row, "sketch") != Some(sketch) || kind != Some(ON_LINE) {
+            continue;
+        }
+        let operands = relation?.get("operands")?.as_array()?;
+        let of_kind = |wanted: &'static str| {
+            let mut found = operands
+                .iter()
+                .filter(move |operand| text(operand, "kind") == Some(wanted));
+            let operand = found.next()?.get("value")?;
+            found.next().is_none().then_some(operand)
+        };
+        // A point on a line of the sketch itself moves with nothing outside it.
+        let Some(outside) = of_kind("model") else {
+            continue;
+        };
+        let [pick] = outside.pointer("/picks/value")?.as_array()?.as_slice() else {
+            return None;
+        };
+        let [number] = pick.pointer("/native/value/value")?.as_array()?.as_slice() else {
+            return None;
+        };
+        let point = of_kind("entity")?.as_str()?.to_owned();
+        if held.insert(number.as_u64()?, point).is_some() {
+            return None;
+        }
+    }
+    Some(held.into_values().collect())
+}
+
+/// The line that the point `id` ends, and which end of it: `0` for its start and `1` for its end.
+/// `None` where the point belongs to anything else too.
+fn line_end(design: &mut Value, id: &str) -> Option<(String, usize)> {
+    let row = entity_row(design, id)?;
+    if !is_point(row) {
+        return None;
+    }
+    let [role] = row.get("roles")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let side = match text(role.get("role")?, "kind")? {
+        "start" => 0,
+        "end" => 1,
+        _ => return None,
+    };
+    Some((text(role, "of")?.to_owned(), side))
+}
+
+/// Where the straight line through `line` crosses the one through `edge`. `None` where they run
+/// side by side, or where the edge is a point in the plane of the sketch.
+fn crossing(line: [[f64; 2]; 2], edge: [[f64; 2]; 2]) -> Option<[f64; 2]> {
+    let direction = |[[a, b], [c, d]]: [[f64; 2]; 2]| {
+        let (x, y) = (c - a, d - b);
+        let length = x.hypot(y);
+        (length > SAME_MM).then(|| [x / length, y / length])
+    };
+    let ([x, y], [edge_x, edge_y]) = (direction(line)?, direction(edge)?);
+    let across = x * edge_y - y * edge_x;
+    if across.abs() <= SAME_MM {
+        return None;
+    }
+    let ([[u, v], _], [[edge_u, edge_v], _]) = (line, edge);
+    let far = ((edge_u - u) * edge_y - (edge_v - v) * edge_x) / across;
+    Some([u + far * x, v + far * y])
 }
 
 /// Moves the face that the extrude of `reference` ends at, and gives the id of the extrude and
@@ -471,6 +610,14 @@ fn converting_sketch(part: &Model, design: &Value, reference: &Value) -> Option<
     (text(operation, "kind") == Some("sketch"))
         .then(|| text(operation, "value").map(str::to_owned))
         .flatten()
+}
+
+/// Whether `sketch` has a curve that was converted from an edge outside it.
+fn converts(design: &Value, sketch: &str) -> bool {
+    rows(design, "sketch_constraints").iter().any(|row| {
+        text(row, "sketch") == Some(sketch)
+            && row.pointer("/relation/value/kind").and_then(Value::as_str) == Some(CONVERTED)
+    })
 }
 
 /// The only curve of `sketch` that was converted from an edge outside it.

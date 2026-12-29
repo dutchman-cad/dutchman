@@ -206,6 +206,72 @@ fn a_line_follows_the_edge_with_its_ends_and_keeps_its_sense() {
 }
 
 #[test]
+fn the_ends_of_a_line_go_along_it_to_the_edges_they_lie_on() {
+    const LINE: &str = "synthetic:model:sketch-entity#rim";
+    let part = part_with_line();
+    let mut design = serde_json::to_value(&part.ir.design).unwrap();
+    let held = |number: u64, role: &str| {
+        json!({"sketch": RIM, "relation": {"kind": "native", "value": {
+            "kind": "sldprt:sketch-relation:9", "operands": [
+                {"kind": "model", "value": {"at": {"kind": "input"}, "picks": {"kind": "named",
+                    "value": [{"native": {"codec": "sldprt",
+                        "value": {"kind": "integers", "value": [number]}}}]}}},
+                {"kind": "entity", "value": format!("synthetic:model:sketch-entity#{role}")}]}}})
+    };
+    // The numbers order the edges, not the rows.
+    design["sketch_constraints"] = json!([held(2, "end"), held(1, "start")]);
+    let at = |x: f64, y: f64| json!({"x": x, "y": y, "z": 40.0});
+    let edge =
+        |x: f64| json!({"entity": "Face", "line": {"start": at(x, 0.0), "end": at(x + 1.0, 1.0)}});
+    let still = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    let follow = |design: &Value, edges: &[&Value]| {
+        let mut design = design.clone();
+        let (entity, ends) = follow_ends(&mut design, RIM, edges, &still)?;
+        assert_eq!(entity, LINE);
+        assert_eq!(
+            line(entity_row(&mut design, LINE)?)?.concat(),
+            ends,
+            "the row and the answer"
+        );
+        Some((ends, design))
+    };
+    // The line runs along y = 2, where an edge from (x, 0) at 45 degrees is at x + 2.
+    let (near, far) = (edge(-3.0), edge(10.0));
+    let (ends, moved) = follow(&design, &[&near, &far]).unwrap();
+    for (got, wanted) in ends.iter().zip([-1.0, 2.0, 12.0, 2.0]) {
+        assert!((got - wanted).abs() < 1e-9, "{ends:?}");
+    }
+    let end = rows(&moved, "sketch_entities")
+        .iter()
+        .find(|row| row["id"] == "synthetic:model:sketch-entity#end")
+        .unwrap();
+    let end = place(&end["definition"]["value"]["value"]).unwrap();
+    assert!((end[0] - 12.0).abs() < 1e-9 && (end[1] - 2.0).abs() < 1e-9);
+    // In the other order the line would be turned round.
+    assert!(follow(&design, &[&far, &near]).is_none());
+    // An edge without a relation, or one that runs beside the line, says nothing.
+    assert!(follow(&design, &[&near]).is_none());
+    let beside = json!({"line": {"start": at(0.0, 5.0), "end": at(9.0, 5.0)}});
+    assert!(follow(&design, &[&near, &beside]).is_none());
+    // A point that ends another line as well would take that one along.
+    let mut shared = design.clone();
+    let rows = shared["sketch_entities"].as_array_mut().unwrap();
+    let start = rows
+        .iter_mut()
+        .find(|row| row["id"] == "synthetic:model:sketch-entity#start")
+        .unwrap();
+    start["roles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"of": "other", "role": {"kind": "end"}}));
+    assert!(follow(&shared, &[&near, &far]).is_none());
+}
+
+#[test]
 fn an_end_at_a_face_of_another_part_has_the_height_of_that_face() {
     let design = json!({"sketches": [{"id": "s", "plane": {"resolved": {
         "origin": {"x": 0.0, "y": 0.0, "z": 10.0},
