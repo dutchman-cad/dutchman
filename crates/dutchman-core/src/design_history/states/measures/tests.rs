@@ -1001,11 +1001,49 @@ fn two_cubes(made_from_the_other: bool) -> CadIr {
     crate::ir_wire::from_value(wire).unwrap()
 }
 
+/// The records taken out for `bodies` alone.
+fn alone_of(
+    records: &cadmpeg_ir::document::Topology,
+    bodies: &std::collections::BTreeSet<&str>,
+) -> cadmpeg_ir::document::Topology {
+    super::alone(records, &super::holders(records), &[bodies]).remove(0)
+}
+
+/// Bodies taken out together get what each gets by itself, a record they are both made from
+/// included.
+#[test]
+fn bodies_copied_in_one_pass_are_the_ones_copied_alone() {
+    let second = CUBE.replace("synthetic:cube:", "synthetic:second:");
+    for made_from_the_other in [false, true] {
+        let ir = two_cubes(made_from_the_other);
+        let records = &ir.geometry;
+        let groups = [[CUBE].into(), [second.as_str()].into()];
+        let both = super::alone(records, &super::holders(records), &[&groups[0], &groups[1]]);
+        assert_eq!(both.len(), 2);
+        for (dealt, bodies) in both.iter().zip(&groups) {
+            assert_eq!(dealt.bodies.len(), 1);
+            assert_eq!(*dealt, alone_of(records, bodies));
+        }
+        let theirs = |at: usize| {
+            let ids = crate::ir_retain::identities(&both[at]).into_iter();
+            ids.filter(|id| !id.starts_with(["synthetic:cube:", "synthetic:second:"][at]))
+                .count()
+        };
+        assert_eq!(
+            [theirs(0), theirs(1)],
+            [usize::from(made_from_the_other), 0]
+        );
+        // One group of both holds everything.
+        let all = [CUBE, second.as_str()].into();
+        assert_eq!(alone_of(records, &all), *records);
+    }
+}
+
 #[test]
 fn a_body_copied_alone_measures_as_among_the_others() {
     let ir = two_cubes(false);
     let all = &ir.geometry;
-    let alone = super::alone(all, &super::holders(all), &[CUBE].into());
+    let alone = alone_of(all, &[CUBE].into());
     assert_eq!(alone.faces.len() * 2, all.faces.len());
     let ids = |records| {
         let ids = crate::ir_retain::identities(records).into_iter();
@@ -1025,7 +1063,7 @@ fn a_body_copied_alone_measures_as_among_the_others() {
 #[test]
 fn a_body_copied_alone_keeps_what_its_surfaces_are_made_from() {
     let ir = two_cubes(true);
-    let alone = super::alone(&ir.geometry, &super::holders(&ir.geometry), &[CUBE].into());
+    let alone = alone_of(&ir.geometry, &[CUBE].into());
     assert_eq!(alone.bodies.len(), 1);
     assert_eq!(alone.procedural_surfaces.len(), 1);
     let theirs = |id: &&str| id.starts_with("synthetic:second:");
@@ -1054,7 +1092,7 @@ fn a_body_copied_alone_keeps_the_curves_one_of_its_curves_is_joined_from() {
     curves[mine]["geometry"] = json!({"kind": "solved", "value": {"kind": "composite",
         "segments": [{"curve": child, "same_sense": true, "transition": "continuous"}]}});
     let ir: CadIr = crate::ir_wire::from_value(wire).unwrap();
-    let alone = super::alone(&ir.geometry, &super::holders(&ir.geometry), &[CUBE].into());
+    let alone = alone_of(&ir.geometry, &[CUBE].into());
     let kept: Vec<&str> = crate::ir_retain::identities(&alone)
         .into_iter()
         .filter(|id| id.starts_with("synthetic:second:"))

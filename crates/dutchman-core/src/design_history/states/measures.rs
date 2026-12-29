@@ -851,19 +851,22 @@ fn step(
             unknown.entry(owner).or_default().insert(body.id.as_str());
         }
     }
-    for bodies in unknown.values() {
-        let fresh = alone(records, holders, bodies);
-        room.faces = room.faces.checked_sub(fresh.faces.len())?;
-        let size = crate::ir_retain::identities(&fresh).len();
-        let lazy = Arc::new(Lazy::new(fresh));
-        match room.waiting.checked_sub(size) {
-            Some(left) => room.waiting = left,
-            None => {
-                lazy.of(ir);
+    let unknown: Vec<BTreeSet<&str>> = unknown.into_values().collect();
+    for groups in unknown.chunks(AT_ONCE) {
+        let groups: Vec<&BTreeSet<&str>> = groups.iter().collect();
+        for (fresh, bodies) in alone(records, holders, &groups).into_iter().zip(groups) {
+            room.faces = room.faces.checked_sub(fresh.faces.len())?;
+            let size = crate::ir_retain::identities(&fresh).len();
+            let lazy = Arc::new(Lazy::new(fresh));
+            match room.waiting.checked_sub(size) {
+                Some(left) => room.waiting = left,
+                None => {
+                    lazy.of(ir);
+                }
             }
-        }
-        for body in bodies {
-            known.insert((*body).to_owned(), Arc::clone(&lazy));
+            for body in bodies {
+                known.insert((*body).to_owned(), Arc::clone(&lazy));
+            }
         }
     }
     Some(
@@ -882,66 +885,148 @@ fn step(
     )
 }
 
-/// The records `bodies` are made of. A state holds the whole design, of which most steps change
-/// one body, so the others are not copied. Only a record that certainly belongs to another body
-/// is left out: one that several bodies share, or that no body holds directly, stays.
-fn alone(records: &Topology, held: &Holders<'_>, bodies: &BTreeSet<&str>) -> Topology {
-    let elsewhere = |id: &str| matches!(held.get(id), Some(Some(body)) if !bodies.contains(body));
+/// The groups of bodies whose records are taken out of a state in one pass.
+const AT_ONCE: usize = 32;
+
+/// For each group of bodies, the records they are made of. A state holds the whole design, of
+/// which most steps change one body, so the others are not copied. Only a record that certainly
+/// belongs to a body outside the group is left out: one that several bodies share, or that no
+/// body holds directly, goes to every group.
+fn alone(records: &Topology, held: &Holders<'_>, groups: &[&BTreeSet<&str>]) -> Vec<Topology> {
+    let mut group_of: HashMap<&str, usize> = HashMap::new();
+    for (group, bodies) in groups.iter().enumerate() {
+        group_of.extend(bodies.iter().map(|body| (*body, group)));
+    }
     // A construction, or a curve put together from others, can be made from a curve or a surface
     // that another body's records hold.
-    let mut named: BTreeSet<String> = BTreeSet::new();
-    let mut read: BTreeSet<&str> = BTreeSet::new();
-    loop {
-        let stays = |id: &str| !elsewhere(id) || named.contains(id);
-        let surfaces = records.surfaces.iter().filter_map(|surface| {
-            let made = surface.geometry.procedural_construction()?;
-            stays(surface.id.as_str()).then_some(made.as_str())
-        });
-        let curves = records.curves.iter().filter_map(|curve| {
-            let made = curve.geometry.procedural_construction()?;
-            stays(curve.id.as_str()).then_some(made.as_str())
-        });
-        let used: BTreeSet<&str> = surfaces.chain(curves).collect();
-        let next = |id: &str| (used.contains(id) || stays(id)) && !read.contains(id);
-        let mut rows = Vec::new();
-        for made in &records.procedural_surfaces {
-            if next(made.id.as_str()) {
-                rows.push((made.id.as_str(), serde_json::to_value(made)));
-            }
+    let mut made: HashMap<&str, Made<'_>> = HashMap::new();
+    for surface in &records.surfaces {
+        if let Some(by) = surface.geometry.procedural_construction() {
+            made.entry(surface.id.as_str()).or_default().by = Some(by.as_str());
         }
-        for made in &records.procedural_curves {
-            if next(made.id.as_str()) {
-                rows.push((made.id.as_str(), serde_json::to_value(made)));
-            }
-        }
-        for curve in &records.curves {
-            let joined = matches!(
-                curve.geometry.solved(),
-                Some(SolvedCurveGeometry::Composite { .. } | SolvedCurveGeometry::Transformed(_))
-            );
-            if joined && next(curve.id.as_str()) {
-                rows.push((curve.id.as_str(), serde_json::to_value(curve)));
-            }
-        }
-        if rows.is_empty() {
-            break;
-        }
-        let mut found = Vec::new();
-        for (id, row) in rows {
-            read.insert(id);
-            if elsewhere(id) {
-                named.insert(id.to_owned());
-            }
-            if let Ok(row) = row {
-                crate::ir_retain::texts(row, &mut found);
-            }
-        }
-        named.extend(found.into_iter().filter(|id| elsewhere(id)));
     }
-    let mut kept = crate::ir_retain::geometry(records, &|id| !elsewhere(id) || named.contains(id));
-    kept.bodies.retain(|body| bodies.contains(body.id.as_str()));
-    crate::ir_retain::drop_unowned_shells(&mut kept);
-    kept
+    for curve in &records.curves {
+        if let Some(by) = curve.geometry.procedural_construction() {
+            made.entry(curve.id.as_str()).or_default().by = Some(by.as_str());
+        }
+        let joined = matches!(
+            curve.geometry.solved(),
+            Some(SolvedCurveGeometry::Composite { .. } | SolvedCurveGeometry::Transformed(_))
+        );
+        if joined {
+            made.entry(curve.id.as_str()).or_default().row = Some(Source::Curve(curve));
+        }
+    }
+    for row in &records.procedural_surfaces {
+        made.entry(row.id.as_str()).or_default().row = Some(Source::ProceduralSurface(row));
+    }
+    for row in &records.procedural_curves {
+        made.entry(row.id.as_str()).or_default().row = Some(Source::ProceduralCurve(row));
+    }
+    let mut starts: Vec<Vec<&str>> = vec![Vec::new(); groups.len()];
+    let mut shared: Vec<&str> = Vec::new();
+    for id in made.keys() {
+        match held.get(id) {
+            Some(Some(body)) => {
+                if let Some(start) = group_of.get(body).and_then(|at| starts.get_mut(*at)) {
+                    start.push(id);
+                }
+            }
+            _ => shared.push(id),
+        }
+    }
+    let mut read: HashMap<&str, Vec<String>> = HashMap::new();
+    let common = reached(shared, held, &made, &mut read);
+    let mut named: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (group, start) in starts.into_iter().enumerate() {
+        let own = reached(start, held, &made, &mut read);
+        for id in own.union(&common) {
+            // Its own records come anyway.
+            let owner = held.get(id).copied().flatten();
+            if owner.and_then(|body| group_of.get(body)) != Some(&group) {
+                named.entry(id).or_default().push(group);
+            }
+        }
+    }
+    let mut dealt = crate::ir_retain::deal(records, groups.len(), &|id, to| {
+        match held.get(id) {
+            Some(Some(body)) => to.extend(group_of.get(body)),
+            _ => to.extend(0..groups.len()),
+        }
+        if let (false, Some(others)) = (named.is_empty(), named.get(id)) {
+            to.extend(others);
+        }
+    });
+    for (kept, bodies) in dealt.iter_mut().zip(groups) {
+        kept.bodies.retain(|body| bodies.contains(body.id.as_str()));
+        crate::ir_retain::drop_unowned_shells(kept);
+    }
+    dealt
+}
+
+/// What a curve, a surface or a construction is made from.
+#[derive(Default)]
+struct Made<'t> {
+    /// The construction that makes it.
+    by: Option<&'t str>,
+    /// The row that names the others it is made from.
+    row: Option<Source<'t>>,
+}
+
+enum Source<'t> {
+    Curve(&'t cadmpeg_ir::geometry::Curve),
+    ProceduralSurface(&'t cadmpeg_ir::geometry::ProceduralSurface),
+    ProceduralCurve(&'t cadmpeg_ir::geometry::ProceduralCurve),
+}
+
+/// The records of single bodies that the records `from` are made from, however many steps away.
+/// `read` keeps what each row names, so that no row is written out twice.
+fn reached<'t>(
+    from: Vec<&'t str>,
+    held: &Holders<'t>,
+    made: &HashMap<&'t str, Made<'t>>,
+    read: &mut HashMap<&'t str, Vec<String>>,
+) -> BTreeSet<&'t str> {
+    let mut found = BTreeSet::new();
+    let mut seen: BTreeSet<&'t str> = from.iter().copied().collect();
+    let mut queue = from;
+    while let Some(id) = queue.pop() {
+        let Some((id, made)) = made.get_key_value(id) else {
+            continue;
+        };
+        if let Some(row) = &made.row {
+            let names = read.entry(id).or_insert_with(|| {
+                let value = match row {
+                    Source::Curve(row) => serde_json::to_value(row),
+                    Source::ProceduralSurface(row) => serde_json::to_value(row),
+                    Source::ProceduralCurve(row) => serde_json::to_value(row),
+                };
+                let mut names = Vec::new();
+                if let Ok(value) = value {
+                    crate::ir_retain::texts(value, &mut names);
+                }
+                names.retain(|name| matches!(held.get(name.as_str()), Some(Some(_))));
+                names
+            });
+            for name in &*names {
+                if let Some((name, _)) = held.get_key_value(name.as_str()) {
+                    found.insert(*name);
+                    if seen.insert(name) {
+                        queue.push(name);
+                    }
+                }
+            }
+        }
+        if let Some(by) = made.by {
+            if matches!(held.get(by), Some(Some(_))) {
+                found.insert(by);
+            }
+            if seen.insert(by) {
+                queue.push(by);
+            }
+        }
+    }
+    found
 }
 
 /// The most records `evaluation` can hold: those of the state it is stated from, and its own.

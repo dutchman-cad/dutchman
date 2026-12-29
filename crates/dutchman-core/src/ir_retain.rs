@@ -64,6 +64,29 @@ macro_rules! topology_arenas {
             Topology { $($field: pick($field, keep)),* }
         }
 
+        /// The rows of `source` dealt out to `count` documents in one pass, arena by arena and
+        /// in order: `to` names the documents each identity goes to.
+        pub(crate) fn deal(
+            source: &Topology,
+            count: usize,
+            to: &dyn Fn(&str, &mut Vec<usize>),
+        ) -> Vec<Topology> {
+            let mut dealt: Vec<Topology> = (0..count)
+                .map(|_| Topology { $($field: Vec::new()),* })
+                .collect();
+            let mut places = Vec::new();
+            $(for row in &source.$field {
+                places.clear();
+                to(row.record_identity(), &mut places);
+                for place in &places {
+                    if let Some(document) = dealt.get_mut(*place) {
+                        document.$field.push(row.clone());
+                    }
+                }
+            })*
+            dealt
+        }
+
         /// The identity of every row of `topology`, whatever its arena.
         pub(crate) fn identities(topology: &Topology) -> Vec<&str> {
             let mut ids = Vec::new();
