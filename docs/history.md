@@ -1799,13 +1799,14 @@ last sweep is a join, and are refused otherwise.
 
 The regions that an extrude picks in one sketch can overlap, so that their outlines cross.
 SolidCraft splits both outlines there, and neither is a profile of the sketch any more. When one
-of the picked regions has a hole, or one that overlaps another has a curved side, Dutchman writes
-one sweep for each region, takes them together, and says so in the report. Each sweep has its own copy of the sketch, in which the
-other curves are construction. The first sweep of a new body makes it, and the others join it.
-The same limits hold as for several sketches. The end must be blind, symmetric, or through all,
-and the start must not be a face. Thin walls and tapers are not split this way, and neither are
-regions of a new body that lie apart. The same goes for more than 32 regions, and for a list of
-plain loops in which one may lie inside another, since that one is a hole.
+of the picked regions has a hole, or one that overlaps another has a curved side, Dutchman
+writes one sweep for each region, takes them together, and says so in the report. Each sweep has
+its own copy of the sketch, in which the other curves are construction. The first sweep of a new
+body makes it, and the others join it. The same limits hold as for several sketches. The end
+must be blind, symmetric, or through all, and the start must not be a face. Thin walls and
+tapers are not split this way, and neither are regions of a new body that lie apart. The same
+goes for more than 32 regions, and for a list of plain loops in which one may lie inside
+another, since that one is a hole.
 
 ### Holes and open profiles
 
