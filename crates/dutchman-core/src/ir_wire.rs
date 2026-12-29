@@ -47,10 +47,11 @@ pub fn model_to_value(ir: &crate::ModelIr) -> Result<Value, serde_json::Error> {
 /// # Errors
 /// Returns an error if the document cannot be serialized.
 pub fn shapes_to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
-    Ok(serde_json::json!({
-        "geometry": serde_json::to_value(&ir.geometry)?,
-        "model": serde_json::to_value(&ir.model)?,
-    }))
+    // Not with `json!`, which copies each value it is given: these are most of the document.
+    let mut document = serde_json::Map::new();
+    document.insert("geometry".to_owned(), serde_json::to_value(&ir.geometry)?);
+    document.insert("model".to_owned(), serde_json::to_value(&ir.model)?);
+    Ok(Value::Object(document))
 }
 
 /// `ir` as JSON with `rows` as its projected history: those `design_history::project` gives for

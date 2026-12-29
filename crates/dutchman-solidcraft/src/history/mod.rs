@@ -3651,6 +3651,7 @@ fn map_into(
             fields.remove(home);
         }
     }
+    leave_out_meshes(&mut document);
     // The rows as projected, before this mapper reshapes them. The Onshape reader's own rows
     // stand in their place in the view, so they are not these.
     let projected_order = model.ir.native.namespace("onshape").is_none().then(|| {
@@ -6911,6 +6912,20 @@ fn cut_at(mapping: &mut Mapping, source: usize, reason: String) {
         .all(|f| f.get("type").and_then(Value::as_str) == Some("sketch"))
     {
         mapping.result = Err(reason);
+    }
+}
+
+/// Takes the vertices and triangles of the display meshes out of a document's JSON view: a step
+/// that inserts a mesh takes them from the document itself, and as JSON they can be larger than
+/// all the rest of the view. What a mesh is and what it belongs to stay.
+fn leave_out_meshes(document: &mut Value) {
+    let rows = document
+        .pointer_mut("/model/tessellations")
+        .and_then(Value::as_array_mut);
+    for row in rows.into_iter().flatten() {
+        if let Some(fields) = row.as_object_mut() {
+            fields.remove("mesh");
+        }
     }
 }
 
@@ -10906,6 +10921,30 @@ mod tests {
             };
             ir.model.tessellations.push(mesh);
         }));
+    }
+
+    #[test]
+    fn the_view_a_history_is_mapped_from_keeps_all_of_a_mesh_but_its_triangles() {
+        use cadmpeg_ir::math::Point3;
+        use cadmpeg_ir::tessellation::{Tessellation, TessellationId, TessellationMesh};
+        let mut ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let corner = |x: f64, y: f64| Point3 { x, y, z: 0.0 };
+        let mesh = TessellationMesh::List {
+            vertices: vec![corner(0.0, 0.0), corner(3.0, 0.0), corner(0.0, 3.0)],
+            triangles: vec![[0, 1, 2]],
+        };
+        let id = TessellationId::mint("synthetic:cube:tessellation#0").unwrap();
+        ir.model
+            .tessellations
+            .push(Tessellation::new(id, mesh, Vec::new()).unwrap());
+        let whole = dutchman_core::ir_wire::to_value(&ir).unwrap();
+        let mut view = whole.clone();
+        leave_out_meshes(&mut view);
+        assert!(whole["model"]["tessellations"][0].get("mesh").is_some());
+        assert!(view["model"]["tessellations"][0].get("mesh").is_none());
+        view["model"]["tessellations"][0]["mesh"] =
+            whole["model"]["tessellations"][0]["mesh"].clone();
+        assert_eq!(view, whole);
     }
 
     #[test]
