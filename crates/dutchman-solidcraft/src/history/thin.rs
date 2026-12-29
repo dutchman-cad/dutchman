@@ -100,6 +100,21 @@ fn dimension(ctx: &Context, dimension: Option<&Value>) -> Option<Dim> {
     })
 }
 
+/// Why the wall `written` for a thin extrude of a SolidWorks part can't stay unless the finished
+/// shape confirms it. The reader infers where the wall lies, and does not read whether caps close
+/// the ends of a hollow one.
+pub(super) fn assumed_wall(feature: &Value, written: &Value) -> Option<&'static str> {
+    let solidworks = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("sldprt:"));
+    let wall = written.get("thin").is_some_and(|thin| !thin.is_null());
+    (solidworks && wall).then_some(
+        "the file does not state for certain where its wall lies and whether caps close its \
+         ends, and the finished shape doesn't confirm it",
+    )
+}
+
 /// The non-construction curves of a sketch, by id.
 fn sketch_curves(ctx: &Context, sketch: &str) -> Vec<Value> {
     ctx.arena("sketch_entities")
@@ -1155,6 +1170,15 @@ mod tests {
         // Without the identity, a name that two parameters have says nothing.
         ctx.params.remove("wall");
         assert_eq!(bound(&ctx, "wall"), None);
+    }
+
+    #[test]
+    fn a_wall_is_assumed_only_for_solidworks() {
+        let wall = json!({"type": "extrude", "thin": {"curves": ["l1"], "thickness": "4 mm"}});
+        let part = json!({"id": "sldprt:model:feature#1"});
+        assert!(assumed_wall(&part, &wall).is_some());
+        assert!(assumed_wall(&part, &json!({"type": "extrude"})).is_none());
+        assert!(assumed_wall(&json!({"id": "f3d:design:feature#1"}), &wall).is_none());
     }
 
     #[test]
