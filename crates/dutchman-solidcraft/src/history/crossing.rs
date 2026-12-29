@@ -19,6 +19,8 @@ use serde_json::{json, Value};
 
 use super::sketch::{number, P2};
 
+pub(super) mod parts;
+
 /// Points sampled along a full circle.
 const CIRCLE_SAMPLES: usize = 64;
 
@@ -410,97 +412,6 @@ pub(super) fn dividing(
         })
         .cloned()
         .collect()
-}
-
-/// A picked region as the points along its outer boundary and along each of its holes.
-pub(super) type RegionRings = (Vec<P2>, Vec<Vec<P2>>);
-
-/// The most pairs of edges that are compared to find what enters the regions of one step.
-const ENTERING_WORK: usize = 100_000_000;
-
-/// The solid curves of a sketch that run inside one of the picked `regions` and that `used`, the
-/// curves of all their boundaries, does not name. SolidCraft divides the region there, so a point
-/// in it names only a part. `error` is how far the regions' points can lie from their curves. A
-/// curve that cannot be followed is left out; `None` when there is too much to compare.
-pub(super) fn entering(
-    entities: &[&Value],
-    used: &BTreeSet<&str>,
-    regions: &[RegionRings],
-    error: f64,
-) -> Option<BTreeSet<String>> {
-    let mut left = ENTERING_WORK;
-    let mut found = BTreeSet::new();
-    for entity in entities {
-        let Some(id) = entity.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        if used.contains(id) || entity.get("construction").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
-        let Some((points, bound)) = followed(entity) else {
-            continue;
-        };
-        for (outer, holes) in regions {
-            let clear = error + bound + tolerance(outer);
-            if disjoint(&points, outer, clear) {
-                continue;
-            }
-            if runs_inside(&points, outer, holes, clear, &mut left)? {
-                found.insert(id.to_owned());
-                break;
-            }
-        }
-    }
-    Some(found)
-}
-
-/// Points along a whole curve and how far it can lie from the lines between them.
-fn followed(entity: &Value) -> Option<(Vec<P2>, f64)> {
-    let geometry = entity.get("geometry")?;
-    match geometry.get("kind")?.as_str()? {
-        "nurbs" => super::sketch::spline_boundary(geometry.get("curve"))
-            .or_else(|| super::sketch::conic_boundary(geometry)),
-        "parabola" | "hyperbola" => super::sketch::conic_boundary(geometry),
-        _ => Some((samples(entity)?, boundary_error(&[entity])?)),
-    }
-}
-
-/// Whether some of the open or closed line through `points`, cut where it meets the region's
-/// boundaries, lies in the region by more than `clear`. `None` once it has compared more than
-/// `left` pairs of edges.
-fn runs_inside(
-    points: &[P2],
-    outer: &[P2],
-    holes: &[Vec<P2>],
-    clear: f64,
-    left: &mut usize,
-) -> Option<bool> {
-    let rings = || std::iter::once(outer).chain(holes.iter().map(Vec::as_slice));
-    let size: usize = rings().map(<[P2]>::len).sum();
-    for (&p, &q) in points.iter().zip(points.iter().skip(1)) {
-        *left = left.checked_sub(size)?;
-        let mut cuts = vec![0.0, 1.0];
-        for ring in rings() {
-            cuts.extend(
-                edges(ring).filter_map(|(r, s)| Some(intersection(p, q, r, s).ok().flatten()?.0)),
-            );
-        }
-        cuts.sort_by(f64::total_cmp);
-        for (from, to) in cuts.iter().zip(cuts.iter().skip(1)) {
-            if to - from <= EPS {
-                continue;
-            }
-            *left = left.checked_sub(size)?;
-            let middle = along(p, q, (from + to) / 2.0);
-            if inside(middle, outer)
-                && !holes.iter().any(|hole| inside(middle, hole))
-                && !rings().any(|ring| on_boundary(middle, ring, clear))
-            {
-                return Some(true);
-            }
-        }
-    }
-    Some(false)
 }
 
 /// Whether a curve, as points along it, lies on or inside the polygon or crosses its edges.

@@ -8083,7 +8083,7 @@ fn divided_trimmed_region() -> Model {
 }
 
 #[test]
-fn a_trimmed_region_gets_a_sketch_copy_without_the_curves_that_divide_it() {
+fn a_divided_trimmed_region_is_named_by_a_point_in_each_part() {
     let _integration_test = crate::parallel_test();
     let (document, report) = convert(
         &divided_trimmed_region(),
@@ -8094,23 +8094,20 @@ fn a_trimmed_region_gets_a_sketch_copy_without_the_curves_that_divide_it() {
         "{report:?}"
     );
     let features = document["features"].as_array().unwrap();
-    let sketches: Vec<_> = features.iter().filter(|f| f["type"] == "sketch").collect();
-    assert_eq!(sketches.len(), 2, "{features:?}");
-    let solid = |sketch: &Value| -> Vec<String> {
-        let curves = sketch["sketch"]["curves"].as_array().unwrap().iter();
-        curves
-            .filter(|curve| curve["construction"] == false)
-            .map(|curve| curve["id"].as_str().unwrap().to_owned())
-            .collect()
-    };
-    let (shared, own) = (solid(sketches[0]), solid(sketches[1]));
-    assert!(shared.contains(&"l5".to_owned()), "{shared:?}");
-    assert!(!own.contains(&"l5".to_owned()), "{own:?}");
-    assert_eq!(own.len() + 1, shared.len());
-    let extrudes: Vec<_> = features.iter().filter(|f| f["type"] == "extrude").collect();
-    assert_eq!(extrudes[0]["sketch"], sketches[1]["id"]);
-    // The strip is bounded by the line, so its cut keeps the shared sketch.
-    assert_eq!(extrudes[1]["sketch"], sketches[0]["id"]);
+    assert_eq!(features.iter().filter(|f| f["type"] == "sketch").count(), 1);
+    let picked: Vec<Vec<f64>> = features
+        .iter()
+        .filter(|f| f["type"] == "extrude")
+        .map(|extrude| {
+            assert_eq!(extrude["profiles"]["type"], "points");
+            let points = extrude["profiles"]["points"].as_array().unwrap();
+            points.iter().map(|p| p[0].as_f64().unwrap()).collect()
+        })
+        .collect();
+    // The line at 3 divides the first region. The strip beside it is one part of it.
+    assert_eq!(picked[0].len(), 2, "{picked:?}");
+    assert!(picked[0].iter().any(|x| *x < 3.0) && picked[0].iter().any(|x| *x > 3.0));
+    assert_eq!(picked[1].len(), 1);
 }
 
 #[test]

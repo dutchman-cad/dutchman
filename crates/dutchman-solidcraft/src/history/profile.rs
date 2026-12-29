@@ -467,8 +467,6 @@ pub(super) fn profile_beside_text(
 /// with its unused curves construction,
 /// while the shared sketch retains every trimmed boundary. Geometry, constraints, and curve ids
 /// are copied unchanged; SolidCraft still has to match the selected boundaries uniquely.
-/// Trimmed regions are named by points, and a point takes only the part of a region around it
-/// that no solid curve divides: their consumer gets a copy without the curves inside them.
 pub(super) fn whole_region_sketch(
     feature: &Value,
     sketch: &str,
@@ -476,7 +474,6 @@ pub(super) fn whole_region_sketch(
     preceding: &[Value],
 ) -> Option<u64> {
     let reference = planar(super::operation(feature).get("profile")?);
-    let mut trimmed = false;
     match reference.get("kind")?.as_str()? {
         // A native pick of a several-loop sketch is read as the one region its loops bound,
         // with curves that cross them taken as construction: its copy must agree. (A one-loop
@@ -488,35 +485,27 @@ pub(super) fn whole_region_sketch(
                 .as_array()?
                 .iter()
                 .all(|region| region.get("kind").and_then(Value::as_str) == Some("loops")) => {}
-        "sketch_regions" => trimmed = true,
         _ => return None,
     }
     let source = ctx.row("sketches", sketch)?;
     let entities = sketch_entities(ctx, sketch);
     let pinch = crate::VersionGate::PinchedRegion.supported(ctx.target_version);
+    let demoted = super::crossing::demoted(source, &entities, std::slice::from_ref(feature), pinch);
     let mapped = ctx.sketches.get(sketch)?;
-    // The curves that divide a picked region, and all that the copy takes as construction.
-    let (splitting, unused) = if trimmed {
-        let regions = reference.pointer("/value/regions")?.as_array()?;
-        let inside = inside_trimmed(regions, ctx, sketch, &entities, pinch)?;
-        (inside.clone(), inside)
-    } else {
-        let demoted =
-            super::crossing::demoted(source, &entities, std::slice::from_ref(feature), pinch);
-        let dividing = super::crossing::dividing(source, &entities, feature, &demoted.stray, pinch);
-        (
-            demoted.crossing.iter().cloned().chain(dividing).collect(),
-            demoted.crossing.into_iter().chain(demoted.stray).collect(),
-        )
-    };
-    let written = |entities: &BTreeSet<String>| -> BTreeSet<String> {
-        entities
-            .iter()
-            .filter_map(|entity| mapped.curve(entity))
-            .flat_map(Curve::ids)
-            .collect()
-    };
-    let (splitting_ids, ids) = (written(&splitting), written(&unused));
+    let dividing = super::crossing::dividing(source, &entities, feature, &demoted.stray, pinch);
+    let splitting_ids: BTreeSet<String> = demoted
+        .crossing
+        .iter()
+        .chain(&dividing)
+        .filter_map(|entity| mapped.curve(entity))
+        .flat_map(Curve::ids)
+        .collect();
+    let demoted: BTreeSet<String> = demoted.crossing.into_iter().chain(demoted.stray).collect();
+    let ids: BTreeSet<String> = demoted
+        .iter()
+        .filter_map(|entity| mapped.curve(entity))
+        .flat_map(Curve::ids)
+        .collect();
     let original = preceding
         .iter()
         .find(|row| row.get("id").and_then(Value::as_u64) == Some(mapped.feature))?;
@@ -554,68 +543,6 @@ pub(super) fn whole_region_sketch(
     );
     ctx.extra.push(copy);
     Some(id)
-}
-
-/// The solid curves that run inside the picked regions, at least one of them trimmed, without
-/// being part of any of their boundaries. `None` when a boundary cannot be followed.
-fn inside_trimmed(
-    regions: &[Value],
-    ctx: &Context,
-    sketch: &str,
-    entities: &[&Value],
-    pinch: bool,
-) -> Option<BTreeSet<String>> {
-    let mut used = BTreeSet::new();
-    let mut rings = Vec::with_capacity(regions.len());
-    let mut error = 0.0_f64;
-    for region in regions {
-        let (boundaries, bound) = match region.get("kind")?.as_str()? {
-            "trimmed" => {
-                let (uses, rims): (Vec<&[Value]>, Vec<Rim>) =
-                    trimmed_rims(region, pinch)?.into_iter().unzip();
-                for use_ in uses.iter().copied().flatten() {
-                    used.insert(use_.get("entity")?.as_str()?);
-                }
-                super::crossing::sampled_trimmed_rings(&uses, entities, false, &rims, false)
-                    .or_else(|| {
-                        super::crossing::sampled_trimmed_rings(&uses, entities, true, &rims, false)
-                    })?
-            }
-            "loops" => {
-                let holes = region.get("holes").and_then(Value::as_array);
-                let mut boundaries = Vec::new();
-                let mut bound = 0.0_f64;
-                for index in region
-                    .get("outer")
-                    .into_iter()
-                    .chain(holes.into_iter().flatten())
-                {
-                    let members = source_members(ctx, sketch, index).ok()?;
-                    for member in members {
-                        used.insert(member.get("entity")?.as_str()?);
-                    }
-                    let (ring, off) = super::crossing::sampled_loop_ring(members, entities, false)?;
-                    bound = bound.max(off);
-                    boundaries.push(ring);
-                }
-                (boundaries, bound)
-            }
-            _ => return None,
-        };
-        error = error.max(bound);
-        let mut boundaries = boundaries.into_iter();
-        rings.push((boundaries.next()?, boundaries.collect()));
-    }
-    let bounding: Vec<&Value> = entities
-        .iter()
-        .copied()
-        .filter(|entity| {
-            let id = entity.get("id").and_then(Value::as_str);
-            id.is_some_and(|id| used.contains(id))
-        })
-        .collect();
-    error += super::crossing::boundary_error(&bounding)?;
-    super::crossing::entering(entities, &used, &rings, error)
 }
 
 /// The sketch a step takes its picked regions from when the source sketch also holds a text: a
@@ -2287,8 +2214,152 @@ fn picked_loops_touch(regions: &[Value], ctx: &Context, sketch: &str) -> bool {
 }
 
 /// Each region named by a point strictly inside its trimmed boundary, clear of holes
-/// and of the possible chord error. A boundary that does not resolve is refused.
+/// and of the possible chord error. A boundary that does not resolve is refused. A region that
+/// other solid curves divide is named by a point in each of its parts.
 fn region_points(
+    regions: &[Value],
+    ctx: &Context,
+    sketch: &str,
+    mapped: &Mapped,
+) -> Option<Vec<P2>> {
+    let points = one_point_each(regions, ctx, sketch, mapped)?;
+    // The consumer of whole loops gets a copy of the sketch without the curves that divide them.
+    let trimmed = regions
+        .iter()
+        .any(|region| region.get("kind").and_then(Value::as_str) == Some("trimmed"));
+    if !trimmed {
+        return Some(points);
+    }
+    points_in_parts(regions, points, ctx, sketch, mapped)
+}
+
+/// The outlines of picked regions as points along them, each with its holes, and how far they
+/// can lie from the curves.
+fn region_rings(
+    regions: &[Value],
+    ctx: &Context,
+    sketch: &str,
+    entities: &[&Value],
+) -> Option<(Vec<(Vec<P2>, Vec<Vec<P2>>)>, f64)> {
+    let pinch = crate::VersionGate::PinchedRegion.supported(ctx.target_version);
+    let branched = crate::VersionGate::BranchedRegion.supported(ctx.target_version);
+    let mut error = 0.0_f64;
+    let mut rings = Vec::with_capacity(regions.len());
+    for region in regions {
+        let (boundaries, bound) = match region.get("kind")?.as_str()? {
+            "trimmed" => {
+                let (uses, rims): (Vec<&[Value]>, Vec<Rim>) =
+                    trimmed_rims(region, pinch)?.into_iter().unzip();
+                [(true, false), (true, true), (false, false), (false, true)]
+                    .into_iter()
+                    .filter(|(_, settle)| branched || !settle)
+                    .find_map(|(refined, settle)| {
+                        super::crossing::sampled_trimmed_rings(
+                            &uses, entities, refined, &rims, settle,
+                        )
+                    })?
+            }
+            "loops" => {
+                let holes = region.get("holes").and_then(Value::as_array);
+                let mut boundaries = Vec::new();
+                let mut bound = 0.0_f64;
+                for index in region
+                    .get("outer")
+                    .into_iter()
+                    .chain(holes.into_iter().flatten())
+                {
+                    let members = source_members(ctx, sketch, index).ok()?;
+                    let (ring, off) = super::crossing::sampled_loop_ring(members, entities, true)?;
+                    bound = bound.max(off);
+                    boundaries.push(ring);
+                }
+                (boundaries, bound)
+            }
+            _ => return None,
+        };
+        error = error.max(bound);
+        let mut boundaries = boundaries.into_iter();
+        rings.push((boundaries.next()?, boundaries.collect()));
+    }
+    Some((rings, error))
+}
+
+/// `points`, one for each of `regions`, with a point in every part of a region that solid curves
+/// of the written sketch divide: SolidCraft takes only the part around a point. `None` when a
+/// part has no point clear of the curves around it. Where the curves cannot be followed, or are
+/// too many to compare, the points stay as they are.
+fn points_in_parts(
+    regions: &[Value],
+    points: Vec<P2>,
+    ctx: &Context,
+    sketch: &str,
+    mapped: &Mapped,
+) -> Option<Vec<P2>> {
+    use super::crossing::parts::{drawn, lies_in, parts, Drawn, Parts};
+    let entities = sketch_entities(ctx, sketch);
+    let Some((rings, error)) = region_rings(regions, ctx, sketch, &entities) else {
+        return Some(points);
+    };
+    let source = ctx.row("sketches", sketch)?;
+    let pinch = crate::VersionGate::PinchedRegion.supported(ctx.target_version);
+    let demoted = super::crossing::demoted(source, &entities, ctx.arena("features"), pinch);
+    let curves: Vec<Drawn> = entities
+        .iter()
+        .filter(|entity| {
+            entity.get("construction").and_then(Value::as_bool) != Some(true)
+                && entity.get("id").and_then(Value::as_str).is_some_and(|id| {
+                    !demoted.crossing.contains(id)
+                        && !demoted.stray.contains(id)
+                        && matches!(mapped.shapes.get(id), Some(Shape::Curve(_)))
+                })
+        })
+        .filter_map(|entity| drawn(entity))
+        .collect();
+    let mut left = super::crossing::NARROW_WORK;
+    let frame = sketch_to_mapped(source, mapped)?;
+    let mut out = Vec::with_capacity(points.len());
+    for ((outer, holes), point) in rings.iter().zip(points) {
+        let divided = match parts(outer, holes, &curves, error, &mut left) {
+            Some(Parts::Divided { parts, floating }) => (parts, floating),
+            Some(Parts::Whole) | None => {
+                out.push(point);
+                continue;
+            }
+        };
+        let area = super::crossing::ring_area(outer);
+        let bound = curves.iter().map(|curve| curve.error).fold(error, f64::max)
+            + mapped.point_displacement * 3.0;
+        for part in &divided.0 {
+            // An open curve, walked out and back, encloses nothing but is kept clear of.
+            let walked: Vec<Vec<P2>> = curves
+                .iter()
+                .filter(|curve| lies_in(curve, part, error))
+                .map(|curve| {
+                    let back = curve.points.iter().rev().skip(1);
+                    curve.points.iter().chain(back).copied().collect()
+                })
+                .collect();
+            let others: Vec<&[P2]> = holes
+                .iter()
+                .chain(&divided.1)
+                .chain(&walked)
+                .map(Vec::as_slice)
+                .collect();
+            let point = super::crossing::narrow_interior_point(part, &others, bound, &mut left)?;
+            // A smaller region picked beside this one can cover the part, and names it itself.
+            let covered = rings.iter().any(|(ring, _)| {
+                super::crossing::ring_area(ring) < area && super::crossing::inside(point, ring)
+            });
+            if !covered {
+                out.push(frame(point));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// One point in each region, whatever divides it.
+fn one_point_each(
     regions: &[Value],
     ctx: &Context,
     sketch: &str,
