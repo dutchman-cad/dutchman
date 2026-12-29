@@ -700,6 +700,16 @@ reason, and the original geometry is kept. A pattern or mirror that repeats a dr
 the history there for now. Drafts need SolidCraft 0.46.1 or newer; older
 targets keep the original geometry with a named version reason.
 
+### Rectangular pattern history
+
+A direction with one instance holds only the original, and Fusion stores no direction for it.
+Dutchman leaves that direction out and keeps the other one. This needs a count that is 1 on its
+own: when a configuration or a measured size drives the count, the pattern is refused. When the
+count is an expression that names other parameters, a note says so: the converted pattern does
+not gain the direction when a later change raises the count, so add it in SolidCraft then.
+A pattern that also skips instances is refused when it has such a direction, because a skipped
+instance is named by its place in each direction.
+
 ### Split Body history
 
 Fusion Split Body keeps editable history when its tool is one whole construction or origin

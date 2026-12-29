@@ -11,7 +11,7 @@ use serde_json::{json, Map, Value};
 
 use super::json::{kind, payload, vector, xyz};
 use super::ops::{profile, refuse_stated};
-use super::parameters::Binder;
+use super::parameters::{Binder, Follows};
 use super::sketch::Sketches;
 use super::{native_picks, Plan};
 
@@ -979,12 +979,49 @@ fn linear(
             );
         }
     }
-    let first = linear_run(
-        layout.get("first").ok_or("it states no first run")?,
-        feature,
-        plan,
-        binder,
-    )?;
+    let first = layout.get("first").ok_or("it states no first run")?;
+    let second = layout.get("second").filter(|second| !second.is_null());
+    // A direction left out binds no parameter of the row.
+    let unmarked = binder.marks();
+    let (first, second, dropped) = match (linear_run(first, feature, plan, binder), second) {
+        // A run of one instance places nothing, so a design states no direction for it.
+        (Err(reason), Some(second)) => {
+            let Some(follows) = one_instance(first, binder) else {
+                return Err(reason);
+            };
+            binder.reset_marks(unmarked);
+            let second = linear_run(second, feature, plan, binder)?;
+            (second, None, Some(("first", follows)))
+        }
+        (read, None) => (read?, None, None),
+        (read, Some(second)) => {
+            let read_first = read?;
+            let marked = binder.marks();
+            let read = linear_run(second, feature, plan, binder);
+            let usable = match &read {
+                Ok(Run::Regular { spacing, .. }) => *spacing > 0.0,
+                Ok(Run::Offsets { .. }) => true,
+                Err(_) => false,
+            };
+            match one_instance(second, binder).filter(|_| !usable) {
+                Some(follows) => {
+                    binder.reset_marks(marked);
+                    (read_first, None, Some(("second", follows)))
+                }
+                None => (read_first, Some(read?), None),
+            }
+        }
+    };
+    if let Some((which, follows)) = dropped {
+        // A skipped instance is named by its place in each direction, so leaving one out
+        // would change which copy an index means.
+        if !omitted.is_empty() {
+            return Err(format!(
+                "it skips instances and its {which} direction has only one, which is not projected yet"
+            ));
+        }
+        note_dropped(which, follows, binder);
+    }
     let mut out = match first {
         Run::Regular {
             direction,
@@ -1010,13 +1047,13 @@ fn linear(
             out
         }
     };
-    if let Some(second) = layout.get("second").filter(|second| !second.is_null()) {
+    if let Some(second) = second {
         let Run::Regular {
             direction,
             count,
             spacing,
             symmetric,
-        } = linear_run(second, feature, plan, binder)?
+        } = second
         else {
             return Err("an irregular second run is not projected yet".to_owned());
         };
@@ -1036,6 +1073,42 @@ fn linear(
         out.insert("omitted_instances".into(), Value::Array(omitted));
     }
     Ok(Value::Object(out))
+}
+
+/// Whether a run is only the seed itself, whatever its direction and spacing, and what its
+/// count follows. A count of one on each side of the seed, or a second arm, is more than that.
+fn one_instance(run_value: &Value, binder: &Binder<'_>) -> Option<Follows> {
+    refuse_stated(run_value, &["direction", "run", "native"], &[]).ok()?;
+    let run = run_value.get("run")?;
+    refuse_stated(run, &["spacing", "sides", "increments", "native"], &[]).ok()?;
+    let plain = match run.get("sides") {
+        None => true,
+        Some(sides) => match kind(sides) {
+            Some("one" | "against") => true,
+            Some("symmetric") => {
+                payload(sides).get("count").and_then(Value::as_str) == Some("total")
+            }
+            _ => false,
+        },
+    };
+    let varies = run
+        .get("increments")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| !rows.is_empty());
+    let spacing = run.get("spacing")?;
+    if !plain || varies || !matches!(kind(spacing), Some("pitch" | "span")) {
+        return None;
+    }
+    binder.one(payload(spacing).get("count")?)
+}
+
+/// Says what no longer follows an edit when the count of a run left out is an expression.
+fn note_dropped(which: &str, follows: Follows, binder: &Binder<'_>) {
+    if let Follows::Expression(name) = follows {
+        binder.note(format!(
+            "its {which} direction has one instance now, so it is not in the converted pattern. Its count is the expression {name}: when a change makes {name} more than 1, add the {which} direction to the pattern in SolidCraft, because it does not follow by itself"
+        ));
+    }
 }
 
 enum Run {
@@ -1709,6 +1782,160 @@ mod tests {
         assert_eq!(value["pattern"]["direction"], xyz([1.0, 0.0, 0.0]));
         assert_eq!(value["pattern"]["second"]["count"], 2);
         assert_eq!(value["pattern"]["second"]["spacing"], 15.0);
+    }
+
+    /// A run whose direction the design names but does not read, as Fusion stores it.
+    fn undirected(spacing: Value) -> Value {
+        json!({"direction": {"inputs": [{"role": {"subject": "whole",
+            "relation": {"kind": "parallel"}}, "reference": {"kind": "picks", "value":
+            {"at": {"kind": "input"}, "picks": {"kind": "unread"}}}}],
+            "after": [], "resolved_in": {}}, "run": run(spacing)})
+    }
+
+    #[test]
+    fn a_run_of_one_instance_needs_no_direction() {
+        let along = || linear_run([1.0, 0.0, 0.0], pitch(3.0, 20.0));
+        let span = |count: f64| json!({"kind": "span", "value": {"count": whole(count), "span": lit(0.0)}});
+        let alone = project(json!({"kind": "linear", "value": {"first": along()}})).unwrap();
+        for one in [pitch(1.0, 0.0), span(1.0)] {
+            for other in [
+                undirected(one.clone()),
+                linear_run([0.0, 1.0, 0.0], one.clone()),
+            ] {
+                let layout =
+                    json!({"kind": "linear", "value": {"first": along(), "second": other}});
+                assert_eq!(project(layout).unwrap(), alone);
+            }
+            let layout =
+                json!({"kind": "linear", "value": {"first": undirected(one), "second": along()}});
+            assert_eq!(project(layout).unwrap(), alone);
+        }
+        // A second direction that reads today is written as before.
+        let layout = json!({"kind": "linear", "value": {"first": along(),
+            "second": linear_run([0.0, 1.0, 0.0], pitch(1.0, 15.0))}});
+        assert_eq!(
+            project(layout).unwrap()["pattern"]["second"]["spacing"],
+            15.0
+        );
+    }
+
+    #[test]
+    fn an_unread_direction_with_more_than_the_seed_stays_refused() {
+        let along = || linear_run([1.0, 0.0, 0.0], pitch(3.0, 20.0));
+        let mut per_side = undirected(pitch(1.0, 5.0));
+        per_side["run"]["sides"] = json!({"kind": "symmetric", "value": {"count": "per_side"}});
+        let mut second_arm = undirected(pitch(1.0, 5.0));
+        second_arm["run"]["sides"] = json!({"kind": "reverse", "value": pitch(2.0, 1.0)});
+        for run in [undirected(pitch(2.0, 5.0)), per_side, second_arm] {
+            let layout = json!({"kind": "linear", "value": {"first": along(), "second": run}});
+            let reason = project(layout).unwrap_err();
+            assert!(reason.contains("no resolved direction"), "{reason}");
+        }
+        let only = json!({"kind": "linear", "value": {"first": undirected(pitch(1.0, 0.0))}});
+        assert!(project(only).unwrap_err().contains("no resolved direction"));
+    }
+
+    #[test]
+    fn a_direction_is_not_left_out_from_under_a_skipped_instance() {
+        let along = || linear_run([1.0, 0.0, 0.0], pitch(3.0, 20.0));
+        let one = || undirected(pitch(1.0, 0.0));
+        for (layout, which) in [
+            (json!({"first": along(), "second": one()}), "second"),
+            (json!({"first": one(), "second": along()}), "first"),
+        ] {
+            let mut operation = pattern(
+                of_features(&[1]),
+                json!({"kind": "linear", "value": layout}),
+            );
+            operation["value"]["instances"] = json!({"kind": "implicit", "value":
+                [{"index": [1, 0], "change": {"kind": "skipped"}}]});
+            let (_, detail) = history(operation);
+            let detail = detail.as_str().unwrap();
+            assert!(
+                detail.contains(&format!("its {which} direction has only one")),
+                "{detail}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_count_is_one_only_when_nothing_but_its_expression_drives_it() {
+        use super::super::parameters::{Binder, Follows};
+        let expression = |text: &str, refs: Value| {
+            json!({"kind": "expression", "value": {"kind": "neutral",
+                "value": {"text": text, "refs": refs, "measures": []}}})
+        };
+        let design = |definition: Value, value: u32, configurations: Value| {
+            json!({"scopes": [{"definition": "part", "active_configuration":
+                    configurations.pointer("/0/id")}],
+                "configurations": configurations,
+                "parameters": [{"id": "count", "name": "rows", "scope": "part",
+                    "kind": {"kind": "integer"}, "definition": definition,
+                    "value": {"kind": "integer", "value": value}}]})
+        };
+        let count = json!({"kind": "parameter", "value": "count"});
+        let one = |design: Value| {
+            let binder = Binder::new(&design);
+            let found = binder.one(&count);
+            // Looking at the count binds nothing.
+            assert!(binder.take().is_empty());
+            found
+        };
+        let plain = || expression("1", json!([]));
+        assert_eq!(one(design(plain(), 1, json!([]))), Some(Follows::Itself));
+        assert_eq!(one(design(expression("2", json!([])), 2, json!([]))), None);
+        let refs = json!([{"target": {"kind": "parameter", "value": "other"}}]);
+        assert_eq!(
+            one(design(expression("$0 - 1", refs), 1, json!([]))),
+            Some(Follows::Expression("rows".to_owned()))
+        );
+        assert_eq!(one(design(json!({"kind": "driven"}), 1, json!([]))), None);
+        let configured = json!([{"id": "wide", "overrides": {"parameters": {"count": 2}}}]);
+        assert_eq!(one(design(plain(), 1, configured)), None);
+        assert_eq!(Binder::new(&json!({})).one(&count), None);
+    }
+
+    #[test]
+    fn a_direction_left_out_after_it_was_read_binds_no_parameter() {
+        use super::super::parameters::Binder;
+        let mut stated = design();
+        stated["parameters"] = json!([{"id": "count", "name": "rows", "scope": "part",
+            "kind": {"kind": "integer"},
+            "definition": {"kind": "expression", "value": {"kind": "neutral",
+                "value": {"text": "1", "refs": [], "measures": []}}},
+            "value": {"kind": "integer", "value": 1}}]);
+        let plan = plan(&stated);
+        let count = json!({"kind": "parameter", "value": "count"});
+        let spaced = |spacing: f64| {
+            linear_run(
+                [0.0, 1.0, 0.0],
+                json!({"kind": "pitch",
+                "value": {"count": count, "pitch": lit(spacing)}}),
+            )
+        };
+        for (spacing, bound) in [(0.0, Vec::new()), (15.0, vec!["rows".to_owned()])] {
+            let binder = Binder::new(&stated);
+            let layout = json!({"first": linear_run([1.0, 0.0, 0.0], pitch(3.0, 20.0)),
+                "second": spaced(spacing)});
+            super::linear(&layout, Vec::new(), "pattern", &plan, &binder).unwrap();
+            assert_eq!(binder.take(), bound, "{spacing}");
+        }
+    }
+
+    #[test]
+    fn a_dropped_direction_whose_count_is_an_expression_is_noted() {
+        use super::super::parameters::{Binder, Follows};
+        let design = json!({});
+        let binder = Binder::new(&design);
+        super::note_dropped("second", Follows::Itself, &binder);
+        assert!(binder.take_notes().is_empty());
+        super::note_dropped("second", Follows::Expression("rows".into()), &binder);
+        let notes = binder.take_notes();
+        assert!(
+            notes[0].contains("rows more than 1") && notes[0].contains("add the second direction"),
+            "{notes:?}"
+        );
+        assert!(binder.take_notes().is_empty());
     }
 
     #[test]
