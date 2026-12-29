@@ -599,6 +599,12 @@ mod tests {
         // A listed loop inside another is a hole, which one sweep for each would fill.
         with_curves(&mut model, &mut step, &curves, &[0, 1, 2]);
         assert!(one_sweep_per_part(&step, &Context::testing(&model)).is_none());
+        // Neither is one too close to the other to tell, beside a pair that overlaps.
+        let curves = [circle(0.0, 100.0), circle(0.0, 99.8), circle(120.0, 50.0)];
+        with_curves(&mut model, &mut step, &curves, &[0, 1, 2]);
+        assert!(one_sweep_per_part(&step, &Context::testing(&model)).is_none());
+        with_curves(&mut model, &mut step, &curves, &[0, 2]);
+        assert!(one_sweep_per_part(&step, &Context::testing(&model)).is_some());
         // Circles that only touch.
         let curves = [circle(0.0, 5.0), circle(10.0, 5.0)];
         with_curves(&mut model, &mut step, &curves, &[0, 1]);
@@ -620,6 +626,28 @@ mod tests {
         }
         step["definition"]["value"]["value"]["start"] = json!({"kind":"from_face"});
         assert!(one_sweep_per_part(&step, &Context::testing(&model)).is_none());
+    }
+
+    #[test]
+    fn a_hole_in_a_region_apart_splits_the_straight_ones_that_overlap() {
+        let (mut model, _) = overlapping("cut", json!([]));
+        // The third rectangle moves around the small one, away from the other two.
+        for entity in model["sketch_entities"].as_array_mut().unwrap() {
+            let id = entity["id"].as_str().unwrap().to_string();
+            if id.starts_with("3-") {
+                for end in ["start", "end"] {
+                    let u = entity["geometry"][end]["u"].as_f64().unwrap();
+                    entity["geometry"][end]["u"] = json!(20.5 + (u - 1.0) / 2.0);
+                    let v = entity["geometry"][end]["v"].as_f64().unwrap();
+                    entity["geometry"][end]["v"] = json!(0.5 + (v - 1.0) / 2.0);
+                }
+            }
+        }
+        let regions = json!([region(0, &[]), region(1, &[]), region(2, &[3])]);
+        let (_, step) = overlapping("cut", regions);
+        let split = one_sweep_per_part(&step, &Context::testing(&model)).unwrap();
+        let more = &split["definition"]["value"]["value"]["additional_sweeps"];
+        assert_eq!(more.as_array().unwrap().len(), 2);
     }
 
     #[test]

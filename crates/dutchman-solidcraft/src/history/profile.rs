@@ -2041,9 +2041,13 @@ pub(super) struct Overlapping {
 /// The most points along the outlines of all picks of one step that are compared.
 const OUTLINE_POINTS: usize = 4096;
 
+/// The most pairs of edges of those outlines that are compared: well under a second of work.
+const OUTLINE_WORK: usize = 100_000_000;
+
 /// The whole-loop regions that a profile reference picks, when the outer loops of two of them
 /// share some area and neither holds the other. `None` when none do, when a loop cannot be
-/// followed, and for straight loops without holes, whose shared area [`overlapped`] picks.
+/// followed, and where [`overlapped`] picks the shared area: no pick has a hole, and those that
+/// overlap have straight sides.
 pub(super) fn overlapping_regions(
     reference: &Value,
     ctx: &Context,
@@ -2063,9 +2067,10 @@ pub(super) fn overlapping_regions(
         .filter(|picks| (2..=most).contains(&picks.len()))?;
     let sketch = value.get("sketch")?.as_str()?;
     let entities = sketch_entities(ctx, sketch);
-    // Each pick's outline, and whether it has a hole or a side that is not straight.
+    // Each pick's outline, and whether it has a side that is not straight.
     let mut outlines = Vec::with_capacity(picks.len());
     let mut points = 0_usize;
+    let mut any_holed = false;
     for pick in picks {
         let (outer, holed) = if list == "regions" {
             if pick.get("kind").and_then(Value::as_str) != Some("loops") {
@@ -2091,20 +2096,25 @@ pub(super) fn overlapping_regions(
         if points > OUTLINE_POINTS {
             return None;
         }
-        outlines.push((ring, holed || curved));
+        any_holed |= holed;
+        outlines.push((ring, curved));
     }
+    if !any_holed && outlines.iter().all(|(_, curved)| !curved) {
+        return None;
+    }
+    let mut work = OUTLINE_WORK;
     let mut met = BTreeSet::new();
     let mut needed = false;
-    for (i, (a, special)) in outlines.iter().enumerate() {
+    for (i, (a, curved)) in outlines.iter().enumerate() {
         for (j, (b, other)) in outlines.iter().enumerate().skip(i + 1) {
-            match relation(a, b) {
+            match relation(a, b, &mut work)? {
                 Relation::Overlap => {
-                    needed |= *special || *other;
+                    needed |= any_holed || *curved || *other;
                     met.extend([(i, j), (j, i)]);
                 }
                 // In a list of loops, one inside another is a hole.
-                Relation::Holds if list == "profiles" => return None,
-                Relation::Holds | Relation::Apart => {}
+                Relation::Holds | Relation::Unclear if list == "profiles" => return None,
+                Relation::Holds | Relation::Unclear | Relation::Apart => {}
             }
         }
     }
