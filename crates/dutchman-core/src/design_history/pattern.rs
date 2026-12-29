@@ -1901,13 +1901,15 @@ mod tests {
     #[test]
     fn a_direction_left_out_after_it_was_read_binds_no_parameter() {
         use super::super::parameters::Binder;
-        let mut stated = design();
+        let mut stated = json!({"scopes": [{"definition": "part", "roots": ["root"]}],
+            "containers": [{"kind": "ordered",
+                "value": {"id": "root", "kind": "timeline", "members": []}}]});
         stated["parameters"] = json!([{"id": "count", "name": "rows", "scope": "part",
             "kind": {"kind": "integer"},
             "definition": {"kind": "expression", "value": {"kind": "neutral",
                 "value": {"text": "1", "refs": [], "measures": []}}},
             "value": {"kind": "integer", "value": 1}}]);
-        let plan = plan(&stated);
+        let plan = super::Plan::new(&stated).unwrap();
         let count = json!({"kind": "parameter", "value": "count"});
         let spaced = |spacing: f64| {
             linear_run(
