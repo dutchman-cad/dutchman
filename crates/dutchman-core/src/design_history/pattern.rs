@@ -2028,7 +2028,7 @@ mod tests {
         let (rows, _) = history(operation);
         let row = &rows.last().unwrap()["definition"]["value"]["value"]["pattern"];
         assert_eq!(row["omitted_instances"], json!([[1]]));
-        assert_eq!(instance_total(row), Some(2));
+        assert_eq!(super::instance_total(row), Some(2));
         let axis =
             construction(json!({"origin": xyz([0.0; 3]), "direction": xyz([0.0, 0.0, 1.0])}));
         let fit = json!({"kind": "fit", "value": {"count": whole(6.0)}});
@@ -2043,7 +2043,7 @@ mod tests {
         let row = &rows.last().unwrap()["definition"]["value"]["value"]["pattern"];
         assert_eq!(row["kind"], "circular");
         assert_eq!(row["omitted_instances"], json!([[2], [5]]));
-        assert_eq!(instance_total(row), Some(4));
+        assert_eq!(super::instance_total(row), Some(4));
         // Counted against the axis, the instance that is missing lies on the other side.
         let span = json!({"kind": "span", "value": {"count": whole(4.0),
             "span": lit(-std::f64::consts::TAU)}});
@@ -2473,7 +2473,7 @@ mod reversed_tests {
         let binder = Binder::new(&design);
         match kind {
             "linear" => linear(&value, Vec::new(), PATTERN, &plan, &binder),
-            _ => circular(&value, PATTERN, &plan, &binder),
+            _ => circular(&value, Vec::new(), PATTERN, &plan, &binder),
         }
     }
 
