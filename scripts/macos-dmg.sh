@@ -202,10 +202,9 @@ printf '\nFirst opening: https://github.com/dutchman-cad/dutchman/blob/%s/docs/i
 # glyph on a transparent canvas so it stays secondary to the two drag targets.
 python3 "$root/scripts/macos-readme-icon.py" "$work/readme.iconset"
 iconutil -c icns "$work/readme.iconset" -o "$work/readme.icns"
-cat > "$work/readme.r" <<REZ
-read 'icns' (-16455) "$work/readme.icns";
-REZ
-xcrun Rez -append "$work/readme.r" -o "$stage/Read me first.txt"
+# A relative name: Rez cannot open the file by a long path.
+echo "read 'icns' (-16455) \"readme.icns\";" > "$work/readme.r"
+(cd "$work" && xcrun Rez -append readme.r -o "$stage/Read me first.txt")
 xcrun SetFile -a C "$stage/Read me first.txt"
 
 # Layout metadata is written without a desktop session. A failed layout is a failed package.
