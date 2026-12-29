@@ -15,11 +15,12 @@ use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
 use super::shared_bodies::Finals;
+use super::visiting::has_coordinates;
 use super::{consumed, poses, strings};
 use crate::design_history::moved_body::{picked_body, source_picks, within_design, Moved};
 use crate::design_history::states::StateIndex;
 use crate::design_history::ScopeHistory;
-use crate::placement::IDENTITY;
+use crate::placement::{rigid, IDENTITY};
 
 const UNRESOLVED: &str = "the file doesn't show which body was moved";
 const UNEVEN: &str = "the file doesn't show which moved body became which";
@@ -28,7 +29,8 @@ const UNSHOWN: &str = "the stored states don't show whether the body was moved o
 const UNFOLLOWED: &str = "the file doesn't show what became of the body after the move";
 const SEVERAL_PARTS: &str = "the moved body is in several parts";
 const UNPLACED: &str = "the file doesn't state where the move put the body";
-const ELSEWHERE: &str = "the body was moved into a component that stands elsewhere";
+const RESHAPED: &str = "the move scaled or mirrored the body";
+const ELSEWHERE: &str = "the body was moved into a component that stands elsewhere, and a step before the move can't be carried there yet";
 const LEFT_BEHIND: &str = "a step before the move also changes a body that was not moved";
 const USED: &str = "a step that stays behind uses the body or a step that built it";
 const WITH_OTHERS: &str =
@@ -309,9 +311,15 @@ fn follow(
         .link
         .scale
         .is_some_and(|scale| (scale.get() - 1.0).abs() > f64::EPSILON);
-    if scaled || !poses::close(&transform.affine_rows(), &IDENTITY) {
-        return Err(ELSEWHERE);
-    }
+    let by = match rigid(&transform.affine_rows()) {
+        Ok((by, false)) if !scaled => by,
+        _ => return Err(RESHAPED),
+    };
+    let by = if poses::close(&by, &IDENTITY) {
+        IDENTITY
+    } else {
+        by
+    };
 
     let finals: BTreeSet<&str> = ir.geometry.bodies.iter().map(|b| b.id.as_str()).collect();
     let before: Vec<&String> = history.members.iter().take(paste.at).collect();
@@ -343,6 +351,23 @@ fn follow(
         .any(|step| !shown.settled.contains(*step) && !shown.opened.contains_key(*step))
     {
         return Err(UNPROVEN);
+    }
+    // Elsewhere, a step goes along only when all it states of its place is a sketch, plane, axis,
+    // or point of the component the map is stated for.
+    if by != IDENTITY {
+        for step in &steps {
+            let feature = features.get(step).ok_or(ELSEWHERE)?;
+            let carried = matches!(
+                feature.definition.operation,
+                FeatureOperation::Extrude(_)
+                    | FeatureOperation::Fillet(_)
+                    | FeatureOperation::Chamfer(_)
+            );
+            let row = serde_json::to_value(&feature.definition).map_err(|_| ELSEWHERE)?;
+            if !carried || owner(step) != home || has_coordinates(&row) {
+                return Err(ELSEWHERE);
+            }
+        }
     }
     // Everything else that works on the body, or on one it was built with.
     let later: BTreeSet<&str> = history
@@ -416,6 +441,7 @@ fn follow(
             from,
             to: paste.to.clone(),
             all: bodies.clone(),
+            by,
         },
         steps: before
             .into_iter()

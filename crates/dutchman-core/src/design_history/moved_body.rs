@@ -10,6 +10,7 @@ use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
 use super::json::{kind, payload, text};
+use crate::placement::{Placement3x4, IDENTITY};
 
 /// A body came from another component of the same design without the steps that built it.
 pub const CODE_WITHOUT_STEPS: &str = "design-history/moved-body-without-steps";
@@ -21,7 +22,7 @@ const SETTING: &str = "dutchman:moved_bodies";
 const KEPT: &str = "dutchman:moved_body_kept";
 
 /// The bodies a move took to another component.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Moved {
     /// The ids the states before the move hold them under.
     pub from: BTreeSet<String>,
@@ -29,6 +30,17 @@ pub struct Moved {
     pub to: BTreeSet<String>,
     /// Every id the states hold them under, and the bodies used up in building them.
     pub all: BTreeSet<String>,
+    /// What takes the coordinates of the component they came from into those of the one that holds
+    /// them now: the identity itself where both stand at one place.
+    pub by: Placement3x4,
+}
+
+impl Moved {
+    /// Whether the move changed the bodies' coordinates.
+    #[must_use]
+    pub fn elsewhere(&self) -> bool {
+        self.by != IDENTITY
+    }
 }
 
 /// The bodies the move `feature` took along, when the part holds the steps that built them.
@@ -298,7 +310,13 @@ mod tests {
             from: BTreeSet::from(["a".to_owned()]),
             to: BTreeSet::from(["b".to_owned()]),
             all: BTreeSet::from(["a".to_owned(), "b".to_owned()]),
+            by: [
+                [0.0, -1.0, 0.0, 12.5],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, -40.0],
+            ],
         };
+        assert!(bodies.elsewhere());
         hold_nothing(&mut feature, &bodies).unwrap();
         assert_eq!(moved(&feature), Some(bodies));
         let row = serde_json::to_value(&feature.definition).unwrap();

@@ -31,6 +31,8 @@ use serde_json::Value;
 
 use super::qualified::{history_of, Assumed, At as AssumedAt, Qualifiers};
 use super::StateIndex;
+use crate::design_history::moved_body::{self, Moved};
+use crate::placement::Placement3x4;
 use crate::{Loss, Model};
 
 /// Ceilings against a hostile file, for a whole design: the records one state may hold, the
@@ -266,14 +268,39 @@ impl<'a> DesignStates<'a> {
         };
         // The bodies the part builds before a move brings them in. The states before the move give
         // them to the component they came from.
-        let moved: BTreeSet<String> = part
+        let moves: Vec<(&str, Moved)> = part
             .ir
             .design
             .features
             .iter()
-            .filter_map(crate::design_history::moved_body::moved)
-            .flat_map(|moved| moved.all)
+            .filter_map(|step| Some((step.id.as_str(), moved_body::moved(step)?)))
             .collect();
+        let moved: BTreeSet<&str> = moves
+            .iter()
+            .flat_map(|(_, moved)| moved.all.iter().map(String::as_str))
+            .collect();
+        // What takes such a body into the part's coordinates here. A state after the move holds
+        // it in them.
+        let mut carried: BTreeMap<&str, Placement3x4> = BTreeMap::new();
+        if moves.iter().any(|(_, moved)| moved.elsewhere()) {
+            let histories = crate::design_history::histories(&part.ir.design)?;
+            let place = |id: &str| {
+                histories.iter().enumerate().find_map(|(at, history)| {
+                    let member = history.members.iter().position(|member| member == id)?;
+                    Some((at, member))
+                })
+            };
+            let here = place(feature)?;
+            for (paste, moved) in moves.iter().filter(|(_, moved)| moved.elsewhere()) {
+                let there = place(paste)?;
+                if there.0 != here.0 {
+                    return None;
+                }
+                if here.1 < there.1 {
+                    carried.extend(moved.all.iter().map(|body| (body.as_str(), moved.by)));
+                }
+            }
+        }
         // A body whose steps went to another part with it. This component builds it no more.
         let kept = self.design.ir.step_bodies();
         let given_away = |held: &Held| {
@@ -281,7 +308,7 @@ impl<'a> DesignStates<'a> {
                 held.owner == wanted
                     && kept
                         .as_ref()
-                        .and_then(|kept| kept.given.get(&held.body.id))
+                        .and_then(|kept| kept.given.get(&held.id))
                         .is_some_and(|part| part != wanted)
             })
         };
@@ -297,7 +324,7 @@ impl<'a> DesignStates<'a> {
         // one that nothing says the part built, or another's that the part may have built.
         let doubtful = |held: &Held| {
             wanted.is_some_and(|wanted| {
-                if moved.contains(&held.body.id) || given_away(held) {
+                if moved.contains(held.id.as_str()) || given_away(held) {
                     false
                 } else if held.owner == wanted {
                     !built(held)
@@ -313,13 +340,19 @@ impl<'a> DesignStates<'a> {
                 .iter()
                 .filter(|held| {
                     wanted.is_none_or(|wanted| {
-                        moved.contains(&held.body.id)
+                        moved.contains(held.id.as_str())
                             || held.owner == wanted
                                 && !given_away(held)
                                 && (!step.owners_unsure || built(held))
                     })
                 })
-                .map(|held| held.body(&self.design.ir))
+                .map(|held| {
+                    let body = held.body(&self.design.ir)?;
+                    Some(match carried.get(held.id.as_str()) {
+                        Some(by) => placed(&body, by),
+                        None => body,
+                    })
+                })
                 .collect::<Option<_>>()?,
             counted: step.counted,
             complete,
@@ -369,6 +402,41 @@ impl<'a> DesignStates<'a> {
             return None;
         }
         Some(owner.map_or(Owner::Scope, |id| Owner::Definition(id.to_owned())))
+    }
+}
+
+/// `body` where the rigid placement `by` takes it.
+fn placed(body: &MeasuredBody, by: &Placement3x4) -> MeasuredBody {
+    // A box stays the tight one only when its sides stay along the axes.
+    let aligned = by.iter().all(|[a, b, c, _]| {
+        [a, b, c]
+            .into_iter()
+            .all(|v| v.abs() < 1e-9 || (v.abs() - 1.0).abs() < 1e-9)
+    });
+    let boxed = |(low, high): Corners| -> Corners {
+        let side = |pick: fn(f64, f64) -> f64| {
+            by.map(|[a, b, c, t]| {
+                [a, b, c]
+                    .into_iter()
+                    .zip(low)
+                    .zip(high)
+                    .fold(t, |sum, ((v, low), high)| sum + pick(v * low, v * high))
+            })
+        };
+        (side(f64::min), side(f64::max))
+    };
+    MeasuredBody {
+        bounds: body.bounds.map(|bounds| StoredBox {
+            outer: boxed(bounds.outer),
+            inner: bounds.inner.filter(|_| aligned).map(boxed),
+        }),
+        centroid: body.centroid.map(|([x, y, z], error)| {
+            let at = by.map(|[a, b, c, t]| a * x + b * y + c * z + t);
+            (at, error)
+        }),
+        // The design ends with it at another place.
+        as_it_ends: false,
+        ..body.clone()
     }
 }
 

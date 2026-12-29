@@ -1256,6 +1256,9 @@ pub(super) struct Timeline<'a> {
     pub container: &'a ContainerId,
     /// The features that picks of the slice are pinned to and the slice leaves out.
     pub pins: &'a BTreeSet<String>,
+    /// The features before which the states hold a body of the slice in the coordinates of
+    /// another component, so that none of those states is one of the slice's.
+    pub moved: &'a BTreeSet<String>,
 }
 
 /// What a slice keeps of the stored states.
@@ -1467,6 +1470,16 @@ pub(super) fn retain(
                 }
             }
         }
+    }
+
+    // Each state is written whole or over one written before it, so the later ones stay complete.
+    if let Some(first) = timeline
+        .moved
+        .iter()
+        .filter_map(|id| ranks.get(id.as_str()))
+        .max()
+    {
+        chosen.retain(|rank, _| rank >= first);
     }
 
     // A state's chain back to the one its source chain starts from.

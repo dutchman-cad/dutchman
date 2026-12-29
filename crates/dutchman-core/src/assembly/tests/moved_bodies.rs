@@ -327,16 +327,69 @@ fn a_followed_move_reports_no_missing_steps() {
 }
 
 #[test]
-fn a_body_moved_into_a_component_that_stands_elsewhere_stays_a_solid() {
+fn the_steps_go_along_into_a_component_that_stands_elsewhere() {
     let mut shifted = IDENTITY;
     shifted[1][3] = -40.0;
-    for transform in [TURNED_FRAME, shifted] {
-        let why = refusal(Case { transform, ..MOVED });
-        assert_eq!(
-            why,
-            "the body was moved into a component that stands elsewhere"
-        );
+    for (transform, origin, x_axis) in [
+        (TURNED_FRAME, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        (shifted, [0.0, -40.0, 0.0], [1.0, 0.0, 0.0]),
+    ] {
+        let model = design_with(Case { transform, ..MOVED });
+        let block = part(&model, BLOCK, PASTED);
+        let with = &block.configuration_geometry[crate::WITH_VISITING_STEPS];
+        assert_eq!(bodies_of(with, 3), json!([]));
+        for n in [1, 2] {
+            let plane = sketch_plane(with, n);
+            for (at, key) in ["x", "y", "z"].into_iter().enumerate() {
+                assert!(near_mm(&plane["origin"][key], origin[at]), "{plane}");
+                assert!(near_mm(&plane["x_axis"][key], x_axis[at]), "{plane}");
+            }
+        }
+        // Before the move the body is stored in the coordinates of the other component.
+        let states: Vec<&str> = with
+            .design
+            .evaluations
+            .iter()
+            .map(|state| state.id.as_str())
+            .collect();
+        assert_eq!(states, ["test:design:evaluation#3"]);
     }
+    // Where both stand at one place, those states are the part's too.
+    let block = part(&design_with(MOVED), BLOCK, PASTED);
+    let with = &block.configuration_geometry[crate::WITH_VISITING_STEPS];
+    assert_eq!(with.design.evaluations.len(), 3);
+}
+
+#[test]
+fn a_step_that_cannot_be_carried_elsewhere_keeps_the_solid() {
+    const ELSEWHERE: &str = "the body was moved into a component that stands elsewhere, and a step before the move can't be carried there yet";
+    let paste = design::feature_id(3);
+    let turned = design_with(Case {
+        transform: TURNED_FRAME,
+        ..MOVED
+    });
+    // A step whose recipe is not read can state a place that nothing would move.
+    let mut wire = crate::ir_wire::to_value(&turned.ir).unwrap();
+    for row in wire["design"]["features"].as_array_mut().unwrap() {
+        if row["id"] == design::feature_id(2) {
+            row["definition"] = json!({"operation": design::native("test:Shape")});
+        }
+    }
+    let mut unread = turned.clone();
+    *unread.ir = crate::test_products::read(&wire);
+    assert_eq!(moves(&unread).refused[&paste], ELSEWHERE);
+    // The map is stated for the component the body came from, not for a further one.
+    let further = pocket_of(&turned, "f3d:model:component#third");
+    assert_eq!(moves(&further).refused[&paste], ELSEWHERE);
+}
+
+#[test]
+fn a_mirrored_body_stays_a_solid() {
+    let mirrored = Case {
+        transform: crate::placement::MIRROR_X,
+        ..MOVED
+    };
+    assert_eq!(refusal(mirrored), "the move scaled or mirrored the body");
 }
 
 /// A quarter turn about z.
@@ -426,12 +479,12 @@ fn a_body_moved_twice_or_held_twice_stays_a_solid() {
 
 #[test]
 fn a_step_that_no_part_holds_says_its_body_was_moved() {
-    let turned = design_with(Case {
-        transform: TURNED_FRAME,
+    let mirrored = design_with(Case {
+        transform: crate::placement::MIRROR_X,
         ..MOVED
     });
     for (model, why) in [
-        (turned, "stands elsewhere"),
+        (mirrored, "scaled or mirrored"),
         (design_with(MOVED), "could not be rebuilt there"),
     ] {
         for step in unclaimed(&model, &[1, 2]) {

@@ -3659,7 +3659,7 @@ The `design-history/moved-body-without-steps` degraded note, with the feature na
 subject, identifies a step that brings in a body moved or copied from elsewhere in the same
 design, usually from another component. The body comes over as a solid, without the steps
 that built it. For a moved body whose steps were looked for, the detail ends with the reason
-they stay out, for example "the body was moved into a component that stands elsewhere". A
+they stay out, for example "the body was moved or copied more than once". A
 body copied from another file has the code `design-history/linked-copy-severed` instead.
 When the part does build the moved body itself, the row of the move holds no body. If the
 move gave the body a new id, `source_properties.moved_from` and `source_properties.moved_to`

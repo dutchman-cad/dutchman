@@ -7,10 +7,11 @@ use std::path::Path;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
-use super::{DesignStates, Limits, MeasuredBody, StoredStep, LIMITS};
+use super::{placed, DesignStates, Limits, MeasuredBody, StoredBox, StoredStep, LIMITS};
 use crate::design_history::tests::{
     blind, cut, design_only, extrude, feature, feature_id, native, new_body, square_sketch,
 };
+use crate::placement::IDENTITY;
 use crate::{Format, Model, Report, Severity};
 
 const SCOPE: &str = "test:design:product-definition#1";
@@ -1301,14 +1302,65 @@ fn a_part_that_builds_a_moved_body_is_compared_with_that_body_before_the_move() 
         .find(|step| step.id.as_str() == feature_id(3))
         .unwrap();
     let set = |id: &str| std::collections::BTreeSet::from([id.to_owned()]);
-    let taken = Moved {
+    let mut taken = Moved {
         from: set(SECOND),
         to: set(CUBE),
         all: set(SECOND),
+        by: IDENTITY,
     };
     hold_nothing(step, &taken).unwrap();
     let first = states.after(&part, &feature_id(1)).unwrap();
     assert_eq!(ids(&first), [CUBE, SECOND]);
+    // Where the move states another place, the body is compared there, and the others stay.
+    taken.by[0][3] = -100.0;
+    let step = part.ir.design.features.last_mut().unwrap();
+    assert_eq!(step.id.as_str(), feature_id(3));
+    hold_nothing(step, &taken).unwrap();
+    let carried = states.after(&part, &feature_id(1)).unwrap();
+    assert_eq!(carried.bodies[0], first.bodies[0]);
+    let low = |body: &MeasuredBody| body.bounds.unwrap().outer.0;
+    let ([x, y, z], [to_x, to_y, to_z]) = (low(&first.bodies[1]), low(&carried.bodies[1]));
+    assert!((x - 100.0 - to_x).abs() < 1e-9 && y == to_y && z == to_z);
+    assert_eq!(first.bodies[1].volume, carried.bodies[1].volume);
+}
+
+#[test]
+fn a_box_is_tight_after_a_quarter_turn_and_only_contains_the_body_after_another() {
+    let corners = ([0.0, 0.0, 0.0], [1.0, 2.0, 3.0]);
+    let body = MeasuredBody {
+        id: CUBE.to_owned(),
+        bounds: Some(StoredBox {
+            outer: corners,
+            inner: Some(corners),
+        }),
+        faces: Some((6, 6)),
+        volume: Some((6.0, 0.0)),
+        centroid: Some(([0.5, 1.0, 1.5], 0.0)),
+        pieces: 1,
+        as_it_ends: true,
+    };
+    let turned = |cos: f64, sin: f64| {
+        placed(
+            &body,
+            &[
+                [cos, -sin, 0.0, 10.0],
+                [sin, cos, 0.0, 0.0],
+                [0.0, 0.0, 1.0, -40.0],
+            ],
+        )
+    };
+    let quarter = turned(0.0, 1.0);
+    let expected = ([8.0, 0.0, -40.0], [10.0, 1.0, -37.0]);
+    let bounds = quarter.bounds.unwrap();
+    assert_eq!((bounds.outer, bounds.inner), (expected, Some(expected)));
+    assert_eq!(quarter.centroid, Some(([9.0, 0.5, -38.5], 0.0)));
+    assert_eq!((quarter.faces, quarter.volume), (body.faces, body.volume));
+    assert!(!quarter.as_it_ends);
+    let other = turned(0.6, 0.8).bounds.unwrap();
+    assert_eq!(other.inner, None);
+    let (low, high) = other.outer;
+    assert!((low[0] - 8.4).abs() < 1e-9 && (high[0] - 10.6).abs() < 1e-9);
+    assert!(low[1].abs() < 1e-9 && (high[1] - 2.0).abs() < 1e-9);
 }
 
 #[test]

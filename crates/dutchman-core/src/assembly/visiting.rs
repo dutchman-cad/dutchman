@@ -189,7 +189,7 @@ pub(super) fn extend<'s>(
 }
 
 /// Whether `value` states a point, direction, or frame.
-fn has_coordinates(value: &Value) -> bool {
+pub(super) fn has_coordinates(value: &Value) -> bool {
     match value {
         Value::Object(fields) => {
             ["x", "y", "z"]
@@ -207,8 +207,7 @@ fn has_coordinates(value: &Value) -> bool {
 
 /// Adds the step `id` to `out`, or says why it cannot be put into the part. A declined step
 /// leaves `out` as it was. With `moved`, the step built the bodies of that move in the component
-/// they came from, and the move left them where they were: everything the step states of that
-/// component is then in the part's coordinates too.
+/// they came from, and the move states what takes that component's coordinates into the part's.
 fn add<'s>(
     slices: &'s slicing::Index<'_>,
     part: &Part<'_>,
@@ -340,7 +339,7 @@ fn add<'s>(
                     "its sketch belongs to another component than the one the body was moved from",
                 ));
             }
-            Some(IDENTITY)
+            Some(moved.map_or(IDENTITY, |moved| moved.moved.by))
         } else if sketch_owner.as_deref() == Some(part.frame) {
             Some(IDENTITY)
         } else {
@@ -393,7 +392,7 @@ fn add<'s>(
         }
         queue.push(sketch.as_str());
     }
-    if let Some(source_owner) = &source_owner {
+    if let (Some(moved), Some(source_owner)) = (moved, &source_owner) {
         for feature in &features {
             let Some(datum) = part.stated.get(*feature).filter(|feature| {
                 matches!(
@@ -414,7 +413,7 @@ fn add<'s>(
             // As it stands there, without how it was made.
             let Ok(row) = serde_json::to_value(datum)
                 .map_err(|err| err.to_string())
-                .and_then(|row| crate::design_history::datum::moved(&row, &IDENTITY))
+                .and_then(|row| crate::design_history::datum::moved(&row, &moved.moved.by))
             else {
                 return Ok(Err("a plane, axis, or point it uses has no stated place"));
             };
