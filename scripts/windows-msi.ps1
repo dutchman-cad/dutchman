@@ -20,7 +20,7 @@ $fragment = Join-Path (Split-Path -Parent $Output) 'installer-guides.wxs'
 if (Test-Path $guides) { Remove-Item -Recurse -Force $guides }
 if (Test-Path Env:DUTCHMAN_ELECTRONICS_DIR) {
     Copy-Item -LiteralPath "$env:DUTCHMAN_ELECTRONICS_DIR/dutchman-electronics.exe" -Destination $BinDir
-    Copy-Item -Recurse -LiteralPath "$env:DUTCHMAN_ELECTRONICS_DIR/THIRD-PARTY" -Destination $BinDir
+    Copy-Item -Recurse -Force -LiteralPath "$env:DUTCHMAN_ELECTRONICS_DIR/THIRD-PARTY" -Destination $BinDir
 } else {
     & bash "$root/scripts/fetch-electronics.sh" x86_64-pc-windows-msvc $BinDir
     if ($LASTEXITCODE -ne 0) { throw 'Could not stage the electronics module' }
