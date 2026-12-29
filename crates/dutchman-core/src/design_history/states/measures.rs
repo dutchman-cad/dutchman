@@ -9,6 +9,7 @@
 //! Only Fusion's states are measured. What other formats store at a step has not been compared
 //! with their files yet.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -20,6 +21,7 @@ use cadmpeg_ir::design::feature::{Feature, FeatureOperation, OperationFamily};
 use cadmpeg_ir::design::refs::RecordRef;
 use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::geometry::{SolvedCurveGeometry, SolvedSurfaceGeometry};
+use cadmpeg_ir::index::FastBuildHasher;
 use cadmpeg_ir::topology::BodyKind;
 use cadmpeg_ir::units::FinitePoint3;
 use cadmpeg_ir::CadIr;
@@ -335,6 +337,8 @@ struct At<'a> {
     known: BTreeMap<String, Arc<Lazy>>,
     /// The bodies that are here as the design ends with them.
     ends: BTreeSet<String>,
+    /// Who holds the records here that the next state to be read changes, by their ids.
+    next: HashMap<&'a str, Option<String>>,
 }
 
 /// Reads every stored state of `ir`, from the last step back. Fusion states each state as a
@@ -377,7 +381,9 @@ fn read_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured {
     // The bodies each resolved state holds, whether or not it turns out to be evidence.
     let mut present: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut at: Option<At<'_>> = None;
-    for (rank, feature, evaluation) in steps {
+    let finished: OnceCell<Holders<'_>> = OnceCell::new();
+    let mut steps = steps.into_iter().peekable();
+    while let Some((rank, feature, evaluation)) = steps.next() {
         // Decided on the stated sizes: resolving a state copies all of its records.
         let size = stated_size(&index, evaluation, &mut sizes);
         let fits = size <= limits.state_records && size <= records_left;
@@ -408,7 +414,7 @@ fn read_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured {
             crate::ir_retain::identities(state.records()).len(),
         );
         let holders = holders(state.records());
-        let (mut known, ends) = carried(ir, at.take(), evaluation, &state, &holders);
+        let (mut known, ends) = carried(ir, &finished, at.take(), evaluation, &state, &holders);
         let here: BTreeSet<String> = state
             .records()
             .bodies
@@ -452,12 +458,26 @@ fn read_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured {
                 );
             }
         }
+        let next = steps
+            .peek()
+            .and_then(|(.., next)| next.content.as_ref())
+            .filter(|content| {
+                matches!(&content.base, StateBase::Evaluation(base) if *base == evaluation.id)
+            })
+            .map(|content| {
+                changed(&content.delta)
+                    .into_iter()
+                    .filter_map(|id| Some((id, holders.get(id)?.map(str::to_owned))))
+                    .collect()
+            })
+            .unwrap_or_default();
         drop(holders);
         at = Some(At {
             evaluation,
             state,
             known,
             ends,
+            next,
         });
     }
     // Last, because a loss may name any body some state holds.
@@ -769,8 +789,9 @@ fn stores_several(operation: &FeatureOperation) -> bool {
 
 /// The measures and the final bodies of the state before that still hold in `state`: those of
 /// every body its change doesn't touch.
-fn carried(
-    ir: &CadIr,
+fn carried<'a>(
+    ir: &'a CadIr,
+    finished: &OnceCell<Holders<'a>>,
     before: Option<At<'_>>,
     evaluation: &Evaluation,
     state: &ResolvedState,
@@ -783,14 +804,13 @@ fn carried(
     match (&content.base, before) {
         (StateBase::Evaluation(base), Some(before)) if *base == before.evaluation.id => {
             let At {
-                state: later,
                 mut known,
                 mut ends,
+                next,
                 ..
             } = before;
-            let earlier = self::holders(later.records());
-            let touched = touched(&content.delta, &[holders, &earlier]);
-            match touched {
+            let there = |id: &str| next.get(id).map(Option::as_deref);
+            match touched(&content.delta, holders, there) {
                 Some(touched) => {
                     known.retain(|body, _| !touched.contains(body.as_str()));
                     ends.retain(|body| !touched.contains(body.as_str()));
@@ -802,8 +822,9 @@ fn carried(
         // The design as it ends, with the change: what it doesn't touch is as it ends.
         (StateBase::Current(_), _) => {
             // A record only the finished design has is one the change takes away.
-            let finished = self::holders(&ir.geometry);
-            let Some(touched) = touched(&content.delta, &[holders, &finished]) else {
+            let finished = finished.get_or_init(|| self::holders(&ir.geometry));
+            let there = |id: &str| finished.get(id).copied();
+            let Some(touched) = touched(&content.delta, holders, there) else {
                 return nothing;
             };
             let ends = state
@@ -1106,10 +1127,10 @@ fn is_current<'a>(
 }
 
 /// The body that holds each record, by the record's id. `None` for a record several share.
-type Holders<'t> = HashMap<&'t str, Option<&'t str>>;
+type Holders<'t> = HashMap<&'t str, Option<&'t str>, FastBuildHasher>;
 
 fn holders(records: &Topology) -> Holders<'_> {
-    let mut held: Holders<'_> = HashMap::new();
+    let mut held: Holders<'_> = HashMap::default();
     /// `id` is held by whatever holds `by`.
     fn hold<'t>(held: &mut Holders<'t>, id: &'t str, by: &str) {
         let Some(body) = held.get(by).copied() else {
@@ -1174,24 +1195,29 @@ fn holders(records: &Topology) -> Holders<'_> {
     held
 }
 
-/// The bodies `delta` changes, going by who holds its records before and after. `None` when a
-/// record is shared or held by no body directly: then any body may have changed.
-fn touched<'t>(delta: &StateDelta, holders: &[&Holders<'t>]) -> Option<BTreeSet<&'t str>> {
+/// The ids of the records `delta` writes or takes away.
+fn changed(delta: &StateDelta) -> Vec<&str> {
+    let mut ids = crate::ir_retain::identities(&delta.records);
+    ids.extend(delta.removed.iter().map(record_id));
+    ids
+}
+
+/// The bodies `delta` changes, going by who holds its records `here` and in the state it is a
+/// change of. `None` when a record is shared or held by no body directly: then any body may have
+/// changed.
+fn touched<'t>(
+    delta: &StateDelta,
+    here: &'t Holders<'_>,
+    there: impl Fn(&str) -> Option<Option<&'t str>>,
+) -> Option<BTreeSet<&'t str>> {
     let mut bodies = BTreeSet::new();
-    let removed = delta.removed.iter().map(record_id);
-    for id in crate::ir_retain::identities(&delta.records)
-        .into_iter()
-        .chain(removed)
-    {
-        let mut found = false;
-        for held in holders {
-            if let Some(body) = held.get(id) {
-                bodies.insert((*body)?);
-                found = true;
-            }
-        }
-        if !found {
+    for id in changed(delta) {
+        let held = [here.get(id).copied(), there(id)];
+        if held.iter().all(Option::is_none) {
             return None;
+        }
+        for body in held.into_iter().flatten() {
+            bodies.insert(body?);
         }
     }
     Some(bodies)
