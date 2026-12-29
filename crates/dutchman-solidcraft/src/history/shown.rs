@@ -131,6 +131,35 @@ pub(super) fn split(
     check.shows_step(&up_to(mapped, ctx, history, params), source)
 }
 
+/// Checks a pattern of faces whose copies were taken for copies of the steps that made them.
+/// Nothing to do for any other step.
+pub(super) fn pattern(
+    feature: &Value,
+    mapped: &Value,
+    ctx: &Context,
+    history: &History,
+    params: &[Value],
+    check: &mut infer::Check<'_>,
+) -> Result<(), String> {
+    let needed = super::operation(feature).pointer("/pattern/needs_replay");
+    if needed != Some(&Value::Bool(true)) {
+        return Ok(());
+    }
+    let source = feature.get("id").and_then(Value::as_str);
+    let source = source.ok_or("it has no id")?;
+    if check.assumes_match() {
+        check.assumed_step(source);
+        return Ok(());
+    }
+    let shown = check.shows_step(&up_to(mapped, ctx, history, params), source);
+    shown.map_err(|why| {
+        format!(
+            "patterns of faces are supported only where SolidCraft's replay shows the same bodies \
+             as the design stores after them, and {why}"
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]

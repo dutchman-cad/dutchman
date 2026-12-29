@@ -96,7 +96,9 @@ pub(crate) fn map(
                 }
             }
             Some("faces") => {
-                return Err("patterns of faces are not supported yet: SolidCraft patterns repeat whole features or bodies".to_owned())
+                const FACES: &str = "patterns of faces are not supported yet: SolidCraft patterns repeat whole features or bodies";
+                let reason = seed.get("reason").and_then(Value::as_str);
+                return Err(reason.map_or(FACES.to_owned(), |reason| format!("{FACES}, and {reason}")));
             }
             Some("occurrences") => {
                 return Err("patterns of occurrences are not supported yet: occurrence selections do not identify SolidCraft component definitions".to_owned())
@@ -952,6 +954,7 @@ fn composite_layout(pattern: &Value) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{infer, History};
     use super::*;
 
     #[test]
@@ -1385,6 +1388,228 @@ mod tests {
         assert!(layout(Some(&circular(TAU / 4.0, 0))).is_err());
         assert!(layout(Some(&json!({"kind": "linear", "spacing": 1.0, "count": 2, "omitted_instances": [], "symmetric": false}))).is_err());
     }
+
+    /// Answers whether a replay shows a pattern of faces, and counts how often it is asked.
+    struct Shows {
+        answer: Result<(), String>,
+        plan: bool,
+        asked: Vec<String>,
+        assumed: Vec<String>,
+    }
+
+    impl infer::Host for Shows {
+        fn assumes_match(&self) -> bool {
+            self.plan
+        }
+
+        fn assumed_step(&mut self, step: &str) {
+            self.assumed.push(step.to_owned());
+        }
+
+        fn shows_step(&mut self, prefix: &History, feature: &str) -> Result<(), String> {
+            // The pattern ends what is replayed, and nothing after it is there yet.
+            let last = prefix.features.last().unwrap();
+            assert_eq!(last["type"], "pattern");
+            assert_eq!(last["name"], "Copies");
+            self.asked.push(feature.to_owned());
+            self.answer.clone()
+        }
+
+        fn fit(
+            &mut self,
+            _: &History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> infer::Fit {
+            infer::Fit::Unknown
+        }
+    }
+
+    /// A block, a boss at its far corner, a pattern of one face of the boss that copies the boss
+    /// once more in that direction, and with `later` a step that can't be converted. The shape is
+    /// stored after each of them, as one body.
+    fn a_face_pattern(later: bool) -> dutchman_core::Model {
+        use crate::testing::design;
+        const STEP: f64 = 20.0;
+        let block = cadmpeg_ir::examples::unit_cube().unwrap();
+        let block = serde_json::to_value(&block.geometry).unwrap();
+        fn shift(value: &mut Value, by: f64) {
+            match value {
+                Value::Object(fields) => {
+                    for (key, value) in fields {
+                        if matches!(key.as_str(), "origin" | "position") {
+                            for axis in ["x", "y", "z"] {
+                                value[axis] = json!(value[axis].as_f64().unwrap() + by);
+                            }
+                        } else {
+                            shift(value, by);
+                        }
+                    }
+                }
+                Value::Array(rows) => rows.iter_mut().for_each(|row| shift(row, by)),
+                _ => {}
+            }
+        }
+        // The blocks of one body, all in the shell of the first.
+        let held = |blocks: usize| {
+            let mut records = block.clone();
+            for n in 1..blocks {
+                let own = format!("synthetic:block{n}:");
+                let text = block.to_string().replace("synthetic:cube:", &own);
+                let mut more: Value = serde_json::from_str(&text).unwrap();
+                shift(&mut more, STEP * n as f64);
+                for (arena, rows) in more.as_object().unwrap() {
+                    if matches!(arena.as_str(), "bodies" | "regions" | "shells") {
+                        continue;
+                    }
+                    let mut rows = rows.as_array().cloned().unwrap_or_default();
+                    if arena == "faces" {
+                        for face in &mut rows {
+                            face["shell"] = block["faces"][0]["shell"].clone();
+                        }
+                    }
+                    if let Some(all) = records[arena].as_array_mut() {
+                        all.extend(rows);
+                    }
+                }
+            }
+            records
+        };
+        let sketch = |n: u32, sketch: u32| {
+            let operation = json!({"kind": "sketch", "value": design::sketch_id(sketch)});
+            design::feature(n, &format!("Outline {sketch}"), operation)
+        };
+        let join = json!({"kind": "apply", "op": {"kind": "join"}});
+        let along = 1.0 / 3.0_f64.sqrt();
+        let number = |value: Value| json!({"kind": "literal", "value": value});
+        let pattern = json!({"kind": "pattern", "value": {
+            "seeds": {"kind": "faces", "at": {"kind": "input"},
+                "picks": {"kind": "named", "value": [
+                    {"target": {"kind": "native", "value": {}},
+                        "native": {"codec": "test", "value": {"kind": "integers", "value": [1]}},
+                        "resolved": [{"kind": "face", "value": "synthetic:block1:face#top"}]}]}},
+            "layout": {"kind": "linear", "value": {"first": {
+                "direction": {"inputs": [], "after": [], "resolved_in": {},
+                    "resolved": design::xyz([along; 3])},
+                "run": {"increments": [], "spacing": {"kind": "pitch", "value":
+                    {"count": number(json!(2)), "pitch": number(json!(STEP / along))}}}}}},
+            "instances": {"kind": "implicit", "value": []},
+            "native_options": {}, "source_settings": {}}});
+        let mut features = vec![
+            sketch(1, 1),
+            design::feature(
+                2,
+                "Block",
+                design::extrude(1, Some(design::blind(10.0)), design::new_body()),
+            ),
+            sketch(3, 2),
+            design::feature(
+                4,
+                "Boss",
+                design::extrude(2, Some(design::blind(10.0)), join),
+            ),
+            design::feature(5, "Copies", pattern),
+        ];
+        if later {
+            features.push(design::native(6, "Later", "X"));
+        }
+        let mut boss = design::square_sketch(2, 3, 10.0);
+        boss.0 = design::sketch_on(
+            2,
+            3,
+            "Boss outline",
+            [STEP; 3],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+        );
+        let sketches = vec![design::square_sketch(1, 1, 10.0), boss];
+        let mut model = design::with_design(crate::testing::cube(), features, sketches, vec![]);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        wire["design"]["evaluations"] = [(2, 1), (4, 2), (5, 3)]
+            .into_iter()
+            .map(|(feature, blocks)| {
+                json!({"id": format!("synthetic:design:evaluation#{feature}"), "scope": scope,
+                    "status": "current", "of": {"kind": "state", "value": {"kind": "after",
+                        "value": {"kind": "feature", "value": design::feature_id(feature)}}},
+                    "content": {"base": {"kind": "empty"}, "delta": {"records": held(blocks),
+                        "removed": [], "names": [], "owners": {}, "members": {},
+                        "instance_bodies": [], "poses": []}}})
+            })
+            .collect();
+        wire["geometry"] = held(3);
+        *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        model
+    }
+
+    #[test]
+    fn a_pattern_of_faces_is_kept_only_when_a_replay_up_to_it_shows_it() {
+        use dutchman_core::{FeatureStatus, Report};
+        let copies = crate::testing::design::feature_id(5);
+        let run = |later: bool, plan: bool, answer: Result<(), String>| {
+            let model = a_face_pattern(later);
+            let mut check = Shows {
+                answer,
+                plan,
+                asked: Vec::new(),
+                assumed: Vec::new(),
+            };
+            let version = crate::SolidCraftVersion::V0_69_0;
+            let mut report = Report::default();
+            let map = super::super::map_with_profile_check(
+                &model,
+                &mut report,
+                version,
+                true,
+                &mut check,
+                None,
+            );
+            let row = map
+                .features
+                .iter()
+                .find(|row| row.source_id.as_ref() == Some(&copies));
+            let row = row.unwrap();
+            let why = row.reason.clone().unwrap_or_default();
+            (row.status, why, check)
+        };
+        for later in [false, true] {
+            let (status, why, check) = run(later, false, Ok(()));
+            assert_eq!(status, FeatureStatus::Mapped, "{why}");
+            assert_eq!(check.asked, std::slice::from_ref(&copies));
+            // A replay that differs and none at all are the same, wherever the history ends.
+            for answer in ["the replay differs", infer::NOT_REPLAYED] {
+                let (status, why, check) = run(later, false, Err(answer.to_owned()));
+                assert_eq!(status, FeatureStatus::Blocked);
+                assert!(why.contains(answer), "{why}");
+                assert_eq!(check.asked.len(), 1);
+            }
+        }
+        // A plan runs nothing, and says that a replay has to show it.
+        let (status, _, check) = run(false, true, Ok(()));
+        assert_eq!(status, FeatureStatus::Mapped);
+        assert!(check.asked.is_empty());
+        assert_eq!(check.assumed, std::slice::from_ref(&copies));
+        let model = a_face_pattern(false);
+        let parts = crate::SolidCraftWriter::new().verdicts(&model);
+        let mut rows = parts[0].features.iter();
+        let row = rows.find(|row| row.outcome.source_id.as_ref() == Some(&copies));
+        let verdict = row.unwrap().verdict;
+        assert!(
+            matches!(verdict, crate::Verdict::NeedsCheck(why) if why.contains("stored after it")),
+            "{verdict:?}"
+        );
+        // Without a host that measures there is no replay.
+        let map = super::super::map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::V0_69_0,
+        );
+        let mut rows = map.features.iter();
+        let row = rows.find(|row| row.source_id.as_ref() == Some(&copies));
+        assert_eq!(row.unwrap().status, FeatureStatus::Blocked);
+    }
+
     #[test]
     fn a_whole_turn_keeps_every_instance_and_a_first_to_last_turn_repeats_the_seed() {
         let axis = json!({"x": 0.0, "y": 0.0, "z": 1.0});
@@ -1440,6 +1665,11 @@ mod tests {
                 "pattern": {"kind": "circular"}})
             ),
             "patterns of faces are not supported yet: SolidCraft patterns repeat whole features or bodies"
+        );
+        assert_eq!(
+            reason(json!({"seeds": [{"kind": "faces", "reason": "a face is not read"}],
+                "pattern": {"kind": "circular"}})),
+            "patterns of faces are not supported yet: SolidCraft patterns repeat whole features or bodies, and a face is not read"
         );
         assert_eq!(
             layout(Some(&json!({"kind": "unresolved", "form": "mirror"}))).unwrap_err(),

@@ -26,6 +26,17 @@ const COUNT_TOLERANCE: f64 = 1e-9;
 /// Smallest cosine between two statements of one line's direction.
 const SAME_LINE: f64 = 1.0 - 1e-9;
 
+/// Why a pattern of faces repeats no features, beside what [`super::states::copied`] finds.
+const UNREAD_FACES: &str = "cadmpeg does not resolve all of its picked faces";
+const UNPLACED: &str = "its layout does not settle where each copy is";
+const SKIPS: &str = "it leaves out some of its places, which are not compared yet";
+pub(super) const NOT_CUT: &str =
+    "one of its picked faces was made by a step that is not a cut, a hole, or a join";
+pub(super) const ONLY_TRIMMED: &str =
+    "one of its picked faces is an older face that a later step only trimmed";
+pub(super) const CHANGED_LATER: &str =
+    "a step outside the pattern changed or removed a face that the repeated steps made";
+
 const KEYS: &[&str] = &[
     "seeds",
     "layout",
@@ -46,7 +57,7 @@ pub(super) fn project(
     let (mut seeds, mut dependencies) = seeds(operation.get("seeds"), feature, plan)?;
     let omitted = instances(operation.get("instances"))?;
     let stated = operation.get("layout").ok_or("it states no layout")?;
-    let pattern = if kind(stated) == Some("points") {
+    let mut pattern = if kind(stated) == Some("points") {
         if !omitted.is_empty() {
             return Err(
                 "it skips some of its picked points, which is not projected yet".to_owned(),
@@ -74,6 +85,31 @@ pub(super) fn project(
             .map(|id| json!({"kind": "feature", "value": id}))
             .collect();
         dependencies = makers.to_vec();
+        if plan
+            .face_seeds
+            .get(feature)
+            .is_some_and(|seeds| seeds.partial)
+        {
+            if let Some(fields) = pattern.as_object_mut() {
+                fields.insert("needs_replay".into(), json!(true));
+            }
+        }
+    } else if operation.pointer("/seeds/kind").and_then(Value::as_str) == Some("faces") {
+        match copied_steps(&pattern, feature, plan) {
+            Ok(makers) => {
+                seeds = makers
+                    .iter()
+                    .map(|id| json!({"kind": "feature", "value": id}))
+                    .collect();
+                dependencies = makers.to_vec();
+                // What the steps would do beyond the stored faces shows only in a replay. The
+                // writer keeps the pattern when one makes the bodies stored right after it.
+                if let Some(fields) = pattern.as_object_mut() {
+                    fields.insert("needs_replay".into(), json!(true));
+                }
+            }
+            Err(reason) => seeds = json!([{"kind": "faces", "reason": reason}]),
+        }
     }
     let mut value = json!({"seeds": seeds, "pattern": pattern});
     if operation
@@ -361,21 +397,50 @@ fn instance_total(pattern: &Value) -> Option<u64> {
 /// The most faces a pattern may add for their places to be compared one by one.
 const MAX_ADDED_FACES: usize = 4096;
 
-/// The cuts whose faces a pattern of faces repeats. Copies of the cuts are copies of the faces
-/// only when the stored shape gained one face for each picked face and copy, each on the
-/// picked face's surface moved to that copy's place.
+/// The cuts whose faces a pattern of faces repeats. Copies of the cuts are what the pattern made
+/// only when the stored shape gained one face for each face of the cuts and copy, each on that
+/// face's surface moved to that copy's place.
 fn whole_cuts<'a>(pattern: &Value, feature: &str, plan: &'a Plan<'_>) -> Option<&'a [String]> {
     let seeds = plan.face_seeds.get(feature)?;
     let copies = usize::try_from(instance_total(pattern)?.checked_sub(1)?).ok()?;
     if copies == 0
         || seeds.added.len() > MAX_ADDED_FACES
-        || seeds.picked.len().checked_mul(copies)? != seeds.added.len()
+        || seeds.made.len().checked_mul(copies)? != seeds.added.len()
     {
         return None;
     }
     let motions = copy_motions(pattern)?;
-    (motions.len() == copies && copies_cover(&seeds.picked, &motions, &seeds.added))
+    (motions.len() == copies && copies_cover(&seeds.made, &motions, &seeds.added))
         .then_some(seeds.makers.as_slice())
+}
+
+/// [`whole_cuts`] for a pattern of joins too, and one whose copies trim, split, or take away other
+/// faces: the steps it repeats, where every changed face of the stored shape is due to a whole
+/// copy of them. The error says what is missing.
+fn copied_steps<'a>(
+    pattern: &Value,
+    feature: &str,
+    plan: &'a Plan<'_>,
+) -> Result<&'a [String], &'static str> {
+    let copied = match plan.copied_steps.get(feature) {
+        Some(Ok(copied)) => Some(copied),
+        Some(Err(why)) => return Err(why),
+        // Not looked for where the cuts were found the simple way: then only the places of the
+        // copies can be wrong.
+        None if plan.face_seeds.contains_key(feature) => None,
+        None => return Err(UNREAD_FACES),
+    };
+    let skipped = pattern.get("omitted_instances").and_then(Value::as_array);
+    if skipped.is_some_and(|skipped| !skipped.is_empty()) {
+        return Err(SKIPS);
+    }
+    let copies = instance_total(pattern).and_then(|total| total.checked_sub(1));
+    let motions = copy_motions(pattern)
+        .filter(|motions| u64::try_from(motions.len()).ok() == copies)
+        .ok_or(UNPLACED)?;
+    let copied = copied.ok_or(super::states::copied::MISSING)?;
+    copied.shown(&motions)?;
+    Ok(&copied.makers)
 }
 
 /// Where a layout puts each copy, the original left out. `None` for a layout whose places are
@@ -474,16 +539,21 @@ pub(super) fn picked_faces(seeds: &Value) -> Option<BTreeSet<String>> {
 /// Whether an operation only takes material away: a hole, or an extrusion or revolution that
 /// cuts.
 pub(super) fn only_cuts(operation: &Value) -> bool {
-    match kind(operation) {
-        Some("hole") => true,
-        Some("extrude" | "revolve") => {
-            operation
-                .pointer("/value/output/boolean/op/kind")
-                .and_then(Value::as_str)
-                == Some("cut")
-        }
-        _ => false,
-    }
+    kind(operation) == Some("hole") || swept_op(operation) == Some("cut")
+}
+
+/// Whether an operation only takes material away ([`only_cuts`]) or only adds some: an
+/// extrusion or revolution that joins.
+pub(super) fn cuts_or_joins(operation: &Value) -> bool {
+    only_cuts(operation) || swept_op(operation) == Some("join")
+}
+
+/// What an extrusion or a revolution does to the bodies it meets.
+fn swept_op(operation: &Value) -> Option<&str> {
+    operation
+        .pointer("/value/output/boolean/op/kind")
+        .filter(|_| matches!(kind(operation), Some("extrude" | "revolve")))?
+        .as_str()
 }
 
 /// A producer's body identities belong to the state immediately after that producer.

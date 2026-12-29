@@ -204,6 +204,13 @@ pub(crate) fn replay(
 /// Whether the replay of `design` holds exactly the bodies `stored`: as many, in the same boxes,
 /// and with the volumes and centers of mass the source's are known by. The error says what is
 /// missing. A body that is not known that well on either side is as good as a wrong one.
+///
+/// The state stored after a pattern always counts as one that may be short of its last changes.
+/// That matters where the two differ: the state, not the replay, may then be the wrong one, and
+/// this refuses the pattern as well. Where they agree, the replay holds every copy it was told to
+/// make, and so does the state. The faces of that state have also shown a whole copy at each
+/// place before. The flag stays decisive where several candidates are tried, since one that makes
+/// too little could match a short state.
 pub(crate) fn shows(
     cli: &(impl SolidCraftEvaluator + ?Sized),
     timeout: Duration,
@@ -810,6 +817,8 @@ mod tests {
         let none = || serde_json::json!([]);
         let same = answer(vec![cube(1000.0)], none());
         assert_eq!(shown(&same, |_| {}), Ok(()));
+        // The state after a pattern always may be short.
+        assert_eq!(shown(&same, |step| step.may_be_short = true), Ok(()));
         let refused = |cli: &Answer, change: fn(&mut StoredStep), part: &str| {
             let why = shown(cli, change).unwrap_err();
             assert!(why.contains(part), "{why}");

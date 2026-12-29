@@ -1285,11 +1285,11 @@ impl Motion {
         }
     }
 
-    fn turn(&self, direction: [f64; 3]) -> [f64; 3] {
+    pub(super) fn turn(&self, direction: [f64; 3]) -> [f64; 3] {
         self.rows.map(|row| dot(row, direction))
     }
 
-    fn point(&self, point: [f64; 3]) -> [f64; 3] {
+    pub(super) fn point(&self, point: [f64; 3]) -> [f64; 3] {
         along(self.turn(point), self.shift, 1.0)
     }
 }
@@ -1394,7 +1394,7 @@ impl Carrier {
     }
 
     /// The surface a copy moved by `motion` lies on.
-    fn moved(&self, motion: &Motion) -> Self {
+    pub(super) fn moved(&self, motion: &Motion) -> Self {
         match *self {
             Self::Plane(normal, at) => {
                 let turned = motion.turn(normal);
@@ -1413,7 +1413,7 @@ impl Carrier {
         }
     }
 
-    fn same(&self, other: &Self) -> bool {
+    pub(super) fn same(&self, other: &Self) -> bool {
         let close = |a: f64, b: f64| (a - b).abs() <= SAME_SURFACE;
         match (self, other) {
             (Self::Plane(a, at), Self::Plane(b, to)) => {

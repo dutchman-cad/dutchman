@@ -148,6 +148,10 @@ pub(crate) trait Host {
         Err(NOT_REPLAYED.to_owned())
     }
 
+    /// The step with this source feature id was taken without the replay it needs
+    /// ([`Host::shows_step`]).
+    fn assumed_step(&mut self, _feature: &str) {}
+
     /// Whether the two histories make the same solids. `None` when that was not measured.
     fn same_solids(&mut self, _one: &History, _other: &History) -> Option<bool> {
         None

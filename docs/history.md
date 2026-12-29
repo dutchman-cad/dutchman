@@ -937,7 +937,8 @@ Composite mirror chains allow up to 32 stages; patterns are limited to 10,000 in
 including the product of the counts in a chain. For mirror chains and repeated full-turn
 endpoints, an attempted replay that cannot finish keeps the original geometry and reports
 why; turning verification off, or having no usable CLI, still writes unverified history. Nonuniform or
-skipped instances, progressive scaling, face seeds, and unresolved body or path references
+skipped instances, progressive scaling, face seeds other than
+the [Fusion patterns of faces](fusion.md#patterns-of-faces) that repeat whole steps, and unresolved body or path references
 stop editable body-building history with a specific reason. This CADIR version has no solid-pattern symmetry
 or extent fields, so Dutchman cannot recover those settings independently of the decoded
 spacing and locations.

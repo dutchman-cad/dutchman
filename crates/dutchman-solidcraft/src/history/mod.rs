@@ -3647,6 +3647,17 @@ fn map_into(
             ),
             _ => Ok(mapped),
         });
+        let mapped = mapped.and_then(|mapped| {
+            if let Mapped::Feature(built) = &mapped {
+                if let Err(reason) = shown::pattern(feature, built, &ctx, &history, &params, check)
+                {
+                    ctx.named_bodies.truncate(named_bodies);
+                    ctx.unnamed_bodies = unnamed_bodies;
+                    return Err(reason);
+                }
+            }
+            Ok(mapped)
+        });
         let mapped = mapped.and_then(|mapped| match base::names_any(feature, &unheld) {
             Some(id) => Err(format!(
                 "it uses what {} holds, and that step was left out because it holds no solid \

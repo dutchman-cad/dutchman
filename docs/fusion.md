@@ -704,12 +704,36 @@ targets keep the original geometry with a named version reason.
 ### Patterns of faces
 
 SolidCraft repeats whole features, not faces. A Fusion pattern of faces keeps editable history
-when the shapes stored in the design show that the picked faces are every face that earlier
-cuts or holes made, that the faces still lie where those cuts put them, and that the pattern
-added one face for each picked face and copy, each on the surface that copy's place gives. The
-converted pattern then repeats those cuts. This reads planes, cylinders, cones, and spheres of
-a linear, full-turn circular, or mirror pattern. Any other pattern of faces, such as faces of
-an imported body, stops the history there and the original geometry is kept.
+when cadmpeg resolves every picked face and the shapes stored in the design show that the
+picked faces are every face that earlier cuts or holes made, that they still lie where those
+cuts put them, and that the pattern added one face for each picked face and copy, each on the
+surface that copy's place gives. The converted pattern then repeats those cuts. This reads
+planes, cylinders, cones, and spheres of a linear, full-turn circular, or mirror pattern.
+
+The steps may also be extrusions or revolutions that join, such as a boss, and the copies may
+meet other faces, such as slots that run over holes. Then Dutchman checks such a pattern twice.
+First, in the stored shape, each face that is new with those steps needs a whole copy: a new
+face of the same body, on the surface at that place, with the material on the same side, that
+reaches all its corners. Every other new face has to be an older face with a new outline. Every
+face that is gone has to lie in the box around one copy, which is as large as the corners and
+round edges of the copied faces. No step outside the pattern may have reshaped or removed a
+face of those steps before, since the copies would not have that change.
+
+Second, SolidCraft replays the history up to and including the pattern, and its bodies have to
+be the ones the design stores right after the pattern: as many, with the same boxes, volumes,
+and centers of mass, and as many faces where both sides know the number. The pattern is not
+kept when there is no SolidCraft to ask, when the replay fails (also at an earlier step, such
+as a fillet whose edges are only found later), when a stored body is known only approximately,
+or after four such replays or 30 seconds in one history. `dutchman contents` can't run this
+check and says that the pattern needs it; `dutchman inspect` shows the pattern as blocked.
+
+A face of the cuts can also be missing from the picks, such as the floor of a hole whose wall
+is picked, as long as the stored shape has copies of all the faces of the cuts. Such a pattern
+needs the replay too.
+
+Any other pattern of faces, such as faces of a fillet or an imported body, or one with more
+than 4096 copied faces or 10000 corners on them, stops the history there and the original
+geometry is kept, or the stored body stands in for the step; the message says what is missing.
 
 ### Split Body history
 

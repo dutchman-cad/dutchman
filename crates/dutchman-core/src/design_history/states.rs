@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 use super::omitted::OmittedBodies;
 
 mod chains;
+pub(super) mod copied;
 mod hole_change;
 pub mod measures;
 mod motion;
@@ -2436,7 +2437,8 @@ impl<'a> StateIndex<'a> {
     }
 
     /// The faces `feature` added to the shape. `None` when a state on either side of it is not
-    /// stored, or when it also removed a face or changed which bodies there are.
+    /// stored, or when it also removed a face or changed which bodies there are. Edges the
+    /// source saves on their own are no bodies of the shape.
     pub(super) fn added_faces(&self, feature: &str) -> Option<BTreeSet<String>> {
         if self.outputs.bodyless.contains(feature) {
             return None;
@@ -2449,6 +2451,7 @@ impl<'a> StateIndex<'a> {
             let bodies = records
                 .bodies
                 .iter()
+                .filter(|body| body.kind != cadmpeg_ir::topology::BodyKind::Wire)
                 .map(|body| body.id.as_str().to_owned());
             Some((
                 faces.collect::<BTreeSet<String>>(),
