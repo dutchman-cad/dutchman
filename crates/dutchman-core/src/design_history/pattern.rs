@@ -983,32 +983,33 @@ fn linear(
     let second = layout.get("second").filter(|second| !second.is_null());
     // A direction left out binds no parameter of the row.
     let unmarked = binder.marks();
-    let (first, second, dropped) = match (linear_run(first, feature, plan, binder), second) {
-        // A run of one instance places nothing, so a design states no direction for it.
-        (Err(reason), Some(second)) => {
-            let Some(follows) = one_instance(first, binder) else {
-                return Err(reason);
-            };
-            binder.reset_marks(unmarked);
-            let second = linear_run(second, feature, plan, binder)?;
-            (second, None, Some(("first", follows)))
-        }
-        (read, None) => (read?, None, None),
-        (read, Some(second)) => {
-            let read_first = read?;
-            let marked = binder.marks();
-            let read = linear_run(second, feature, plan, binder);
-            let usable = match &read {
-                Ok(Run::Regular { spacing, .. }) => *spacing > 0.0,
-                Ok(Run::Offsets { .. }) => true,
-                Err(_) => false,
-            };
-            match one_instance(second, binder).filter(|_| !usable) {
-                Some(follows) => {
+    // A run of one instance places nothing, so a design states no direction or no spacing for it.
+    let left_out = |run: &Value, read: &Result<Run, String>| {
+        let usable = match read {
+            Ok(Run::Regular { spacing, .. }) => *spacing > 0.0,
+            Ok(Run::Offsets { .. }) => true,
+            Err(_) => false,
+        };
+        (!usable).then(|| one_instance(run, binder)).flatten()
+    };
+    let read_first = linear_run(first, feature, plan, binder);
+    let (first, second, dropped) = match second {
+        None => (read_first?, None, None),
+        Some(second) => {
+            if let Some(follows) = left_out(first, &read_first) {
+                binder.reset_marks(unmarked);
+                let second = linear_run(second, feature, plan, binder)?;
+                (second, None, Some(("first", follows)))
+            } else {
+                let read_first = read_first?;
+                let marked = binder.marks();
+                let read = linear_run(second, feature, plan, binder);
+                if let Some(follows) = left_out(second, &read) {
                     binder.reset_marks(marked);
                     (read_first, None, Some(("second", follows)))
+                } else {
+                    (read_first, Some(read?), None)
                 }
-                None => (read_first, Some(read?), None),
             }
         }
     };
@@ -1106,7 +1107,7 @@ fn one_instance(run_value: &Value, binder: &Binder<'_>) -> Option<Follows> {
 fn note_dropped(which: &str, follows: Follows, binder: &Binder<'_>) {
     if let Follows::Expression(name) = follows {
         binder.note(format!(
-            "its {which} direction has one instance now, so it is not in the converted pattern. Its count is the expression {name}: when a change makes {name} more than 1, add the {which} direction to the pattern in SolidCraft, because it does not follow by itself"
+            "its {which} direction has one instance now, so it is left out. Its count {name} is an expression: when a later change makes {name} more than 1, the converted design does not gain those copies by itself"
         ));
     }
 }
@@ -1467,7 +1468,8 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::super::tests::{
-        blind, design_only, extrude, feature, feature_id, new_body, sketch_id, square_sketch,
+        blind, design_only, design_with_parameters, extrude, feature, feature_id, new_body,
+        sketch_id, square_sketch, SCOPE,
     };
     use super::super::CODE_FEATURE;
     use crate::Report;
@@ -1806,9 +1808,14 @@ mod tests {
                     json!({"kind": "linear", "value": {"first": along(), "second": other}});
                 assert_eq!(project(layout).unwrap(), alone);
             }
-            let layout =
-                json!({"kind": "linear", "value": {"first": undirected(one), "second": along()}});
-            assert_eq!(project(layout).unwrap(), alone);
+            for other in [
+                undirected(one.clone()),
+                linear_run([0.0, 1.0, 0.0], one.clone()),
+            ] {
+                let layout =
+                    json!({"kind": "linear", "value": {"first": other, "second": along()}});
+                assert_eq!(project(layout).unwrap(), alone);
+            }
         }
         // A second direction that reads today is written as before.
         let layout = json!({"kind": "linear", "value": {"first": along(),
@@ -1865,10 +1872,8 @@ mod tests {
             json!({"kind": "expression", "value": {"kind": "neutral",
                 "value": {"text": text, "refs": refs, "measures": []}}})
         };
-        let design = |definition: Value, value: u32, configurations: Value| {
-            json!({"scopes": [{"definition": "part", "active_configuration":
-                    configurations.pointer("/0/id")}],
-                "configurations": configurations,
+        let design = |definition: Value, value: u32| {
+            json!({"scopes": [{"definition": "part"}],
                 "parameters": [{"id": "count", "name": "rows", "scope": "part",
                     "kind": {"kind": "integer"}, "definition": definition,
                     "value": {"kind": "integer", "value": value}}]})
@@ -1882,16 +1887,14 @@ mod tests {
             found
         };
         let plain = || expression("1", json!([]));
-        assert_eq!(one(design(plain(), 1, json!([]))), Some(Follows::Itself));
-        assert_eq!(one(design(expression("2", json!([])), 2, json!([]))), None);
+        assert_eq!(one(design(plain(), 1)), Some(Follows::Itself));
+        assert_eq!(one(design(expression("2", json!([])), 2)), None);
         let refs = json!([{"target": {"kind": "parameter", "value": "other"}}]);
         assert_eq!(
-            one(design(expression("$0 - 1", refs), 1, json!([]))),
+            one(design(expression("$0 - 1", refs), 1)),
             Some(Follows::Expression("rows".to_owned()))
         );
-        assert_eq!(one(design(json!({"kind": "driven"}), 1, json!([]))), None);
-        let configured = json!([{"id": "wide", "overrides": {"parameters": {"count": 2}}}]);
-        assert_eq!(one(design(plain(), 1, configured)), None);
+        assert_eq!(one(design(json!({"kind": "driven"}), 1)), None);
         assert_eq!(Binder::new(&json!({})).one(&count), None);
     }
 
@@ -1932,10 +1935,59 @@ mod tests {
         super::note_dropped("second", Follows::Expression("rows".into()), &binder);
         let notes = binder.take_notes();
         assert!(
-            notes[0].contains("rows more than 1") && notes[0].contains("add the second direction"),
+            notes[0].contains("rows more than 1") && notes[0].contains("its second direction"),
             "{notes:?}"
         );
         assert!(binder.take_notes().is_empty());
+    }
+
+    #[test]
+    fn the_note_on_a_left_out_direction_reaches_the_report_once() {
+        let id = |n: u32| format!("test:design:parameter#{n}");
+        let parameter = |n: u32, name: &str, text: &str, refs: Value, value: f64| {
+            json!({"id": id(n), "scope": SCOPE, "name": name,
+                "kind": {"kind": "quantity", "value":
+                    {"length": 0, "mass": 0, "angle": 0, "time": 0}},
+                "unit": [], "definition": {"kind": "expression", "value": {"kind": "neutral",
+                    "value": {"text": text, "refs": refs, "measures": []}}},
+                "value": {"kind": "number", "value": value},
+                "native_options": {}, "source_settings": {}})
+        };
+        let along = || linear_run([1.0, 0.0, 0.0], pitch(3.0, 20.0));
+        let layout = |count: Value| {
+            let spacing = json!({"kind": "pitch", "value": {"count": count, "pitch": lit(0.0)}});
+            json!({"kind": "linear", "value":
+                {"first": along(), "second": undirected(spacing)}})
+        };
+        let bound = json!({"kind": "parameter", "value": id(2)});
+        let ir = design_with_parameters(
+            vec![
+                feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
+                feature(2, "Grows", pattern(of_features(&[1]), layout(bound))),
+                feature(3, "Stays", pattern(of_features(&[1]), layout(whole(1.0)))),
+            ],
+            vec![square_sketch(1, 1)],
+            None,
+            vec![
+                parameter(1, "columns", "2", json!([]), 2.0),
+                parameter(
+                    2,
+                    "rows",
+                    "$0 - 1",
+                    json!([{"target": {"kind": "parameter", "value": id(1)}}]),
+                    1.0,
+                ),
+            ],
+        );
+        let mut report = Report::default();
+        let _ = super::super::project(&ir, &mut report);
+        let notes: Vec<_> = report
+            .losses()
+            .iter()
+            .filter(|loss| loss.code.as_deref() == Some(super::super::CODE_ONE_INSTANCE))
+            .collect();
+        assert_eq!(notes.len(), 1, "{:?}", report.losses());
+        assert!(notes[0].detail.contains("rows"), "{}", notes[0].detail);
     }
 
     #[test]

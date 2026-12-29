@@ -929,8 +929,8 @@ impl<'a> Binder<'a> {
     }
 
     /// Whether `dimension` is a proven one, and what it follows. `None` when it is another
-    /// number, when it is not resolved, or when something other than its own expression drives
-    /// it: a configuration, or the geometry it measures.
+    /// number, when it is not resolved, or when it is no expression but measured from the
+    /// geometry. A design whose active configuration overrides anything is refused before.
     pub(super) fn one(&self, dimension: &Value) -> Option<Follows> {
         if kind(dimension) == Some("literal") {
             return (super::json::number(dimension).ok()? == 1.0).then_some(Follows::Itself);
@@ -946,14 +946,8 @@ impl<'a> Binder<'a> {
             return None;
         }
         let row = find(self.design, payload(dimension).as_str()?).ok()?;
-        let definition = text(row, "scope")?;
-        let configurations: Vec<&Value> =
-            super::json::rows(self.design, "configurations").collect();
-        let overridden = super::json::rows(self.design, "scopes")
-            .filter(|scope| text(scope, "definition") == Some(definition))
-            .any(|scope| super::configuration::overridden(&configurations, scope).is_some());
         let stated = row.get("definition")?;
-        if overridden || kind(stated) != Some("expression") {
+        if kind(stated) != Some("expression") {
             return None;
         }
         let (pieces, unplaced) = pieces(payload(stated)).ok()?;

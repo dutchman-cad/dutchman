@@ -1,4 +1,4 @@
 ### History
 
-- Keep a Fusion rectangular pattern editable when its second direction has only one instance, and
-  say when that count is an expression that can grow later.
+- Keep the history going past a rectangular pattern when one of its two directions has only one
+  instance and the file states no direction for it, as in Fusion designs. A note says when that count can grow later.

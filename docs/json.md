@@ -3401,8 +3401,8 @@ report fields are unchanged.
 
 The Info code `design-history/one-instance-direction`, with the pattern name as subject, says
 that a pattern direction holding only the original was left out and that its count is an
-expression: a later change that raises the count does not add that direction. The report fields
-are unchanged.
+expression: a later change that raises the count does not add those copies. The note is there
+also when the pattern itself does not map. The report fields are unchanged.
 
 The `design-history/native-options-unread` diagnostic also reports unread native option
 maps on sheet walls, contour flanges, edge flanges, and their referenced sheet rules.
