@@ -7327,7 +7327,7 @@ fn map_feature(
         Some("move_body") => {
             if let Some(stored) = move_body::stored_copy(feature, definition, ctx, preceding) {
                 // Where that can't be read either, the step stops for the reason of the copy.
-                if let Ok(mapped) = base::map(feature, &stored, ctx) {
+                if let Ok(Some(mapped)) = base::map_step(feature, &stored, ctx, report) {
                     ctx.unsourced = Some("the source body is available only as the design ends".to_owned());
                     return Ok(Mapped::Feature(mapped));
                 }
@@ -7371,7 +7371,9 @@ fn map_feature(
         Some("stored_geometry") => base::stored(feature, ctx, report).map(Mapped::Feature),
         Some("base_feature") if base::holds_none(definition) => Ok(Mapped::Nothing),
         Some("base_feature") => {
-            let mapped = base::map(feature, definition, ctx)?;
+            let Some(mapped) = base::map_step(feature, definition, ctx, report)? else {
+                return Ok(Mapped::Nothing);
+            };
             let why = definition.get("unsourced").and_then(Value::as_str);
             ctx.unsourced = why.map(str::to_owned);
             Ok(Mapped::Feature(mapped))
