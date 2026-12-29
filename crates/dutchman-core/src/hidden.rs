@@ -200,10 +200,17 @@ struct Plan {
 /// `None` when `filtered` leaves the model as it is.
 fn plan(model: &Model, fusion: bool) -> Result<Option<Plan>, String> {
     let bodies = &model.ir.geometry.bodies;
-    let mut document = crate::ir_wire::model_to_value(&model.ir).map_err(|err| err.to_string())?;
+    // Only a FreeCAD document says in its history what is hidden. The history of any other design
+    // stays unread, because its stored states can be many times the size of its bodies.
+    let freecad = model.ir.native.namespace("fcstd").is_some();
+    let mut document = if freecad {
+        crate::ir_wire::model_to_value(&model.ir)
+    } else {
+        crate::ir_wire::shapes_to_value(&model.ir)
+    }
+    .map_err(|err| err.to_string())?;
     // FreeCAD hides what a hidden container holds. Other formats say each body's and each
     // occurrence's own visibility, and the assembly writer keeps hidden occurrences hidden.
-    let freecad = document.pointer("/native/fcstd").is_some();
     let concealed = if freecad {
         propagate_visibility(&mut document)
     } else {
@@ -691,6 +698,23 @@ mod tests {
             .collect();
         assert_eq!(shared, single);
         assert_ne!(shared[0], shared[1]);
+    }
+
+    #[test]
+    fn a_part_without_history_needs_no_reading_of_the_history() {
+        for model in [fusion_cut(), two_cubes(Some(false)), two_cubes(None)] {
+            let bodies = &model.ir.geometry.bodies;
+            let ids: Vec<&str> = bodies.iter().map(|body| body.id.as_str()).collect();
+            let whole = crate::ir_wire::model_to_value(&model.ir).unwrap();
+            for bodies in ids.iter().map(std::slice::from_ref).chain([ids.as_slice()]) {
+                let name = "Part".to_owned();
+                let expected =
+                    crate::assembly::geometry_only(&model, &whole, bodies, name.clone()).unwrap();
+                let part = crate::with_bodies(&model, bodies, name).unwrap();
+                let wire = |part: &Model| crate::ir_wire::model_to_value(&part.ir).unwrap();
+                assert_eq!(wire(&part), wire(&expected));
+            }
+        }
     }
 
     /// Synthetic final box and a stored cylinder tool, with a cut referring to that tool.
