@@ -279,6 +279,86 @@ fn moved_from_outside(
     Ok(named && !close(&within, pose))
 }
 
+/// Whether the design that inserts this occurrence's design placed it, after `pose` was stated,
+/// by the poses it states for the parts inside.
+///
+/// The insertion's own record can be older than those poses. The reader then moves the insertion
+/// until its parts stand where they are stated, so a part that does stand there confirms the
+/// place of the insertion, and `pose` would take the part away from it.
+fn stands_by_its_parts(
+    id: &str,
+    member: Option<&str>,
+    pose: &Placement3x4,
+    by_id: &BTreeMap<&str, &Value>,
+    records: &BTreeMap<&str, &Value>,
+    children: &BTreeMap<&str, Vec<&str>>,
+) -> Result<bool, String> {
+    let native = |id: &str| {
+        let row = by_id.get(id)?;
+        records.get(row.get("native_ref")?.as_str()?).copied()
+    };
+    let up = |id: &str| by_id.get(id)?.pointer("/parent/occurrence")?.as_str();
+    let place = |id: &str| by_id.get(id).map_or(Ok(IDENTITY), |row| transform(row));
+    let Some(stated) = native(id)
+        .and_then(|reference| reference.get("contained_poses")?.as_array())
+        .filter(|stated| !stated.is_empty())
+    else {
+        return Ok(false);
+    };
+    let mut within = place(id)?;
+    let mut owners = Vec::<Option<u64>>::new();
+    let mut at = up(id);
+    while let Some(holder) = at.filter(|at| Some(*at) != member && owners.len() < MAX_DEPTH) {
+        within = compose(&place(holder)?, &within);
+        owners.push(native(holder).and_then(|record| record.get("record_index")?.as_u64()));
+        at = up(holder);
+    }
+    if close(&within, pose) {
+        return Ok(false);
+    }
+    // Record numbers belong to one design: they reach down to the next insertions.
+    let mut parts = BTreeMap::<u64, Vec<Placement3x4>>::new();
+    let mut open = vec![(id, within, 0)];
+    while let Some((holder, world, depth)) = open.pop() {
+        for part in children.get(holder).into_iter().flatten().copied() {
+            let world = compose(&world, &place(part)?);
+            let record = native(part);
+            let local = record.and_then(|record| record.get("record_index")?.as_u64());
+            let inserted = record.and_then(|record| {
+                record
+                    .pointer("/placement_source/carrier_record_index")?
+                    .as_u64()
+            });
+            if let Some(number) = local.or(inserted) {
+                parts.entry(number).or_default().push(world);
+            }
+            if local.is_some() && depth < MAX_DEPTH {
+                open.push((part, world, depth + 1));
+            }
+        }
+    }
+    Ok(stated.iter().any(|stated| {
+        let named = stated
+            .get("owner_record_indices")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        named.len() == owners.len()
+            && named
+                .iter()
+                .zip(&owners)
+                .all(|(named, own)| own.is_some() && named.as_u64() == *own)
+            && stated
+                .get("contained_record_index")
+                .and_then(Value::as_u64)
+                .and_then(|record| parts.get(&record))
+                .is_some_and(|found| match found.as_slice() {
+                    [part] => native_transform(stated.get("transform"))
+                        .is_ok_and(|stated| same_place(part, &stated)),
+                    _ => false,
+                })
+    }))
+}
+
 /// The occurrences whose place [`select`] settled.
 #[derive(Debug, Default)]
 pub(super) struct Settled {
@@ -424,7 +504,17 @@ pub(super) fn select(
             continue;
         }
         match native_transform(pose.get("transform")) {
-            Ok(pose) if moved_from_outside(id, member.as_deref(), &pose, &by_id, &records)? => {
+            Ok(pose)
+                if moved_from_outside(id, member.as_deref(), &pose, &by_id, &records)?
+                    || stands_by_its_parts(
+                        id,
+                        member.as_deref(),
+                        &pose,
+                        &by_id,
+                        &records,
+                        &children,
+                    )? =>
+            {
                 outer.insert((*id).to_owned());
             }
             Ok(pose) => {
@@ -2271,6 +2361,39 @@ mod tests {
                 at(x),
                 "{stated}"
             );
+        }
+    }
+
+    #[test]
+    fn an_insertion_whose_parts_stand_where_they_are_stated_keeps_its_place() {
+        // The stated part stands at 350 mm in the inserting design, or 10 mm beside it.
+        for (part, x) in [(50.0, 300.0), (60.0, 40.0)] {
+            for (holder, base) in [(None, 0.0), (Some("outer"), 1000.0)] {
+                let mut document = json!({"model": {"occurrences": [
+                    occurrence("outer", None, "outer-reference", 1000.0),
+                    occurrence("insert", holder, "reference", 300.0),
+                    occurrence("part", Some("insert"), "part-reference", part)
+                ]}, "native": {"f3d": {"xref_references": [
+                    {"id": "outer-reference", "placement_source": {"carrier_record_index": 3}},
+                    {"id": "reference", "placement_source": {"carrier_record_index": 5},
+                        "current_pose": {"transform": at(4.0)},
+                        "contained_poses": [
+                            {"contained_record_index": 7, "transform": at(35.0)}]},
+                    {"id": "part-reference", "placement_source": {"carrier_record_index": 7}}
+                ]}}});
+                let last = crate::PartPositions::LastShown;
+                select(&empty_model(), &mut document, last, &mut Report::default()).unwrap();
+                let rows: Vec<_> = document["model"]["occurrences"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .collect();
+                assert_eq!(
+                    world_placements(&rows).unwrap()["insert"],
+                    at(base + x),
+                    "part at {part} in {holder:?}"
+                );
+            }
         }
     }
 
