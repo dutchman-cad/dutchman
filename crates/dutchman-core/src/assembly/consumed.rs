@@ -94,6 +94,8 @@ pub(crate) struct StepBodies {
     /// The steps whose whole change is known.
     pub settled: BTreeSet<String>,
     pub consumed: Consumed,
+    /// Why the steps that built a body before it was moved into another component are in no part.
+    pub moved: BTreeMap<String, String>,
 }
 
 /// The steps that can be left out, and for each other step what keeps it: the user, and whether

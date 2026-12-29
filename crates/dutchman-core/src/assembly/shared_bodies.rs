@@ -111,6 +111,20 @@ impl Finals<'_> {
             .map(|id| (*id).to_owned())
             .collect()
     }
+
+    /// Every body in the group of `body`, itself included, final or not. Empty where it was not
+    /// read.
+    pub fn together(&self, body: &str) -> BTreeSet<String> {
+        let group = |number: usize| self.group.get(number);
+        let Some(own) = self.numbers.get(body).and_then(|&number| group(number)) else {
+            return BTreeSet::new();
+        };
+        self.numbers
+            .iter()
+            .filter(|(_, &number)| group(number) == Some(own))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
 }
 
 #[cfg(test)]

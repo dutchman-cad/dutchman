@@ -68,6 +68,8 @@ pub(super) struct Index {
     finals: BTreeSet<String>,
     /// The bodies the history made that are gone at its end, and the steps that use them.
     pub consumed: super::consumed::Consumed,
+    /// The bodies that were moved into another component.
+    pub moves: super::moved_bodies::Moves,
     /// The bodies whose geometry reaches a record, in any state.
     bodies_of: Vec<Vec<usize>>,
     /// The records each body reaches in any state, itself included.
@@ -245,6 +247,7 @@ impl Index {
             feature_bodies: self.feature_bodies.clone(),
             settled: self.settled.clone(),
             consumed: self.consumed.clone(),
+            moved: self.moves.steps.clone(),
         }
     }
 
@@ -277,6 +280,7 @@ impl Index {
                 .map(|body| body.id.as_str().to_owned())
                 .collect(),
             consumed: super::consumed::Consumed::default(),
+            moves: super::moved_bodies::Moves::default(),
             bodies_of: Vec::new(),
             reach: BTreeMap::new(),
             touched: Vec::new(),
@@ -775,6 +779,24 @@ impl Index {
             &|scope| stored.omits_in(scope),
         );
         self.consumed = consumed;
+        let moves = super::moved_bodies::find(
+            ir,
+            &histories,
+            &super::moved_bodies::Shown {
+                stored: &stored,
+                shared: &shared,
+                feature_bodies: &self.feature_bodies,
+                settled: &self.settled,
+                opened: &self.opened,
+                holders: &|id| {
+                    self.bodies(id)
+                        .filter_map(|number| names.get(&number))
+                        .map(|id| (*id).to_owned())
+                        .collect()
+                },
+            },
+        );
+        self.moves = moves;
         for (id, body) in &fitting {
             let changed = self.feature_bodies.get(*id);
             let Some(changed) = changed.filter(|changed| changed.len() == 1) else {

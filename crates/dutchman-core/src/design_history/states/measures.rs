@@ -264,6 +264,16 @@ impl<'a> DesignStates<'a> {
                 None
             }
         };
+        // The bodies the part builds before a move brings them in. The states before the move give
+        // them to the component they came from.
+        let moved: BTreeSet<String> = part
+            .ir
+            .design
+            .features
+            .iter()
+            .filter_map(crate::design_history::moved_body::moved)
+            .flat_map(|moved| moved.all)
+            .collect();
         // A state gives each body its owner now. One that came into the component later was not
         // built by the component's own features, so its history can't be expected to hold it.
         let built = |held: &Held| {
@@ -276,7 +286,9 @@ impl<'a> DesignStates<'a> {
         // one that nothing says the part built, or another's that the part may have built.
         let doubtful = |held: &Held| {
             wanted.is_some_and(|wanted| {
-                if held.owner == wanted {
+                if moved.contains(&held.body.id) {
+                    false
+                } else if held.owner == wanted {
                     !built(held)
                 } else {
                     held.born.is_none() || built(held)
@@ -290,7 +302,8 @@ impl<'a> DesignStates<'a> {
                 .iter()
                 .filter(|held| {
                     wanted.is_none_or(|wanted| {
-                        held.owner == wanted && (!step.owners_unsure || built(held))
+                        moved.contains(&held.body.id)
+                            || held.owner == wanted && (!step.owners_unsure || built(held))
                     })
                 })
                 .map(|held| held.body(&self.design.ir))
