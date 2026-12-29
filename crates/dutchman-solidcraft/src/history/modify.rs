@@ -1061,12 +1061,12 @@ const TOPOLOGY: [&str; 8] = [
     "regions", "shells", "faces", "loops", "coedges", "edges", "vertices", "points",
 ];
 
-/// Most vertices looked at to place a body on one side of a plane.
+/// Most topology records looked at to place a body on one side of a plane.
 const VERTEX_LIMIT: usize = 100_000;
 
 /// The positions of a body's vertices, placed by the body's own transform when it has one;
-/// `None` when that transform is not a 3x4 matrix, or the body's topology does not reach its
-/// vertices.
+/// `None` when that transform is not a 3x4 matrix, the body's topology does not reach its
+/// vertices, or it has more records than [`VERTEX_LIMIT`], since some vertices prove no side.
 fn vertices(ctx: &Context, body: &str) -> Option<Vec<[f64; 3]>> {
     let body_row = ctx.row("bodies", body)?;
     if let Some(transform) = body_row.get("transform").filter(|t| !t.is_null()) {
@@ -1079,8 +1079,11 @@ fn vertices(ctx: &Context, body: &str) -> Option<Vec<[f64; 3]>> {
             return None;
         }
     }
-    let points = topology(ctx, body_row)
-        .0
+    let (rows, complete) = topology(ctx, body_row);
+    if !complete {
+        return None;
+    }
+    let points = rows
         .into_iter()
         .filter_map(|row| super::sketch::v3(row.get("position")))
         .map(|position| super::faces::placed(body_row, position))
@@ -2221,6 +2224,20 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_body_with_too_many_records_is_on_no_side() {
+        let side_with = |others: usize| {
+            let others: Vec<String> = (0..others).map(|n| format!("record#{n}")).collect();
+            let model = json!({
+                "bodies": [{"id": "body", "vertices": ["vertex"], "others": others}],
+                "vertices": [{"id": "vertex", "position": {"x": 0.0, "y": 0.0, "z": 5.0}}]});
+            let ctx = Context::testing(&model);
+            side(&ctx, "body", [0.0; 3], [0.0, 0.0, 1.0])
+        };
+        assert_eq!(side_with(10), Some(true));
+        assert_eq!(side_with(VERTEX_LIMIT), None);
+    }
 
     #[test]
     fn a_combine_refuses_one_body_as_target_and_tool() {
