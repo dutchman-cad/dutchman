@@ -85,11 +85,15 @@ fn dimension(ctx: &Context, dimension: Option<&Value>) -> Option<Dim> {
         .pointer("/value/value")
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite())?;
-    let name = row
-        .get("name")
-        .and_then(Value::as_str)
-        .filter(|name| ctx.params.values().any(|written| written == name))
-        .map(str::to_owned);
+    // Two features can each have a "D1", and the written design then renames one of them: the
+    // name alone finds a parameter only where no other one has it.
+    let name = ctx.params.get(id).cloned().or_else(|| {
+        let name = row.get("name").and_then(Value::as_str)?;
+        let same = |row: &&Value| row.get("name").and_then(Value::as_str) == Some(name);
+        let parameters = ctx.design.get("parameters").and_then(Value::as_array)?;
+        let alone = parameters.iter().filter(same).nth(1).is_none();
+        (alone && ctx.params.values().any(|written| written == name)).then(|| name.to_owned())
+    });
     Some(Dim {
         value: if negated { -value } else { value },
         bound: name.map(|name| (name, negated)),
@@ -1128,6 +1132,29 @@ mod tests {
             json!([{"target":{"kind":"sketch","value":"synthetic:sketch"}}]);
         let typed = typed(&op).unwrap();
         assert_eq!(typed.entities.len(), 3, "the construction line is left out");
+    }
+
+    #[test]
+    fn a_dimension_is_bound_to_its_own_parameter_and_not_to_one_of_the_same_name() {
+        let model = model();
+        let row = |id: &str, value: f64| json!({"id": id, "name": "D1", "value": {"kind": "length", "value": value}});
+        let design = json!({"parameters": [row("plate", 5.0), row("wall", 20.0)]});
+        let mut ctx = Context::new(&model);
+        ctx.design = &design;
+        ctx.params.insert("plate".to_owned(), "D1".to_owned());
+        ctx.params.insert("wall".to_owned(), "D1_2".to_owned());
+        let bound = |ctx: &Context, id: &str| {
+            let of = json!({"kind": "parameter", "value": id});
+            dimension(ctx, Some(&of))
+                .unwrap()
+                .bound
+                .map(|(name, _)| name)
+        };
+        assert_eq!(bound(&ctx, "wall").as_deref(), Some("D1_2"));
+        assert_eq!(bound(&ctx, "plate").as_deref(), Some("D1"));
+        // Without the identity, a name that two parameters have says nothing.
+        ctx.params.remove("wall");
+        assert_eq!(bound(&ctx, "wall"), None);
     }
 
     #[test]
