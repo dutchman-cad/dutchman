@@ -6963,6 +6963,8 @@ fn onshape_variable_step_keeps_parameter_bound_design_history() {
             assert!(serde_json::to_string(&rows).unwrap().contains("Depth"));
             let parameters = super::parameters(&ir);
             assert_eq!(parameters[0].entry.expression, "7.5 mm");
+            let whole = crate::ir_read::ReadView::new(&ir).unwrap();
+            assert_eq!(parameters, super::parameters_in(&whole));
         }
     }
 }

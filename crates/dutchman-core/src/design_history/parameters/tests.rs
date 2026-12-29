@@ -604,6 +604,10 @@ fn round_trip_parameter_diagnostics() {
             result.fallback
         );
     }
+    // The list is read from a view with fewer rows, and says the same.
+    let listed = super::super::parameters(&model.ir);
+    assert!(!listed.is_empty());
+    assert_eq!(listed, super::super::parameters_in(&view));
 }
 
 #[test]

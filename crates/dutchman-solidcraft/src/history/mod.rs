@@ -2614,7 +2614,7 @@ impl<'a> Context<'a> {
     fn signed_parameter(&self, name: &str, value: f64, negated: bool) -> Option<String> {
         let tolerance = 1e-6 * value.abs().max(1.0);
         let mut found = None;
-        for row in crate::source_params::of(self.source?) {
+        for row in self.parameters_of_source()? {
             if row.name != name {
                 continue;
             }
@@ -2650,9 +2650,9 @@ impl<'a> Context<'a> {
             .pointer("/source_properties/bound_parameter")?
             .as_str()?;
         let mut found = None;
-        let parameters = crate::source_params::of(self.source?);
+        let parameters = self.parameters_of_source()?;
         for name in names.split(", ") {
-            for row in &parameters {
+            for row in parameters {
                 if row.name != name {
                     continue;
                 }
@@ -2689,13 +2689,18 @@ impl<'a> Context<'a> {
         self.sheet_rule_of(thickness, None, None)
     }
 
+    /// The parameters of the source, read once.
+    fn parameters_of_source(&self) -> Option<&[crate::source_params::DesignParameter]> {
+        let model = self.source?;
+        Some(
+            self.source_parameters
+                .get_or_init(|| crate::source_params::of(model)),
+        )
+    }
+
     /// A source parameter of `name` as a length in mm, when the source gives it one.
     fn source_length(&self, name: &str) -> Option<f64> {
-        let model = self.source?;
-        for parameter in self
-            .source_parameters
-            .get_or_init(|| crate::source_params::of(model))
-        {
+        for parameter in self.parameters_of_source()? {
             if parameter.name == name {
                 return match parameter.value.as_ref() {
                     Some(crate::source_params::ParameterValue::Length(length)) => {

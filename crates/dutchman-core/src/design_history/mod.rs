@@ -117,7 +117,10 @@ pub use stated::StatedFeature;
 
 /// The design parameters of every scope the design layer states completely, scope by scope.
 pub fn parameters(ir: &CadIr) -> Vec<Parameter> {
-    let Ok(view) = crate::ir_read::ReadView::new(ir) else {
+    if ir.design.parameters.is_empty() {
+        return Vec::new();
+    }
+    let Ok(view) = crate::ir_read::ReadView::of_parameters(ir) else {
         return Vec::new();
     };
     parameters_in(&view)
