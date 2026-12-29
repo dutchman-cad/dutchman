@@ -9,7 +9,7 @@ pub(super) struct Skeleton<'a> {
     /// The active joints between occurrences that can't be written, so nothing says whether
     /// they close.
     pub unchecked: Vec<Value>,
-    world_posed: BTreeSet<Vec<usize>>,
+    world_posed: BTreeMap<Vec<usize>, usize>,
     unstored: BTreeSet<Vec<usize>>,
 }
 
@@ -106,12 +106,7 @@ impl<'a> Skeleton<'a> {
             .filter_map(|id| paths.get(id))
             .map(|p| p.path.clone())
             .collect();
-        let world_ids = world_posed(document);
-        let world_posed = paths
-            .iter()
-            .filter(|(id, _)| world_ids.contains(**id))
-            .map(|(_, p)| p.path.clone())
-            .collect();
+        let world_posed = world_posed(document, &paths);
         let unstored_ids = unstored_poses(document);
         let unstored = paths
             .iter()
