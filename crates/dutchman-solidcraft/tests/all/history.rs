@@ -8071,6 +8071,65 @@ fn whole_regions_keep_their_boundaries_beside_another_consumers_trimmed_regions(
     assert_eq!(extrudes[0]["profiles"]["type"], "whole_boundaries");
 }
 
+/// The square with its hole, its lower side stated in two pieces. A line that only the later cut
+/// takes divides it.
+fn divided_trimmed_region() -> Model {
+    let boundary = |key: u32, range: [f64; 2]| json!({"entity": format!("f3d:model:sketch-entity#{key}"), "parameter_range": range, "reversed": false});
+    whole_and_trimmed_history_with(json!({"kind": "sketch_regions", "value": {
+        "sketch": SKETCH, "regions": [{"kind": "trimmed", "outer_boundary": [
+            boundary(1, [0.0, 0.3]), boundary(1, [0.3, 1.0]), boundary(2, [0.0, 1.0]),
+            boundary(3, [0.0, 1.0]), boundary(4, [0.0, 1.0])],
+            "hole_boundaries": [[boundary(6, [0.0, std::f64::consts::TAU])]]}]}}))
+}
+
+#[test]
+fn a_trimmed_region_gets_a_sketch_copy_without_the_curves_that_divide_it() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = convert(
+        &divided_trimmed_region(),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{report:?}"
+    );
+    let features = document["features"].as_array().unwrap();
+    let sketches: Vec<_> = features.iter().filter(|f| f["type"] == "sketch").collect();
+    assert_eq!(sketches.len(), 2, "{features:?}");
+    let solid = |sketch: &Value| -> Vec<String> {
+        let curves = sketch["sketch"]["curves"].as_array().unwrap().iter();
+        curves
+            .filter(|curve| curve["construction"] == false)
+            .map(|curve| curve["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (shared, own) = (solid(sketches[0]), solid(sketches[1]));
+    assert!(shared.contains(&"l5".to_owned()), "{shared:?}");
+    assert!(!own.contains(&"l5".to_owned()), "{own:?}");
+    assert_eq!(own.len() + 1, shared.len());
+    let extrudes: Vec<_> = features.iter().filter(|f| f["type"] == "extrude").collect();
+    assert_eq!(extrudes[0]["sketch"], sketches[1]["id"]);
+    // The strip is bounded by the line, so its cut keeps the shared sketch.
+    assert_eq!(extrudes[1]["sketch"], sketches[0]["id"]);
+}
+
+#[test]
+fn solidcraft_builds_the_whole_of_a_divided_trimmed_region() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (bytes, report) = written_with(&divided_trimmed_region(), &writer);
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{report:?}"
+    );
+    // A square of 10 mm less a hole of 1 mm radius, 2 mm high, less a strip of 3 mm, 1 mm deep.
+    let expected = 2.0 * (100.0 - std::f64::consts::PI) - 30.0;
+    let got = volumes(&cli, &bytes);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!((got[0] - expected).abs() < 1e-3, "{got:?} for {expected}");
+}
+
 #[test]
 fn a_native_pick_of_the_one_region_gets_the_sketch_copy_without_its_dividers() {
     let _integration_test = crate::parallel_test();

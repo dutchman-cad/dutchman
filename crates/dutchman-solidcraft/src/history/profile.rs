@@ -467,6 +467,8 @@ pub(super) fn profile_beside_text(
 /// with its unused curves construction,
 /// while the shared sketch retains every trimmed boundary. Geometry, constraints, and curve ids
 /// are copied unchanged; SolidCraft still has to match the selected boundaries uniquely.
+/// Trimmed regions are named by points, and a point takes only the part of a region around it
+/// that no solid curve divides: their consumer gets a copy without the curves inside them.
 pub(super) fn whole_region_sketch(
     feature: &Value,
     sketch: &str,
@@ -474,6 +476,7 @@ pub(super) fn whole_region_sketch(
     preceding: &[Value],
 ) -> Option<u64> {
     let reference = planar(super::operation(feature).get("profile")?);
+    let mut trimmed = false;
     match reference.get("kind")?.as_str()? {
         // A native pick of a several-loop sketch is read as the one region its loops bound,
         // with curves that cross them taken as construction: its copy must agree. (A one-loop
@@ -485,27 +488,35 @@ pub(super) fn whole_region_sketch(
                 .as_array()?
                 .iter()
                 .all(|region| region.get("kind").and_then(Value::as_str) == Some("loops")) => {}
+        "sketch_regions" => trimmed = true,
         _ => return None,
     }
     let source = ctx.row("sketches", sketch)?;
     let entities = sketch_entities(ctx, sketch);
     let pinch = crate::VersionGate::PinchedRegion.supported(ctx.target_version);
-    let demoted = super::crossing::demoted(source, &entities, std::slice::from_ref(feature), pinch);
     let mapped = ctx.sketches.get(sketch)?;
-    let dividing = super::crossing::dividing(source, &entities, feature, &demoted.stray, pinch);
-    let splitting_ids: BTreeSet<String> = demoted
-        .crossing
-        .iter()
-        .chain(&dividing)
-        .filter_map(|entity| mapped.curve(entity))
-        .flat_map(Curve::ids)
-        .collect();
-    let demoted: BTreeSet<String> = demoted.crossing.into_iter().chain(demoted.stray).collect();
-    let ids: BTreeSet<String> = demoted
-        .iter()
-        .filter_map(|entity| mapped.curve(entity))
-        .flat_map(Curve::ids)
-        .collect();
+    // The curves that divide a picked region, and all that the copy takes as construction.
+    let (splitting, unused) = if trimmed {
+        let regions = reference.pointer("/value/regions")?.as_array()?;
+        let inside = inside_trimmed(regions, ctx, sketch, &entities, pinch)?;
+        (inside.clone(), inside)
+    } else {
+        let demoted =
+            super::crossing::demoted(source, &entities, std::slice::from_ref(feature), pinch);
+        let dividing = super::crossing::dividing(source, &entities, feature, &demoted.stray, pinch);
+        (
+            demoted.crossing.iter().cloned().chain(dividing).collect(),
+            demoted.crossing.into_iter().chain(demoted.stray).collect(),
+        )
+    };
+    let written = |entities: &BTreeSet<String>| -> BTreeSet<String> {
+        entities
+            .iter()
+            .filter_map(|entity| mapped.curve(entity))
+            .flat_map(Curve::ids)
+            .collect()
+    };
+    let (splitting_ids, ids) = (written(&splitting), written(&unused));
     let original = preceding
         .iter()
         .find(|row| row.get("id").and_then(Value::as_u64) == Some(mapped.feature))?;
@@ -543,6 +554,68 @@ pub(super) fn whole_region_sketch(
     );
     ctx.extra.push(copy);
     Some(id)
+}
+
+/// The solid curves that run inside the picked regions, at least one of them trimmed, without
+/// being part of any of their boundaries. `None` when a boundary cannot be followed.
+fn inside_trimmed(
+    regions: &[Value],
+    ctx: &Context,
+    sketch: &str,
+    entities: &[&Value],
+    pinch: bool,
+) -> Option<BTreeSet<String>> {
+    let mut used = BTreeSet::new();
+    let mut rings = Vec::with_capacity(regions.len());
+    let mut error = 0.0_f64;
+    for region in regions {
+        let (boundaries, bound) = match region.get("kind")?.as_str()? {
+            "trimmed" => {
+                let (uses, rims): (Vec<&[Value]>, Vec<Rim>) =
+                    trimmed_rims(region, pinch)?.into_iter().unzip();
+                for use_ in uses.iter().copied().flatten() {
+                    used.insert(use_.get("entity")?.as_str()?);
+                }
+                super::crossing::sampled_trimmed_rings(&uses, entities, false, &rims, false)
+                    .or_else(|| {
+                        super::crossing::sampled_trimmed_rings(&uses, entities, true, &rims, false)
+                    })?
+            }
+            "loops" => {
+                let holes = region.get("holes").and_then(Value::as_array);
+                let mut boundaries = Vec::new();
+                let mut bound = 0.0_f64;
+                for index in region
+                    .get("outer")
+                    .into_iter()
+                    .chain(holes.into_iter().flatten())
+                {
+                    let members = source_members(ctx, sketch, index).ok()?;
+                    for member in members {
+                        used.insert(member.get("entity")?.as_str()?);
+                    }
+                    let (ring, off) = super::crossing::sampled_loop_ring(members, entities, false)?;
+                    bound = bound.max(off);
+                    boundaries.push(ring);
+                }
+                (boundaries, bound)
+            }
+            _ => return None,
+        };
+        error = error.max(bound);
+        let mut boundaries = boundaries.into_iter();
+        rings.push((boundaries.next()?, boundaries.collect()));
+    }
+    let bounding: Vec<&Value> = entities
+        .iter()
+        .copied()
+        .filter(|entity| {
+            let id = entity.get("id").and_then(Value::as_str);
+            id.is_some_and(|id| used.contains(id))
+        })
+        .collect();
+    error += super::crossing::boundary_error(&bounding)?;
+    super::crossing::entering(entities, &used, &rings, error)
 }
 
 /// The sketch a step takes its picked regions from when the source sketch also holds a text: a
