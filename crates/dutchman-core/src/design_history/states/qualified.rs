@@ -479,6 +479,7 @@ impl Doubts {
     }
 
     /// Whether no body is held on an assumption that a comparison of two states can't rest on.
+    /// What is said of owners does not count.
     pub(super) fn doubts_no_body(&self) -> bool {
         !self.unread && self.inherited.is_empty() && self.lingering.is_empty()
     }
