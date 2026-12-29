@@ -421,7 +421,7 @@ electronics module live in the enclosing app's `Contents/Helpers`; module notice
 `Contents/Resources/THIRD-PARTY`. Sign the helpers, enclosed Sync, and outer app in that order,
 then verify with `codesign --verify --deep --strict`.
 
-The installation window is 640 × 500 points, with 112-point app and Applications icons on
+The installation window is 640 × 530 points, with 112-point app and Applications icons on
 one line, a teal arrow between them, and a small read-me icon below. Labels use 13-point text.
 The toolbar, status bar, sidebar, tab bar, and path bar are hidden. The volume has Dutchman's
 own icon. The original background and its provenance live in `assets/dmg/`; regenerate both
