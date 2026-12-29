@@ -232,7 +232,8 @@ Ordered child occurrences now belong to product definitions, and external file
 paths and configuration names belong to the prototype definition's storage.
 Dutchman follows those references through local sub-assemblies when planning
 folder and ZIP projects, so parts claimed by an assembly are not converted again
-as unused parts.
+as unused parts. A part that its assembly suppresses isn't in the assembly's design, so it converts on
+its own too.
 
 Assemblies convert as placed parts and nested components. cadmpeg supplies product definitions,
 occurrences and placements; Dutchman resolves external `.sldprt` and `.sldasm` references
@@ -259,6 +260,22 @@ three affected parts and counts the rest; JSON lists all of them under
 `parts_without_files`, with their placement counts. Repeated placements of the same part
 count as one part with several placements. If referenced files are also missing, the
 message says both. Suppressed components and their children do not count.
+
+An assembly file can list no components, for example when someone deleted all of them and saved it.
+Dutchman then places an empty component for it and says so.
+
+A flexible part has a shape that the assembly solves for one placement. No file holds its solid:
+the assembly keeps only the edges that the part's sketches follow there, and a display mesh.
+Dutchman rebuilds the solid from the part's own steps, with those edges, and writes it as a
+component of its own, named after the part with `(flexible 1)`. Two placements that follow the
+same edges share one component. The solid counts only when its volume, area, and box match the
+display mesh.
+
+This needs SolidCraft on the computer, a part of one solid whose steps all rebuild, and sketches
+that follow circular edges. Otherwise the placement comes over with the shape of the part's own
+file. The report then names the component under `missing_geometry` with `flexible_part: true`, a
+note says why, and the conversion returns exit code 3. A flexible sub-assembly is something else:
+its parts keep their shape, and only their placements are solved.
 
 See [finding part files](inventor.md#finding-the-part-files) for the shared search rules.
 

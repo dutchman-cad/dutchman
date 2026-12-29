@@ -32,7 +32,9 @@ Offset Face picks that carry the name are still refused. The
 rule is not only Fusion's: cadmpeg's SolidWorks and FreeCAD readers also state picks this way.
 A pick with no resolved identity, or whose cached surface differs from the face's, stays a named
 loss, and so does a step whose pick cadmpeg reports as assumed. An extrude of a face of an
-imported base is the exception: it is kept when its result matches the source's.
+imported base is the exception: it is kept when its result matches the source's. An extrude
+whose starting face may have been assumed also needs shape confirmation, even when another
+step picks the face named in the loss. A stated start on a different face keeps its mapping.
 Sketch names follow their timeline sketch features.
 Extrudes ending on a historical whole cylindrical face require SolidCraft 0.51.2
 or newer and a unique replay match of the carrier, area, and boundary. Curved
@@ -1641,6 +1643,10 @@ The release gate rejects these positions even when the written design matches th
 imported source. Exceptions must name each part and document the reason and tracking
 issue in the gate matrix's `unplaced_allowances` map; unmatched legacy loss
 explanations also need an explicit allowance key. There are no default exceptions.
+
+When the file doesn't show where an inserted design stands, its parts are left out. Each part is named
+in the report and counted in `completeness.left_out`. A part without a name is listed with the name of
+the inserted design.
 
 SolidCraft 0.52 and newer can retain symmetric and two-sided extrude drafts.
 Symmetric distance is the total thickness: a distance the Fusion file states per side is

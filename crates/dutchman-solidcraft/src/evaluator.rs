@@ -66,11 +66,19 @@ pub trait SolidCraftEvaluator: std::fmt::Debug + Send + Sync {
         None
     }
 
+    /// The solids of `design`, rebuilt from its steps, as the text of a STEP file. `None` when a
+    /// step fails, or when the host can't write one.
+    fn rebuilt_step(&self, design: &[u8], timeout: Duration, label: &str) -> Option<Vec<u8>> {
+        let _ = (design, timeout, label);
+        None
+    }
+
     /// Open the archive and execute ordered engine commands, returning one raw result
     /// per command, including failures. The writer requests timeline.roll_to,
     /// document.inspect, model.edges and model.faces, plus inspect.measure for closed
-    /// circular edge carriers. State persists within this call
-    /// only; each call starts from the supplied archive.
+    /// circular edge carriers and inspect.classify_points and
+    /// inspect.distance_to_body for the check of a rebuilt body.
+    /// State persists within this call only; each call starts from the supplied archive.
     fn run(
         &self,
         design: &[u8],
@@ -256,6 +264,13 @@ impl SolidCraftEvaluator for CliEvaluator {
         let shelf = self.shelf().ok()?;
         let folder = shelf.as_ref().map(crate::import_store::Shelf::folder);
         crate::verify::step_warnings(&self.path, timeout, dir.path(), label, step, folder)
+    }
+
+    fn rebuilt_step(&self, design: &[u8], timeout: Duration, label: &str) -> Option<Vec<u8>> {
+        let dir = crate::verify::scratch_folder(&self.path).ok()?;
+        let shelf = self.shelf().ok()?;
+        let folder = shelf.as_ref().map(crate::import_store::Shelf::folder);
+        crate::verify::step_of_design(&self.path, timeout, dir.path(), label, design, folder)
     }
 
     fn run(
@@ -568,6 +583,11 @@ impl SolidCraftEvaluator for Budgeted {
             .import_warnings(step, self.remaining(timeout).ok()?, label)
     }
 
+    fn rebuilt_step(&self, design: &[u8], timeout: Duration, label: &str) -> Option<Vec<u8>> {
+        self.evaluator
+            .rebuilt_step(design, self.remaining(timeout).ok()?, label)
+    }
+
     fn run(
         &self,
         design: &[u8],
@@ -809,6 +829,10 @@ impl SolidCraftEvaluator for Reusing {
         self.evaluator.import_warnings(step, timeout, label)
     }
 
+    fn rebuilt_step(&self, design: &[u8], timeout: Duration, label: &str) -> Option<Vec<u8>> {
+        self.evaluator.rebuilt_step(design, timeout, label)
+    }
+
     fn run(
         &self,
         design: &[u8],
@@ -1040,6 +1064,10 @@ impl SolidCraftEvaluator for Proof {
     fn import_warnings(&self, step: &[u8], timeout: Duration, label: &str) -> Option<Vec<String>> {
         self.evaluator.import_warnings(step, timeout, label)
     }
+
+    fn rebuilt_step(&self, design: &[u8], timeout: Duration, label: &str) -> Option<Vec<u8>> {
+        self.evaluator.rebuilt_step(design, timeout, label)
+    }
     fn run(
         &self,
         design: &[u8],
@@ -1084,6 +1112,11 @@ impl<E: SolidCraftEvaluator + ?Sized> SolidCraftEvaluator for Counted<'_, E> {
     fn import_warnings(&self, step: &[u8], timeout: Duration, label: &str) -> Option<Vec<String>> {
         self.work.charge().ok()?;
         self.evaluator.import_warnings(step, timeout, label)
+    }
+
+    fn rebuilt_step(&self, design: &[u8], timeout: Duration, label: &str) -> Option<Vec<u8>> {
+        self.work.charge().ok()?;
+        self.evaluator.rebuilt_step(design, timeout, label)
     }
     fn run(
         &self,

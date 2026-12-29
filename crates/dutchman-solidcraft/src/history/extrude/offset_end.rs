@@ -35,7 +35,7 @@ pub(super) fn side(termination: &Value, ctx: &Context, travel: V3) -> Result<(V3
     }
     if !crate::VersionGate::OffsetSurfaceEnd.supported(ctx.target_version) {
         return Err(
-            "an extrude ending at an offset of a curved face needs SolidCraft 0.65 or newer; choose a newer target to keep this feature editable"
+            "an extrude ending at an offset of a curved face needs SolidCraft 0.69 or newer; choose a newer target to keep this feature editable"
                 .to_owned(),
         );
     }

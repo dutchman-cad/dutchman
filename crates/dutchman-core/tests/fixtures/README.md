@@ -231,6 +231,13 @@ project root selection and recursive resolution; no third-party design supplied 
 and an embedded cube reference. It covers matching a local holder's neutral source name
 to a saved sub-assembly file when choosing project roots.
 
+`flexible_cubes.sldasm` is `placed_cubes.sldasm` with authored configuration ids: the second
+cube names a configuration that its part does not have, as a flexible part does.
+
+`suppressed_part.sldasm` is `placed_cubes.sldasm` with its suppressed reference naming another
+part file, `left_out.sldprt`. No such file is stored; a test writes a copy of the cube under
+that name.
+
 ## Onshape bundles
 
 `onshape-plate-fillet.onshape-bundle`, `onshape-revolve.onshape-bundle`,

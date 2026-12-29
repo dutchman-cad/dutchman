@@ -1,0 +1,53 @@
+name: Installer trial
+on:
+  push:
+    branches: ["scratch/installer-trial-windows"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '6.0.x'
+      - name: Get the built programs
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 52128848194 -R $env:GITHUB_REPOSITORY -n dutchman-0.7.0-x86_64-pc-windows-msvc.zip -D built
+          if ($LASTEXITCODE -ne 0) { throw 'download' }
+          Get-ChildItem built -Recurse | Select-Object FullName, Length
+          $zip = Get-ChildItem built -Recurse -Filter '*.zip' | Select-Object -First 1
+          Expand-Archive $zip.FullName unpacked
+          $from = (Get-ChildItem unpacked -Recurse -Filter dutchman-gui.exe | Select-Object -First 1).DirectoryName
+          New-Item -ItemType Directory -Force target/x86_64-pc-windows-msvc/release, dist | Out-Null
+          Copy-Item "$from/*.exe" target/x86_64-pc-windows-msvc/release/
+          Copy-Item trial/Dutchman.ico dist/Dutchman.ico
+          "DUTCHMAN_ELECTRONICS_DIR=$from" >> $env:GITHUB_ENV
+      - name: Install WiX and its UI extension
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 4.0.6
+          if ($LASTEXITCODE -ne 0) { throw 'wix' }
+          & "$env:USERPROFILE\.dotnet\tools\wix.exe" extension add --global WixToolset.UI.wixext/4.0.6
+          if ($LASTEXITCODE -ne 0) { throw 'extension' }
+          "$env:USERPROFILE\.dotnet\tools" >> $env:GITHUB_PATH
+      - name: Build and walk the installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./scripts/windows-msi.ps1 -Version 0.7.0
+          ./scripts/test-windows-msi.ps1 -Version 0.7.0
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: installer-trial-windows
+          path: |
+            dist/installer-pages/*.png
+            dist/*.log
+          if-no-files-found: ignore

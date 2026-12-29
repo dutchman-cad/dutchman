@@ -1066,6 +1066,13 @@ fn group(
                 ));
             }
             Some("variable") => {
+                if feature
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.starts_with("onshape:"))
+                {
+                    return Err(variable::OTHER_SECTION.to_owned());
+                }
                 radius_law = Some(variable::radius_law(law, ctx.target_version)?);
             }
             _ => {

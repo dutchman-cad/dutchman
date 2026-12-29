@@ -13,8 +13,8 @@ use std::hash::{Hash, Hasher};
 
 use cadmpeg_ir::declared_measures::{DeclaredQuantity, DeclaredTarget, MeasureBasis};
 use cadmpeg_ir::design::evaluation::EvaluationStatus;
-use cadmpeg_ir::geometry::SolvedSurfaceGeometry;
-use cadmpeg_ir::ids::{BodyId, FaceId};
+use cadmpeg_ir::geometry::{SolvedCurveGeometry, SolvedSurfaceGeometry};
+use cadmpeg_ir::ids::{BodyId, FaceId, VertexId};
 use cadmpeg_ir::tessellation::Meshed;
 use cadmpeg_ir::topology::BodyKind;
 use cadmpeg_ir::CadIr;
@@ -87,6 +87,8 @@ pub struct SourceSolid {
     pub error: f64,
     /// The area of its mesh, in square millimeters; `None` for a stated volume.
     pub area: Option<f64>,
+    /// How far, in square millimeters, that area can be from the true one.
+    pub area_error: f64,
     /// The sides of its box in ascending order and how far each can be off, in millimeters;
     /// `None` for a stated volume. In order of length, a solid that was turned keeps them.
     pub sides: Option<([f64; 3], f64)>,
@@ -157,6 +159,14 @@ impl SourceShape {
         }
     }
 
+    /// The volume of the display mesh in `model`, whose solids were rebuilt and not read with it.
+    ///
+    /// The point a full circle starts at is the choice of whoever wrote the solid, so here the
+    /// mesh may have its corners elsewhere on that circle.
+    pub fn of_rebuilt(model: &Model) -> Result<Self, &'static str> {
+        measure(&model.ir, &Report::default(), Starts::OnTheirCircle)
+    }
+
     /// What the model itself still holds to answer from: `None` when only a released mesh can.
     fn held(model: &Model, report: &Report) -> Option<Result<Self, String>> {
         let solids = match visible_solids(&model.ir) {
@@ -167,7 +177,7 @@ impl SourceShape {
             return Some(Ok(stated));
         }
         (!model.ir.model.tessellations.is_empty())
-            .then(|| measure(&model.ir, report).map_err(str::to_owned))
+            .then(|| measure(&model.ir, report, Starts::AtACorner).map_err(str::to_owned))
     }
 }
 
@@ -197,7 +207,7 @@ pub(crate) fn keep_released(model: &Model, report: &mut Report) {
             .map(|body| body.id.clone())
             .collect(),
         geometry: fingerprint(&model.ir),
-        measured: measure(&model.ir, report).map_err(str::to_owned),
+        measured: measure(&model.ir, report, Starts::AtACorner).map_err(str::to_owned),
     };
     report.keep_released_mesh(released);
 }
@@ -262,6 +272,7 @@ fn stated(ir: &CadIr, solids: &[&cadmpeg_ir::topology::Body]) -> Option<SourceSh
             volume,
             error,
             area: None,
+            area_error: 0.0,
             sides: None,
         }],
     })
@@ -274,8 +285,17 @@ fn one_name(solids: &[&cadmpeg_ir::topology::Body]) -> Option<String> {
     }
 }
 
+/// Where a mesh of the same solid has the point that a full circle starts at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Starts {
+    /// At a corner of its own, like every other vertex.
+    AtACorner,
+    /// Somewhere on the circle, which corners of the mesh follow.
+    OnTheirCircle,
+}
+
 /// The volume of each solid by its display mesh, or why the mesh is no reference.
-fn measure(ir: &CadIr, report: &Report) -> Result<SourceShape, &'static str> {
+fn measure(ir: &CadIr, report: &Report, starts: Starts) -> Result<SourceShape, &'static str> {
     let solids = visible_solids(ir)?;
     if solids.iter().any(|body| {
         body.transform
@@ -303,6 +323,10 @@ fn measure(ir: &CadIr, report: &Report) -> Result<SourceShape, &'static str> {
         return Err(OLD_MESH);
     }
     let owners = Owners::of(ir);
+    let noise = match starts {
+        Starts::AtACorner => 0.0,
+        Starts::OnTheirCircle => rounding(ir),
+    };
     let mut drawn: HashMap<&BodyId, Drawn> = HashMap::new();
     let mut triangles = 0_usize;
     for mesh in &ir.model.tessellations {
@@ -335,7 +359,7 @@ fn measure(ir: &CadIr, report: &Report) -> Result<SourceShape, &'static str> {
                 .iter()
                 .map(|vertex| {
                     let at = vertex.get();
-                    [at.x, at.y, at.z]
+                    [at.x, at.y, at.z].map(|value| if value.abs() <= noise { 0.0 } else { value })
                 })
                 .collect(),
             &mesh.triangles(),
@@ -354,7 +378,12 @@ fn measure(ir: &CadIr, report: &Report) -> Result<SourceShape, &'static str> {
     }
     // Every corner that was read is a corner of the mesh, and the mesh draws as many faces as
     // were read: an edit after the mesh was saved moves a corner or changes the faces.
-    if !corners_met(ir, drawn.values().flat_map(|drawn| &drawn.points)) {
+    let corners = || drawn.values().flat_map(|drawn| &drawn.points);
+    let free = match starts {
+        Starts::AtACorner => HashSet::new(),
+        Starts::OnTheirCircle => circle_starts(ir, corners),
+    };
+    if !corners_met(ir, corners(), &free) {
         return Err(OLD_MESH);
     }
     let mut measured = Vec::with_capacity(solids.len());
@@ -372,6 +401,25 @@ fn measure(ir: &CadIr, report: &Report) -> Result<SourceShape, &'static str> {
         source: ShapeSource::DisplayMesh,
         solids: measured,
     })
+}
+
+/// The rounding, in millimeters, of the single-precision coordinates in the current meshes.
+///
+/// Where a corner lies on a coordinate plane, one face can store zero and its neighbor what is
+/// left of a sine, such as 1e-15. Below this rounding both are zero, and the corner is the same.
+fn rounding(ir: &CadIr) -> f64 {
+    let largest = ir
+        .model
+        .tessellations
+        .iter()
+        .filter(|mesh| mesh.state.is_none())
+        .flat_map(|mesh| mesh.vertices())
+        .map(|vertex| {
+            let at = vertex.get();
+            at.x.abs().max(at.y.abs()).max(at.z.abs())
+        })
+        .fold(0.0, f64::max);
+    largest * f64::from(f32::EPSILON)
 }
 
 /// How many faces each body has, and how many of those are planes.
@@ -418,8 +466,61 @@ impl<'a> Owners<'a> {
     }
 }
 
-/// Whether each vertex that was read lies on one of `points`.
-fn corners_met<'p>(ir: &CadIr, points: impl Iterator<Item = &'p [f64; 3]>) -> bool {
+/// The vertices that full circles start at, where at least three of `points` lie on each circle
+/// that starts there: no other circle passes through three points.
+fn circle_starts<'i, 'p, P: Iterator<Item = &'p [f64; 3]>>(
+    ir: &'i CadIr,
+    points: impl Fn() -> P,
+) -> HashSet<&'i VertexId> {
+    let circles: HashMap<_, _> = ir
+        .geometry
+        .curves
+        .iter()
+        .filter_map(|curve| match curve.geometry.solved() {
+            Some(SolvedCurveGeometry::Circle(circle)) => Some((&curve.id, circle)),
+            _ => None,
+        })
+        .collect();
+    let mut followed: HashMap<&VertexId, bool> = HashMap::new();
+    for edge in &ir.geometry.edges {
+        let (Some(start), Some(end)) = (edge.start(), edge.end()) else {
+            continue;
+        };
+        if start != end {
+            continue;
+        }
+        let circle = edge.carrier.curve().and_then(|curve| circles.get(curve));
+        let follows = circle.is_some_and(|circle| {
+            let (center, axis) = (circle.center().get(), *circle.frame().axis().as_raw());
+            let center = [center.x, center.y, center.z];
+            let axis = [axis.x, axis.y, axis.z];
+            points()
+                .filter(|point| {
+                    let from = minus(**point, center);
+                    let high = dot(from, axis);
+                    let out = length(cross(from, axis));
+                    high.hypot(out - circle.radius().get()) <= CORNER_MM
+                })
+                .map(|point| point.map(f64::to_bits))
+                .collect::<HashSet<_>>()
+                .len()
+                >= 3
+        });
+        let all = followed.entry(start).or_insert(true);
+        *all = *all && follows;
+    }
+    followed
+        .into_iter()
+        .filter_map(|(vertex, follows)| follows.then_some(vertex))
+        .collect()
+}
+
+/// Whether each vertex that was read, but for those in `free`, lies on one of `points`.
+fn corners_met<'p>(
+    ir: &CadIr,
+    points: impl Iterator<Item = &'p [f64; 3]>,
+    free: &HashSet<&VertexId>,
+) -> bool {
     let cell = |at: [f64; 3]| at.map(|value| (value / CORNER_MM).floor() as i64);
     let mut cells: HashMap<[i64; 3], Vec<[f64; 3]>> = HashMap::new();
     for point in points {
@@ -435,6 +536,9 @@ fn corners_met<'p>(ir: &CadIr, points: impl Iterator<Item = &'p [f64; 3]>) -> bo
         })
         .collect();
     ir.geometry.vertices.iter().all(|vertex| {
+        if free.contains(&vertex.id) {
+            return true;
+        }
         let Some(at) = positions.get(&vertex.point).copied() else {
             return false;
         };
@@ -604,6 +708,9 @@ impl Drawn {
             .iter()
             .map(|facet| (facet.bulge, facet.curved))
             .collect();
+        // A flat face loses, along an edge it shares with a curved one, what the chords cut off.
+        let mut rims: Vec<(f64, usize, usize)> = Vec::new();
+        let mut turns = vec![0.0_f64; self.facets.len()];
         for (&(from, to), &(first, second)) in &sides {
             let (Some(one), Some(other)) = (
                 self.facets.get(first),
@@ -613,6 +720,11 @@ impl Drawn {
             };
             // Between two faces the solid has an edge, not a curved face.
             if one.mesh != other.mesh {
+                if let (Some(from), Some(to), Some(second)) =
+                    (self.points.get(from), self.points.get(to), second)
+                {
+                    rims.push((length(minus(*to, *from)), first, second));
+                }
                 continue;
             }
             let (Some(from), Some(to)) = (self.points.get(from), self.points.get(to)) else {
@@ -646,13 +758,28 @@ impl Drawn {
                     known.0 = known.0.max(bulge);
                     known.1 |= turn > FLAT_RAD;
                 }
+                if let Some(most) = index.and_then(|index| turns.get_mut(index)) {
+                    *most = most.max(turn);
+                }
             }
         }
 
         let mut curved = vec![false; self.meshes];
         let (mut volume, mut area, mut error, mut deepest) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
         let (mut low, mut high) = (origin, origin);
-        for ((facet, flip), (bulge, is_curved)) in self.facets.iter().zip(&flipped).zip(&bulges) {
+        // A corner that moves changes a facet by less than this times how far it moves.
+        let mut around = 0.0_f64;
+        let mut area_error: f64 = rims
+            .iter()
+            .map(|(side, first, second)| {
+                let of = |index: &usize| bulges.get(*index).map_or(0.0, |(bulge, _)| *bulge);
+                // On both faces at the edge.
+                2.0 * side * of(first).max(of(second))
+            })
+            .sum();
+        for (((facet, flip), (bulge, is_curved)), turn) in
+            self.facets.iter().zip(&flipped).zip(&bulges).zip(&turns)
+        {
             let at = self.at(facet).ok_or(OPEN_MESH)?;
             let [a, b, c] = at.map(|point| minus(point, origin));
             let six = dot(a, cross(b, c));
@@ -660,6 +787,15 @@ impl Drawn {
             volume += sign * six / 6.0;
             let own = 0.5 * length(cross_of(at));
             area += own;
+            around += [minus(b, a), minus(c, b), minus(a, c)]
+                .map(length)
+                .iter()
+                .sum::<f64>();
+            // An arc is longer than its chord by this much, and a face can curve both ways.
+            let half = (0.5 * turn).min(1.0);
+            if half > 0.0 {
+                area_error += 2.0 * own * (half / half.sin() - 1.0);
+            }
             let stated = if *is_curved {
                 self.stated.get(facet.mesh).copied().flatten()
             } else {
@@ -691,6 +827,7 @@ impl Drawn {
             .fold(0.0_f64, |far, value| far.max(value.abs()));
         let rounding = farthest * f64::from(f32::EPSILON);
         error += area * rounding;
+        area_error += around * rounding;
         let volume = volume.abs();
         let mut size = minus(high, low);
         size.sort_by(f64::total_cmp);
@@ -702,6 +839,7 @@ impl Drawn {
             volume,
             error,
             area: Some(area),
+            area_error,
             // A curved face can reach past the mesh on both ends of a side.
             sides: Some((size, 2.0 * (deepest + rounding))),
         })

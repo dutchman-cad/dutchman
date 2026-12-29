@@ -67,7 +67,8 @@ fn plane_in(selection: &Value, feature: &str, states: &[Value]) -> Option<Result
 }
 
 /// Whether the state holds the face `id` exactly once, outside the faces with readable bounds, on
-/// one solid whose surfaces are stored where the model has them.
+/// one body whose surfaces are stored where the model has them. An Onshape state does not say
+/// whether its bodies are solids; the plane of a face is the same either way.
 fn left_out_once(state: &Value, id: &Value) -> bool {
     let once = |key: &str| {
         rows(state, key)
@@ -81,7 +82,11 @@ fn left_out_once(state: &Value, id: &Value) -> bool {
         && rows(state, "face_owners")
             .find(|row| row.get("face") == Some(id))
             .and_then(|row| row.get("body"))
-            .is_some_and(|body| rows(state, "solid_bodies").any(|solid| solid == body))
+            .is_some_and(|body| {
+                ["solid_bodies", "general_bodies"]
+                    .iter()
+                    .any(|key| rows(state, key).any(|unmoved| unmoved == body))
+            })
 }
 
 /// The stored plane, which every plane the pick records has to be too.

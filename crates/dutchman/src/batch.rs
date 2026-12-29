@@ -1910,13 +1910,14 @@ fn only_edges_off_faces(result: &Value) -> bool {
         && report::unplaced_message(result).is_none()
 }
 
-/// Whether a native result is partial only because steps don't rebuild or bodies of the finished
-/// assembly differ. The design keeps its history and the report names those steps and bodies, so
-/// a STEP export doesn't replace it.
+/// Whether a native result is partial only because steps don't rebuild, or bodies of the finished
+/// assembly differ or stand in another place. The design keeps its history and the report names
+/// those steps, bodies, and parts, so a STEP export doesn't replace it.
 fn only_failed_steps_or_wrong_bodies(result: &Value) -> bool {
     result.pointer("/error/message").is_none()
         && (report::failed_step_message(result).is_some()
             || report::wrong_body_message(result).is_some()
+            || report::misplaced_part_message(result).is_some()
             || report::script_difference_message(result).is_some())
         && report::missing_geometry_message(result).is_none()
         && report::unplaced_message(result).is_none()
@@ -2905,6 +2906,38 @@ mod tests {
         }
     }
 
+    /// SolidWorks doesn't load a suppressed component, so its part isn't in the assembly's
+    /// design. Its file in the folder must then become a design of its own.
+    #[test]
+    fn a_part_that_its_solidworks_assembly_suppresses_converts_on_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = dir.path().join("inputs");
+        std::fs::create_dir(&inputs).unwrap();
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../dutchman-core/tests/fixtures");
+        for (from, to) in [
+            ("suppressed_part.sldasm", "root.SLDASM"),
+            ("solidworks_cube.sldprt", "solidworks_cube.SLDPRT"),
+            ("solidworks_cube.sldprt", "left_out.SLDPRT"),
+        ] {
+            std::fs::copy(fixtures.join(from), inputs.join(to)).unwrap();
+        }
+        let planned = plan(&[inputs], &dir.path().join("out"));
+        assert!(planned.problems.is_empty(), "{:?}", planned.problems);
+        let names: Vec<_> = planned
+            .jobs
+            .iter()
+            .map(|job| {
+                job.input
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names, ["root.SLDASM", "left_out.SLDPRT"]);
+    }
+
     /// A synthetic export: an assembly that inserts a screw and a plate, a rebuilt archive for
     /// a second assembly, and a lone design nothing references.
     fn export_entries() -> Vec<(&'static str, Vec<u8>)> {
@@ -3381,7 +3414,12 @@ mod tests {
             .iter()
             .find(|job| job.fallback.is_some())
             .unwrap();
-        for field in ["wrong_bodies", "failed_steps", "script_differences"] {
+        for field in [
+            "wrong_bodies",
+            "misplaced_parts",
+            "failed_steps",
+            "script_differences",
+        ] {
             let mut result = json!({"ok": false, "history": {"rebuilt": 3, "total": 4}});
             result[field] = json!({"message": "Something differs."});
             let kept = with_fallback(job, result.clone(), |_| {

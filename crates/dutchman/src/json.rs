@@ -785,6 +785,7 @@ pub fn ensure_reason(report: &mut Value) {
     let missing = missing_links_message(report);
     let geometry = missing_geometry_message(report);
     let bodies = wrong_body_message(report);
+    let places = misplaced_part_message(report);
     let edges = edge_gap_message(report);
     let steps = failed_step_message(report);
     let script = script_difference_message(report);
@@ -792,6 +793,8 @@ pub fn ensure_reason(report: &mut Value) {
         "missing_geometry"
     } else if bodies.is_some() {
         "wrong_bodies"
+    } else if places.is_some() {
+        "misplaced_parts"
     } else if edges.is_none() && steps.is_none() && script.is_some() {
         "differs_from_script"
     } else if steps.is_some() {
@@ -799,7 +802,7 @@ pub fn ensure_reason(report: &mut Value) {
     } else {
         "edges_off_faces"
     };
-    let geometry = [geometry, bodies, edges, steps, script]
+    let geometry = [geometry, bodies, places, edges, steps, script]
         .into_iter()
         .flatten()
         .reduce(|said, more| format!("{said} {more}"));
@@ -1073,6 +1076,7 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
                         "kind": copies.kind(),
                         "count": copies.count,
                     })),
+                    "flexible_part": part.flexible_part,
                     "checked": !part.unchecked,
                     "volume_differences": part.volumes.iter().map(|volume| json!({
                         "body": volume.body,
@@ -1118,6 +1122,13 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
             "wrong_bodies".to_owned(),
             json!({"message": message, "count": report.wrong_bodies().len(),
                 "names": report.wrong_bodies().iter().take(100).collect::<Vec<_>>()}),
+        );
+    }
+    if let Some(message) = report.misplaced_part_message() {
+        out.insert(
+            "misplaced_parts".to_owned(),
+            json!({"message": message, "count": report.misplaced_parts().len(),
+                "names": report.misplaced_parts().iter().take(100).collect::<Vec<_>>()}),
         );
     }
     if let Some(message) = report.script_difference_message() {
@@ -1308,6 +1319,14 @@ pub fn wrong_body_message(report: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The parts that do not stand where the file says, in words.
+pub fn misplaced_part_message(report: &Value) -> Option<String> {
+    report
+        .pointer("/misplaced_parts/message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
 /// That the design is not the shape its script describes, in words.
 pub fn script_difference_message(report: &Value) -> Option<String> {
     report
@@ -1325,7 +1344,7 @@ pub fn failed_step_message(report: &Value) -> Option<String> {
 }
 
 /// Why a written design is incomplete: parts without a separate file, parts without a place, pattern
-/// copies left out, missing geometry, wrong bodies, edges far off their faces, steps that don't rebuild, or a shape that
+/// copies left out, missing geometry, wrong bodies, misplaced parts, edges far off their faces, steps that don't rebuild, or a shape that
 /// is not the script's.
 pub fn incomplete_message(report: &Value) -> Option<String> {
     let said: Vec<String> = [
@@ -1334,6 +1353,7 @@ pub fn incomplete_message(report: &Value) -> Option<String> {
         excluded_copies_message(report),
         missing_geometry_message(report),
         wrong_body_message(report),
+        misplaced_part_message(report),
         edge_gap_message(report),
         failed_step_message(report),
         script_difference_message(report),
@@ -2609,6 +2629,7 @@ mod tests {
                 array: true,
                 count: Some(4),
             }),
+            flexible_part: true,
             held_in: Vec::new(),
             source_file: None,
             unprefixed: None,
@@ -2620,6 +2641,7 @@ mod tests {
             needs_a_look: true,
         }]);
         report.record_wrong_bodies(vec!["Test".into()]);
+        report.record_misplaced_parts(vec!["Test".into()]);
         report.record_script_differences(vec!["Test".into()]);
         report.record_failed_steps(vec![FailedStep {
             name: "Test".into(),
@@ -2823,6 +2845,23 @@ mod tests {
     }
 
     #[test]
+    fn a_part_that_is_not_where_the_file_says_makes_the_result_partial() {
+        let mut report = Report::default();
+        report.record_misplaced_parts(vec!["Door / Hinge".to_owned()]);
+        let mut partial = Value::Object(success(CONVERT, input(Path::new("a.f3z")), &report));
+        ensure_reason(&mut partial);
+        assert_eq!(partial["ok"], false);
+        assert_eq!(partial["verification"]["status"], "partial");
+        assert_eq!(partial["misplaced_parts"]["count"], 1);
+        assert_eq!(partial["misplaced_parts"]["names"], json!(["Door / Hinge"]));
+        assert_eq!(partial["reason"]["code"], "misplaced_parts");
+        assert_eq!(
+            incomplete_message(&partial).as_deref(),
+            partial["misplaced_parts"]["message"].as_str()
+        );
+    }
+
+    #[test]
     fn a_wrong_body_in_an_assembly_makes_the_result_partial() {
         let mut report = Report::default();
         report.record_wrong_bodies(vec!["Wall".to_owned(), "Lid".to_owned()]);
@@ -2958,6 +2997,9 @@ mod tests {
             (Some("0.71.0"), "current", None),
             (Some("0.72.1"), "current", None),
             (Some("0.73.0"), "current", None),
+            (Some("0.74.0"), "current", None),
+            (Some("0.75.0"), "current", None),
+            (Some("0.76.0"), "current", None),
             (Some("0.17.9"), "too_old", Some(old_17.as_str())),
             (Some("0.18.1"), "too_old", Some(old_18.as_str())),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),

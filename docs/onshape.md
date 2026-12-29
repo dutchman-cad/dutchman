@@ -7,23 +7,18 @@ The legacy reader also reads a Part Studio bundle whose history states an option
 leaves out of a step that changes its shape: a flat-pattern extrude, smooth fillet corners, or a revolve end
 that isn’t blind. The codec’s typed source history remains available for diagnosis and inspection
 while the legacy history drives conversion.
-The legacy reader also reads a bundle whose history doesn't state complete rollback evidence or
-has an operand the codec doesn't support yet. A bundle with stored rollback bodies, as
-`dutchman onshape fetch` makes them, is one of these. The legacy reader reads sketches,
-variables, extrudes, revolves, fillets, chamfers, holes, and Derived inserts with the Booleans
-on them; other steps, such as splits, lofts, patterns, mirrors, and custom features, are not
-supported yet from such a bundle.
+It also reads a Part Studio bundle with a feature list that can't be read.
+A Part Studio bundle with incomplete rollback evidence or unsupported history operands keeps the
+codec's history. The legacy reader reads sketches, variables, extrudes, revolves, fillets,
+chamfers, holes, and Derived inserts with the Booleans on them; it does not support other steps.
 A feature with a named missing-evidence diagnostic stops editable replay at that feature;
 earlier features remain editable. An unscoped diagnostic alone does not stop history.
 Malformed containers and resource limits do not trigger the legacy reader.
-From the codec's history, only sketches, variables, helices, extrudes, revolves, fillets,
-chamfers, holes, and Derived inserts with the Booleans on them are converted. Extrudes end
-blind or through all, and a start offset is blind. Other steps, such as sheet metal, sweeps,
-added planes, steps on picked faces, patterns, mirrors, splits, lofts, and custom features,
-and thin walls, other ends, and settings the legacy reader refuses, are not supported yet.
-History stops at such a step, and the report names it (`onshape/history.step-not-supported`).
-An **Assembly** bundle that states complete rollback evidence keeps its subassemblies. Otherwise,
-and when the codec refuses the bundle, the legacy reader reads it and places every part at its
+Thin walls are not supported yet: the history stops at such a step, and the report names it
+(`onshape/history.step-not-supported`). Every other step is converted where the codec states it
+completely; the table under "Editable history" lists the steps and their limits.
+An **Assembly** bundle keeps its subassemblies, whatever rollback evidence it states. The legacy
+reader reads an assembly only when the codec refuses the bundle; it places every part at its
 position in the whole assembly, without subassemblies.
 The report names each Part Studio of an assembly by its own name.
 In an assembly, a step with such an option is not dropped to the legacy reader: history stops at
@@ -36,7 +31,7 @@ a reason that names it.
 
 Use a **Part Studio** tab link to capture editable construction history, or open an
 existing `.onshape-bundle` to convert it offline. Bundles fetched from **Assembly** links
-convert with each instance at its saved position; see
+convert with their subassemblies and each instance at its saved position; see
 [mates](#assembly-mates).
 
 In the desktop app, choose **Connect Onshape** (or **Onshape connected ✓**), then
@@ -178,9 +173,10 @@ body bindings are retained. Unsupported operations still carry their own named r
 A linear pattern, circular pattern, or mirror becomes an editable step when the design reader
 states its seeds, layout, and every control. The reader's `onshape/history.not-supported` note
 about replaying stored geometry does not stop such a step. A linear pattern can have a second
-direction. A run or axis with **Opposite direction** goes against the picked edge or face, whose
-own direction Dutchman reads from the shape stored before the step. When that shape doesn't hold
-the picked edge or face, the step stops with that reason. Copies spread over a whole turn need no
+direction. A run or axis with **Opposite direction** goes against what is picked for it. A
+default plane has a fixed direction: Right along +X, Front along -Y, and Top along +Z. The
+direction of an edge or face comes from the shape stored before the step, and when that shape
+doesn't hold the pick, the step stops with that reason. Copies spread over a whole turn need no
 direction.
 
 Onshape history dependencies follow consumed operands in their stored order. Deterministic
@@ -214,18 +210,19 @@ before construction, including when several midpoints share a sketch.
 | Simple spline | Polynomial planar CADIR NURBS | Non-periodic, non-rational curves with complete knots and control points, stored whole or as a segment over the whole knot range; the writer retains its own knot and degree limits. A trimmed spline segment is not supported yet. |
 | Constraints | Horizontal, vertical, fixed, parallel, perpendicular, tangent, equal, concentric, coincident loci, coincidence with the Origin point, midpoint, offsets, and circular and linear sketch patterns | See [Sketch relations](#sketch-relations). A dropped relation gets `onshape/sketch.constraint-not-supported`, keeps the solved geometry, and names its source kind and reason. |
 | Dimensions | Length, distance between loci, radius, diameter, angle, and CADIR parameters | Complete dimensioned expressions, numeric quantities with explicit supported units and bounded arithmetic using earlier Part Studio variables are accepted. Diameter dimensions use `length`. Driven dimensions and expressions needing FeatureScript evaluation are reported. |
-| Solid extrude | Blind, through all, up to a planar face (at a slant to the sketch from SolidCraft 0.44); NEW/ADD/REMOVE/INTERSECT | Whole resolved sketch or explicit sketch-region boundaries, positive or reversed normal, symmetric blind distance split equally about the sketch plane (Onshape's depth is the total). Up to next needs exact stored-target coverage and first intersection. Thin walls are not supported yet. Draft angles are not supported yet. Symmetric with another bound, Boolean scopes with a body that has no single earlier step that made it, second direction, non-blind offset starts, a chosen extrude direction, flat-pattern extrudes, surface bodies, and other bounds are not supported yet: such an extrude keeps its original shape and the report says why. |
+| Solid extrude | Blind, through all, up to a planar face (at a slant to the sketch from SolidCraft 0.44; the flat face of a round body as a plane at its stored place), from or up to an earlier construction plane parallel to the sketch; NEW/ADD/REMOVE/INTERSECT | Whole resolved sketch or explicit sketch-region boundaries, positive or reversed normal, symmetric blind distance split equally about the sketch plane (Onshape's depth is the total). Up to next needs exact stored-target coverage and first intersection. Thin walls are not supported yet. Draft angles are not supported yet. Symmetric with another bound, Boolean scopes with a body that has no single earlier step that made it, second direction, non-blind offset starts, a chosen extrude direction, flat-pattern extrudes, surface bodies, and other bounds are not supported yet: such an extrude keeps its original shape and the report says why. |
 | Solid revolve | Full or one-direction angle about a resolved straight input edge, or about a construction line of the profile's sketch, which stays the revolve's axis in SolidCraft | Other bounds, a second end, and other body types are not supported yet by the legacy reader. One-direction geometry still passes the writer's side proof. |
-| Split (parts) | None | Not supported yet. History stops with the reason, and the original shape is kept. |
-| Split (faces) | None | Stops with the reason. |
-| Loft | None | Not supported yet. History stops with the reason, and the original shape is kept. |
-| Fillet | Circular, constant radius, explicit input edges and resolvable tangent chains (Onshape's default) | Variable, partial, asymmetric, conic, curvature, width-controlled, and smooth-corner forms, and fillets told to keep edges (**Allow edge overflow** off), are not supported yet by the legacy reader. Tangent propagation needs complete shared vertex IDs and endpoint tangents; the chain is resolved from the feature's own rollback `bodydetails`. The written fillet blends exactly the listed edges (SolidCraft's tangent chain off), so it needs a SolidCraft 0.40 or newer target. The writer must prove every edge on replay. A fillet or chamfer that picks a face stops with the reason. |
-| Chamfer | Equal offsets, two offsets, distance, and angle in CADIR, with explicit input edges and resolvable tangent chains | The writer maps equal setbacks (including two equal offsets and a 45° distance-and-angle chamfer on perpendicular input faces). Asymmetric chamfers report missing input reference-face ordering; neither face nor direction is guessed. Chamfers measured from the original corner are not supported yet by the legacy reader. Tangent propagation has the same completeness requirement as fillets, and the chamfer likewise blends exactly the listed edges on SolidCraft 0.40 or newer. Replay proof still applies. A chamfer that states how its distances are measured is refused. |
-| Hole | Explicit sketch point `locations`; simple, counterbore, and countersink entries; through or blind with a unique explicit drill-point angle and an explicit depth reference for an angled bottom, or an explicit flat 180° bottom; tapped holes from the hole table's thread standard, drilled at the tap-drill diameter | A standard must state its hand and modeled/cosmetic facts. A supported tapped hole keeps its ISO metric thread label, with its thread length in a blind hole (SolidCraft 0.40 and newer); otherwise the thread length is reported, and other thread standards keep the bore only. Reversed drilling, other hole tables, and standard types, mate connectors, and other ends are not supported yet. |
+| Split (parts) | One part cut by a plane, by a flat face, or by a surface extruded from an open sketch line or chain of lines and arcs; both sides or one side kept | Becomes a SolidCraft Split, followed by a Remove for a side Onshape discards or a surface it uses up. Needs a SolidCraft 0.69.0 or newer target. Keeping one side needs a flat cut. The part can come from an earlier step that made several parts, such as a split or a pattern, as long as the stored states show which step made it. A surface the stored states leave out is read from the surface extrude the file names for it, when that extrude sweeps one curve. Several parts or tools at once, other curved surfaces, a splitting surface changed after its sketch was swept, and extending past an arc are not supported yet. When the stored result lies on the other side than the one the step keeps, the history stops there instead of choosing. |
+| Split (faces) | Faces of one part cut by a plane, or by a flat face that extends; all pieces kept | Becomes a SolidCraft Split Face, so the part stays one body. When the picked faces or the splitting tool can't be matched, or the split projects a curve, only this step is left out and later steps continue on the unsplit faces. Keeping one side of split faces is not supported yet. |
+| Loft | Solid or surface loft through profile sections that ends at its first and last section, with the default end conditions | Closed lofts, derivative end conditions, connections, and added section controls are not supported yet. Guide rails follow the writer's rail limits. |
+| Fillet | Circular, constant radius, explicit input edges and resolvable tangent chains (Onshape's default) | Variable, partial, asymmetric, conic, curvature, width-controlled, and smooth-corner forms, and fillets told to keep edges (**Allow edge overflow** off), are not supported yet by the legacy reader. A variable fillet whose record states a radius at the ends of its edges is read with one radius at each end; **Smooth transition** off is read as a linear change and on as a smooth one, which an `onshape/history.fillet-interpolation-assumed` loss names. It stops the history all the same, because SolidCraft gives a changing radius another cross-section, and the steps before it stay editable. Partial, asymmetric, and tangent-propagating variable fillets, a radius at a point along an edge, a vertex radius given by a formula, and a variable fillet with no vertex radius still stop with the reason. Tangent propagation needs complete shared vertex IDs and endpoint tangents; the chain is resolved from the feature's own rollback `bodydetails`. The written fillet blends exactly the listed edges (SolidCraft's tangent chain off), so it needs a SolidCraft 0.40 or newer target. The writer must prove every edge on replay. A fillet that picks a face rounds every edge of that face on the shape before the step where the face meets a neighbor at an angle, beside any edges it picks itself; seams and edges the two faces run across smoothly are left out. It stops, with the reason, where that shape does not hold the face and its whole boundary, or does not show whether an edge is smooth (a free-form neighbor, for example). |
+| Chamfer | Equal offsets, two offsets, distance, and angle in CADIR, with explicit input edges and resolvable tangent chains | The writer maps equal setbacks (including two equal offsets and a 45° distance-and-angle chamfer on perpendicular input faces). Onshape's offset distances offset the faces, while SolidCraft's run along them, so such a chamfer maps only where the faces are proven to meet at a right angle. Where the setbacks differ, the source's final body shows which face takes the distance. Asymmetric chamfers report missing input reference-face ordering; neither face nor direction is guessed. Chamfers measured from the original corner are not supported yet by the legacy reader. Tangent propagation has the same completeness requirement as fillets, and the chamfer likewise blends exactly the listed edges on SolidCraft 0.40 or newer. Replay proof still applies. |
+| Hole | Explicit sketch point `locations`; simple, counterbore, and countersink entries; through or blind with a unique explicit drill-point angle and an explicit depth reference for an angled bottom, or an explicit flat 180° bottom; tapped holes from the hole table's thread standard, drilled at the tap-drill diameter | A standard must state its hand and modeled/cosmetic facts. A supported tapped hole keeps its ISO metric thread label, with its thread length in a blind hole (SolidCraft 0.40 and newer); otherwise the thread length is reported, and other thread standards keep the bore only. Reversed drilling, other hole tables, and standard types, mate connectors, and other ends are not supported yet. A setting the reader keeps without reading it stops the hole only where it can change its shape, and the reason names it. The dialog rows `showTappedDepth` and `showThreadClass` and the layout mark `isV2` do not. A start at the sketch plane (`startFromSketch` true, `startStyle` SKETCH) is what is written: from the sketch plane, one way. A start at the part (`startFromSketch` false, `startStyle` PART) is written the same way, which assumes that the sketch lies where the hole enters the part; this is not checked. |
 | Assigned variables | SolidCraft parameters retaining units, with the same names and expressions (`#len / 2` becomes `len / 2`) | Earlier variables, literal units, parentheses, and `+`, `-`, `*`, `/` with compatible units; measured variables, reassignment, forward references, and FeatureScript functions are not supported yet. A length written without a unit takes the value the bundle stores; without one it is left out, with the reason. A refused replacement blocks each later consumer of that name; earlier parameters remain historical records. Sketch dimensions, blind and symmetric extrude depths and one-direction revolve angles that use variables stay driven by them, so editing the parameter in SolidCraft rebuilds the part. Other values that use variables (fillet and chamfer sizes, hole sizes) are written as their evaluated values with an `onshape/history.variable-evaluated` loss naming each one. Suppressed features, including parent-suppressed features, do not produce these losses. |
 | Derived / Part Studio insert | A linked SolidCraft Insert Design of the captured studio, followed by resolved body booleans | Whole default-configuration studios at a pinned document/version/element reference, with unique body names and unchanged placement. SolidCraft 0.44 or newer keeps the link; earlier targets keep frozen derived bodies with `design/reference.frozen`. Part subsets, transformed inserts, configuration changes, and unresolved references stop history with a named reason. |
 | Body Boolean after a Derived insert | Join, cut or intersect with one target, disjoint tools, and an explicit keep-tools choice | Every deterministic body identity must exist at the Boolean's own rollback index and resolve uniquely to an earlier captured feature result. |
-| Custom FeatureScript | Named `onshape/history.not-supported` loss | Not supported yet. The history stops here with the reason, with the final STEP shape visible and the editable prefix retained where possible. |
+| Custom FeatureScript | One fixed body, as the bundle stores it right after the feature, with later steps editable on it; the named `onshape/history.not-supported` loss stays | Needs the complete body in the rollback `bodydetails` right after the feature. Otherwise the history stops here with the reason, with the final STEP shape visible and the editable prefix retained where possible. |
+| Sweep, pattern, mirror, shell, draft, face step, added plane, sheet metal | The matching SolidCraft step, where the file states every pick and setting it needs | A step with an unread setting, or a pick the stored states do not settle, stops the history there. The report names the step and the reason. |
 | Other features | Named `onshape/history.not-supported` loss | The shared partial-history path keeps the final STEP shape visible and retains the editable prefix where possible. |
 
 ### Sketch relations
@@ -248,10 +245,28 @@ a curve. Which of them Dutchman receives depends on what the Onshape reader stat
 A construction line with no length (both ends at one point, as in a sketch chamfer's helper lines) or a construction arc with no sweep is left out with a loss that names it, and a point constraint on one of its ends moves to the point where it sits. Any other constraint on it, such as a dimension between its ends, is dropped and counted. A solid line with no length is left out the same way only when no profile, constraint, dimension, or feature uses it, and is refused otherwise. The same holds for sketches from the other CAD programs.
 
 Custom features from a Feature Studio are identified by their non-empty `namespace`,
-even when their feature type has the same name as a built-in feature. An active custom
-feature from a fetched bundle stops history with the reason: `custom FeatureScript feature
-<name> is not supported yet`. Suppressed custom features are left out without this loss.
-Later body-building features remain blocked, and the final STEP shape is kept.
+even when their feature type has the same name as a built-in feature. The bundle does not say
+how such a feature builds its shape, so the feature itself is never editable: an
+`onshape/history.not-supported` loss names it. Suppressed custom features are left out without
+this loss.
+
+The history carries on past a custom feature when the bundle stores the body right after it.
+That is the rollback `bodydetails` captured before the next feature. The body is written as one
+Import with the custom feature's name, its `history` row has status `frozen`, and later sketches,
+extrudes, and other steps stay editable on it.
+
+- The stored body must be complete: every face with its whole boundary, every surface and curve
+  one that can be read, and the faces closing to one solid. Planes, cylinders, cones, tori, lines,
+  and circles can be read today; a body with other shapes is not supported yet.
+- The state must hold one body, or exactly one new body beside unchanged ones.
+- A custom feature that comes last has no state after it in the bundle. The final STEP shape is
+  never used in its place.
+- When the custom feature follows steps that built bodies, the fixed body replaces those bodies.
+  The earlier steps stay editable, but no longer change the shape after the custom feature. A
+  `history/cut-off-by-custom-feature` loss names each of them.
+
+If the state is missing or incomplete, the history stops at the custom feature and its reason
+says which. Later body-building features then remain blocked, and the final STEP shape is kept.
 
 Assigned variables remain design parameters even if no sketch can be mapped and
 conversion falls back to the STEP body. Sketch dimensions and blind extrude depths
@@ -355,6 +370,26 @@ Lengths from REST geometry are converted from meters to millimeters; angles use
 radians. The source axes, origin, and scale are preserved. Unsupported constructions
 stop body-building history rather than guessing a selection.
 
+A helix curve changes no body, so it does not stop the history. It is kept as a
+reference step: SolidCraft holds a helix only as part of a coil or on a cylindrical or
+conical face. A sweep along the helix becomes one editable coil, whether the helix states
+pitch with turns, height with turns, or height with pitch; the hand can be left or right. The helix
+start comes from a stated point, or from a radius with a start angle. It must lie in the
+profile's plane, and the profile must be at that start: on the same side of the axis,
+within half a pitch along it, and nearer to the start than to the end. Otherwise the
+sweep keeps a named refusal, as do a start that is only a circle or states no angle, a
+spiral that states a start and a missing hand.
+
+The coil takes its whole section sketch. A section picked as a region is read only when the
+region's curves are every curve of the sketch, apart from construction curves, points, and
+second copies of a line or circle. Otherwise the reason names the curves left over. A sweep
+along a helix also needs a section of one circle.
+
+A helix on a cylindrical face takes its height from the face. The reader assumes where
+its zero angle lies, so the profile has to be at that start here too. The reader does not
+state a helix from a circle, or a start angle other than zero, yet; the history stops
+there with the reader's reason.
+
 ## Derived Part Studios
 
 A Derived feature can bring the whole of another Part Studio into the root studio.
@@ -368,6 +403,8 @@ convert without this field. Fetch an older bundle again if a reference is missin
 Repeated references share captured files; cycles and chains over eight levels are refused.
 The reader also caps the combined serialized neutral reference payloads at 256 MiB,
 so repeated inserts cannot expand their captured designs without a bound.
+The bodies of a referenced studio belong to its companion design. The result counts and
+compares only the bodies the root studio itself ends with.
 Assembly references to other documents retain the existing `external` behavior.
 
 Select a SolidCraft 0.44 target (for example, CLI `--solidcraft-version 0.44.0`)
@@ -1003,9 +1040,11 @@ names the edge. Resolving native picks in an input state preserves their stated
 producer as a history dependency.
 
 History projection preserves codec refusals for contradictory topology producers
-and for a feature id that two records state with different content. Holes marked with unstated controls remain native
-features, so assumed drill points and thread controls are not replayed as stated
-settings. A resolved revolve axis gains a producer dependency only when one input
+and for a feature id that two records state with different content. A hole with a setting that was not read and can change its
+shape remains a native feature, and so does one whose unread setting the reader cannot
+name. A hole with a value the reader assumed, such as its drill point angle or a thread control,
+is written with that value. The report names the assumption
+(`onshape/history.hole-default-assumed`). A resolved revolve axis gains a producer dependency only when one input
 line and a recorded creation transition prove it.
 
 Stored historical topology is resolved with cadmpeg's state resolver, including inherited

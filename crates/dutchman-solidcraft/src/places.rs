@@ -11,8 +11,8 @@ use dutchman_core::{Check, Model, Report, Severity, Stage};
 use serde_json::Value;
 
 use crate::tolerances::{
-    MESH_CHORD_FLOOR_MM, MESH_CHORD_RELATIVE, POSITION_DIAGONAL_RELATIVE, POSITION_MIN_MM,
-    VOLUME_RELATIVE,
+    AREA_RELATIVE, MESH_CHORD_FLOOR_MM, MESH_CHORD_RELATIVE, POSITION_DIAGONAL_RELATIVE,
+    POSITION_MIN_MM, VOLUME_RELATIVE,
 };
 use crate::{assembly, mesh, SolidCraftEvaluator, SolidCraftWriter};
 
@@ -68,8 +68,24 @@ impl Body {
         })
     }
 
-    /// Whether the two are one body at one place: position first, then volume.
+    /// Whether the two are one body at one place, and both are shown or both hidden.
     fn matches(&self, other: &Self) -> bool {
+        let seen = self.visible.zip(other.visible).is_none_or(|(a, b)| a == b);
+        seen && self.same_shape(other)
+    }
+
+    /// Whether the two are one body at one place, and one is shown and the other hidden.
+    fn differs_only_in_view(&self, other: &Self) -> bool {
+        let area = match (self.area, other.area) {
+            (Some(a), Some(b)) => (a - b).abs() <= AREA_RELATIVE * a.abs().max(b.abs()),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        let seen = self.visible.zip(other.visible);
+        seen.is_some_and(|(a, b)| a != b) && area && self.same_shape(other)
+    }
+
+    /// Whether the two are one body at one place: position first, then volume.
+    fn same_shape(&self, other: &Self) -> bool {
         let size = self.diagonal().max(other.diagonal());
         let slack = (POSITION_DIAGONAL_RELATIVE * size).max(POSITION_MIN_MM);
         let volume = match (self.volume, other.volume) {
@@ -88,18 +104,28 @@ impl Body {
                 .zip(other.corners)
                 .is_some_and(|(a, b)| near(&a[0], &b[0], slack) && near(&a[1], &b[1], slack)),
         };
-        let seen = self.visible.zip(other.visible).is_none_or(|(a, b)| a == b);
-        seen && place && volume
+        place && volume
     }
 }
 
-/// The names of the bodies of `originals` without a match of their own in `written`, and of the
-/// shown bodies of `written` that match none of them. A hidden body beside the originals, such as a
-/// history kept for reference, is not one too many. An error when a body too many cannot be
-/// told shown from hidden.
-fn unmatched(originals: &[Body], written: &[Body]) -> Result<Vec<String>, String> {
+/// How the bodies of a finished design differ from the original ones, by name.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Differences {
+    /// Not the original body at its place.
+    wrong: Vec<String>,
+    /// The original body at its place, shown where the original hides it.
+    shown: Vec<String>,
+    /// The original body at its place, hidden where the original shows it.
+    hidden: Vec<String>,
+}
+
+/// The bodies of `originals` without a match of their own in `written`, and the shown bodies of
+/// `written` that match none of them. A hidden body beside the originals, such as a history kept
+/// for reference, is not one too many. An error when a body too many cannot be told shown from
+/// hidden.
+fn unmatched(originals: &[Body], written: &[Body]) -> Result<Differences, String> {
     let mut taken = vec![false; written.len()];
-    let mut alone = Vec::new();
+    let mut missing = Vec::new();
     for original in originals {
         let found = written
             .iter()
@@ -107,6 +133,27 @@ fn unmatched(originals: &[Body], written: &[Body]) -> Result<Vec<String>, String
             .find(|(body, taken)| !**taken && original.matches(body));
         match found {
             Some((_, taken)) => *taken = true,
+            None => missing.push(original),
+        }
+    }
+    // Only after every body that agrees in all has its match.
+    let mut shown = Vec::new();
+    let mut hidden = Vec::new();
+    let mut alone = Vec::new();
+    for original in missing {
+        let found = written
+            .iter()
+            .zip(taken.iter_mut())
+            .find(|(body, taken)| !**taken && original.differs_only_in_view(body));
+        match found {
+            Some((body, taken)) => {
+                *taken = true;
+                if body.visible == Some(true) {
+                    shown.push(body.name.clone());
+                } else {
+                    hidden.push(body.name.clone());
+                }
+            }
             None => alone.push(original.name.clone()),
         }
     }
@@ -121,12 +168,37 @@ fn unmatched(originals: &[Body], written: &[Body]) -> Result<Vec<String>, String
     // A difference already found is reported as one, whatever is shown. Only where there is
     // none does an extra body that may be hidden leave the comparison open.
     if !unsaid.is_empty() {
-        if alone.is_empty() {
+        if alone.is_empty() && shown.is_empty() && hidden.is_empty() {
             return Err("SolidCraft did not say which bodies are shown".to_owned());
         }
         alone.append(&mut unsaid);
     }
-    Ok(alone)
+    Ok(Differences {
+        wrong: alone,
+        shown,
+        hidden,
+    })
+}
+
+/// The note's code and text that the bodies `names` are shown (`shown`) or hidden, other than the
+/// original has them; `None` when there are none.
+fn view_message(names: &[String], shown: bool) -> Option<(&'static str, String)> {
+    let (code, is, original) = if shown {
+        (crate::CODE_BODY_SHOWN, "shown", "hides")
+    } else {
+        (crate::CODE_BODY_HIDDEN, "hidden", "shows")
+    };
+    let bodies = match names.len() {
+        0 => return None,
+        1 => format!("1 body of the finished assembly is {is}, though the original {original} it"),
+        n => format!(
+            "{n} bodies of the finished assembly are {is}, though the original {original} them"
+        ),
+    };
+    Some((
+        code,
+        format!("{bodies} ({})", dutchman_core::quoted_names(names)),
+    ))
 }
 
 fn bodies(
@@ -171,7 +243,7 @@ impl SolidCraftWriter {
         if !undecided {
             return;
         }
-        let compared = (|| -> Result<Vec<String>, String> {
+        let compared = (|| -> Result<Differences, String> {
             if let Some(why) = self.memory_refusal() {
                 return Err(why.to_string());
             }
@@ -206,10 +278,25 @@ impl SolidCraftWriter {
         })();
         let advice = "Compare the assembly with the original before you edit it.";
         let why = match compared {
-            Ok(names) if names.is_empty() => return,
-            // The result is then partial, and its first line says so.
-            Ok(names) => {
-                report.record_wrong_bodies(names);
+            // The result is then partial, and its first line says so. A body that is only shown or
+            // hidden is the right one, so it leaves the result as it is.
+            Ok(found) => {
+                for (names, shown) in [(&found.shown, true), (&found.hidden, false)] {
+                    if let Some((code, why)) = view_message(names, shown) {
+                        report.push_coded_at(
+                            Stage::SolidCraft,
+                            Severity::Degraded,
+                            crate::HISTORY,
+                            code,
+                            why,
+                        );
+                    }
+                }
+                let wrong = found.wrong;
+                if wrong.is_empty() {
+                    return;
+                }
+                report.record_wrong_bodies(wrong);
                 if let Some(why) = report.wrong_body_message() {
                     report.push_at(Stage::SolidCraft, Severity::Degraded, crate::HISTORY, &why);
                 }
@@ -233,7 +320,8 @@ mod tests {
     use serde_json::json;
 
     fn count(originals: &[Body], written: &[Body]) -> Result<usize, String> {
-        unmatched(originals, written).map(|names| names.len())
+        unmatched(originals, written)
+            .map(|found| found.wrong.len() + found.shown.len() + found.hidden.len())
     }
 
     fn cube(x: f64, volume: f64) -> Body {
@@ -320,6 +408,18 @@ mod tests {
         evaluator: std::sync::Arc<dyn SolidCraftEvaluator>,
         finished: &[u8],
     ) -> Check {
+        let report = report_of(mode, places, before, evaluator, finished);
+        report.outcome().unwrap().check.clone()
+    }
+
+    /// The report of [`checked`].
+    fn report_of(
+        mode: dutchman_core::Mode,
+        places: &[f64],
+        before: Check,
+        evaluator: std::sync::Arc<dyn SolidCraftEvaluator>,
+        finished: &[u8],
+    ) -> Report {
         let part = crate::testing::cube();
         let place = |x: &f64| dutchman_core::Placement {
             unproven: false,
@@ -360,7 +460,7 @@ mod tests {
             Some(&evaluator),
             dutchman_core::time::Instant::now(),
         );
-        report.outcome().unwrap().check.clone()
+        report
     }
 
     #[test]
@@ -470,6 +570,85 @@ mod tests {
         assert_eq!(count(&[hidden()], &[hidden()]), Ok(0));
         // Where nothing says whether an extra body is shown, nothing is claimed.
         assert!(count(&[shown()], &[row(None), row(None)]).is_err());
+    }
+
+    /// A flat body at `x`, as SolidCraft lists a surface.
+    fn skin(name: &str, x: f64, area: f64, visible: bool) -> Value {
+        json!({"name": name, "visible": visible, "area_mm2": area, "volume_mm3": 0.0,
+            "bbox": {"min": [x, 0.0, 0.0], "max": [x + 10.0, 10.0, 0.0]}})
+    }
+
+    #[test]
+    fn a_body_that_is_only_shown_or_hidden_is_not_called_a_wrong_one() {
+        let read = |rows: &[Value]| rows.iter().map(|row| Body::read(row).unwrap()).collect();
+        let found = |originals: &[Value], written: &[Value]| {
+            let (originals, written): (Vec<Body>, Vec<Body>) = (read(originals), read(written));
+            unmatched(&originals, &written).unwrap()
+        };
+        let hidden = [
+            skin("Solid", 0.0, 100.0, true),
+            skin("Skin", 30.0, 100.0, false),
+        ];
+        let shown = [
+            skin("Skin (1)", 30.0, 100.0, true),
+            skin("Solid", 0.0, 100.0, true),
+        ];
+        let one = found(&hidden, &shown);
+        assert_eq!(one.shown, ["Skin (1)"]);
+        assert!(one.wrong.is_empty() && one.hidden.is_empty(), "{one:?}");
+        let other = found(&shown, &hidden);
+        assert_eq!(other.hidden, ["Skin"]);
+        assert!(
+            other.wrong.is_empty() && other.shown.is_empty(),
+            "{other:?}"
+        );
+        // At another place, or with another shape in the same box, it is another body.
+        for body in [
+            skin("Skin", 60.0, 100.0, true),
+            skin("Skin", 30.0, 90.0, true),
+        ] {
+            let found = found(&hidden, &[skin("Solid", 0.0, 100.0, true), body]);
+            assert_eq!(found.wrong, ["Skin", "Skin"]);
+            assert!(found.shown.is_empty(), "{found:?}");
+        }
+    }
+
+    #[test]
+    fn a_body_that_is_only_shown_or_hidden_is_reported_and_leaves_the_check() {
+        for (shown, code, text) in [
+            (
+                true,
+                "history/body-shown",
+                "1 body of the finished assembly is shown, though the original hides it (\"Skin\")",
+            ),
+            (
+                false,
+                "history/body-hidden",
+                "1 body of the finished assembly is hidden, though the original shows it (\"Skin\")",
+            ),
+        ] {
+            let one = |visible| json!({"bodies": [skin("Skin", 0.0, 100.0, visible)]});
+            let report = report_of(
+                dutchman_core::Mode::History,
+                &[0.0],
+                Check::Verified,
+                std::sync::Arc::new(Opens(Ok(one(!shown)), one(shown))),
+                b"finished",
+            );
+            assert_eq!(report.outcome().unwrap().check, Check::Verified);
+            let losses: Vec<_> = report
+                .losses()
+                .iter()
+                .filter(|loss| loss.code.as_deref() == Some(code))
+                .collect();
+            assert_eq!(losses.len(), 1, "{report:?}");
+            assert_eq!(losses[0].detail, text);
+            assert_eq!(losses[0].severity, Severity::Degraded);
+            // Text output, app, and plugin show a note that has a plain sentence of its own.
+            let row = dutchman_core::row_for(Some(code), "", "").unwrap();
+            assert!(matches!(row.shown, dutchman_core::Shown::Yes));
+        }
+        assert_eq!(view_message(&[], true), None);
     }
 
     #[test]

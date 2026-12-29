@@ -1418,9 +1418,18 @@ fn onshape_wall(d: &Value) -> Result<(Value, Vec<String>), String> {
 }
 
 #[test]
-fn an_onshape_wall_with_a_stated_relief_stops() {
-    let why = onshape_wall(&onshape_plate(2.0)).unwrap_err();
-    assert!(why.contains("relief"), "{why}");
+fn an_onshape_wall_keeps_its_rule_and_names_the_relief_shape() {
+    let (row, _) = onshape_wall(&onshape_plate(2.0)).unwrap();
+    assert_eq!(row["value"]["bend_radius"], 1.0);
+    assert_eq!(row["value"]["neutral_factor"], 0.4);
+    assert_eq!(row["value"]["unread_bend_relief"], "obround");
+}
+
+#[test]
+fn an_onshape_relief_with_a_size_is_not_dropped() {
+    let mut d = onshape_plate(2.0);
+    d["sheet_metal_rules"][0]["bend"]["relief"]["width"] = json!({"kind":"literal","value":3.0});
+    assert!(onshape_wall(&d).unwrap_err().contains("bend relief"));
 }
 
 fn input_edge(id: &str, y: f64) -> Value {
@@ -1430,7 +1439,7 @@ fn input_edge(id: &str, y: f64) -> Value {
 }
 
 #[test]
-fn an_edge_pick_is_the_input_edge_its_witness_lies_on() {
+fn an_onshape_edge_pick_is_the_input_edge_its_witness_lies_on() {
     let state = json!({"edge_geometry":[input_edge("near", 0.0), input_edge("far", 10.0)]});
     let members = [json!("near"), json!("far")];
     let sample = input_edge("far", 10.0);
@@ -1539,24 +1548,105 @@ fn unknown_reliefs_and_one_sided_gaps_are_refused_by_name() {
     .contains("no distance from an end"));
 }
 
+const BREAK: &str = "onshape:model:feature#break";
+
+fn named_edge(id: &str) -> Value {
+    json!({"codec":"onshape","value":{"kind":"text","value":id}})
+}
+
+/// A 2 mm sheet, then a corner break. The input state holds the 2 mm edge at the sheet's corner,
+/// stored as `C`, a 10 mm edge along the sheet, `L`, and a face, `F`.
+fn corner_break(picks: &[&str], shape: &str, change: impl FnOnce(&mut Value)) -> Projection {
+    let mut d = onshape_plate(2.0);
+    d["features"][1]["definition"]["operation"]["value"] = sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch","value":"onshape:model:sketch#s"})),
+            "side":"along","rule":"r"}),
+    );
+    let corners: Vec<_> = picks
+        .iter()
+        .map(|id| json!({"target":{"kind":"native","value":{}},"native":named_edge(id)}))
+        .collect();
+    let operation = sheet(
+        "break_corner",
+        json!({"corners":{"at":{"kind":"input"},"picks":{"kind":"named","value":corners}},
+            "size":{"kind":"literal","value":3.0},"shape":{"kind":shape}}),
+    );
+    let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetal =
+        serde_json::from_value(operation.clone()).unwrap();
+    d["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":BREAK}));
+    d["features"].as_array_mut().unwrap().push(
+        json!({"id":BREAK,"definition":{"operation":{"kind":"sheet_metal","value":operation}}}),
+    );
+    let long = input_edge("long", 0.0);
+    let state = json!({"id":"before","input_of":BREAK,"edges":["corner","long"],
+        "edge_geometry":[{"edge":"corner","curve_kind":"line",
+            "start":{"x":0.0,"y":0.0,"z":0.0},"end":{"x":0.0,"y":0.0,"z":2.0},
+            "interior":{"x":0.0,"y":0.0,"z":1.0},"tangent":{"x":0.0,"y":0.0,"z":1.0}}, long],
+        "entity_names":[
+            {"entity":{"kind":"edge","value":"corner"},"native":named_edge("C")},
+            {"entity":{"kind":"edge","value":"long"},"native":named_edge("L")},
+            {"entity":{"kind":"face","value":"top"},"native":named_edge("F")}]});
+    let mut input = json!({"operation":operation,"state":state});
+    change(&mut input);
+    let mut plan = Plan::new(&d).unwrap();
+    // The state pass hands the row on with its lists in the shared store.
+    let mut state = input["state"].clone();
+    plan.parts.share(&mut state);
+    assert!(state["edge_geometry"].as_array().is_none_or(Vec::is_empty));
+    plan.input_topologies.push(state);
+    project(
+        &input["operation"],
+        BREAK,
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&d),
+    )
+}
+
+type Projection = Result<(Value, Vec<String>), String>;
+
 #[test]
-fn an_onshape_flange_and_corner_break_stop() {
-    let d = onshape_plate(2.0);
-    let plan = Plan::new(&d).unwrap();
-    for (kind, reason) in [
-        ("flange", "Onshape edge flanges are not supported yet"),
-        ("break_corner", "break_corner operands are not supported"),
+fn a_corner_break_is_a_blend_of_the_edge_across_the_sheet() {
+    let edges = json!({"kind":"historical","value":{
+        "state":"before","edges":["corner"],"native":"design input edges"}});
+    let (round, _) = corner_break(&["C"], "round", |_| {}).unwrap();
+    assert_eq!(
+        round,
+        json!({"kind":"fillet","value":{"groups":[
+            {"edges":edges,"radius":{"kind":"constant","radius":3.0}}]}})
+    );
+    let (chamfer, _) = corner_break(&["C"], "chamfer", |_| {}).unwrap();
+    assert_eq!(
+        chamfer,
+        json!({"kind":"chamfer","value":{"flip_direction":false,"groups":[
+            {"edges":edges,"spec":{"kind":"distance","distance":3.0}}]}})
+    );
+}
+
+#[test]
+fn a_corner_break_that_names_no_single_corner_says_why() {
+    for (pick, reason) in [
+        ("L", "doesn't run straight across the sheet's thickness"),
+        ("F", "is a face"),
+        ("X", "names nothing"),
     ] {
-        let why = project(
-            &sheet(kind, json!({})),
-            "onshape:model:feature#wall",
-            &plan,
-            &Sketches::new(&d),
-            &Binder::new(&d),
-        )
-        .unwrap_err();
-        assert!(why.contains(reason), "{why}");
+        let why = corner_break(&[pick], "round", |_| {}).unwrap_err();
+        assert!(why.contains(reason), "{pick}: {why}");
     }
+    // One pick that names no corner stops the whole step: none is left out silently.
+    assert!(corner_break(&["C", "L"], "round", |_| {}).is_err());
+    let twice = corner_break(&["C"], "round", |input| {
+        input["state"]["entity_names"][1]["native"] = named_edge("C");
+    });
+    assert!(twice.unwrap_err().contains("more than one entity"));
+    let other = corner_break(&["C"], "round", |input| {
+        input["state"]["input_of"] = json!("onshape:model:feature#wall");
+    });
+    assert!(other.unwrap_err().contains("no stored model before it"));
 }
 
 #[test]
@@ -2026,6 +2116,86 @@ fn a_closed_corner_that_cannot_be_written_names_its_condition() {
 }
 
 #[test]
+fn a_corner_break_takes_the_edge_its_pick_states_beside_the_name() {
+    let stated = |resolved: Value| {
+        corner_break(&["C"], "round", |input| {
+            input["operation"]["kind"]["value"]["corners"]["picks"]["value"][0]["resolved"] =
+                resolved;
+        })
+    };
+    let (row, _) = stated(json!([{"kind":"edge","value":"corner"}])).unwrap();
+    assert_eq!(
+        row["value"]["groups"][0]["edges"]["value"]["edges"],
+        json!(["corner"])
+    );
+    // The name and the entity beside it must be the same edge of the model before it.
+    let other = stated(json!([{"kind":"edge","value":"long"}])).unwrap_err();
+    assert!(other.contains("disagree"), "{other}");
+    let several = stated(json!([{"kind":"edge","value":"corner"},{"kind":"edge","value":"long"}]));
+    assert!(several.unwrap_err().contains("no single entity"));
+    let unnamed = |edge: &str| {
+        corner_break(&["C"], "round", |input| {
+            input["state"]["entity_names"] = json!([]);
+            input["operation"]["kind"]["value"]["corners"]["picks"]["value"][0]["resolved"] =
+                json!([{"kind":"edge","value":edge}]);
+        })
+    };
+    assert!(unnamed("corner").is_ok());
+    assert!(unnamed("gone").unwrap_err().contains("not an edge"));
+}
+
+#[test]
+fn a_corner_break_without_a_known_shape_or_size_is_not_guessed() {
+    let native = corner_break(&["C"], "round", |input| {
+        input["operation"]["kind"]["value"]["shape"] = json!({"kind":"native","value":"conic"});
+    });
+    assert!(native
+        .unwrap_err()
+        .contains("neither a round nor a chamfer"));
+    let unsized_break = corner_break(&["C"], "round", |input| {
+        input["operation"]["kind"]["value"]
+            .as_object_mut()
+            .unwrap()
+            .remove("size");
+    });
+    assert!(unsized_break.unwrap_err().contains("states no size"));
+    let option = corner_break(&["C"], "round", |input| {
+        input["operation"]["native_options"] = json!({"onshape:other":
+            {"kind":"bool","value":{"kind":"literal","value":true}}});
+    });
+    assert!(option.unwrap_err().contains("onshape:other"));
+}
+
+#[test]
+fn a_whole_onshape_flange_spans_its_edge() {
+    let d = onshape_plate(2.0);
+    let mut plan = Plan::new(&d).unwrap();
+    let edge = input_edge("far", 10.0);
+    plan.input_topologies.push(
+        json!({"id":"before","input_of":"onshape:model:feature#wall",
+            "edges":["far"],"edge_geometry":[edge]}),
+    );
+    let flange = sheet(
+        "flange",
+        json!({"edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},"native":named_edge("E"),
+            "witness":{"point":edge["interior"],"direction":edge["tangent"],
+                "endpoints":[edge["start"],edge["end"]],"curves":[]}}]}},
+            "bend":{"radius":{"kind":"literal","value":1.0},"radius_side":"inside"}}),
+    );
+    let (row, _) = project(
+        &flange,
+        "onshape:model:feature#wall",
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&d),
+    )
+    .unwrap();
+    assert_eq!(row["value"]["width"], json!({"kind":"full_edge"}));
+    assert_eq!(row["value"]["edges"]["value"]["edges"], json!(["far"]));
+}
+
+#[test]
 fn a_flange_set_back_from_its_ends_names_the_end_its_first_setback_is_measured_from() {
     let mut d = design();
     table_rule(&mut d);
@@ -2049,18 +2219,163 @@ fn a_flange_set_back_from_its_ends_names_the_end_its_first_setback_is_measured_f
     );
 }
 
-#[test]
-fn an_onshape_edge_flange_is_refused_whatever_width_it_states() {
-    let d = design();
-    let refused = flange(
-        &json!({}),
-        "onshape:model:feature#flange",
-        &Plan::new(&d).unwrap(),
-        &Binder::new(&Value::Null),
-    )
-    .unwrap_err();
-    assert!(
-        refused.contains("on a whole edge or on part of one"),
-        "{refused}"
+/// The options of a sheet-metal start or flange as cadmpeg keeps them.
+fn onshape_options(rows: &[(&str, Value)]) -> Value {
+    let rows = rows.iter().map(|(name, value)| {
+        let kind = if value.is_boolean() { "bool" } else { "text" };
+        (
+            format!("onshape:{name}"),
+            json!({"kind":kind,"value":{"kind":"literal","value":value}}),
+        )
+    });
+    Value::Object(rows.collect())
+}
+
+/// Flanges on two edges of a sheet 2 mm thick with 1 mm bends and K-factor 0.4, whose start
+/// keeps `start` and whose flange keeps `flange`.
+fn onshape_corner(start: &[(&str, Value)], flange: &[(&str, Value)]) -> Value {
+    let mut d = onshape_plate(2.0);
+    let mut wall = sheet("wall", json!({"rule":"r"}));
+    wall["native_options"] = onshape_options(start);
+    d["features"][1]["definition"]["operation"]["value"] = wall;
+    let mut plan = Plan::new(&d).unwrap();
+    let edges = [input_edge("near", 0.0), input_edge("far", 10.0)];
+    plan.input_topologies.push(
+        json!({"id":"before","input_of":"onshape:model:feature#wall",
+            "edges":["near","far"],"edge_geometry":edges}),
     );
+    let picks: Vec<_> = edges
+        .iter()
+        .map(|edge| {
+            json!({"target":{"kind":"native","value":{}},"native":named_edge("E"),
+                "witness":{"point":edge["interior"],"direction":edge["tangent"],
+                    "endpoints":[edge["start"],edge["end"]],"curves":[]}})
+        })
+        .collect();
+    let mut value = sheet(
+        "flange",
+        json!({"rule":"r","edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},
+            "bend":{"radius":{"kind":"literal","value":1.0},"radius_side":"inside"}}),
+    );
+    value["native_options"] = onshape_options(flange);
+    let sketches = Sketches::new(&d);
+    let binder = Binder::new(&d);
+    let (row, _) = project(
+        &value,
+        "onshape:model:feature#wall",
+        &plan,
+        &sketches,
+        &binder,
+    )
+    .unwrap();
+    row["value"].clone()
+}
+
+#[test]
+fn walls_that_meet_keep_the_onshape_gap_and_the_relief_that_reaches_the_sheet() {
+    let miter = [
+        ("autoMiter", json!(true)),
+        ("holdAdjacentEdges", json!(false)),
+    ];
+    // Half the flat bend is 0.7854 * (1 + 0.4 * 2) = 1.4137 mm, so a circle reaches the corner of
+    // the sheet from a radius of 1.9993 mm on.
+    let round = |size: &str| {
+        vec![
+            ("minimalClearance", json!("0.3 mm * 2")),
+            ("defaultCornerStyle", json!("SIZED_ROUND")),
+            ("defaultRoundReliefDiameter", json!(size)),
+        ]
+    };
+    let square = |size: &str| {
+        vec![
+            ("minimalClearance", json!("0.6 mm")),
+            ("defaultCornerStyle", json!("SIZED_RECTANGLE")),
+            ("defaultSquareReliefWidth", json!(size)),
+        ]
+    };
+    let simple = vec![
+        ("minimalClearance", json!("0.6 mm")),
+        ("defaultCornerStyle", json!("SIMPLE")),
+    ];
+    for (start, relief) in [
+        (simple.clone(), Value::Null),
+        (round("3.9 mm"), Value::Null),
+        (round("4.1 mm"), json!({"shape":"round","size":4.1})),
+        (square("3 mm"), json!({"shape":"rectangular","size":3.0})),
+    ] {
+        let row = onshape_corner(&start, &miter);
+        assert!(row.get("corner_refusal").is_none(), "{row}");
+        assert_eq!(row["corner"]["gap"], 0.6);
+        assert_eq!(row["corner"]["relief"], relief);
+    }
+    let mut spaced = simple.clone();
+    spaced.push(("clearance", json!("1 mm")));
+    for (start, flange, reason) in [
+        (square("2.5 mm"), miter.to_vec(), "too small to reach"),
+        (round("#hole"), miter.to_vec(), "plain positive length"),
+        (
+            simple.get(1..).unwrap().to_vec(),
+            miter.to_vec(),
+            "minimal gap",
+        ),
+        (
+            simple.get(..1).unwrap().to_vec(),
+            miter.to_vec(),
+            "relief style",
+        ),
+        (spaced, miter.to_vec(), "extra clearance"),
+        (
+            simple.clone(),
+            vec![("autoMiter", json!(true))],
+            "automatic miter",
+        ),
+        (
+            simple,
+            vec![
+                ("autoMiter", json!(false)),
+                ("holdAdjacentEdges", json!(false)),
+            ],
+            "automatic miter",
+        ),
+    ] {
+        let row = onshape_corner(&start, &flange);
+        assert!(row.get("corner").is_none(), "{row}");
+        let why = row["corner_refusal"].as_str().unwrap();
+        assert!(why.contains(reason), "{reason}: {why}");
+    }
+}
+
+#[test]
+fn an_onshape_flange_over_part_of_its_edge_says_why_it_stops() {
+    let d = onshape_plate(2.0);
+    let mut plan = Plan::new(&d).unwrap();
+    let edge = input_edge("far", 10.0);
+    plan.input_topologies.push(
+        json!({"id":"before","input_of":"onshape:model:feature#wall",
+            "edges":["far"],"edge_geometry":[edge]}),
+    );
+    let run = |first: f64, second: f64| {
+        let flange = sheet(
+            "flange",
+            json!({"edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"native","value":{}},"native":named_edge("E"),
+                "witness":{"point":edge["interior"],"direction":edge["tangent"],
+                    "endpoints":[edge["start"],edge["end"]],"curves":[]}}]}},
+                "width":{"kind":"from_ends","value":{"first":{"kind":"literal","value":first},
+                    "second":{"kind":"literal","value":second}}},
+                "bend":{"radius":{"kind":"literal","value":1.0},"radius_side":"inside"}}),
+        );
+        project(
+            &flange,
+            "onshape:model:feature#wall",
+            &plan,
+            &Sketches::new(&d),
+            &Binder::new(&d),
+        )
+    };
+    for (first, second) in [(2.0, 3.0), (0.0, 3.0), (2.0, 0.0)] {
+        assert_eq!(run(first, second).unwrap_err(), ONSHAPE_PARTIAL);
+    }
+    let (row, _) = run(0.0, 0.0).unwrap();
+    assert_eq!(row["value"]["width"], json!({"kind":"full_edge"}));
 }

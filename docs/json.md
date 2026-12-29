@@ -120,8 +120,9 @@ face/cap sketch attachments without a stored complete frame, up-to-next extents 
 exact stored-target coverage, ambiguous directed region boundaries
 and missing required hole facts retain `onshape/history.not-supported` with a specific
 reason. `onshape/history.hole-default-assumed` means the hole's record leaves out a value, such
-as its drill point angle or threaded depth, and Onshape's default was read instead; the hole stays
-native in the projected history unless it goes through the whole part. `onshape/record.malformed`
+as its drill point angle or threaded depth, and Onshape's default was read instead; the hole
+stays editable with that value, and like every step it is kept only where its rebuilt shape fits the
+stored one. `onshape/record.malformed`
 means a stored record is unreadable, contradicts another record, or repeats an earlier feature; the
 loss names the record. When two records give one feature id different content, that feature stays
 native in the projected history. A repeat with the same content changes nothing. When the reader
@@ -373,6 +374,12 @@ geometry of that component.
 plane, axis, or point of another component where the step states it or where the components are
 now, and says why that isn't certain to be its place. The step doesn't stop for this, but it can
 for another reason: a revolve that ends at a plane isn't supported yet.
+`history/body-shown` (Degraded, subject `history`) names the bodies of a finished assembly that are
+the original ones at their place and are shown, though the original hides them.
+`history/body-hidden` says the same of bodies that are hidden, though the original shows them.
+Neither changes the check's result. `history/body-shown` also counts construction bodies that no
+step builds and that could not be hidden, and, with the part as subject, hidden bodies of an
+imported part that have no name of their own there.
 `history/names-left-out` (Info) counts the stored names of faces, edges, and corners that mention a
 step the state they belong to doesn't contain. Only those names are left out; a step that picks one
 of them by that name is not converted.
@@ -508,7 +515,7 @@ Explicit output paths keep their given extension. The container format stays `so
 | `estimate` | Quick pre-read estimate, including on memory refusals: `peak_bytes` and `seconds` are unsigned integers; `seconds_exact` is an additive fractional-second elapsed estimate (`seconds` is its ceiling); time bands apply to `seconds_exact`; `band` is the legacy shared heuristic (`0.5` means ±50%); `memory_band` is the separate relative RAM band and `time_band` is a relative time band or `null` when uncalibrated. `history_memory_uncertain` is `true` when history is kept and its memory is not measured well for the format (SolidWorks parts and assemblies): the peak can then be far above `peak_bytes` and `memory_band`. `band` remains the shared compatibility field; current phase models use their total-memory envelope there, while older combined models retain their heuristic. `null` when unavailable. No design is decoded; a Fusion archive's designs are read one at a time for their own directories. Calibrated on measured conversions (see [Choosing what to keep](presets.md)). Measured formats add independent read, conversion, and checking costs; other formats keep their combined heuristic. |
 | `source_version` | The version of the program that saved the input file, as `major.minor.revision` numbers, read from the file's own numeric record. Recorded for Inventor files only (the `RSeDb` database's saving-application version; the newest when a file holds several; Inventor's major number is its release year minus 1996, so `25` is 2021). Omitted for every other format and when the file states none. Only the input file's own version is recorded, never a part's or component's. This is not preflight's `scan.source_version`, which is always `null` today and is read before conversion. |
 | `threads` | `{requested, used}` records the per-part worker limit (`0`: automatic, `1`: serial) and the bounded maximum used across component slicing and SolidCraft preparation. Counts are limited by part count and available memory, and never below `1`. Present on SolidCraft writes and on assembly reads that reach component slicing, including inspection and other output formats; omitted for pre-read estimates and reads/writers with no part-worker stage. Batch entries and watch reports carry it within each conversion report. Native decoding stays serial. |
-| `solidcraft` | SolidCraft output only: `target` is the selected `x.y` minor; `found` is the discovered CLI release as `x.y.z`, or null when unavailable or not checked. `known_newest` is the newest known minor (`0.73`). `status` is `newer`, `too_old`, `older_than_target`, `older_loses_history`, `current`, or `none_found`. `older_than_target` means the installed release meets the 0.18.2 floor but is older than the selected output target; update SolidCraft or select an older target. The history status requires an older installed release and a selected target whose writer gates retain less history than newest; `current` includes older releases with no gated history loss. Included even with verification off. When `found` is null, `search` says why: `outcome` (`not_found`, or `found_no_answer` when a CLI was found but did not report its version in time) and `places`, each `{"place", "outcome"}` for `SOLIDCRAFT_CLI`, `PATH`, `beside Dutchman` and the platform's install folders (`Program Files`, `Program Files (x86)`, `per-user install folder`, `Windows registry`, `Applications`, `user Applications`, and on Linux `Flatpak`, tried only when nothing else was found), with `outcome` `unset`, `set_but_missing`, `not_found`, `found` or `used`. This local report adds each `path` and the `cli` chosen; the [anonymous report](report-anon.md) does not. An explicit target wins; otherwise the supported found or cached version capped at the default, or the support-window floor (`WINDOW_OLDEST`, currently 0.63.0) when an installed CLI cannot answer after a 3-second probe and one 15-second retry. With no CLI, the built-in default (0.69) is targeted. `target_reason` explains the selection: `explicit`, `installed_or_cached`, `cli_unreadable` (support-window floor), or `no_cli` (built-in default). With `no_cli` nobody picked a release and none was found, so say that the written file needs SolidCraft `target` or newer; an explicit target (`--solidcraft-version x.y.z`, or `solidcraft_version` over MCP) picks an older one. |
+| `solidcraft` | SolidCraft output only: `target` is the selected `x.y` minor; `found` is the discovered CLI release as `x.y.z`, or null when unavailable or not checked. `known_newest` is the newest known minor (`0.76`). `status` is `newer`, `too_old`, `older_than_target`, `older_loses_history`, `current`, or `none_found`. `older_than_target` means the installed release meets the 0.18.2 floor but is older than the selected output target; update SolidCraft or select an older target. The history status requires an older installed release and a selected target whose writer gates retain less history than newest; `current` includes older releases with no gated history loss. Included even with verification off. When `found` is null, `search` says why: `outcome` (`not_found`, or `found_no_answer` when a CLI was found but did not report its version in time) and `places`, each `{"place", "outcome"}` for `SOLIDCRAFT_CLI`, `PATH`, `beside Dutchman` and the platform's install folders (`Program Files`, `Program Files (x86)`, `per-user install folder`, `Windows registry`, `Applications`, `user Applications`, and on Linux `Flatpak`, tried only when nothing else was found), with `outcome` `unset`, `set_but_missing`, `not_found`, `found` or `used`. This local report adds each `path` and the `cli` chosen; the [anonymous report](report-anon.md) does not. An explicit target wins; otherwise the supported found or cached version capped at the default, or the support-window floor (`WINDOW_OLDEST`, currently 0.65.0) when an installed CLI cannot answer after a 3-second probe and one 15-second retry. With no CLI, the built-in default (0.69) is targeted. `target_reason` explains the selection: `explicit`, `installed_or_cached`, `cli_unreadable` (support-window floor), or `no_cli` (built-in default). With `no_cli` nobody picked a release and none was found, so say that the written file needs SolidCraft `target` or newer; an explicit target (`--solidcraft-version x.y.z`, or `solidcraft_version` over MCP) picks an older one. |
 | `choices` | `part_positions` is `smart` (default), `last-shown`, or `first-placed`. Smart admits current poses after checking touching joints, assembly bounds, and repeated inserted designs; last-shown uses available current poses; first-placed ignores later moves. Compatibility `stored_placements` is true only for first-placed. Selected `preset` (`fast`, `standard`, or `full`) and effective `history`, `sketches`, and `joints` booleans after narrowing. `history` is false when Standard leaves history out to fit memory. These describe requested retention, not proof that every feature maps. FreeCAD output honors history only. |
 | `verify` | SolidCraft output: false when SolidCraft checking was turned off (`--no-verify`, MCP `verify: false`), true otherwise. Kept out of `choices` so it never changes when a journal entry is reused. The text reports use it to say whether an unchecked history needs checking turned back on or only a STEP export beside the file. |
 | `part_positions` | Per-conversion placement summary: `mode`, `total`, and disjoint rule counts `displayed`, `current`, `first_placed` whose sum equals `total`. `displayed` counts saved-scene poses, directly bound or derived from agreeing displayed children, which take precedence without the current-pose guards. `bound_displayed` and `derived_holders` partition `displayed`. Only bound rows are used; an absent arena supplies none. `derived_holders` counts world poses inferred bottom-up from displayed children whose estimates agree within 0.001 mm and 1e-6 rotation entries; `holder_conflicts` counts disagreements; the holder keeps its first placement. In Smart a displayed holder whose subtree would leave the grown bounds is counted under `bounds` and reverts with everything inside it, so `derived_holders` counts only holders still displayed. `fallbacks` counts `no_current_pose`, `ambiguous`, `unsupported`, `joints`, `bounds`, and `instances`. Fallback reasons can overlap for ambiguous carriers and are not a partition. Counts describe source occurrences including holders, excluding extra history representations. Smart keeps first placements for unsupported checks; bounds use conservative geometry envelopes. The matching Info note has subject `part positions`. `assumed` lists each part (not holders) whose position nothing confirms, as `{"part", "reason"}`, with `part` naming what holds it, outermost first: `identity` (the placement could not be read and the part sits at its design's origin; a Degraded loss names these), `later_pose_unused` (the file holds a later pose that was not used), or `only_stored_pose` (the stored pose is all the file holds and no joint holds the part). The last two are usually right, so an Info note names the first 20. With `first-placed`, only `identity` is listed, since that mode ignores later poses by choice. The anonymous report leaves part names out. A non-assembly read has zero counts; decode refusals may have no summary. |
@@ -652,7 +659,7 @@ is the whole of a sketch with several profiles. Onshape's whole sketch takes eve
 region, so a sketch whose outlines all lie apart needs no confirmation there.
 
 A helical sweep whose profile sketch is square to the helix at its start keeps that sketch for
-SolidCraft 0.64 and newer. Any other profile sketch on a plane across the coil's axis, and a square
+SolidCraft 0.69 and newer. Any other profile sketch on a plane across the coil's axis, and a square
 one for an older SolidCraft, is rewritten on a plane through the axis. The loss `history/coil-profile-moved` has level
 `Info`, names the helical sweep in `subject`, and says the sketch's dimensions were not kept. A profile
 already on a plane through the axis keeps its sketch and gets no such loss.
@@ -794,7 +801,7 @@ change replay order: the neutral ordinal controls it.
 SolidCraft version presentation uses minors: `solidcraft.target` and
 `solidcraft.known_newest` now contain `x.y` strings (for example, `"0.50"`), changing their
 previous `x.y.z` representation. `solidcraft.found` keeps the full CLI release (for example,
-`"0.44.0"`). Status comparisons use minors, so all 0.73 patches are current; 0.74 is newer
+`"0.44.0"`). Status comparisons use minors, so all 0.76 patches are current; 0.77 is newer
 and 0.17 is too old. Patch-sensitive writer gates and the internal 0.18.2 verification
 floor remain unchanged. Explicit `solidcraft_version` inputs still accept `x.y.z` for
 precise gate control.
@@ -938,7 +945,7 @@ For older targets, `history.features[].reason` says
 `needs SolidCraft 0.25 patch 1 or newer (target 0.18)` (with the actual target), and the history
 line explains the blocker. `--solidcraft-version x.y.z` selects the target on `convert`,
 `convert-all`, and `watch`; it must be at least 0.18.2. By default the found verification
-CLI's version is used, even with `--no-verify`, else the default (currently 0.69). The supported rolling 14-day window is currently 0.63–0.73;
+CLI's version is used, even with `--no-verify`, else the default (currently 0.69). The supported rolling 14-day window is currently 0.65–0.76;
 older targets down to 0.18.2 retain the existing feature simplifications.
 When a written coil or flat entry-recess tip uses the newer mapping, the history line
 includes the actual target, such as `target SolidCraft 0.25 patch 1`. No new report fields are added. Counterbore and countersink holes use an explicit flat tip
@@ -1243,6 +1250,10 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `wrong_bodies.message` | string | How many bodies differ, and what to do. | With `wrong_bodies`. |
 | `wrong_bodies.count` | integer | Bodies of the original without a match, and bodies too many. | With `wrong_bodies`. |
 | `wrong_bodies.names` | array of strings | The names of those bodies, at most 100. | With `wrong_bodies`. |
+| `misplaced_parts` | object | Parts are not where the file says they are; see [Parts in another place](#parts-in-another-place). | When a Fusion design states a part's place and the part is written at another. |
+| `misplaced_parts.message` | string | How many parts, the first three, and what to do. | With `misplaced_parts`. |
+| `misplaced_parts.count` | integer | Parts that stand in another place. | With `misplaced_parts`. |
+| `misplaced_parts.names` | array of strings | The names of those parts, at most 100. | With `misplaced_parts`. |
 | `script_differences` | object | The design is not the shape its OpenSCAD script describes; see [Designs that differ from their script](#designs-that-differ-from-their-script). | When a statement of the script is left out or built another way. |
 | `script_differences.message` | string | How many places differ, the first three, and what to do. | With `script_differences`. |
 | `script_differences.count` | integer | Statements left out or built another way. | With `script_differences`. |
@@ -1272,13 +1283,14 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `missing_geometry.parts[].missing_copies.count` | integer or null | How many copies the source shows; null when it doesn't say. | When `missing_copies` is set. |
 | `missing_geometry.parts[].missing_copies.kind` | string | `array` or `link`. | When `missing_copies` is set. |
 | `missing_geometry.parts[].first_feature_only` | boolean | True when only the part's first feature could be read, so an unknown part of its shape may be missing. | For each affected part. |
+| `missing_geometry.parts[].flexible_part` | boolean | True when the part has the shape of its own file and not the one a SolidWorks assembly gives it. | For each affected part. |
 | `missing_geometry.parts[].message` | string | What is missing from this part. | For each affected part. |
 | `missing_geometry.parts[].missing_bodies` | array of objects | Missing bodies that SolidCraft named; empty when it named none clearly. At most `bodies_missing`. | For each affected part. |
 | `missing_geometry.parts[].missing_bodies[]` | object | One missing body. | For each named body. |
 | `missing_geometry.parts[].missing_bodies[].name` | string | The body's name. | For each named body. |
 | `missing_geometry.parts[].missing_bodies[].reason` | string or null | `faces_do_not_fit` or `solid_not_closed`; null when SolidCraft gives no reason of these. | For each named body. |
 | `missing_geometry.parts[].name` | string | Part or body name. | For each affected part. |
-| `missing_geometry.parts[].open_solids` | unsigned integer | Source solids that open as surfaces. | For each affected part. |
+| `missing_geometry.parts[].open_solids` | unsigned integer | Source solids that open as surfaces, also when we left out one of their faces while reading the file. | For each affected part. |
 | `missing_geometry.parts[].preview_area_mm2` | number or null | Area of the file's own preview, when it is clearly more than the result's. | For each affected part. |
 | `missing_geometry.parts[].preview_size_mm` | array or null | X, Y, and Z size of the file's own preview, when it is clearly larger than the result. | For each affected part. |
 | `missing_geometry.parts[].solids` | unsigned integer | Source solid count. | For each affected part. |
@@ -1542,6 +1554,30 @@ can change them without changing the shape. Merged face counts avoid periodic se
 matching counts alone still do not establish surface equivalence. Closure must match the source, allowing sheets
 that are open in both. Manifoldness is `not_checked` because the evaluator exposes no explicit
 manifold result; closure and counts do not establish it.
+
+Each body's `checks.surfaces` also compares the total area on each supporting plane,
+cylinder, cone, sphere, and torus. Its `status` is `pass`, `fail`, `not_checked` with
+`body` and `reason`, or `not_confirmed` with `body` and a possible unmatched `surface`.
+For solid bodies whose supporting surfaces agree, faces are paired by surface, area,
+and area centroid. A face without a partner may have been split differently, so this
+alone never fails the check. Dutchman asks `inspect.classify_points` for the material
+on both sides of such source faces. When the point SolidCraft lists for a curved face
+lies beside the face, `inspect.distance_to_body` first gives the nearest point on it. A failure requires five opposite replay answers
+on one side and clear source answers on both sides, including points twice as deep.
+A face is confirmed when both designs change from outside to material at its middle
+and no sampled point contradicts, also near an edge or in a thin wall.
+Sampling uses three times the existing box position allowance as its depth and lateral
+spacing. Open bodies skip material classification, because they have no inside.
+
+If material classification is unavailable or inconclusive, `checks.surfaces` remains
+`not_confirmed` with `body`, `reason`, and `faces_without_partner` (the remaining
+unresolved source faces). Missing face centroids give `not_checked` with a reason.
+Neither outcome rejects the history or calls it verified. At most 210 unmatched faces
+per body are sampled, in batches of 32 bodies and at most 256 points per command;
+unexamined faces stay unconfirmed. SolidCraft has both commands from 0.70 on. An older version
+may lack one of them; that leaves the status as it is, and `sides_not_checked` says that these
+`faces_without_partner` need SolidCraft 0.70 or newer. Classification shares the existing surface-check
+deadline and each run is limited to 4,096 commands, including imported body pieces.
 
 `parameters` lists source parameter ids, mapped `name`, canonical `unit` (`mm`, `deg`,
 empty for scalars, or null), declared replay `written_unit` (or null), and a `check`.
@@ -2087,7 +2123,7 @@ also add `kind` and, for check failures, `findings` and `curve_kinds`; their exi
 `message` stays private. Other failures use diagnostic kind `other`.
 A design that was written but isn't whole has no error. Its `kind` is then `incomplete`, and `code`
 says why: `missing_linked_components`, `unplaced_parts`, `excluded_pattern_copies`,
-`parts_without_files`, `missing_geometry`, `wrong_bodies`, `edges_off_faces`,
+`parts_without_files`, `missing_geometry`, `wrong_bodies`, `misplaced_parts`, `edges_off_faces`,
 `differs_from_script`, or `steps_do_not_rebuild`. A stopped conversion has kind `timed_out`, `stuck_design`, `canceled`,
 `out_of_memory`, or `worker_exit`, with a `code` when the reason has a fixed one. `code` is left
 out otherwise.
@@ -3474,7 +3510,7 @@ or intersection could have split the body. Where only holes could have split it,
 assumes that no later hole removes one of the pieces completely.
 
 The Info code `design-history/plane-limit-fixed`, with the feature name as subject, says
-that an extrude ends at a plane made from other geometry or placement steps. The plane
+that an extrude starts or ends at a plane made from other geometry or placement steps. The plane
 keeps its stored position; the link to what it was made from is not kept.
 
 The Info code `history/next-end-as-all`, with the feature name as subject, says that a cut
@@ -3694,6 +3730,7 @@ cover the wrong side of its edge. `ok` is then `false`, `verification.status` is
 | `parts[].faces`, `parts[].faces_missing` | Faces in the source, and how many of them the result lacks. Faces we couldn't read are included. |
 | `parts[].missing_copies` | Set when a FreeCAD file shows an array or a link whose copies aren't in the design: `kind` (`array` or `link`) and `count` (`null` when the file doesn't say). The other counts are then 0. Hidden objects, and arrays and links that show nothing in FreeCAD either, are not listed. |
 | `parts[].first_feature_only` | `true` when the part's stored faces couldn't be read and only its first feature could be rebuilt. What later features change may be missing, and we can't say how many faces that is. |
+| `parts[].flexible_part` | `true` when a SolidWorks assembly makes the part flexible. It then has the shape of its own file, not the one the assembly gives it. `parts[].name` is the component in the assembly, or empty when we can't tell which one it is. The counts are then 0. |
 | `parts[].edges_unread` | Edges whose curve we couldn't read, when SolidCraft didn't check the result. |
 | `parts[].solids`, `parts[].open_solids`, `parts[].solids_without_volume` | Solids in the source, how many open as open surfaces, and how many SolidCraft can't measure a volume for. |
 | `parts[].bodies`, `parts[].bodies_missing` | Bodies in the source, and how many the result lacks. |
@@ -3708,13 +3745,20 @@ The opened result decides. Faces that SolidCraft merges or splits are not missin
 solid is closed and, where the source states a volume, has that volume. A surface body can't
 close, so the surface bodies are compared on their own: together they may open with fewer faces
 only by as many as can be merged, that is, neighboring faces on one surface that share an edge.
-When that is all that is wrong, `faces_missing` counts the surface faces gone beyond that. When
+Surface faces the STEP writer recorded as left out always count in `faces_missing`, before
+merging explains any remaining shortage. Each face counts once, even when several writer losses
+name it or it was already counted as unread. In assemblies, each placement counts its part's
+omitted faces. This uses the existing missing-geometry report and partial exit code 3.
+When that is all that is wrong, `faces_missing` counts the surface faces gone beyond merging. When
 they can't be compared, the loss `geometry/faces-not-compared` says so. In an assembly, the faces
 of all placed surfaces are first compared together; when too many are gone, the parts with
 surface bodies are opened one by one, within the time of the opening check, and each is reported
 by its own count. When every one of them is whole on its own, the `Degraded` loss
 `geometry/assembly-faces-missing` says how many surface faces the assembly lacks; where closed
-bodies may hold them, `geometry/faces-not-compared` says that instead. Solids and parts that
+bodies may hold them, `geometry/faces-not-compared` says that instead. The closed
+bodies are counted the same way: when fewer of them open with a volume than the assembly places,
+the parts are opened one by one, and what they don't account for is reported by the body's name,
+or for the assembly as a whole, with exit code 3. Solids and parts that
 are left out by name count in `message` and are listed under `losses`; a part file that was not
 found does not make the result partial.
 
@@ -3809,6 +3853,14 @@ its original geometry. If a body has another volume or place,
 `ok` is `false`, `verification.status` is `partial`, and the exit code is 3. The `reason` code is
 `wrong_bodies` unless geometry or parts are also missing. The file keeps its history, also in a
 folder run with a STEP file of the same name beside it.
+
+### Parts in another place
+
+A Fusion design can state where a part inside an inserted design stands. If the part is written at
+another place, `ok` is `false`, `verification.status` is `partial`, and the exit code is 3. The
+`reason` code is `misplaced_parts` unless geometry, bodies, or parts are also missing or wrong. A
+part whose place is only unconfirmed is listed in `part_positions.assumed`, and the exit code
+doesn't change.
 
 ### Designs that differ from their script
 

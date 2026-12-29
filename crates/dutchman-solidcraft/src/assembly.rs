@@ -1030,7 +1030,7 @@ pub(crate) struct PreparedHistory {
     partial_check: Option<Check>,
     /// The part the history is of, when it is not the part as sliced: the one with the steps
     /// other components hold that change only its bodies.
-    visited: Option<Box<Model>>,
+    pub(crate) visited: Option<Box<Model>>,
 }
 
 /// The decode losses the source reported for `part`'s own design. cadmpeg prefixes a loss from
@@ -1054,6 +1054,10 @@ pub(crate) fn prepare_history(
     source_losses: &[dutchman_core::Loss],
     progress: Option<&dutchman_core::Progress<'_>>,
 ) -> Result<PreparedHistory, Error> {
+    // A flexible part was rebuilt with its history.
+    if let Some(rebuilt) = writer.rebuilt.take(part) {
+        return Ok(rebuilt);
+    }
     let prepare =
         |part: &Model| prepare_sliced_history(writer, design, part, step, source_losses, progress);
     let Some(ir) = part
@@ -1108,7 +1112,7 @@ pub(crate) fn prepare_history(
 }
 
 /// Whether the history is complete and its replay matches the original.
-fn verified_whole(prepared: &PreparedHistory) -> bool {
+pub(crate) fn verified_whole(prepared: &PreparedHistory) -> bool {
     matches!(prepared.checked, Some(verify::Outcome::Matches))
         && prepared
             .mapping
@@ -1500,7 +1504,7 @@ struct Builder<'r> {
     features: Vec<Value>,
     /// The design's parameters, from every part whose history is written.
     params: Vec<Value>,
-    /// The sheet rules the parts' histories use, each once by name.
+    /// The sheet rules the parts' histories use, each under a name of its own.
     sheet_rules: Vec<Value>,
     /// Parameter names given so far.
     taken: BTreeSet<String>,
@@ -2581,6 +2585,15 @@ impl Builder<'_> {
         self.next_id = history.next_id;
         // No replay compares an assembly part's names, so its numbers stay.
         history::drop_names(&mut history.features);
+        let renamed = history::share_rules(
+            std::mem::take(&mut history.sheet_rules),
+            &mut history.features,
+            &mut self.sheet_rules,
+        );
+        for (old, new) in renamed {
+            let note = format!("{file}: {}", history::renamed_rule(&old, &new));
+            self.report.push(Severity::Info, history::SHEET_RULES, note);
+        }
         debug_assert_eq!(
             history::order::forward(&history.features),
             None,
@@ -2603,15 +2616,6 @@ impl Builder<'_> {
             }));
         }
         self.params.append(&mut history.params);
-        for rule in history.sheet_rules.drain(..) {
-            if !self
-                .sheet_rules
-                .iter()
-                .any(|known| known.get("name") == rule.get("name"))
-            {
-                self.sheet_rules.push(rule);
-            }
-        }
         self.looks.append(&mut history.looks);
         self.face_looks.append(&mut history.face_looks);
         self.report

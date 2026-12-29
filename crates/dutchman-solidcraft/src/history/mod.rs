@@ -95,6 +95,7 @@ pub(crate) use revolve::open::{
     contains as revolved_region_contains, is_region as is_revolved_region,
     needs_result as region_needs_result,
 };
+pub(crate) use sheet::{renamed_rule, share_rules, RULES as SHEET_RULES};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -218,7 +219,7 @@ pub(crate) struct History {
     /// shows it (SolidWorks, Inventor, Solid Edge, FreeCAD, Alibre and Creo do).
     pub(crate) hides_absorbed: bool,
     /// Names of the bodies the history builds that the source hides (a Fusion body with its
-    /// eye off). Imported bodies stay hidden through their STEP's INVISIBILITY; a body the
+    /// eye off), and of the construction bodies imported beside its steps; a body the
     /// history rebuilds has no STEP of its own, so the writer lists it in
     /// `visibility.hidden_bodies` instead.
     pub(crate) hidden_bodies: Vec<String>,
@@ -1352,7 +1353,39 @@ pub(crate) fn imported_restated(
         .collect();
     let names = faces::import_names(&mut ctx, &ids, Some(step));
     let face_looks = faces::looks(&mut ctx, report);
-    let hidden_bodies = hidden_bodies(&ctx, &Default::default()).0;
+    let (hidden_bodies, _) = hidden_bodies(&ctx, &Default::default());
+    // SolidCraft hides a body by its name: one the import gives no name of its own stays shown.
+    let shown = model
+        .ir
+        .geometry
+        .bodies
+        .iter()
+        .filter(|body| {
+            body.visible == Some(false)
+                && !matches!(body.kind, cadmpeg_ir::topology::BodyKind::Wire)
+                && !ctx.unwritten_bodies.contains(body.id.as_str())
+                && !ctx
+                    .named_bodies
+                    .iter()
+                    .any(|(id, name)| id == body.id.as_str() && hidden_bodies.contains(name))
+        })
+        .count();
+    if shown > 0 {
+        report.push_coded(
+            Severity::Degraded,
+            model.source_file.as_deref().unwrap_or(&model.name),
+            crate::CODE_BODY_SHOWN,
+            format!(
+                "{} hidden and could not be told apart by name in the import: hide {} by hand",
+                crate::count(
+                    shown,
+                    "body is shown that the source keeps",
+                    "bodies are shown that the source keeps"
+                ),
+                if shown == 1 { "it" } else { "them" },
+            ),
+        );
+    }
     Ok(History {
         features: if names.is_empty() {
             Vec::new()
@@ -1713,6 +1746,30 @@ impl History {
         self.features
             .iter()
             .any(|feature| feature.get("id").and_then(Value::as_u64) == Some(id))
+    }
+
+    /// Every body name the history states: those its steps give, use, color or hide.
+    fn known_bodies(&self) -> BTreeSet<String> {
+        let given = self
+            .features
+            .iter()
+            .filter_map(|feature| feature.get("body_names").and_then(Value::as_array))
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned);
+        let used =
+            self.features.iter().flat_map(order::references).filter_map(
+                |reference| match reference {
+                    order::Reference::Body(name) => Some(name.to_owned()),
+                    _ => None,
+                },
+            );
+        given
+            .chain(used)
+            .chain(self.looks.keys().cloned())
+            .chain(self.hidden_bodies.iter().cloned())
+            .chain(self.replayed_bodies.iter().flatten().cloned())
+            .collect()
     }
 
     fn replace_body_name(&mut self, old: &str, new: &str) {
@@ -2683,7 +2740,7 @@ impl<'a> Context<'a> {
         if let Some(k_factor) = k_factor {
             name.push_str(&format!(" K{k_factor}"));
         }
-        self.sheet_rules.push(sheet::SheetRule {
+        self.add_sheet_rule(sheet::SheetRule {
             thickness,
             thickness_expression: None,
             radius,
@@ -2692,8 +2749,28 @@ impl<'a> Context<'a> {
             relief_depth: None,
             gap,
             tear_corner: false,
-            name: name.clone(),
-        });
+            corner_relief: None,
+            name,
+            wanted: None,
+        })
+    }
+
+    /// Adds `rule` and returns its name: its own, or a numbered one where another rule already
+    /// has that name with other values. SolidCraft finds a rule by its name alone. A rule that
+    /// is already there is not added again.
+    fn add_sheet_rule(&mut self, mut rule: sheet::SheetRule) -> String {
+        let known: Vec<Value> = self
+            .sheet_rules
+            .iter()
+            .map(sheet::SheetRule::value)
+            .collect();
+        let (name, new) = sheet::free_rule_name(&rule.value(), &known);
+        if new {
+            if name != rule.name {
+                rule.wanted = Some(std::mem::replace(&mut rule.name, name.clone()));
+            }
+            self.sheet_rules.push(rule);
+        }
         name
     }
 
@@ -3147,18 +3224,11 @@ fn map_checked_until(
     mapping
 }
 
-/// Whether a custom Onshape feature's stored body stands in for it. Not supported yet: the
-/// history stops at such a step.
-const HOLDS_CUSTOM_FEATURES: bool = false;
-
 /// The ids of the source steps that are custom Onshape features: programmed by a user, so the
 /// source gives no construction for them. Only the reader's own loss says so, and it names the
 /// step. A name shared with a step that did not get that loss names none.
 fn custom_features(model: &Model, losses: &[dutchman_core::Loss]) -> BTreeSet<String> {
     use cadmpeg_ir::design::feature::FeatureOperation;
-    if !HOLDS_CUSTOM_FEATURES {
-        return BTreeSet::new();
-    }
     let mut said: BTreeMap<&str, usize> = BTreeMap::new();
     for loss in losses {
         if loss.code.as_deref() != Some("onshape/history.not-supported") {
@@ -4718,7 +4788,8 @@ fn map_into(
                 let assumed = unlisted
                     .or(start)
                     .or_else(|| assumed_turn(feature))
-                    .or_else(|| base::assumed_loop_holes(feature, source_losses));
+                    .or_else(|| base::assumed_loop_holes(feature, source_losses))
+                    .or_else(|| base::assumed_start(feature, ctx.design, source_losses));
                 if let Some(why) = assumed.filter(|_| !imported_body) {
                     history.unconfirmed.insert(id);
                     history.assumed.insert(id, why);
@@ -4904,6 +4975,12 @@ fn map_into(
     history.hides_absorbed = hides_absorbed_sketches(model);
     history.looks = std::mem::take(&mut ctx.looks);
     history.default_bodies = std::mem::take(&mut ctx.default_bodies);
+    for rule in &ctx.sheet_rules {
+        if let Some(wanted) = &rule.wanted {
+            let note = sheet::renamed_rule(wanted, &rule.name);
+            report.push(Severity::Info, sheet::RULES, note);
+        }
+    }
     history.sheet_rules = ctx
         .sheet_rules
         .iter()

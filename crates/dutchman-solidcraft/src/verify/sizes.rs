@@ -216,7 +216,8 @@ pub(super) fn check(
 
 /// What the evidence of one comparison says about a history whose bodies match. Surfaces that
 /// were not compared, or may lie in a free-form face, and small features a mesh can't show leave
-/// it not confirmed. Feature sizes that could not be told are a note: the surfaces were compared.
+/// it not confirmed. Feature sizes that could not be told, and faces that this SolidCraft is too
+/// old to be asked about, are a note: the surfaces were compared.
 pub(crate) fn note(entry: &Value) -> Note {
     let checks: Vec<&Value> = entry
         .pointer("/geometry/bodies")
@@ -245,12 +246,37 @@ pub(crate) fn note(entry: &Value) -> Note {
         )));
     }
     if let Some(check) = with("not_confirmed") {
+        if let Some(reason) = check.get("reason").and_then(Value::as_str) {
+            return Some(Err(format!(
+                "not confirmed: on body {}, {reason}",
+                said(check, "body")
+            )));
+        }
         return Some(Err(format!(
             "not confirmed: on body {}, {} may lie in a free-form face",
             said(check, "body"),
             said(check, "surface")
         )));
     }
+    let old = checks
+        .iter()
+        .find(|check| check.get("sides_not_checked").is_some())
+        .map(|check| {
+            format!(
+                "on body {}, {}",
+                said(check, "body"),
+                said(check, "sides_not_checked")
+            )
+        });
+    match (size_note(entry), old) {
+        (Some(Ok(sizes)), Some(old)) => Some(Ok(format!("{sizes}; {old}"))),
+        (None, old) => old.map(Ok),
+        (sizes, _) => sizes,
+    }
+}
+
+/// What the evidence says about features too small to see on a body measured from a mesh.
+fn size_note(entry: &Value) -> Note {
     let sizes = entry.pointer("/geometry/feature_sizes")?;
     match sizes.get("status")?.as_str()? {
         "not_confirmed" => {
@@ -425,5 +451,27 @@ mod tests {
         let said = note(&entry(json!({"status": "pass"}), Some(untold)));
         assert!(matches!(said, Some(Ok(_))));
         assert_eq!(note(&entry(json!({"status": "pass"}), None)), None);
+    }
+
+    #[test]
+    fn a_solidcraft_too_old_for_a_look_is_a_note_and_takes_nothing_away() {
+        let old = json!({"status": "pass", "body": "A", "sides_not_checked": "it is old"});
+        let said = note(&entry(old.clone(), None));
+        assert_eq!(said, Some(Ok("on body A, it is old".to_owned())));
+        let untold = json!({"status": "not_checked", "reason": "why"});
+        let Some(Ok(both)) = note(&entry(old.clone(), Some(untold))) else {
+            panic!("a note")
+        };
+        assert!(both.ends_with("why; on body A, it is old"), "{both}");
+        // What leaves the design unconfirmed still does.
+        let small = json!({"status": "not_confirmed", "features": ["Hole1"]});
+        assert!(matches!(
+            note(&entry(old.clone(), Some(small))),
+            Some(Err(_))
+        ));
+        let mut open = old;
+        open["status"] = json!("not_confirmed");
+        open["surface"] = json!("a plane");
+        assert!(matches!(note(&entry(open, None)), Some(Err(_))));
     }
 }

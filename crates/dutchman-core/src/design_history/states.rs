@@ -4368,19 +4368,23 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         .filter(|body| body.kind != cadmpeg_ir::topology::BodyKind::Wire)
         .map(|body| body.id.as_str())
         .collect();
-    // Solid bodies whose surfaces are stated where the model has them.
-    let solids: Vec<&str> = records
-        .bodies
-        .iter()
-        .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid)
-        .filter(|body| {
-            body.transform
-                .is_none_or(|placed| placed == cadmpeg_ir::transform::Transform::identity())
-        })
-        .map(|body| body.id.as_str())
-        .collect();
+    // The bodies of a kind whose surfaces are stated where the model has them.
+    let unmoved = |kind: cadmpeg_ir::topology::BodyKind| -> Vec<&str> {
+        records
+            .bodies
+            .iter()
+            .filter(|body| body.kind == kind)
+            .filter(|body| {
+                body.transform
+                    .is_none_or(|placed| placed == cadmpeg_ir::transform::Transform::identity())
+            })
+            .map(|body| body.id.as_str())
+            .collect()
+    };
+    let solids = unmoved(cadmpeg_ir::topology::BodyKind::Solid);
+    let general = unmoved(cadmpeg_ir::topology::BodyKind::General);
     // `json!` copies what it is given, so the large rows are moved in.
-    Some(object([
+    let mut row = object([
         ("bodies", json!(held)),
         ("solid_bodies", json!(solids)),
         ("faces", json!(kept)),
@@ -4392,7 +4396,11 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         ("unsampled_faces", Value::Array(unsampled_faces)),
         ("body_writers", json!([])),
         ("vertices", json!([])),
-    ]))
+    ]);
+    if let Some(fields) = row.as_object_mut().filter(|_| !general.is_empty()) {
+        fields.insert("general_bodies".to_owned(), json!(general));
+    }
+    Some(row)
 }
 
 /// The fields of a face that sampling reads.

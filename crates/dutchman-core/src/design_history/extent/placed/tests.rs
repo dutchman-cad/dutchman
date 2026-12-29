@@ -1,11 +1,11 @@
 use super::*;
 
-const BLOCK: &str = "test:design:feature#2";
-const PLANE: &str = "test:design:feature#1";
-const SKETCH: &str = "test:design:sketch#1";
+const BLOCK: &str = "onshape:model:feature#2";
+const PLANE: &str = "onshape:model:feature#1";
+const SKETCH: &str = "onshape:model:sketch#1";
 
 fn native(name: &str) -> Value {
-    json!({"codec": "test", "value": {"kind": "text", "value": name}})
+    json!({"codec": "onshape", "value": {"kind": "text", "value": name}})
 }
 
 fn input(relation: &str, pick: Value) -> Value {
@@ -40,13 +40,17 @@ fn ending(end: Value) -> Value {
 
 /// A plane 20 mm above the model origin that looks down, then an extrude. The body before the
 /// extrude has a flat face at z = 6 whose outward side is down, a round face, and a corner.
-fn place(operation: &Value) -> Result<Option<Value>, String> {
-    place_in(operation, [PLANE, BLOCK])
+fn place(operation: &Value, feature: &str, reversed: bool) -> Result<Option<Value>, String> {
+    place_in(operation, feature, reversed, [PLANE, feature])
 }
 
 /// [`place`], with the two features in the timeline order `order`.
-fn place_in(operation: &Value, order: [&str; 2]) -> Result<Option<Value>, String> {
-    let feature = BLOCK;
+fn place_in(
+    operation: &Value,
+    feature: &str,
+    reversed: bool,
+    order: [&str; 2],
+) -> Result<Option<Value>, String> {
     let datum = json!({"id": PLANE, "name": "Plane", "definition": {"operation": {"kind": "datum", "value": {
         "element": {"kind": "plane", "value": {"inputs": [], "after": [], "resolved_in": {},
             "resolved": {"origin": xyz([1.0, 2.0, 20.0]), "normal": xyz([0.0, 0.0, -1.0]),
@@ -75,25 +79,49 @@ fn place_in(operation: &Value, order: [&str; 2]) -> Result<Option<Value>, String
         sketch: SKETCH,
         origin: [0.0, 0.0, 2.0],
         normal: [0.0, 0.0, 1.0],
+        reversed: Some(reversed),
     };
-    place_planes(operation, Some(profile), feature, &plan)
+    place_planes(
+        operation,
+        Some(profile),
+        &Binder::new(&design),
+        feature,
+        &plan,
+    )
 }
 
-fn height(operation: &Value, path: &str) -> f64 {
-    let placed = place(operation).unwrap().unwrap();
+fn height(operation: &Value, reversed: bool, path: &str) -> f64 {
+    let placed = place(operation, BLOCK, reversed).unwrap().unwrap();
     let plane = placed.pointer(path).unwrap();
     assert_eq!(plane["value"]["inputs"], json!([]));
     plane["value"]["resolved"]["origin"]["z"].as_f64().unwrap()
 }
 
-fn end_height(input: Value) -> f64 {
-    height(&ending(to_plane(json!([input]))), "/span/end")
+fn end_height(input: Value, reversed: bool) -> f64 {
+    height(&ending(to_plane(json!([input]))), reversed, "/span/end")
 }
 
 #[test]
 fn a_datum_or_a_flat_face_places_the_end() {
-    assert_eq!(end_height(input("coincident", on_plane())), 20.0);
-    assert_eq!(end_height(input("coincident", named("FLAT"))), 6.0);
+    assert_eq!(end_height(input("coincident", on_plane()), false), 20.0);
+    assert_eq!(end_height(input("coincident", named("FLAT")), false), 6.0);
+}
+
+#[test]
+fn a_positive_offset_lies_farther_along_the_travel_whichever_way_the_reference_looks() {
+    // The datum and the outward side of the face both look down.
+    assert_eq!(end_height(away(on_plane(), 3.0), false), 23.0);
+    assert_eq!(end_height(away(named("FLAT"), 3.0), false), 9.0);
+    // Traveling down, farther is lower.
+    assert_eq!(end_height(away(named("FLAT"), 3.0), true), 3.0);
+    // A negative offset stops short of the plane.
+    assert_eq!(end_height(away(on_plane(), -3.0), false), 17.0);
+    // The other side of the extrusion travels the other way.
+    let both = json!({"origin": {"kind": "profile_plane"}, "span": {"kind": "between",
+        "start": to_plane(json!([away(named("FLAT"), 3.0)])),
+        "end": to_plane(json!([away(on_plane(), 3.0)]))}});
+    assert_eq!(height(&both, true, "/span/start"), 9.0);
+    assert_eq!(height(&both, true, "/span/end"), 17.0);
 }
 
 #[test]
@@ -102,37 +130,35 @@ fn a_vertex_and_the_sketch_direction_place_the_end() {
     corner["witness"] = json!({"point": xyz([3.0, 5.0, 11.0]), "curves": []});
     let sketch = json!({"target": {"kind": "sketch", "value": SKETCH}});
     let vertex = input("coincident", corner);
-    let along = input("parallel", sketch);
-    let stated = ending(to_plane(json!([vertex, along])));
-    assert_eq!(height(&stated, "/span/end"), 11.0);
-    // The vertex alone does not say which way the plane looks.
-    let alone = ending(to_plane(json!([vertex])));
-    assert_eq!(place(&alone).unwrap(), None);
-    let unplaced = ending(to_plane(json!([
-        input("coincident", named("CORNER")),
-        along
-    ])));
-    assert!(place(&unplaced)
+    assert_eq!(end_height(vertex.clone(), false), 11.0);
+    let stated = ending(to_plane(json!([vertex, input("parallel", sketch)])));
+    assert_eq!(height(&stated, false, "/span/end"), 11.0);
+    let unplaced = ending(to_plane(json!([input("coincident", named("CORNER"))])));
+    assert!(place(&unplaced, BLOCK, false)
         .unwrap_err()
         .contains("vertex is not stored"));
 }
 
 #[test]
-fn a_start_plane_is_placed() {
+fn a_start_plane_is_placed_and_its_offset_is_refused() {
     let from = |input: Value| {
         json!({"origin": {"kind": "plane", "value": to_plane(json!([input]))["value"]},
             "span": {"kind": "between", "start": {"kind": "at_origin"},
                 "end": {"kind": "through_all"}}})
     };
     let start = from(input("coincident", on_plane()));
-    assert_eq!(height(&start, "/origin"), 20.0);
-    assert_eq!(place(&from(away(on_plane(), 3.0))).unwrap(), None);
+    assert_eq!(height(&start, false, "/origin"), 20.0);
+    assert!(place(&from(away(on_plane(), 3.0)), BLOCK, false)
+        .unwrap_err()
+        .contains("starting at an offset from a plane"));
 }
 
 #[test]
 fn what_does_not_fix_one_plane_is_never_placed() {
     let round = ending(to_plane(json!([input("coincident", named("ROUND"))])));
-    assert!(place(&round).unwrap_err().contains("not flat"));
+    assert!(place(&round, BLOCK, false)
+        .unwrap_err()
+        .contains("not flat"));
     // These keep the ordinary refusal.
     let mut moved = ending(to_plane(json!([input("coincident", on_plane())])));
     moved["span"]["end"]["value"]["after"] = json!([{"kind": "translate", "value": {"axis": "z",
@@ -140,17 +166,20 @@ fn what_does_not_fix_one_plane_is_never_placed() {
     let tangent = ending(to_plane(json!([input("tangent", on_plane())])));
     let unknown = ending(to_plane(json!([input("coincident", named("GONE"))])));
     for operation in [moved, tangent, unknown] {
-        assert_eq!(place(&operation).unwrap(), None);
+        assert_eq!(place(&operation, BLOCK, false).unwrap(), None);
     }
-    // The side an offset is measured to is not established.
+    // The side another program measures an offset to is not established.
     let offset = ending(to_plane(json!([away(on_plane(), 3.0)])));
-    assert_eq!(place(&offset).unwrap(), None);
+    assert_eq!(
+        place(&offset, "test:design:feature#2", false).unwrap(),
+        None
+    );
 }
 
 #[test]
 fn a_plane_that_comes_later_is_refused() {
     let end = ending(to_plane(json!([input("coincident", on_plane())])));
-    assert!(place_in(&end, [BLOCK, PLANE])
+    assert!(place_in(&end, BLOCK, false, [BLOCK, PLANE])
         .unwrap_err()
         .contains("does not come before it"));
 }

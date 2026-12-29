@@ -5,6 +5,26 @@ use crate::Report;
 /// The most bodies the sentence names.
 const NAMED: usize = 3;
 
+/// `names` in quotation marks, each once: the first few, and how many more there are.
+pub fn quoted_names(names: &[String]) -> String {
+    let mut once: Vec<&str> = Vec::new();
+    for name in names {
+        if !once.contains(&name.as_str()) {
+            once.push(name);
+        }
+    }
+    let more = once.len().saturating_sub(NAMED);
+    let mut named: Vec<String> = once
+        .iter()
+        .take(NAMED)
+        .map(|name| format!("\"{name}\""))
+        .collect();
+    if more > 0 {
+        named.push(format!("and {more} more"));
+    }
+    named.join(", ")
+}
+
 impl Report {
     /// Records the names of the bodies of the finished assembly that differ from the original
     /// ones at their place, replacing an earlier check. The result is then partial, whatever the
@@ -28,24 +48,9 @@ impl Report {
                 "{n} bodies of the finished assembly are not the original ones at their place"
             ),
         };
-        let mut names: Vec<&str> = Vec::new();
-        for name in &self.wrong_bodies {
-            if !names.contains(&name.as_str()) {
-                names.push(name);
-            }
-        }
-        let more = names.len().saturating_sub(NAMED);
-        let mut named: Vec<String> = names
-            .iter()
-            .take(NAMED)
-            .map(|name| format!("\"{name}\""))
-            .collect();
-        if more > 0 {
-            named.push(format!("and {more} more"));
-        }
         Some(format!(
             "{bodies} ({}). Compare the assembly with the original before you edit it.",
-            named.join(", ")
+            quoted_names(&self.wrong_bodies)
         ))
     }
 }

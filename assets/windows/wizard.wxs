@@ -1,0 +1,71 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+    <!-- Stock dialogs from WixToolset.UI.wixext, with a fixed per-user destination. -->
+    <UI Id="DutchmanUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <Property Id="WixUI_Mode" Value="Dutchman" />
+      <Property Id="WixUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+      <DialogRef Id="WelcomeDlg" />
+      <DialogRef Id="LicenseAgreementDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ExitDialog" />
+      <DialogRef Id="MaintenanceWelcomeDlg" />
+      <DialogRef Id="MaintenanceTypeDlg" />
+      <DialogRef Id="VerifyReadyDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="UserExit" />
+      <DialogRef Id="CancelDlg" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+
+      <Dialog Id="DutchmanOptionsDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="yes" Text="WixUI_Bmp_Banner" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="250" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Installation options" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="Choose how to open Dutchman Convert." />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="DesktopShortcut" Type="CheckBox" X="25" Y="85" Width="320" Height="18"
+                 Property="ADDDESKTOPSHORTCUT" CheckBoxValue="1" Text="Add a shortcut to the &amp;desktop" />
+        <Control Id="Location" Type="Text" X="25" Y="120" Width="320" Height="50" NoPrefix="yes"
+                 Text="Dutchman Convert installs for you only, without administrator rights. We install it in [INSTALLFOLDER]." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="&amp;Back" />
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="&amp;Install" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="LicenseAgreementDlg" />
+      <Publish Dialog="LicenseAgreementDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" />
+      <Publish Dialog="LicenseAgreementDlg" Control="Next" Event="NewDialog" Value="DutchmanOptionsDlg" Condition="LicenseAccepted = &quot;1&quot;" />
+      <Publish Dialog="DutchmanOptionsDlg" Control="Back" Event="NewDialog" Value="LicenseAgreementDlg" />
+      <Publish Dialog="DutchmanOptionsDlg" Control="Next" Property="DESKTOPCHOICEMADE" Value="1" Order="1" />
+      <Publish Dialog="DutchmanOptionsDlg" Control="Next" Event="EndDialog" Value="Return" Order="2" />
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <!-- The only launch entry point. No execute-sequence action, even when a property is supplied.
+           The app's own updater runs with /qb, which shows no finish page (UILevel 3). -->
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="OpenDutchman" Order="1"
+               Condition='WixUI_EXITDIALOGOPTIONALCHECKBOX = "1" AND UILevel = 5 AND NOT Installed AND NOT REINSTALL AND NOT REMOVE' />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+      <InstallUISequence>
+        <Show Dialog="WelcomeDlg" Before="ProgressDlg" Condition="NOT Installed" />
+        <Show Dialog="MaintenanceWelcomeDlg" Before="ProgressDlg" Condition="Installed AND NOT RESUME AND NOT Preselected" />
+        <Show Dialog="ResumeDlg" Before="ProgressDlg" Condition="Installed AND (RESUME OR Preselected)" />
+      </InstallUISequence>
+    </UI>
+    <!-- Common error text, progress, cancel, and success/failure sequence rows. -->
+    <UIRef Id="WixUI_Common" />
+    <SetProperty Id="WixUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open Dutchman now"
+                 After="FindRelatedProducts" Sequence="ui"
+                 Condition="NOT Installed AND NOT REINSTALL AND NOT REMOVE" />
+  </Fragment>
+</Wix>

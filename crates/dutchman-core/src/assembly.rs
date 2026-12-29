@@ -8,6 +8,7 @@
 
 pub(crate) mod consumed;
 mod export;
+mod flexible;
 mod foreign;
 mod freecad;
 mod history_slice;
@@ -47,12 +48,15 @@ use std::rc::Rc;
 
 use serde_json::Value;
 
+pub use flexible::{
+    flexible_use, forget_flexible_use, is_writer_key, moved_circles, FlexibleUse, MovedCircle,
+};
 pub use linked_copy::{LinkedBody, LinkedCopy, MirrorPlane};
 
 use crate::locate::Finder;
 #[cfg(test)]
 use crate::locate::PartSearch;
-use crate::placement::{compose, inverse, Placement3x4, IDENTITY};
+use crate::placement::{clean, compose, inverse, Placement3x4, IDENTITY};
 use crate::{Completeness, Error, Format, LeftOutGroup, Model, Report, Severity, Stage};
 
 /// The most part files one assembly may bring in.
@@ -400,7 +404,7 @@ fn all_hidden(part: &Model) -> bool {
 /// suppressed instance with its placement; placing it hidden would put its part's volume and
 /// faces in the written design (SolidCraft counts hidden bodies), which the file does not have.
 /// Inventor and Solid Edge hold a suppressed component in the product, so those are placed hidden.
-fn leave_out_solidworks_suppressed(
+pub(crate) fn leave_out_solidworks_suppressed(
     occurrences: &mut Vec<&Value>,
     report: &mut Report,
     solidworks_file: bool,
@@ -1351,6 +1355,86 @@ fn leave_out_unresolved_references(
     left_out
 }
 
+/// The parts of inserted Fusion designs that the reader omits because it could not read where
+/// the design inserts them. The model holds no occurrence for them, so only the reader's losses
+/// state them: one for each part of an omitted design the archive holds, and one for each
+/// insertion whose design is unknown too. Each with its name, where it has one, and with why it
+/// is left out.
+fn omitted_parts(report: &Report) -> Vec<(Option<String>, String)> {
+    let mut stated = 0usize;
+    let mut unknown = 0usize;
+    let mut parts: Vec<(Option<String>, String)> = Vec::new();
+    for loss in report.losses() {
+        // A design read from its own file counts its own; its losses carry its name here.
+        if loss.code.as_deref() != Some(loss.subject.as_str()) {
+            continue;
+        }
+        match loss.code.as_deref() {
+            // The second one is placed, at an assumed place.
+            Some("f3d/xref.occurrence-unplaced" | "f3d/xref.placement-identity-assumed") => {
+                stated += 1;
+            }
+            Some("f3d/xref.occurrence-unplaced-part") => {
+                let (design, name) = loss
+                    .detail
+                    .split_once(": part \"")
+                    .unwrap_or((loss.detail.as_str(), ""));
+                // The design that holds the part comes last when designs insert designs.
+                let design = design
+                    .rsplit_once(": xref ")
+                    .map(|(_, inner)| inner)
+                    .or_else(|| design.strip_prefix("xref "));
+                let name = name
+                    .rsplit_once("\" is omitted because")
+                    .map(|(name, _)| name.to_owned())
+                    .filter(|name| !name.trim().is_empty());
+                let subject = match (&name, design) {
+                    (Some(name), _) => format!("part \"{name}\""),
+                    (None, Some(design)) => {
+                        format!("a part without a name in the inserted design \"{design}\"")
+                    }
+                    (None, None) => "a part without a name".to_owned(),
+                };
+                parts.push((name, subject));
+            }
+            Some("f3d/xref.placement-undecoded")
+                if loss
+                    .detail
+                    .contains("external occurrence an unresolved target ") =>
+            {
+                unknown += 1;
+            }
+            _ => {}
+        }
+    }
+    // The reader states the unread placement of such a design a second time, without its target.
+    parts.extend(vec![
+        (None, "an inserted design".to_owned());
+        unknown.saturating_sub(stated)
+    ]);
+    parts
+}
+
+fn omitted_reason(subject: &str) -> String {
+    format!("{subject} is left out because the place where the design inserts it could not be read")
+}
+
+/// The [`omitted_parts`] as parts the assembly leaves out.
+fn omitted_insertions(report: &mut Report) -> Vec<LeftOut> {
+    let mut left_out = Vec::new();
+    for (name, subject) in omitted_parts(report) {
+        let reason = omitted_reason(&subject);
+        leave_out(
+            report,
+            &mut left_out,
+            (&subject, &name, None),
+            Stage::Map,
+            reason,
+        );
+    }
+    left_out
+}
+
 /// A decoder may retain a sketch selection beside a fallback historical face.
 /// Restore that resolved selection before slicing so its sketch comes along too.
 fn restore_sketch_profiles(document: &mut Value, sketches: &BTreeMap<String, usize>) {
@@ -1449,6 +1533,7 @@ fn local_components_in_document(
         external,
         report,
     ));
+    unstated.extend(omitted_insertions(report));
     let remaining: BTreeSet<&str> = document
         .pointer("/model/occurrences")
         .and_then(Value::as_array)
@@ -2544,7 +2629,7 @@ fn world_posed(document: &Value) -> BTreeSet<String> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|row| row.get("current_pose").is_some_and(|pose| !pose.is_null()))
+        .filter(|row| poses::current_pose(row).is_some())
         .filter_map(|row| row.get("id")?.as_str())
         .collect();
     document
@@ -2575,9 +2660,7 @@ fn unstored_poses(document: &Value) -> BTreeSet<String> {
         .iter()
         .chain(records("design_component_occurrences"))
         .filter(|row| {
-            ["transform", "current_pose"]
-                .iter()
-                .all(|key| row.get(key).is_none_or(Value::is_null))
+            row.get("transform").is_none_or(Value::is_null) && poses::current_pose(row).is_none()
         })
         .filter_map(|row| row.get("id")?.as_str())
         .collect();
@@ -2613,7 +2696,7 @@ fn source_posed(document: &Value) -> BTreeSet<String> {
         .iter()
         .chain(records("design_component_occurrences"))
         .filter(|row| {
-            row.get("current_pose").is_some_and(|pose| !pose.is_null())
+            poses::current_pose(row).is_some()
                 || row
                     .get("contained_poses")
                     .and_then(Value::as_array)
@@ -3700,7 +3783,9 @@ fn set_world_at(assembly: &mut Assembly, path: &[usize], world: &Placement3x4) {
         level = next;
     }
     if let Some(placement) = level.placements.get_mut(*last) {
-        placement.transform = compose(&inverse(&parent), world);
+        // `inverse` is exact only for a clean rotation, so rounding left in here would grow with
+        // every move.
+        placement.transform = clean(&compose(&inverse(&parent), world));
     }
 }
 
@@ -4850,9 +4935,14 @@ impl<'a> Tree<'a> {
             if !id.starts_with("onshape:") {
                 self.keep_studio_step(&mut copy);
             }
+            // What the assembly bends is no copy of another use of the same file.
+            let identity = match flexible_use(&copy) {
+                Some((using, _)) => Some(format!("flexible {}", using.shape)),
+                None => self.layout_identity(id),
+            };
             self.parts.push(copy);
             self.part_definitions.push(None);
-            self.part_identities.push(self.layout_identity(id));
+            self.part_identities.push(identity);
             let part = self.parts.len() - 1;
             self.external_built.insert(*key, part);
             return Ok(part);
@@ -5232,6 +5322,19 @@ pub(crate) fn geometry_only(
 ) -> Result<Model, String> {
     let slices = slicing::Index::value(document)?;
     slice(model, &slices, bodies, HistoryOwner::Unknown, name, false)
+}
+
+/// Hands `each` a way to take any number of [`geometry_only`] parts out of one reading of
+/// `document`.
+pub(crate) fn geometry_parts<T>(
+    model: &Model,
+    document: &Value,
+    each: impl FnOnce(&crate::TakePart<'_>) -> T,
+) -> Result<T, String> {
+    let slices = slicing::Index::value(document)?;
+    Ok(each(&|bodies, name| {
+        slice(model, &slices, bodies, HistoryOwner::Unknown, name, false)
+    }))
 }
 
 /// Whether any of `bodies` has a face.
@@ -5897,6 +6000,7 @@ fn slice(
         // The sketches the axes of revolves are unread lines of. A step doesn't need the sketch of an axis
         // it states solved, so the part can lack one, and then nothing moved the axis.
         let mut axes: Vec<(&str, String)> = Vec::new();
+        let mut turns = false;
         for id in keep.keys().filter(|id| !placed.contains_key(*id)) {
             if !rows.get(*id).is_some_and(|entry| {
                 entry.arena == "features" && (owned(entry.row) || adopted(entry.row))
@@ -5911,6 +6015,7 @@ fn slice(
             }) else {
                 continue;
             };
+            turns = true;
             let definition =
                 serde_json::to_value(&feature.definition).map_err(|err| err.to_string())?;
             axes.extend(
@@ -5919,9 +6024,28 @@ fn slice(
                     .map(|sketch| (*id, sketch)),
             );
         }
+        if turns {
+            let others: BTreeSet<String> = model
+                .ir
+                .design
+                .features
+                .iter()
+                .filter_map(|feature| rows.get(feature.id.as_str()))
+                .filter(|entry| !owned(entry.row))
+                .filter_map(|entry| feature_owner(entry.row))
+                .collect();
+            taken.apart = others.iter().any(|owner| {
+                !here
+                    .zip(world(owner))
+                    .or_else(|| Some((inside(owner)?, IDENTITY)))
+                    .is_some_and(|(here, there)| poses::close(&here, &there))
+            });
+        }
         for id in unprojected {
             keep.insert(id, ());
         }
+        // Sketches put where the components are now, with the component each belongs to.
+        let mut unshown: Vec<(&str, Option<String>)> = Vec::new();
         for sketch in used.iter().map(String::as_str) {
             let why = |reason: &str| {
                 format!(
@@ -6001,14 +6125,15 @@ fn slice(
                     .collect::<Vec<_>>()
             };
             // The stored results of the part's own steps say where the sketch was when they used it.
-            if let (None, Some(here), Some(there), Some(index)) = (proven, here, there, state_index)
-            {
-                let results = keep
-                    .keys()
-                    .filter(|id| rows.get(**id).is_some_and(|entry| owned(entry.row)))
-                    .filter_map(|id| index.borrowed.get(*id))
-                    .filter(|result| result.sketch == sketch);
-                match sketch_instance::shown(results, &compose(&inverse(&here), &there)) {
+            let results: Vec<&profile_frame::Evidence> = keep
+                .keys()
+                .filter(|id| rows.get(**id).is_some_and(|entry| owned(entry.row)))
+                .filter_map(|id| state_index?.borrowed.get(*id))
+                .filter(|result| result.sketch == sketch)
+                .collect();
+            if let (None, Some(here), Some(there)) = (proven, here, there) {
+                let now = compose(&inverse(&here), &there);
+                match sketch_instance::shown(results.iter().copied(), &now) {
                     sketch_instance::Shown::At(by) => proven = Some(by),
                     sketch_instance::Shown::Apart => {
                         taken.left_out.insert(sketch.to_owned(), why(apart));
@@ -6017,6 +6142,11 @@ fn slice(
                     sketch_instance::Shown::Nothing => {}
                 }
             }
+            let by_places = match (here, there) {
+                (_, None) => Some(within.map_or(IDENTITY, |within| inverse(&within))),
+                (Some(here), Some(there)) => Some(compose(&inverse(&here), &there)),
+                (None, Some(_)) => None,
+            };
             let movement = match (here, there) {
                 _ if proven.is_some() => proven,
                 (_, None) => Some(within.map_or(IDENTITY, |within| inverse(&within))),
@@ -6052,6 +6182,14 @@ fn slice(
                 continue;
             };
             carried.insert(sketch.to_owned(), movement);
+            // Placed where the components are now, and no stored result shows it there.
+            if !same
+                && proven.is_none()
+                && !results.iter().any(|result| result.fits(&movement))
+                && by_places.is_some_and(|by| poses::close(&by, &movement))
+            {
+                unshown.push((sketch, owners.first().cloned().flatten()));
+            }
             // Dimensions that need nothing else of the sketch's component come along.
             if !same
                 && model
@@ -6189,6 +6327,37 @@ fn slice(
                 .unwrap_or("a step")
                 .to_owned()
         };
+        for (sketch, there) in &unshown {
+            let here = match frame_of {
+                HistoryOwner::Definition(id) => Some(id),
+                HistoryOwner::Root | HistoryOwner::Unknown => None,
+            };
+            let Some(builder) = binders.get(*sketch).and_then(|ids| ids.iter().next()) else {
+                continue;
+            };
+            let users = keep.keys().copied().filter(|id| {
+                rows.get(*id).is_some_and(|entry| {
+                    entry.arena == "features"
+                        && (owned(entry.row) || adopted(entry.row))
+                        && sketch_instance::names(entry.row, sketch)
+                })
+            });
+            for step in users {
+                if lookup.met_since(
+                    &histories,
+                    tree(),
+                    (step, builder),
+                    [here, there.as_deref()],
+                ) {
+                    taken.unsure.entry(step.to_owned()).or_insert_with(|| {
+                        format!(
+                            "{name}: {} uses a sketch of another component at the place it has now; a later step can have moved the components, so check where the step is",
+                            shown_name(step)
+                        )
+                    });
+                }
+            }
+        }
         // The planes, axes and points of other components, moved the same way. Nothing of how
         // they were made comes along.
         for (datum, step) in &datums {
@@ -6679,6 +6848,8 @@ fn slice(
     }
     let mut ir = crate::ModelIr::from(ir);
     ir.doubt(model.ir.doubts().clone());
+    #[cfg(feature = "onshape")]
+    ir.take_linked_bodies_of(&model.ir);
     Ok(Model {
         ir,
         fidelity: None,
@@ -6747,6 +6918,8 @@ struct Taken {
     bodies: BTreeSet<String>,
     /// Why a revolve stops whose axis is a line of a sketch that isn't in the part, by id.
     unplaced_axes: BTreeMap<String, &'static str>,
+    /// Whether another component with steps doesn't stand where the part does.
+    apart: bool,
     /// The solved planes of other components that move into the part, by the step that uses them.
     planes: BTreeMap<String, Vec<(solved_plane::Use, Placement3x4)>>,
     /// Why a step stops that uses a solved plane of another component, by id.
@@ -6793,6 +6966,7 @@ fn typed_part(
             carried,
             in_place: &taken.in_place,
             own: &own,
+            apart: taken.apart,
         },
     )?;
     history_slice::refuse(&mut ir.design, &unplaced)?;
@@ -8660,6 +8834,99 @@ mod tests {
     }
 
     #[test]
+    fn parts_of_an_omitted_insertion_are_named_as_left_out() {
+        const DESIGN: &str = "f3d/xref.occurrence-unplaced";
+        const PART: &str = "f3d/xref.occurrence-unplaced-part";
+        const UNREAD: &str = "f3d/xref.placement-undecoded";
+        const ASSUMED: &str = "f3d/xref.placement-identity-assumed";
+        let unread = |carrier: u32| {
+            format!("external occurrence an unresolved target has typed placement carrier Some({carrier}) for roles [] that did not close under its generation grammar")
+        };
+        let part = |name: &str| {
+            format!("xref Pins: part \"{name}\" is omitted because the placement of its design did not decode")
+        };
+        let design = "xref f3d:xref:reference#0: member pins.f3d stays native because its occurrence placement did not decode; its occurrence and member subtree are omitted";
+        let assumed = "xref f3d:xref:reference#1: member clip.f3d occurrence placement did not decode; it was placed at the identity without proof";
+        // One omitted design with two parts, one of them twice, and one design at an assumed
+        // place. Their unread placements are the first two of four, so two more insertions are
+        // missing without a name.
+        let mut report = Report::default();
+        for (code, detail) in [
+            (UNREAD, unread(7)),
+            (UNREAD, unread(8)),
+            (UNREAD, unread(9)),
+            (UNREAD, unread(10)),
+            (DESIGN, design.to_owned()),
+            (ASSUMED, assumed.to_owned()),
+            (PART, part("Pin")),
+            (PART, part("Pin")),
+            (PART, part("Clip \\\"A\\\"")),
+            (PART, part("")),
+            (PART, format!("xref Frame: {}", part(""))),
+        ] {
+            report.push_coded(Severity::Degraded, code, code, &detail);
+        }
+        // A design read from its own file has already counted this one.
+        report.push_coded(Severity::Degraded, "Other.f3d: xref", UNREAD, unread(1));
+        let (assembly, _) = local_components_with_threads(
+            &with_components(true),
+            &BTreeMap::new(),
+            1,
+            crate::PartPositions::Smart,
+            &mut report,
+        )
+        .unwrap()
+        .unwrap();
+        let counts = assembly.completeness();
+        assert!(!counts.is_complete());
+        assert_eq!(counts.placed, 2);
+        assert_eq!(counts.placements(), 9);
+        let named = |name: &str| {
+            counts
+                .left_out
+                .iter()
+                .filter(|group| group.reason.starts_with(name))
+                .map(|group| group.count)
+                .sum::<u64>()
+        };
+        assert_eq!(named("part \"Pin\" "), 2);
+        assert_eq!(named("part \"Clip "), 1);
+        let nameless = "a part without a name in the inserted design \"Pins\" is left out";
+        assert_eq!(named(nameless), 2);
+        assert!(!counts
+            .left_out
+            .iter()
+            .any(|group| group.reason.contains("part \"\"")));
+        assert_eq!(named("an inserted design "), 2);
+    }
+
+    #[test]
+    fn an_omitted_insertion_is_counted_where_the_design_places_nothing_else() {
+        let model = with_components(true);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["occurrences"] = json!([]);
+        wire["model"]["product_definitions"] = json!([]);
+        let mut model = Model {
+            ir: crate::test_products::read(&wire).into(),
+            ..model
+        };
+        let code = "f3d/xref.occurrence-unplaced-part";
+        let detail =
+            "xref Pins: part \"Pin\" is omitted because the placement of its design did not decode";
+        let mut report = Report::default();
+        report.push_coded(Severity::Degraded, code, code, detail);
+        report.push_coded(Severity::Degraded, code, code, detail);
+        crate::local_components(&mut model, 1, crate::PartPositions::Smart, &mut report);
+        assert!(model.assembly.is_none());
+        let counts = report.completeness().unwrap();
+        assert!(!counts.is_complete());
+        assert_eq!(counts.unplaced_count(), 0);
+        assert_eq!(counts.left_out.len(), 1);
+        assert_eq!(counts.left_out_count(), 2);
+        assert!(counts.left_out[0].reason.starts_with("part \"Pin\" "));
+    }
+
+    #[test]
     fn unproven_positions_are_not_counted_as_placed() {
         for undecoded in [false, true] {
             let model = with_components(true);
@@ -10516,6 +10783,39 @@ mod tests {
             let (model, resolved) = up_to_a_plane(false, &json!(there), later, true);
             assert_eq!(limit_of(&model), Ok(resolved), "{later}");
             assert!(!unsure_of_a_plane(&model), "{later}");
+        }
+    }
+
+    #[test]
+    fn a_sketch_of_another_component_is_named_when_a_later_step_can_have_moved_it() {
+        use crate::design_history::tests as design;
+        // Block pads a sketch that the other component draws. No stored state shows the step.
+        for there in [0.0, 30.0] {
+            for (captured, unsure) in [(None, false), (Some(0), false), (Some(1), true)] {
+                let pad = design::extrude(3, Some(design::blind(3.0)), design::new_body());
+                let mut features = vec![design::feature(1, "Pad", pad)];
+                if let Some(at) = captured {
+                    let position = design::feature(5, "Position", design::native("f3d:Position"));
+                    features.insert(at, position);
+                }
+                features.push(design::feature(
+                    2,
+                    "Layout",
+                    json!({"kind": "sketch", "value": design::sketch_id(3)}),
+                ));
+                let model = component_histories(
+                    design::scopes(features, vec![design::square_sketch(3, 2)], &[&[2]]),
+                    "other",
+                    false,
+                    0,
+                );
+                let mut place = IDENTITY;
+                place[0][3] = there;
+                let model = placed_at(model, &[json!(IDENTITY), json!(place)]);
+                let (wire, _) = block_of(&model);
+                assert!(row_of(&wire["design"]["features"], &design::feature_id(1)).is_some());
+                assert_eq!(unsure_of_a_plane(&model), unsure, "{there} {captured:?}");
+            }
         }
     }
 
@@ -13088,6 +13388,90 @@ mod tests {
         json!({"kind": "sketch_profiles", "value": {"sketch": "synthetic:model:sketch#layout", "profiles": [0]}})
     }
 
+    /// A wall swept along a free curve has no solved surface: only its construction holds the
+    /// shape, and it names the surface, not the other way round. A part cut without the
+    /// construction loses the face when it is written.
+    #[test]
+    fn a_slice_keeps_the_construction_of_an_unsolved_surface() {
+        let model = with_components(true);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let mut swept = |surface: &Value| {
+            let surface = surface.as_str().unwrap();
+            let directrix = format!("{surface}:directrix");
+            let mut curve = wire["geometry"]["curves"][0].clone();
+            curve["id"] = json!(directrix);
+            wire["geometry"]["curves"]
+                .as_array_mut()
+                .unwrap()
+                .push(curve);
+            let construction = format!("{surface}:construction");
+            let row = json!({"id": construction, "surface": surface, "definition": {
+                "kind": "extrusion", "directrix": directrix,
+                "direction": {"x": 0.0, "y": 0.0, "z": 1.0}}});
+            let rows = &mut wire["geometry"]["procedural_surfaces"];
+            match rows.as_array_mut() {
+                Some(rows) => rows.push(row),
+                None => *rows = json!([row]),
+            }
+            (construction, directrix)
+        };
+        let face = model.ir.geometry.faces[0].surface.as_str().to_owned();
+        let kept = swept(&json!(face));
+        // The same on a surface no face of the part uses.
+        let other = swept(&json!("synthetic:test:surface#other"));
+        for row in wire["geometry"]["surfaces"].as_array_mut().unwrap() {
+            if row["id"] == json!(face) {
+                row["geometry"] = json!({"kind": "solved", "value": {"kind": "unknown"}});
+            }
+        }
+        let mut spare = wire["geometry"]["surfaces"][0].clone();
+        spare["id"] = json!("synthetic:test:surface#other");
+        spare["geometry"] = json!({"kind": "solved", "value": {"kind": "unknown"}});
+        wire["geometry"]["surfaces"]
+            .as_array_mut()
+            .unwrap()
+            .push(spare);
+        let model = Model {
+            ir: crate::test_products::read(&wire).into(),
+            ..model
+        };
+        assert_eq!(model.ir.geometry.procedural_surfaces.len(), 2);
+        let body = model.ir.geometry.bodies[0].id.as_str();
+
+        let document = placed_document(&model);
+        let expanded = only(
+            &model,
+            &document,
+            &[body],
+            HistoryOwner::Unknown,
+            "Block".to_owned(),
+        )
+        .unwrap();
+        let (source, mut document) = slicing::Source::of(&model.ir).unwrap();
+        products::project(&mut document["model"]).unwrap();
+        let index = slicing::Index::new(&source, &document);
+        let compact = only_indexed(
+            &model,
+            &index,
+            &[body],
+            HistoryOwner::Unknown,
+            "Block".to_owned(),
+        )
+        .unwrap();
+        for part in [expanded, compact] {
+            let geometry = &part.ir.geometry;
+            let constructions: Vec<&str> = geometry
+                .procedural_surfaces
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect();
+            assert_eq!(constructions, [kept.0.as_str()]);
+            let has = |id: &str| geometry.curves.iter().any(|curve| curve.id.as_str() == id);
+            assert!(has(&kept.1), "the construction keeps its base curve");
+            assert!(!has(&other.1));
+        }
+    }
+
     /// A second component's sketch drawn on a face of the first component's body reaches that
     /// face, its shell and its region, but not the body. The slice must not carry that shell
     /// along: a STEP restatement of the part counts a shell with no body as one more body.
@@ -13650,6 +14034,59 @@ mod tests {
             crate::design_history::synthetic(&design::feature_id(n), &design::sketch_id(sketch)),
             design::feature_id(n),
         ]
+    }
+
+    #[test]
+    fn a_slice_takes_no_state_of_another_root() {
+        use crate::design_history::tests as design;
+        const OTHER: &str = "f3d:model:component#other";
+        let features = (1..=2)
+            .map(|n| {
+                let shape = design::extrude(n, Some(design::blind(2.0)), design::new_body());
+                design::feature(n, "Step", shape)
+            })
+            .collect();
+        let sketches = vec![design::square_sketch(1, 1), design::square_sketch(2, 2)];
+        let ir = design::two_scopes(features, sketches, &[2]);
+        let mut model = component_histories(ir, "other", true, 0);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        // One history with two roots, as a FreeCAD document with two Bodies has.
+        let scopes = wire["design"]["scopes"].as_array_mut().unwrap();
+        let second = scopes.pop().unwrap()["roots"][0].clone();
+        scopes[0]["roots"].as_array_mut().unwrap().push(second);
+        let scope = scopes[0]["definition"].clone();
+        for (at, component) in [BLOCK, OTHER].into_iter().enumerate() {
+            wire["design"]["features"][at]["component"] = json!(component);
+        }
+        // Only the second root stores a state.
+        let records =
+            serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+        wire["design"]["evaluations"] = json!([{
+            "id": "test:design:evaluation#second", "scope": scope, "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after",
+                "value": {"kind": "feature", "value": design::feature_id(2)}}},
+            "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
+                "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}}]);
+        *model.ir = crate::test_products::read(&wire);
+        let (assembly, _) = local_components_with_threads(
+            &model,
+            &BTreeMap::new(),
+            1,
+            crate::PartPositions::LastShown,
+            &mut Report::default(),
+        )
+        .unwrap()
+        .unwrap();
+        for (name, step, states) in [("Block", 1, 0), ("Other", 2, 1)] {
+            let mut parts = assembly.parts.iter();
+            let part = parts.find(|part| part.name == name).unwrap();
+            assert_eq!(
+                design_feature_ids(&part.ir),
+                [design::feature_id(step)],
+                "{name}"
+            );
+            assert_eq!(part.ir.design.evaluations.len(), states, "{name}");
+        }
     }
 
     #[test]
@@ -15537,6 +15974,50 @@ mod tests {
         assert_eq!(sides, [(vec![0], vec![0, 0])]);
         let second = world_at(&assembly, &[1]).unwrap();
         assert!(near(&second, &at([100.0, 0.0, 0.0], 0.0)), "{second:?}");
+    }
+
+    #[test]
+    fn moving_a_holder_and_putting_its_part_back_many_times_keeps_both_rigid() {
+        use crate::placement::{rigid, MIRROR_X};
+        // A turn as a file stores it, with the last bits of one axis rounded up.
+        let mut turned = at([5.0, -3.0, 2.0], 0.3);
+        turned[2][2] = 1.0 + 2.0 * f64::EPSILON;
+        for (start, mirrored) in [(turned, false), (compose(&turned, &MIRROR_X), true)] {
+            let model = nested(
+                false,
+                Some(json!([
+                    placed(0, "frame", root(), 5.0),
+                    placed(1, "block", inside(0), 20.0),
+                ])),
+            );
+            let mut assembly = local_components(&model).unwrap().unwrap().0;
+            set_world_at(&mut assembly, &[0], &start);
+            let part = world_at(&assembly, &[0, 0]).unwrap();
+            for _ in 0..40 {
+                let now = world_at(&assembly, &[0, 0]).unwrap();
+                set_world_at(&mut assembly, &[0], &now);
+                set_world_at(&mut assembly, &[0, 0], &now);
+            }
+            for path in [vec![0], vec![0, 0]] {
+                let world = world_at(&assembly, &path).unwrap();
+                assert_eq!(rigid(&world).map(|(_, mirrored)| mirrored), Ok(mirrored));
+                for (row, expected) in world.iter().zip(part) {
+                    for (value, expected) in row.iter().zip(expected) {
+                        assert!((value - expected).abs() < 1e-9, "{path:?} {world:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_scaled_placement_put_back_stays_scaled() {
+        let model = nested(false, Some(json!([placed(0, "frame", root(), 5.0)])));
+        let mut assembly = local_components(&model).unwrap().unwrap().0;
+        let mut scaled = at([5.0, 0.0, 0.0], 0.0);
+        scaled[0][0] = 1.01;
+        set_world_at(&mut assembly, &[0], &scaled);
+        assert_eq!(world_at(&assembly, &[0]), Some(scaled));
     }
 
     #[test]

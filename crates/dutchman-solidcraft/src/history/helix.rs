@@ -97,7 +97,7 @@ pub(crate) fn map(
         });
         // A section can be axial or perpendicular to the path tangent. The latter
         // is kept as it is, or carried by axial_sketch into the equivalent axial ellipse for
-        // a target below SolidCraft 0.64.
+        // a target below SolidCraft 0.69.
         let rel: V3 = std::array::from_fn(|i| {
             center.get(i).copied().unwrap_or(0.0) - base.get(i).copied().unwrap_or(0.0)
         });
@@ -939,9 +939,9 @@ mod path_tests {
             ctx.sketches.insert("section".into(), tilted);
             definition["construction"]["left_handed"] = json!(left);
             let mut preceding = [json!({"id":1,"name":"Section"})];
-            // Targets from SolidCraft 0.64 on get the sketch as it is, older ones upright.
+            // Targets from SolidCraft 0.69 on get the sketch as it is, older ones upright.
             for (target, kept) in [
-                (crate::SolidCraftVersion::V0_64_0, true),
+                (crate::SolidCraftVersion::V0_69_0, true),
                 (crate::SolidCraftVersion::V0_54_1, false),
             ] {
                 ctx.target_version = target;

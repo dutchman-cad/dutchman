@@ -48,15 +48,25 @@ Get-FileHash dutchman-VERSION-x86_64-pc-windows-msvc.msi -Algorithm SHA256
 Get-Content dutchman-VERSION-x86_64-pc-windows-msvc.msi.sha256
 ```
 
-The installer needs no administrator rights. It installs `dutchman-gui.exe`, `dutchman.exe`,
-and `dutchman-mcp.exe` in `%LOCALAPPDATA%\Programs\Dutchman`, adds that folder to your user
+The wizard welcomes you, shows our license, and offers **Add a shortcut to the desktop**,
+which starts unchecked. On the finish page, **Open Dutchman now** starts checked; clear it
+if you want to open the app later. The installer needs no administrator rights. It installs
+`dutchman-gui.exe`, `dutchman.exe`, and `dutchman-mcp.exe` in `%LOCALAPPDATA%\Programs\Dutchman`, adds that folder to your user
 PATH, and adds **Dutchman Convert** to Start. Open a new terminal to use `dutchman --version`.
 Installed apps shows **Dutchman Convert**, its version, publisher **Dutchman CAD**, and icon.
 The programs carry their C runtime, so a fresh Windows needs no Visual C++ redistributable.
-Newer installers upgrade this copy in place; older versions are refused. Uninstall through
-Windows Settings removes the programs, shortcut, and PATH entry, and keeps
+Newer installers upgrade this copy in place and remember your desktop shortcut choice;
+older versions are refused. The install folder is fixed so desktop updates can find it.
+If Dutchman is running, the wizard offers to close it before replacing its files.
+Uninstall through Windows Settings removes the programs, shortcuts, and PATH entry, and keeps
 `%LOCALAPPDATA%\Dutchman` (including diagnostic logs) and the app's versioned settings in
 `%APPDATA%\Dutchman Convert VERSION\data`.
+
+For a silent install, use `msiexec /i "dutchman-VERSION-x86_64-pc-windows-msvc.msi" /qn /norestart`.
+It opens no app and adds no desktop shortcut by default. Add `ADDDESKTOPSHORTCUT=1` to request
+one. Upgrades, including silent desktop updates, keep the saved choice; use
+`ADDDESKTOPSHORTCUT=0` to clear it on an upgrade. The app's own updates, a repair, and
+an uninstall never open the app from the finish page.
 
 The [portable ZIP](#from-a-release-archive) remains available beside the installer. Choose
 one installation method; Scoop installations continue to update through Scoop.
@@ -375,7 +385,7 @@ it says so under the check option:
 
 Dutchman is made for the current SolidCraft (any release from the last two weeks);
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
-`convert`, `convert-all`, or `watch`. The current window is 0.63–0.73; roundtrip
+`convert`, `convert-all`, or `watch`. The current window is 0.65–0.76; roundtrip
 checks cover the 0.18.2 opens-in floor and newest release. Each design targets the found CLI's version,
 even with `--no-verify`, else the default (currently 0.69).
 In that last case the report says "This file needs SolidCraft 0.69 or newer"; pick an older

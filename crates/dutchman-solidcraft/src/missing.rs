@@ -1,13 +1,13 @@
 //! Whether the written geometry holds everything the source does.
 //!
-//! The result decides, not the losses on the way: a part is incomplete when it opens with
+//! A part is incomplete when the STEP writer leaves out a surface face, or when it opens with
 //! fewer faces or bodies than the source holds, or when a source solid opens as an open
 //! surface or without a volume. Faces that SolidCraft merges are not missing, and neither are
 //! cavities too small to make or to see, which it leaves out. A solid shows that nothing else
 //! is gone by closing; a surface body can't, so the surface bodies may together open with no
-//! fewer faces than merging explains.
+//! fewer faces than merging explains. Explicit writer omissions never count as merges.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use cadmpeg_ir::declared_measures::{DeclaredQuantity, DeclaredTarget};
 use cadmpeg_ir::document::Topology;
@@ -23,6 +23,8 @@ use crate::{
     verify::Opened,
     GEOMETRY,
 };
+
+pub(crate) mod writer;
 
 /// The loss code for a part with surface bodies whose faces could not be compared.
 const FACES_NOT_COMPARED: &str = "geometry/faces-not-compared";
@@ -60,6 +62,10 @@ pub(crate) struct Source {
     all_faces: u64,
     /// The faces among `faces` that belong to surface bodies.
     sheet_faces: u64,
+    /// Surface faces the STEP writer explicitly left out, before any merge allowance.
+    omitted_sheet_faces: u64,
+    /// Those omissions not already counted among the unread faces.
+    omitted_read_sheet_faces: u64,
     /// Faces whose surface was read neither as a shape nor as a construction.
     unread_faces: u64,
     /// Of `unread_faces`, those only the reader's report names: the geometry doesn't hold them.
@@ -156,6 +162,8 @@ impl Source {
                 + unstated,
             all_faces: geometry.faces.len() as u64 + unstated,
             sheet_faces: sheet_faces(geometry),
+            omitted_sheet_faces: 0,
+            omitted_read_sheet_faces: 0,
             unread_faces: geometry
                 .faces
                 .iter()
@@ -190,11 +198,25 @@ impl Source {
     /// those beyond the unread ones are constructed. Without a number, any of them may be.
     fn into_written(self, report: &Report) -> Self {
         let mut left_out = 0_u64;
-        for loss in report.losses() {
-            if loss.code.as_deref() != Some(SURFACE_NOT_WRITTEN) {
+        let messages: Vec<&str> = match report.step_face_losses(&self.record()) {
+            Some(losses) => losses
+                .iter()
+                .filter(|loss| loss.code.to_string() == SURFACE_NOT_WRITTEN)
+                .map(|loss| loss.message.as_str())
+                .collect(),
+            None => report
+                .losses()
+                .iter()
+                .filter(|loss| loss.code.as_deref() == Some(SURFACE_NOT_WRITTEN))
+                .map(|loss| loss.detail.as_str())
+                .collect(),
+        };
+        let mut counted = HashSet::new();
+        for message in messages {
+            if !counted.insert(message) {
                 continue;
             }
-            let Some(faces) = leading_count(&loss.detail) else {
+            let Some(faces) = leading_count(message) else {
                 return self.without_constructions();
             };
             left_out = left_out.saturating_add(faces);
@@ -227,6 +249,12 @@ impl Source {
             bodies: self.bodies,
             ..MissingGeometry::default()
         }
+    }
+
+    fn known_missing_faces(&self) -> u64 {
+        self.unread_faces
+            .saturating_add(self.omitted_read_sheet_faces)
+            .max(self.omitted_sheet_faces)
     }
 }
 
@@ -312,7 +340,15 @@ fn sheet_shells<'a>(geometry: &'a Topology, specks: &HashSet<&ShellId>) -> HashS
 /// they form, where two faces join when they share an edge and lie on the same surface. Faces
 /// that are not written (unread, or a cavity too small to make) take no part. `None` when a
 /// face's surface or edges can't be followed.
+#[cfg(test)]
 fn mergeable_faces(geometry: &Topology) -> Option<u64> {
+    mergeable_written_faces(geometry, &HashSet::new())
+}
+
+fn mergeable_written_faces(
+    geometry: &Topology,
+    omitted: &HashSet<cadmpeg_ir::ids::FaceId>,
+) -> Option<u64> {
     let surfaces: HashMap<_, _> = geometry
         .surfaces
         .iter()
@@ -327,7 +363,7 @@ fn mergeable_faces(geometry: &Topology) -> Option<u64> {
     let mut at_edge: HashMap<_, Vec<(usize, _, &SurfaceGeometry)>> = HashMap::new();
     let mut merged = 0u64;
     for (index, face) in geometry.faces.iter().enumerate() {
-        if !sheet_shells.contains(&face.shell) {
+        if !sheet_shells.contains(&face.shell) || omitted.contains(&face.id) {
             continue;
         }
         let surface = *surfaces.get(&face.surface)?;
@@ -605,7 +641,7 @@ fn leading_count(text: &str) -> Option<u64> {
 /// was not read, and `open` solids written as open surfaces. SolidCraft's own measure
 /// replaces this when it opens the part.
 pub(crate) fn written(model: &Model, open: usize, report: &mut Report) {
-    let source = Source::of(model).into_written(report);
+    let (source, _) = written_source(model, report);
     record_written(&source, open, report);
 }
 
@@ -651,9 +687,13 @@ fn record_written(source: &Source, open: usize, report: &mut Report) {
             ),
         );
     }
-    if source.unread_faces > 0 || open > 0 || source.first_feature_only {
+    if source.unread_faces > 0
+        || source.omitted_sheet_faces > 0
+        || open > 0
+        || source.first_feature_only
+    {
         report.record_missing_geometry(MissingGeometry {
-            faces_missing: source.unread_faces,
+            faces_missing: source.known_missing_faces(),
             open_solids: open as u64,
             first_feature_only: source.first_feature_only,
             ..source.record()
@@ -763,12 +803,20 @@ fn check(
     opened: &Opened,
     report: &Report,
 ) -> (MissingGeometry, Option<&'static str>) {
-    let source = Source::of(model).into_written(report);
-    let (lost, not_compared) = match lost_sheet_faces(model, &source, opened) {
+    let (source, omitted) = written_source(model, report);
+    let (lost, not_compared) = match lost_sheet_faces(model, &source, opened, &omitted) {
         Ok(lost) => (lost, None),
-        Err(why) => (0, Some(why)),
+        Err(why) => (omitted.count, Some(why)),
     };
     (judge(&source, opened, lost), not_compared)
+}
+
+fn written_source(model: &Model, report: &Report) -> (Source, writer::LeftOut) {
+    let omitted = writer::left_out(model, report);
+    let mut source = Source::of(model).into_written(report);
+    source.omitted_sheet_faces = omitted.count;
+    source.omitted_read_sheet_faces = omitted.read;
+    (source, omitted)
 }
 
 /// The faces of the surface bodies that are gone beyond what merging explains, or why that
@@ -777,25 +825,32 @@ fn check(
 /// its faces were merged. With a body missing or a solid not whole, nothing is said here; that
 /// makes the part incomplete anyway, and an open solid would count among the surfaces.
 ///
-/// It can't see a lost surface face while SolidCraft leaves as many mergeable surface faces
-/// unmerged.
-fn lost_sheet_faces(model: &Model, source: &Source, opened: &Opened) -> Result<u64, &'static str> {
+/// Explicit writer omissions are missing even if other mergeable faces remain separate.
+fn lost_sheet_faces(
+    model: &Model,
+    source: &Source,
+    opened: &Opened,
+    omitted: &writer::LeftOut,
+) -> Result<u64, &'static str> {
     let whole = opened.bodies >= source.bodies && opened.with_volume >= source.solids;
     if source.sheet_faces == 0 || !whole {
-        return Ok(0);
+        return Ok(omitted.count);
     }
     let open = opened.open_faces.ok_or("SolidCraft didn't count them")?;
-    let gone = source.sheet_faces.saturating_sub(open);
+    let gone = source
+        .sheet_faces
+        .saturating_sub(omitted.count)
+        .saturating_sub(open);
     if gone == 0 {
-        return Ok(0);
+        return Ok(omitted.count);
     }
     // More closed bodies than the source has solids: a surface body may be among them.
     if opened.with_volume > source.solids || opened.closed_without_volume > 0 {
         return Err("SolidCraft's closed bodies can't be told apart from them");
     }
-    let merged = mergeable_faces(&model.ir.geometry)
+    let merged = mergeable_written_faces(&model.ir.geometry, &omitted.faces)
         .ok_or("the edges between them could not be followed")?;
-    Ok(gone.saturating_sub(merged))
+    Ok(omitted.count.saturating_add(gone.saturating_sub(merged)))
 }
 
 /// Whether the opened assembly's surfaces hold fewer faces than the surface bodies of all placed
@@ -808,6 +863,7 @@ pub(crate) fn surface_shortage(
     parts: &[&Model],
     placed: &[usize],
     opened: &Opened,
+    report: &Report,
 ) -> Result<Option<SurfaceShortage>, &'static str> {
     let faces: Vec<u64> = parts
         .iter()
@@ -827,20 +883,38 @@ pub(crate) fn surface_shortage(
     if held == 0 {
         return Ok(None);
     }
+    let omitted: Vec<_> = parts
+        .iter()
+        .zip(&faces)
+        .map(|(part, &faces)| {
+            if faces == 0 {
+                writer::LeftOut::default()
+            } else {
+                writer::left_out(part, report)
+            }
+        })
+        .collect();
+    let left_out = omitted
+        .iter()
+        .zip(placed)
+        .fold(0u64, |total, (omitted, &times)| {
+            total.saturating_add(all_placed(omitted.count, times))
+        });
     let open = opened.open_faces.ok_or("SolidCraft didn't count them")?;
     let gone = held.saturating_sub(open);
-    if gone == 0 {
+    if gone == 0 && left_out == 0 {
         return Ok(None);
     }
     let mut merged = 0u64;
-    for ((part, &faces), &times) in parts.iter().zip(&faces).zip(placed) {
+    for (((part, &faces), &times), omitted) in parts.iter().zip(&faces).zip(placed).zip(&omitted) {
         if faces > 0 {
-            let each = mergeable_faces(&part.ir.geometry)
+            let each = mergeable_written_faces(&part.ir.geometry, &omitted.faces)
                 .ok_or("the edges between them could not be followed")?;
             merged = merged.saturating_add(all_placed(each, times));
         }
     }
-    if gone <= merged {
+    let unexplained = left_out.saturating_add(gone.saturating_sub(left_out).saturating_sub(merged));
+    if unexplained == 0 {
         return Ok(None);
     }
     let solids = parts
@@ -851,8 +925,8 @@ pub(crate) fn surface_shortage(
         });
     Ok(Some(SurfaceShortage {
         parts: faces.iter().map(|&faces| faces > 0).collect(),
-        gone,
-        merged,
+        gone: gone.max(left_out),
+        merged: merged.min(gone.saturating_sub(unexplained)),
         closed: opened.with_volume > solids || opened.closed_without_volume > 0,
     }))
 }
@@ -911,7 +985,7 @@ pub(crate) fn record(model: &Model) -> MissingGeometry {
 
 /// Records that SolidCraft did not open the part, so what was read is all there is to go by.
 pub(crate) fn unchecked(model: &Model, report: &mut Report) {
-    let source = Source::of(model).into_written(report);
+    let (source, _) = written_source(model, report);
     let record = source.record();
     let known = report
         .missing_geometry()
@@ -919,6 +993,7 @@ pub(crate) fn unchecked(model: &Model, report: &mut Report) {
         .cloned();
     if known.is_none()
         && source.unread_faces == 0
+        && source.omitted_sheet_faces == 0
         && source.unread_edges == 0
         && !source.first_feature_only
     {
@@ -926,7 +1001,7 @@ pub(crate) fn unchecked(model: &Model, report: &mut Report) {
     }
     let known = known.unwrap_or(record);
     report.record_missing_geometry(MissingGeometry {
-        faces_missing: known.faces_missing.max(source.unread_faces),
+        faces_missing: known.faces_missing.max(source.known_missing_faces()),
         edges_unread: source.unread_edges,
         first_feature_only: source.first_feature_only,
         unchecked: true,
@@ -949,11 +1024,13 @@ pub(crate) fn left_out(part: &Model, report: &mut Report) {
 }
 
 /// Whether an assembly's parts need a look one by one: something is known to be missing, or
-/// the opened design has a body without a volume that is not one of its `sheets`, or fewer
-/// bodies than its distinct `parts` hold, or a part's display mesh shows more than was read.
+/// the opened design has a body without a volume that is not one of its placed surface bodies,
+/// or one that is no open surface either, or fewer solids than are placed, or fewer bodies than
+/// its distinct `parts` hold, or a part's display mesh shows more than was read. `placed` says
+/// how often each part is written.
 pub(crate) fn parts_in_doubt(
     parts: &[&Model],
-    sheets: usize,
+    placed: &[usize],
     opened: &Opened,
     report: &Report,
 ) -> bool {
@@ -961,11 +1038,159 @@ pub(crate) fn parts_in_doubt(
         let expected = crate::expected_bodies(part);
         total.saturating_add(expected.solids.saturating_add(expected.sheets) as u64)
     });
+    let held = PlacedBodies::of(parts, placed);
     report.missing_geometry().next().is_some()
         || opened.omitted
-        || opened.bodies.saturating_sub(opened.with_volume) > sheets as u64
+        || opened.bodies.saturating_sub(opened.with_volume) > held.sheets
+        || opened.with_volume < held.solids
+        || opened.without_volume.iter().any(|(_, open)| !open)
         || opened.bodies < bodies
         || parts.iter().any(|part| crate::preview::in_doubt(part))
+}
+
+/// The bodies with faces that an assembly's parts bring into it, each as often as it is placed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PlacedBodies {
+    pub solids: u64,
+    pub sheets: u64,
+}
+
+impl PlacedBodies {
+    pub(crate) fn of(parts: &[&Model], placed: &[usize]) -> Self {
+        parts
+            .iter()
+            .zip(placed)
+            .filter(|(_, &times)| times > 0)
+            .fold(Self::default(), |held, (part, &times)| {
+                let source = Source::of(part);
+                let sheets = source.bodies.saturating_sub(source.solids);
+                let all = |each: u64| each.saturating_mul(times as u64);
+                Self {
+                    solids: held.solids.saturating_add(all(source.solids)),
+                    sheets: held.sheets.saturating_add(all(sheets)),
+                }
+            })
+    }
+}
+
+/// Whether one of the bodies that open without a volume has the name of a solid of `part`. The
+/// name in the assembly can have the part's name in front.
+pub(crate) fn holds_unproven_solid(part: &Model, opened: &Opened) -> bool {
+    let names = part
+        .ir
+        .geometry
+        .bodies
+        .iter()
+        .filter(|body| body.kind == BodyKind::Solid)
+        .filter_map(|body| body.name.as_deref())
+        .chain(std::iter::once(part.name.as_str()));
+    let names: HashSet<&str> = names.filter(|name| !name.is_empty()).collect();
+    opened
+        .without_volume
+        .iter()
+        .any(|(found, _)| names.iter().any(|name| found.contains(name)))
+}
+
+/// Records the solids that the opened assembly has fewer than are placed in it, where the parts
+/// opened by themselves don't account for them: each was whole there, or there was no time left
+/// to open it. A closed body of the source that opens as anything else never goes unsaid.
+pub(crate) fn solids_only_in_assembly(
+    name: &str,
+    parts: &[&Model],
+    placed: &[usize],
+    opened: &Opened,
+    report: &mut Report,
+) {
+    let held = PlacedBodies::of(parts, placed);
+    let said = parts
+        .iter()
+        .zip(placed)
+        .fold(0u64, |total, (part, &times)| {
+            let record = record(part);
+            let lost = report
+                .missing_geometry()
+                .find(|known| known.same_part(&record))
+                .map_or(0, |known| {
+                    known
+                        .open_solids
+                        .saturating_add(known.no_volume)
+                        .saturating_add(known.bodies_missing)
+                });
+            total.saturating_add(lost.saturating_mul(times as u64))
+        });
+    let named = |solid: bool| -> HashSet<&str> {
+        parts
+            .iter()
+            .flat_map(|part| &part.ir.geometry.bodies)
+            .filter(|body| (body.kind == BodyKind::Solid) == solid)
+            .filter_map(|body| body.name.as_deref())
+            .collect()
+    };
+    let (solids, surfaces) = (named(true), named(false));
+    let mut suspects: Vec<&(String, bool)> = opened
+        .without_volume
+        .iter()
+        .filter(|(found, open)| {
+            // Bodies of different parts share names like "Body1".
+            let found = found.as_str();
+            !surfaces.contains(found) || (!open && solids.contains(found))
+        })
+        .collect();
+    let short = held.solids.saturating_sub(opened.with_volume);
+    // A body that is neither open nor has a volume is no surface of the source. The numbers can
+    // hide it: a surface body that closes in SolidCraft counts as a solid there.
+    let unmeasured = suspects.iter().filter(|(_, open)| !open).count() as u64;
+    if unmeasured >= short {
+        suspects.retain(|(_, open)| !open);
+    }
+    let lost = short.max(unmeasured).saturating_sub(said);
+    if lost == 0 {
+        return;
+    }
+    let missing = held
+        .solids
+        .saturating_add(held.sheets)
+        .saturating_sub(opened.bodies)
+        .min(lost);
+    // As many suspects as solids are lost: they are the ones, so each is said by its name. Bodies
+    // of one name are counted together, because a later record of a name replaces an earlier one.
+    let named = suspects.len() as u64 == lost;
+    if named {
+        let mut by_name: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+        for (body, open) in suspects {
+            let (solids, opens) = by_name.entry(body.as_str()).or_default();
+            *solids += 1;
+            *opens += u64::from(*open);
+        }
+        for (body, (solids, open)) in by_name {
+            report.record_missing_geometry(MissingGeometry {
+                name: body.to_owned(),
+                solids,
+                bodies: solids,
+                open_solids: open,
+                no_volume: solids.saturating_sub(open),
+                ..MissingGeometry::default()
+            });
+        }
+        if missing == 0 {
+            return;
+        }
+    }
+    let shown = if named {
+        0
+    } else {
+        lost.saturating_sub(missing)
+    };
+    let open = shown.min(opened.open_surfaces.saturating_sub(held.sheets));
+    report.record_missing_geometry(MissingGeometry {
+        name: name.to_owned(),
+        solids: held.solids,
+        bodies: held.solids.saturating_add(held.sheets),
+        bodies_missing: missing,
+        open_solids: open,
+        no_volume: shown.saturating_sub(open),
+        ..MissingGeometry::default()
+    });
 }
 
 /// `lost_sheet_faces` is what [`lost_sheet_faces`] found; a matching volume of the solids says
@@ -1016,7 +1241,9 @@ fn judge(source: &Source, opened: &Opened, lost_sheet_faces: u64) -> MissingGeom
         faces_missing: if complete {
             lost_sheet_faces
         } else {
-            short.max(source.unread_faces)
+            short
+                .max(source.known_missing_faces())
+                .max(lost_sheet_faces)
         },
         open_solids: without_volume.saturating_sub(no_volume),
         no_volume,
@@ -1110,6 +1337,7 @@ mod tests {
             kernel_faces: None,
             open_faces: Some(0),
             open_surfaces: 0,
+            without_volume: Vec::new(),
             volume: 1000.0,
             size: None,
             area: None,
@@ -1983,6 +2211,241 @@ mod tests {
     }
 
     #[test]
+    fn a_boundary_face_left_out_beside_mergeable_neighbors_is_missing() {
+        let mut sheet = cube_as(BodyKind::Sheet);
+        flatten_a_neighbor(&mut sheet);
+        sheet.ir.geometry.faces.last_mut().unwrap().loops =
+            cadmpeg_ir::topology::FaceLoops::unspecified(Vec::new());
+        assert_eq!(mergeable_faces(&sheet.ir.geometry), Some(1));
+        let mut report = Report::default();
+        let step = crate::step::restate(&sheet, &mut report).unwrap();
+        assert!(crate::step::opened_or_left_out(&step, &report));
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.code.as_deref() == Some("step/topology.face-no-writable-bounds")),
+            "{:?}",
+            report.losses()
+        );
+        // Both coplanar neighbors still open separately; only the unbounded face is gone.
+        opened(&sheet, &surface(Some(5)), &mut report);
+        assert_eq!(
+            report.missing_geometry_message().as_deref(),
+            Some("1 of 6 faces is missing from \"Cover\"."),
+            "{:?}",
+            report.losses()
+        );
+        assert!(report.incomplete_message().is_some());
+        assert!(!whole(&sheet, &surface(Some(5)), &report));
+    }
+
+    /// The last face has no writable boundary, beside two neighbors that may merge.
+    fn boundary_omission() -> Model {
+        let mut sheet = cube_as(BodyKind::Sheet);
+        flatten_a_neighbor(&mut sheet);
+        sheet.ir.geometry.faces.last_mut().unwrap().loops =
+            cadmpeg_ir::topology::FaceLoops::unspecified(Vec::new());
+        sheet
+    }
+
+    fn writer_report(model: &Model) -> Report {
+        let mut report = Report::default();
+        crate::step::restate(model, &mut report).unwrap();
+        report
+    }
+
+    fn face_loss(code: &str, message: String) -> cadmpeg_ir::report::loss::LossNote {
+        use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
+        let (namespace, code) = code.split_once('/').unwrap();
+        LossNote::new(
+            NamespacedLossKind::new_owned(
+                namespace.to_owned(),
+                code.to_owned(),
+                LossTaxonomy::GeometryNotTransferred,
+            )
+            .unwrap(),
+            message,
+        )
+    }
+
+    #[test]
+    fn writer_face_losses_count_each_face_once() {
+        let sheet = boundary_omission();
+        let mut report = writer_report(&sheet);
+        let record = Source::of(&sheet).record();
+        let mut losses = report.step_face_losses(&record).unwrap().to_vec();
+        // The shell and face can each report the same omission. Repeated plans must not add
+        // the same face again either.
+        losses.extend(losses.clone());
+        report.record_step_face_losses(record.clone(), losses.clone());
+        report.record_step_face_losses(record, losses);
+        assert_eq!(writer::left_out(&sheet, &report).count, 1);
+        for faces in [Some(5), Some(4), None] {
+            opened(&sheet, &surface(faces), &mut report);
+            assert_eq!(report.missing_geometry().next().unwrap().faces_missing, 1);
+        }
+        // A later opening with a larger face count cannot erase an explicit omission.
+        opened(&sheet, &surface(Some(6)), &mut report);
+        assert_eq!(report.missing_geometry().next().unwrap().faces_missing, 1);
+    }
+
+    #[test]
+    fn writer_face_losses_recognize_every_omission_code_and_deduplicate_identities() {
+        let sheet = boundary_omission();
+        let record = Source::of(&sheet).record();
+        let id = sheet.ir.geometry.faces.last().unwrap().id.to_string();
+        for code in writer::CODES {
+            let loss = face_loss(code, format!("face {id} was left out"));
+            let other = face_loss(
+                "step/topology.face-no-writable-bounds",
+                format!("face '{id}' has no writable bounds"),
+            );
+            let mut report = Report::default();
+            report.record_step_face_losses(record.clone(), vec![loss, other]);
+            assert_eq!(writer::left_out(&sheet, &report).count, 1, "{code}");
+            opened(&sheet, &surface(Some(5)), &mut report);
+            assert_eq!(
+                report.missing_geometry().next().unwrap().faces_missing,
+                1,
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn writer_face_losses_do_not_merge_an_omitted_neighbor() {
+        let mut sheet = boundary_omission();
+        let first = sheet.ir.geometry.faces.first().unwrap().clone();
+        // Put the omitted face on the first face's surface with its edge uses. It would join
+        // the same merge group if the writer's omissions were not excluded.
+        let last = sheet.ir.geometry.faces.last_mut().unwrap();
+        last.surface = first.surface;
+        last.loops = first.loops;
+        let mut report = Report::default();
+        report.record_step_face_losses(Source::of(&sheet).record(), Vec::new());
+        // Use a real omission note with the omitted face's own identity.
+        let omitted = boundary_omission();
+        let notes = writer_report(&omitted);
+        let losses = notes
+            .step_face_losses(&Source::of(&omitted).record())
+            .unwrap()
+            .to_vec();
+        report.record_step_face_losses(Source::of(&sheet).record(), losses);
+        assert_eq!(writer::left_out(&sheet, &report).count, 1);
+        opened(&sheet, &surface(Some(4)), &mut report);
+        assert_eq!(report.missing_geometry().next().unwrap().faces_missing, 1);
+        // Only the two written neighbors may explain a merge, not the face left out.
+        assert_eq!(mergeable_faces(&sheet.ir.geometry), Some(2));
+        let lost = writer::left_out(&sheet, &report);
+        assert_eq!(
+            mergeable_written_faces(&sheet.ir.geometry, &lost.faces),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn writer_face_losses_already_counted_as_unread_are_not_added_twice() {
+        let mut sheet = boundary_omission();
+        let mut report = writer_report(&sheet);
+        let id = sheet.ir.geometry.faces.last().unwrap().surface.clone();
+        let row = sheet
+            .ir
+            .geometry
+            .surfaces
+            .iter_mut()
+            .find(|row| row.id == id)
+            .unwrap();
+        row.geometry = constructed(Some(SolvedSurfaceGeometry::Unknown { record: None }));
+        let record = Source::of(&sheet).record();
+        let mut losses = report.step_face_losses(&record).unwrap().to_vec();
+        let unknown = face_loss(
+            SURFACE_NOT_WRITTEN,
+            "1 face(s) rest on an unknown surface".to_owned(),
+        );
+        losses.extend([unknown.clone(), unknown]);
+        report.record_step_face_losses(record, losses);
+        assert_eq!(Source::of(&sheet).into_written(&report).unread_faces, 1);
+        opened(&sheet, &surface(Some(5)), &mut report);
+        assert_eq!(report.missing_geometry().next().unwrap().faces_missing, 1);
+    }
+
+    #[test]
+    fn writer_face_losses_and_other_unread_faces_are_both_missing() {
+        let mut sheet = boundary_omission();
+        let id = sheet.ir.geometry.faces.first().unwrap().surface.clone();
+        let row = sheet
+            .ir
+            .geometry
+            .surfaces
+            .iter_mut()
+            .find(|row| row.id == id)
+            .unwrap();
+        row.geometry = SurfaceGeometry::Solved(SolvedSurfaceGeometry::Unknown { record: None });
+        let mut report = writer_report(&sheet);
+        assert_eq!(report.missing_geometry().next().unwrap().faces_missing, 2);
+        unchecked(&sheet, &mut report);
+        assert_eq!(report.missing_geometry().next().unwrap().faces_missing, 2);
+        opened(&sheet, &surface(None), &mut report);
+        assert_eq!(report.missing_geometry().next().unwrap().faces_missing, 2);
+    }
+
+    #[test]
+    fn writer_face_losses_are_scoped_to_each_part_through_report_appends() {
+        let bad = boundary_omission();
+        let mut good = cube_as(BodyKind::Sheet);
+        flatten_a_neighbor(&mut good);
+        good.name = "Panel".to_owned();
+        // The synthetic parts deliberately reuse all the same face ids.
+        for prefixed in [false, true] {
+            let mut report = writer_report(&good);
+            let bad_report = writer_report(&bad);
+            if prefixed {
+                report.append_prefixed(bad_report, "part");
+            } else {
+                report.append(bad_report);
+            }
+            assert_eq!(writer::left_out(&bad, &report).count, 1);
+            assert_eq!(writer::left_out(&good, &report).count, 0);
+            assert!(whole(&good, &surface(Some(5)), &report));
+            assert!(!whole(&bad, &surface(Some(5)), &report));
+        }
+    }
+
+    #[test]
+    fn writer_face_losses_in_surface_shortage_count_every_placement() {
+        let sheet = boundary_omission();
+        let report = writer_report(&sheet);
+        let found = whole_assembly(0, 3, Some(15));
+        let short = surface_shortage(&[&sheet], &[3], &found, &report)
+            .unwrap()
+            .unwrap();
+        assert_eq!(short.parts, [true]);
+        assert_eq!((short.gone, short.merged), (3, 0));
+        assert!(!short.closed);
+        assert!(surface_shortage(&[&sheet], &[0], &found, &report)
+            .unwrap()
+            .is_none());
+        let masked = whole_assembly(0, 3, Some(18));
+        let short = surface_shortage(&[&sheet], &[3], &masked, &report)
+            .unwrap()
+            .unwrap();
+        assert_eq!((short.gone, short.merged), (3, 0));
+    }
+
+    #[test]
+    fn writer_boundary_losses_keep_the_solid_opening_check() {
+        let mut solid_model = boundary_omission();
+        solid_model.ir.geometry.bodies.first_mut().unwrap().kind = BodyKind::Solid;
+        let mut report = writer_report(&solid_model);
+        assert_eq!(writer::left_out(&solid_model, &report).count, 0);
+        // A solid missing a boundary face opens as a surface, which already reports the loss.
+        opened(&solid_model, &surface(Some(5)), &mut report);
+        let found = report.missing_geometry().next().unwrap();
+        assert_eq!((found.faces_missing, found.open_solids), (1, 1));
+    }
+
+    #[test]
     fn a_constructed_face_left_out_beside_merged_neighbors_is_missing() {
         for solved in [true, false] {
             let mut sheet = cube_as(BodyKind::Sheet);
@@ -2208,7 +2671,7 @@ mod tests {
             .target_version(Some(crate::SolidCraftVersion::default()))
             .opening_timeout(budget);
         let mut report = Report::default();
-        writer.check_parts(assembly, Some(found), &mut report, Some(&cli));
+        writer.check_parts("Machine", assembly, Some(found), &mut report, Some(&cli));
         let notes = report
             .losses()
             .iter()
@@ -2379,7 +2842,7 @@ mod tests {
                 .opening_timeout(MINUTE);
             let mut report = Report::default();
             let whole = whole_assembly(0, 2, Some(10));
-            writer.check_parts(&assembly, Some(&whole), &mut report, Some(&cli));
+            writer.check_parts("Machine", &assembly, Some(&whole), &mut report, Some(&cli));
             assert_eq!(*host.0.lock().unwrap(), 2, "{file:?}");
             assert_eq!(
                 report.missing_geometry_message().as_deref(),
@@ -2397,6 +2860,109 @@ mod tests {
             .filter(|loss| loss.code.as_deref() == Some(ASSEMBLY_FACES_MISSING))
             .map(|loss| (loss.severity, loss.detail.clone()))
             .collect()
+    }
+
+    /// What is said of a surface body placed once beside a block placed twice, of which `solids`
+    /// open with a volume. `without_volume` are the other opened bodies: the name, and whether
+    /// SolidCraft calls it open. Also how many parts were opened by themselves.
+    fn blocks_opening_as(
+        solids: u64,
+        without_volume: &[(&str, bool)],
+        alone: (u64, bool),
+        budget: std::time::Duration,
+    ) -> (Option<String>, usize) {
+        let mut block = cube_as(BodyKind::Solid);
+        block.name = "Block".to_owned();
+        let assembly = assembly_of(vec![(cube_as(BodyKind::Sheet), 1), (block, 2)]);
+        let open = without_volume.iter().filter(|(_, open)| *open).count() as u64;
+        let found = Opened {
+            without_volume: without_volume
+                .iter()
+                .map(|(name, open)| ((*name).to_owned(), *open))
+                .collect(),
+            open_surfaces: open,
+            ..whole_assembly(solids, without_volume.len() as u64, Some(6 * open))
+        };
+        let (report, _, opened) = parts_opening(&assembly, &found, budget, alone);
+        assert_eq!(
+            report.incomplete_message(),
+            report.missing_geometry_message()
+        );
+        (report.missing_geometry_message(), opened)
+    }
+
+    #[test]
+    fn a_whole_assembly_of_solids_and_surfaces_opens_no_part() {
+        assert_eq!(
+            blocks_opening_as(2, &[("Skin", true)], (6, true), MINUTE),
+            (None, 0)
+        );
+    }
+
+    #[test]
+    fn a_solid_that_opens_without_a_volume_is_not_taken_for_a_surface_that_is_not_there() {
+        // One body without a volume, as many as there are surfaces: it is the block all the same.
+        let (said, opened) = blocks_opening_as(1, &[("Block", false)], (6, true), MINUTE);
+        assert!(opened > 0);
+        assert_eq!(
+            said.as_deref(),
+            Some("SolidCraft can't measure a volume for \"Block\", so it isn't a complete solid.")
+        );
+        let (said, _) = blocks_opening_as(1, &[("Block", true)], (6, false), MINUTE);
+        assert_eq!(
+            said.as_deref(),
+            Some("\"Block\" opens as an open surface, not a solid.")
+        );
+    }
+
+    #[test]
+    fn a_surface_that_closes_does_not_hide_a_solid_without_a_measure() {
+        // Two solids open, as many as the blocks placed, but one of them is the surface body.
+        let none = std::time::Duration::ZERO;
+        let (said, _) = blocks_opening_as(2, &[("Block", false)], (6, true), none);
+        assert_eq!(
+            said.as_deref(),
+            Some("SolidCraft can't measure a volume for \"Block\", so it isn't a complete solid.")
+        );
+    }
+
+    #[test]
+    fn a_lost_solid_is_said_when_no_time_is_left_to_open_its_part() {
+        let none = std::time::Duration::ZERO;
+        let (said, opened) = blocks_opening_as(1, &[("Block", true)], (6, true), none);
+        assert_eq!(opened, 0);
+        // The surface body isn't there at all, which hides neither.
+        let said = said.unwrap_or_default();
+        assert!(
+            said.contains("\"Block\" opens as an open surface, not a solid."),
+            "{said}"
+        );
+        assert!(
+            said.contains("1 of 3 bodies is missing from \"Machine\"."),
+            "{said}"
+        );
+        // Both blocks are lost, and they share their name.
+        let (report, _, _) = {
+            let mut block = cube_as(BodyKind::Solid);
+            block.name = "Block".to_owned();
+            let found = Opened {
+                without_volume: vec![("Block".to_owned(), false); 2],
+                ..whole_assembly(0, 2, Some(0))
+            };
+            parts_opening(&assembly_of(vec![(block, 2)]), &found, none, (6, true))
+        };
+        let lost: Vec<_> = report
+            .missing_geometry()
+            .map(|missing| (missing.name.as_str(), missing.solids, missing.no_volume))
+            .collect();
+        assert_eq!(lost, [("Block", 2, 2)]);
+        // Without a name that fits, the assembly says it.
+        let (said, _) =
+            blocks_opening_as(1, &[("Body 1", true), ("Body 2", true)], (6, true), none);
+        assert_eq!(
+            said.as_deref(),
+            Some("1 of 2 solids in \"Machine\" opens as an open surface.")
+        );
     }
 
     #[test]

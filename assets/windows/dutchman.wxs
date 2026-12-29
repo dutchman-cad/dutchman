@@ -7,6 +7,22 @@
     <Icon Id="Dutchman.ico" SourceFile="$(var.Icon)" />
     <Property Id="ARPPRODUCTICON" Value="Dutchman.ico" />
     <Property Id="ARPNOMODIFY" Value="1" />
+    <!-- No default: a quiet install keeps the original files and registry footprint. -->
+    <Property Id="ADDDESKTOPSHORTCUT" Secure="yes" />
+    <Property Id="DESKTOPCHOICEMADE" Secure="yes" />
+    <Property Id="SavedDesktopShortcut">
+      <RegistrySearch Id="FindDesktopShortcut" Root="HKCU" Key="Software\Dutchman CAD\Dutchman Convert"
+                      Name="DesktopShortcut" Type="raw" />
+    </Property>
+    <!-- AppSearch returns a REG_DWORD with a leading #. Do not undo a UI choice. -->
+    <SetProperty Id="ADDDESKTOPSHORTCUT" Value="1" After="AppSearch" Sequence="both"
+                 Condition='NOT ADDDESKTOPSHORTCUT AND SavedDesktopShortcut = "#1" AND NOT DESKTOPCHOICEMADE' />
+    <CustomAction Id="OpenDutchman" FileRef="GuiExe" ExeCommand="" Execute="immediate"
+                  Return="asyncNoWait" Impersonate="yes" />
+    <UIRef Id="DutchmanUI" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <WixVariable Id="WixUIBannerBmp" Value="assets/windows/banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="assets/windows/dialog.bmp" />
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsFolder" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="Dutchman">
@@ -64,6 +80,15 @@
         <RegistryValue Root="HKCU" Key="Software\Classes\AppUserModelId\DutchmanCAD.DutchmanSync" Name="DisplayName" Type="string" Value="Dutchman Sync" />
       </Component>
     </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="DesktopShortcut" Guid="1843E81C-EB71-4D08-A66F-5E0544BB029D"
+                 Condition='ADDDESKTOPSHORTCUT = "1"' Transitive="yes">
+        <Shortcut Id="DutchmanDesktopShortcut" Name="Dutchman Convert" Target="[#GuiExe]"
+                  WorkingDirectory="INSTALLFOLDER" Icon="Dutchman.ico" />
+        <RegistryValue Root="HKCU" Key="Software\Dutchman CAD\Dutchman Convert"
+                       Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
     <Feature Id="Dutchman" Title="Dutchman Convert">
       <ComponentGroupRef Id="GuideFiles" />
       <ComponentRef Id="Gui" />
@@ -75,6 +100,7 @@
       <ComponentRef Id="Notices" />
       <ComponentRef Id="StartMenu" />
       <ComponentRef Id="StartMenuSync" />
+      <ComponentRef Id="DesktopShortcut" />
     </Feature>
   </Package>
 </Wix>
