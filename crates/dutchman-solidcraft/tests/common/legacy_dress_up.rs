@@ -210,7 +210,14 @@ pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
                 }
                 _ => return None,
             };
-            json!({"seeds":seed,"layout":layout(value.get("pattern")?)?,"instances":{"kind":"implicit","value":[]}})
+            let skipped: Vec<Value> = value
+                .pointer("/pattern/omitted_instances")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|index| json!({"index":index,"change":{"kind":"skipped"}}))
+                .collect();
+            json!({"seeds":seed,"layout":layout(value.get("pattern")?)?,"instances":{"kind":"implicit","value":skipped}})
         }
         _ => return None,
     };
