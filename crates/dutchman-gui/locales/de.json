@@ -476,8 +476,16 @@
     "text": "Ein Schnitt wurde am abgewickelten Blech ausgeführt, das danach wieder gefaltet wurde; es ist nichts zu tun."
   },
   "result.note_40": {
-    "source": "A feature uses a plane of another component, and the file doesn't show for certain where that plane was; check that the feature starts, ends, or mirrors at the right place.",
-    "text": "Ein Feature verwendet eine Ebene einer anderen Komponente, und die Datei zeigt nicht sicher, wo diese Ebene lag; prüfe, ob das Feature an der richtigen Stelle beginnt, endet oder spiegelt."
+    "source": "A feature uses a plane or a sketch of another component, and the file doesn't show for certain where it was; check that the feature is at the right place.",
+    "text": "Ein Feature verwendet eine Ebene oder eine Skizze einer anderen Komponente, und die Datei zeigt nicht sicher, wo sie lag; prüfe, ob das Feature an der richtigen Stelle ist."
+  },
+  "result.note_41": {
+    "source": "A body that the original hides is shown in the converted design; hide it in SolidCraft if you don't want to see it.",
+    "text": "Ein Körper, den das Original ausblendet, ist in der konvertierten Konstruktion sichtbar; blende ihn in SolidCraft aus, wenn du ihn nicht sehen möchtest."
+  },
+  "result.note_42": {
+    "source": "A body that the original shows is hidden in the converted design; show it in SolidCraft if you need it.",
+    "text": "Ein Körper, den das Original zeigt, ist in der konvertierten Konstruktion ausgeblendet; blende ihn in SolidCraft ein, wenn du ihn brauchst."
   },
   "result.reportfile": {
     "source": "Report this file…",
@@ -4178,6 +4186,10 @@
   "sync_login.cannot_run_reg": {
     "source": "cannot run reg: {reason}",
     "text": "reg lässt sich nicht ausführen: {reason}"
+  },
+  "sync_login.move_to_applications": {
+    "text": "Verschiebe Dutchman zuerst in den Ordner Programme und aktiviere dann Beim Anmelden starten.",
+    "source": "Move Dutchman to Applications first, then turn on Start at login."
   },
   "sync_login.no_home": {
     "source": "cannot find the home folder",

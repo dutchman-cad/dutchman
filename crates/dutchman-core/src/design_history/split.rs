@@ -76,9 +76,6 @@ pub(super) fn project(
     let state = input_state(feature, plan)?;
     let state = state.as_deref();
     if cuts_faces(mode, state) {
-        if feature.starts_with("onshape:") {
-            return Err("splitting faces is not supported yet for Onshape".into());
-        }
         if consumed {
             return Err("splitting faces by a surface it uses up is not supported yet".into());
         }

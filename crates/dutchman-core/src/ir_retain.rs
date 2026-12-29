@@ -129,6 +129,79 @@ topology_arenas!(
     procedural_curves,
 );
 
+fn texts(value: serde_json::Value, found: &mut Vec<String>) {
+    match value {
+        serde_json::Value::String(text) => found.push(text),
+        serde_json::Value::Array(values) => {
+            for value in values {
+                texts(value, found);
+            }
+        }
+        serde_json::Value::Object(values) => {
+            for (_, value) in values {
+                texts(value, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Drops the constructions in `drop`, and the curves and surfaces only they were made from: a
+/// check refuses a curve or surface that nothing uses. The caller has taken the constructions
+/// off the curves and surfaces they made.
+pub fn drop_constructions(
+    topology: &mut Topology,
+    drop: &std::collections::BTreeSet<String>,
+) -> Result<(), String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    if drop.is_empty() {
+        return Ok(());
+    }
+    let carriers: BTreeSet<String> = topology
+        .surfaces
+        .iter()
+        .map(|surface| surface.id.as_str())
+        .chain(topology.curves.iter().map(|curve| curve.id.as_str()))
+        .map(str::to_owned)
+        .collect();
+    let mut unused = drop.clone();
+    let mut namers: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    each_record(topology, &mut |own, row| {
+        let mut named = Vec::new();
+        texts(row, &mut named);
+        for name in named {
+            if name == own || !carriers.contains(&name) {
+                continue;
+            }
+            if drop.contains(own) {
+                unused.insert(name.clone());
+            }
+            namers.entry(name).or_default().push(own.to_owned());
+        }
+    })?;
+    // Keep what a kept record names, until nothing changes.
+    loop {
+        let kept: Vec<String> = unused
+            .iter()
+            .filter(|id| !drop.contains(*id))
+            .filter(|id| {
+                namers
+                    .get(*id)
+                    .is_some_and(|by| by.iter().any(|namer| !unused.contains(namer)))
+            })
+            .cloned()
+            .collect();
+        if kept.is_empty() {
+            break;
+        }
+        for id in kept {
+            unused.remove(&id);
+        }
+    }
+    retain_geometry(topology, &|id| !unused.contains(id));
+    Ok(())
+}
+
 /// Drops the shells that no kept body owns, with their faces, loops and coedges. A slice follows
 /// a reference from a feature into topology (a sketch drawn on a face of another component's
 /// body); the body itself is not followed, so the region, shell and faces would stay behind as a

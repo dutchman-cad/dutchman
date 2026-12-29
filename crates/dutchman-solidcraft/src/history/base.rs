@@ -319,7 +319,8 @@ pub(super) const FILLET_EDGE_AMBIGUOUS: &str = "its edges include one the decode
 ///
 /// The decoder's loss names are not public, so no test can compare these lists with them.
 /// `history.face-slot-identity-assumed` is left out: it is about extent and start picks,
-/// which are matched by their geometry and are not read here.
+/// which are matched by their geometry and are not read here. A face-recipe loss can still
+/// concern a starting face; [`assumed_start`] requires a result check for that case.
 /// `feature.replace-face-identity-assumed` is about a trailing word, not about which faces.
 const ASSUMED_FACE_PICKS: [&str; 5] = [
     "/feature.face-recipe-prior-feature-assumed",
@@ -547,6 +548,72 @@ pub(super) fn assumed_loop_holes(
 ) -> Option<&'static str> {
     named_loss(feature, losses, "/feature.profile-loop-holes-assumed")
         .then_some("the source doesn't say which loops of its profile are holes; not confirmed")
+}
+
+/// The losses of [`ASSUMED_FACE_PICKS`] that can concern the face an extrude starts from. The
+/// other two are about the operand of a Delete Face step and the order of an extrude's own
+/// profile faces, so they say nothing of its start.
+const ASSUMED_STARTS: [&str; 3] = [
+    "/feature.face-recipe-prior-feature-assumed",
+    "/feature.face-recipe-design-reference-stale-assumed",
+    "/feature.extrude-face-recipe-every-name-assumed",
+];
+
+/// Why an extrude's start needs the same result confirmation as an assumed profile. Match
+/// losses against the origin alone: a profile's known face cannot establish which face the
+/// start picked, especially after that pick was restated through named edges or a witness.
+pub(super) fn assumed_start(
+    feature: &Value,
+    design: &Value,
+    losses: &[dutchman_core::Loss],
+) -> Option<&'static str> {
+    let id = feature.get("id").and_then(Value::as_str)?;
+    let features = design.get("features")?.as_array()?;
+    let operation = features
+        .iter()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(id))?
+        .pointer("/definition/operation")?;
+    if operation.get("kind").and_then(Value::as_str) != Some("extrude") {
+        return None;
+    }
+    let origin = operation.pointer("/value/origin")?;
+    let face_start = match origin.get("kind").and_then(Value::as_str) {
+        Some("faces") => true,
+        // A constructed start can keep only named edges and its resolved plane. The
+        // geometry still cannot establish whose face-recipe loss this was. A plane stated
+        // independently, with no inputs, needs no face choice.
+        Some("plane") => origin
+            .pointer("/value/inputs")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| {
+                rows.iter().any(|input| {
+                    input
+                        .pointer("/reference/value/picks/value")
+                        .and_then(Value::as_array)
+                        .is_none_or(|picks| {
+                            picks.iter().any(|pick| {
+                                pick.pointer("/target/kind")
+                                    .and_then(Value::as_str)
+                                    .is_none_or(|kind| !names_no_face(kind) && kind != "datum")
+                            })
+                        })
+                })
+            }),
+        _ => false,
+    };
+    if !face_start {
+        return None;
+    }
+    losses
+        .iter()
+        .any(|loss| {
+            loss.code
+                .as_deref()
+                .is_some_and(|code| ASSUMED_STARTS.iter().any(|&suffix| code.ends_with(suffix)))
+                && !assumed_face(&loss.detail)
+                    .is_some_and(|face| picked_elsewhere(&face, id, origin, features))
+        })
+        .then_some("the decoder may have assumed its starting face; not confirmed")
 }
 
 /// Whether a decoder loss whose code ends with `suffix` names this exact feature, as its
@@ -2091,10 +2158,11 @@ pub(super) fn finished_bodies(feature: &Value) -> impl Iterator<Item = &str> {
 }
 
 /// `history` with the construction bodies of `model` that no base feature holds added as one
-/// Import of their own, and what to say of them. They are hidden through their STEP's
-/// INVISIBILITY. `None` when there are none, when the timeline is rolled back (an Import after
-/// the bar would not be built), and when they cannot be written.
-pub(crate) fn with_construction(history: &History, model: &Model) -> Option<(History, String)> {
+/// Import of their own, and what to say of them. SolidCraft shows an imported body whatever its
+/// STEP text says of it, so the design hides each by its name. `None` when there are none, when
+/// the timeline is rolled back (an Import after the bar would not be built), and when they
+/// cannot be written.
+pub(crate) fn with_construction(history: &History, model: &Model) -> Option<(History, Report)> {
     if history.marker.is_some() {
         return None;
     }
@@ -2131,7 +2199,8 @@ pub(crate) fn with_construction(history: &History, model: &Model) -> Option<(His
     let mut kept = history.clone();
     let id = kept.next_id;
     kept.next_id = id.checked_add(1)?;
-    kept.features.push(json!({
+    let names = construction_names(&kept, &part, &text);
+    let mut feature = json!({
         "id": id,
         "name": name,
         "type": "import",
@@ -2140,22 +2209,94 @@ pub(crate) fn with_construction(history: &History, model: &Model) -> Option<(His
         "step": "",
         BODIES: ids,
         STEP: text,
-    }));
+    });
+    if let (false, Some(fields)) = (names.is_empty(), feature.as_object_mut()) {
+        fields.insert("body_names".to_owned(), json!(names));
+    }
+    kept.features.push(feature);
     let (bodies, them) = if ids.len() == 1 {
         ("construction body", "it")
     } else {
         ("construction bodies", "them")
     };
-    let note = format!(
-        "no step builds {} {bodies}; the history holds {them} as hidden imported shape",
-        ids.len()
-    );
+    let count = ids.len();
+    let mut note = Report::default();
+    if names.is_empty() {
+        note.push_coded(
+            Severity::Degraded,
+            crate::HISTORY,
+            crate::CODE_BODY_SHOWN,
+            format!(
+                "no step builds {count} {bodies}; the history holds {them} as imported shape, \
+                 shown, though the original hides {them}"
+            ),
+        );
+    } else {
+        note.push(
+            Severity::Info,
+            crate::HISTORY,
+            format!(
+                "no step builds {count} {bodies}; the history holds {them} as hidden imported shape"
+            ),
+        );
+    }
+    kept.hidden_bodies.extend(names);
     Some((kept, note))
+}
+
+/// A name for each body that the STEP `text` of `part` holds, in its order: the source's own
+/// where it states one, and none that `history` or SolidCraft gives another body, which would
+/// then be hidden too. Empty when the order of the bodies cannot be proven.
+fn construction_names(history: &History, part: &Model, text: &str) -> Vec<String> {
+    let Ok(imported) = super::imported_restated(part, text, &mut Report::default(), true) else {
+        return Vec::new();
+    };
+    let mut taken = history.known_bodies();
+    imported
+        .features
+        .first()
+        .and_then(|feature| feature.get("body_names"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|stated| {
+            // SolidCraft calls a body that no step names "Body N".
+            let numbered = stated
+                .strip_prefix("Body")
+                .is_some_and(|rest| rest.trim().is_empty() || rest.trim().parse::<u64>().is_ok());
+            let base = if numbered || imported.default_bodies.contains_key(stated) {
+                "Construction body"
+            } else {
+                stated
+            };
+            let mut name = base.to_owned();
+            let mut n = 2;
+            while !taken.insert(name.clone()) {
+                name = format!("{base} ({n})");
+                n += 1;
+            }
+            name
+        })
+        .collect()
 }
 
 /// Restates the bodies of each base feature in `history` as STEP, from `model`, the design
 /// the history was mapped from; why one cannot be, else.
 pub(crate) fn restate(history: &mut History, model: &Model) -> Result<(), String> {
+    let missing = |feature: &&Value| {
+        feature.get(STEP).and_then(Value::as_str).is_none() && feature.get(BODIES).is_some()
+    };
+    if history.features.iter().filter(missing).count() > 1 {
+        return dutchman_core::with_body_parts(model, |take| restate_from(history, take))?;
+    }
+    restate_from(history, &|ids, title| {
+        dutchman_core::with_bodies(model, ids, title)
+    })
+}
+
+/// [`restate`] with `take`, which gives the part holding only the bodies it is handed.
+fn restate_from(history: &mut History, take: &dutchman_core::TakePart<'_>) -> Result<(), String> {
     for feature in &mut history.features {
         let Some(fields) = feature.as_object_mut() else {
             continue;
@@ -2175,8 +2316,8 @@ pub(crate) fn restate(history: &mut History, model: &Model) -> Result<(), String
             .and_then(Value::as_str)
             .unwrap_or("Base Feature")
             .to_owned();
-        let part = dutchman_core::with_bodies(model, &ids, title.clone())
-            .map_err(|why| format!("base feature \"{title}\": {why}"))?;
+        let part =
+            take(&ids, title.clone()).map_err(|why| format!("base feature \"{title}\": {why}"))?;
         let text = step::restate(&part, &mut Report::default())
             .map_err(|err| format!("base feature \"{title}\": {err}"))?;
         if fields
@@ -2575,6 +2716,95 @@ mod tests {
 
     const ASSUMED: &str =
         "Face operand f3d:A/B.dat:design-face-operand#9 selects preceding face 40 by a boundary.";
+
+    #[test]
+    fn an_assumed_start_cannot_be_excused_by_another_steps_pick() {
+        let mut extrude = picking_step("", "A/B.dat", "extrude", &[face(7)]);
+        let profile = extrude["definition"]["operation"]["value"]["faces"].take();
+        extrude["definition"]["operation"]["value"] = json!({"profile": profile});
+        let other = picking_step("", "A/B.dat", "split", &[face(40)]);
+        let mut report = Report::default();
+        report.push_coded(
+            Severity::Degraded,
+            "source",
+            "f3d/feature.face-recipe-prior-feature-assumed",
+            ASSUMED,
+        );
+        let origin = |resolved| {
+            json!({"kind":"faces", "value":{"faces":{
+            "at":{"kind":"input"}, "picks":{"kind":"named", "value":[{
+                "target":{"kind":"native", "value":{}},
+                "native":{"codec":"f3d", "value":{"kind":"integers", "value":[9]}},
+                "resolved":resolved}]}}}})
+        };
+        // A named edge resolution no longer records the assumed face number. Neither does
+        // a starting plane restated through those edges. The profile still names face 7.
+        for start in [
+            origin(json!([{"kind":"edge", "value":"synthetic:edge#1"}])),
+            json!({"kind":"plane", "value":{"inputs":[{
+                "role":{"subject":"whole", "relation":{"kind":"coincident"}},
+                "reference":{"kind":"picks", "value":{"at":{"kind":"input"},
+                    "picks":{"kind":"named", "value":[{
+                        "target":{"kind":"native", "value":{}},
+                        "resolved":[{"kind":"edge", "value":"synthetic:edge#1"}]}]}}}
+            }], "resolved":{"origin":{"x":0.0,"y":0.0,"z":7.0},
+                "normal":{"x":0.0,"y":0.0,"z":1.0},
+                "x_axis":{"x":1.0,"y":0.0,"z":0.0}}}}),
+        ] {
+            extrude["definition"]["operation"]["value"]["origin"] = start;
+            let design = json!({"features":[extrude, other]});
+            // This was the gap: the other step appears to own the loss.
+            assert!(assumed_pick(&extrude, &design, report.losses()).is_none());
+            assert!(assumed_start(&extrude, &design, report.losses()).is_some());
+            assert!(assumed_start(&extrude, &design, &[]).is_none());
+        }
+        // A numbered start is judged on its own, independent of the profile's face.
+        for (number, assumed) in [(7, false), (40, true)] {
+            extrude["definition"]["operation"]["value"]["origin"] = origin(face(number));
+            let design = json!({"features":[extrude, other]});
+            assert_eq!(
+                assumed_start(&extrude, &design, report.losses()).is_some(),
+                assumed
+            );
+        }
+        // Losses about a Delete Face operand or the order of the profile's faces are not its start.
+        for code in [
+            "f3d/feature.surface-delete-face-first-operand-assumed",
+            "f3d/feature.extrude-profile-face-order-assumed",
+        ] {
+            extrude["definition"]["operation"]["value"]["origin"] = origin(face(40));
+            let design = json!({"features":[extrude, other]});
+            let mut unrelated = Report::default();
+            unrelated.push_coded(Severity::Degraded, "source", code, ASSUMED);
+            assert!(assumed_start(&extrude, &design, unrelated.losses()).is_none());
+        }
+        // Independent starts need no face; an assumption elsewhere cannot change them.
+        for start in [
+            json!({"kind":"profile_plane"}),
+            json!({"kind":"offset", "value":{"kind":"literal", "value":3.0}}),
+            json!({"kind":"plane", "value":{"inputs":[], "after":[],
+                "resolved":{"origin":{"x":0.0,"y":0.0,"z":7.0},
+                    "normal":{"x":0.0,"y":0.0,"z":1.0},
+                    "x_axis":{"x":1.0,"y":0.0,"z":0.0}}}}),
+        ] {
+            extrude["definition"]["operation"]["value"]["origin"] = start;
+            let design = json!({"features":[extrude, other]});
+            assert!(assumed_start(&extrude, &design, report.losses()).is_none());
+        }
+        // A constructed plane tied explicitly to a datum or an origin plane is no face pick.
+        for target in [
+            json!({"kind":"datum", "value":{"feature":"synthetic:datum#1"}}),
+            json!({"kind":"principal", "value":{"entity":"xy_plane"}}),
+        ] {
+            extrude["definition"]["operation"]["value"]["origin"] = json!({
+            "kind":"plane", "value":{"inputs":[{
+                "reference":{"kind":"picks", "value":{"at":{"kind":"input"},
+                    "picks":{"kind":"named", "value":[{"target":target}]}}}
+            }]}});
+            let design = json!({"features":[extrude, other]});
+            assert!(assumed_start(&extrude, &design, report.losses()).is_none());
+        }
+    }
 
     #[test]
     fn an_assumed_face_that_only_another_step_picks_leaves_a_split() {

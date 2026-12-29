@@ -163,6 +163,16 @@ pub fn inverse(placement: &Placement3x4) -> Placement3x4 {
     out
 }
 
+/// `placement` with the rounding error of its rotation taken out, still reflected where it was.
+/// A placement that is more than rounding away from a rotation stays as it is.
+pub fn clean(placement: &Placement3x4) -> Placement3x4 {
+    match rigid(placement) {
+        Ok((rotation, false)) => rotation,
+        Ok((rotation, true)) => compose(&rotation, &MIRROR_X),
+        Err(_) => *placement,
+    }
+}
+
 /// Column `c` of a placement: an axis for 0 to 2, the origin for 3.
 pub fn column(placement: &Placement3x4, c: usize) -> [f64; 3] {
     [0, 1, 2].map(|r| {
@@ -177,6 +187,17 @@ pub fn column(placement: &Placement3x4, c: usize) -> [f64; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clean_takes_out_rounding_and_keeps_reflections_and_scales() {
+        let mut drift = IDENTITY;
+        drift[0][0] += 1e-9;
+        assert_eq!(clean(&drift), IDENTITY);
+        assert_eq!(clean(&MIRROR_X), MIRROR_X);
+        let mut scale = IDENTITY;
+        scale[0][0] = 1.01;
+        assert_eq!(clean(&scale), scale);
+    }
 
     #[test]
     fn rigid_placements_factor_reflections_and_repair_only_small_drift() {

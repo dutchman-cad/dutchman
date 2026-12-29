@@ -900,6 +900,36 @@ mod history_tests {
     }
 
     #[test]
+    fn a_hidden_body_the_import_cannot_name_is_reported_as_shown() {
+        let mut model = crate::testing::cube();
+        model.ir.geometry.bodies[0].visible = Some(false);
+        for step in ["no shape", ""] {
+            let mut report = Report::default();
+            let looks =
+                crate::history::imported_restated(&model, step, &mut report, false).unwrap();
+            assert!(looks.hidden_bodies.is_empty());
+            let named = report
+                .losses()
+                .iter()
+                .filter(|loss| {
+                    loss.code.as_deref() == Some(crate::CODE_BODY_SHOWN)
+                        && loss
+                            .detail
+                            .starts_with("1 body is shown that the source keeps")
+                })
+                .count();
+            assert_eq!(named, 1);
+        }
+        let mut report = Report::default();
+        let step = crate::step::restate(&model, &mut report).unwrap();
+        crate::history::imported_restated(&model, &step, &mut report, false).unwrap();
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("the source keeps hidden")));
+    }
+
+    #[test]
     fn imports_and_partial_originals_keep_hidden_bodies() {
         let model = crate::testing::cube();
         let looks = History {
@@ -1186,7 +1216,7 @@ mod history_tests {
             "0.45.0", "0.46.0", "0.47.0", "0.48.0", "0.49.0", "0.50.0", "0.51.0", "0.52.0",
             "0.53.0", "0.54.0", "0.55.0", "0.56.0", "0.57.0", "0.58.0", "0.59.0", "0.60.0",
             "0.61.0", "0.62.0", "0.63.0", "0.64.0", "0.65.0", "0.66.0", "0.67.0", "0.68.0",
-            "0.69.0", "0.70.0", "0.71.0", "0.72.0", "0.73.0",
+            "0.69.0", "0.70.0", "0.71.0", "0.72.0", "0.73.0", "0.74.0", "0.75.0", "0.76.0",
         ] {
             let version = target.parse().unwrap();
             for live in [
@@ -1236,6 +1266,9 @@ mod history_tests {
                         | "0.71.0"
                         | "0.72.0"
                         | "0.73.0"
+                        | "0.74.0"
+                        | "0.75.0"
+                        | "0.76.0"
                 ) {
                     assert_eq!(
                         doc,

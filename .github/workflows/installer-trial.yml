@@ -1,0 +1,31 @@
+name: Installer trial
+on:
+  push:
+    branches: ["scratch/installer-trial-mactest"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 95
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      RUSTFLAGS: "-D warnings"
+    steps:
+      - uses: actions/checkout@v7
+      - run: echo "DUTCHMAN_USER_DIR=$RUNNER_TEMP/dutchman-user" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test-macos-latest-debug
+          save-if: false
+      - run: cargo test --locked -p dutchman-gui -p dutchman-core
+      - name: Sync inside the app finds the app's converter
+        run: |
+          cargo build --locked -p dutchman-gui -p dutchman
+          a="$RUNNER_TEMP/Dutchman Convert.app/Contents"; s="$a/Library/LoginItems/Dutchman Sync.app/Contents/MacOS"
+          mkdir -p "$a/MacOS" "$a/Helpers" "$s"; ls target/debug | head -40
+          cp target/debug/dutchman-gui "$a/MacOS/Dutchman"; cp target/debug/dutchman "$a/Helpers/dutchman"; cp target/debug/dutchman-sync "$s/DutchmanSync"
+          "$s/DutchmanSync" --version; p=$("$s/DutchmanSync" --print-converter); echo "found: $p"
+          [[ "$(cd "$(dirname "$p")" && pwd -P)/$(basename "$p")" == "$(cd "$a/Helpers" && pwd -P)/dutchman" ]]

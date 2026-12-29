@@ -92,5 +92,5 @@ fn an_end_that_gives_no_single_face_or_side_is_refused() {
     let mut older = Context::testing(&model);
     older.target_version = "0.64.0".parse().unwrap();
     let why = side(&end_from(2.0, 3.0), &older, [1.0, 0.0, 0.0]).unwrap_err();
-    assert!(why.contains("SolidCraft 0.65"), "{why}");
+    assert!(why.contains("SolidCraft 0.69"), "{why}");
 }

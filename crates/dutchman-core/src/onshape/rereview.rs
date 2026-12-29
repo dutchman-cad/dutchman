@@ -541,33 +541,28 @@ fn through_bore_keeps_thread_depth_from_its_own_controls() {
         let output = wire(&result);
         assert_eq!(
             kind(&output, 2),
-            if datum.starts_with("missing") {
-                "native"
-            } else {
-                "hole"
-            },
+            "hole",
             "{:?}; decoded boundary: {}",
             result.report().losses(),
             decoded_boundary(&result)
         );
-        if datum.starts_with("missing") {
-            assert!(loss(&result, "onshape/history.not-supported"));
-        } else {
-            let construction = &output["model"]["features"][2]["definition"]["value"]["value"]
-                ["shape"]["construction"]["value"]["specification"];
-            assert_eq!(
-                construction["depth"]["kind"],
-                if datum == "finite" {
-                    "blind"
-                } else {
-                    "hole_depth"
-                },
-                "{construction}"
-            );
-            if datum == "finite" {
-                assert_eq!(construction["depth"]["depth"], json!(5.0));
-            }
+        let construction = &output["model"]["features"][2]["definition"]["value"]["value"]["shape"]
+            ["construction"]["value"]["specification"];
+        // The thread is cosmetic and the bore goes through the part, so a control the record
+        // leaves out changes no material. A depth it does not state is named as assumed.
+        let blind = matches!(datum, "finite" | "missing-flag");
+        assert_eq!(
+            construction["depth"]["kind"],
+            if blind { "blind" } else { "hole_depth" },
+            "{construction}"
+        );
+        if blind {
+            assert_eq!(construction["depth"]["depth"], json!(5.0));
         }
+        assert_eq!(
+            loss(&result, "onshape/history.hole-default-assumed"),
+            datum == "missing-depth"
+        );
         validate(result);
     }
 }
@@ -667,7 +662,6 @@ fn ambiguous_topology_producers_remain_native_instead_of_selecting_the_previous_
 }
 
 #[test]
-#[ignore = "open for 0.7.1: a repeated record is refused with its reason, so the fillet that names it is too"]
 fn an_identical_repeated_feature_record_is_kept_once() {
     let bytes = bundle(
         vec![
@@ -687,22 +681,21 @@ fn an_identical_repeated_feature_record_is_kept_once() {
     let result = decode(&bytes);
     let output = wire(&result);
     let features = output["model"]["features"].as_array().unwrap();
-    assert_eq!(
-        features
+    let kind_of = |id: &str| {
+        let key = format!("#{id}");
+        let row = features
             .iter()
-            .find(|feature| feature["ordinal"] == 3)
-            .unwrap()["definition"]["value"]["kind"],
+            .find(|feature| feature["id"].as_str().is_some_and(|id| id.ends_with(&key)));
+        row.unwrap()["definition"]["value"]["kind"].clone()
+    };
+    assert_eq!(features.len(), 4);
+    assert_eq!(
+        kind_of("round"),
         "fillet",
         "decoded boundary: {}",
         decoded_boundary(&result)
     );
-    assert_eq!(
-        features
-            .iter()
-            .find(|feature| feature["ordinal"] == 4)
-            .unwrap()["definition"]["value"]["kind"],
-        "extrude"
-    );
+    assert_eq!(kind_of("independent"), "extrude");
     // An identical repeated record is one feature, not a contradictory second definition of
     // the producer, so the step that names it stays; the repeat is still reported.
     assert!(loss(&result, "onshape/record.malformed"));

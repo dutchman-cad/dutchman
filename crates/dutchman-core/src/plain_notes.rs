@@ -141,7 +141,17 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
     ),
     coded(
         "history/foreign-plane-unsure",
-        "A feature uses a plane of another component, and the file doesn't show for certain where that plane was; check that the feature starts, ends, or mirrors at the right place.",
+        "A feature uses a plane or a sketch of another component, and the file doesn't show for certain where it was; check that the feature is at the right place.",
+        Shown::Yes,
+    ),
+    coded(
+        "history/body-shown",
+        "A body that the original hides is shown in the converted design; hide it in SolidCraft if you don't want to see it.",
+        Shown::Yes,
+    ),
+    coded(
+        "history/body-hidden",
+        "A body that the original shows is hidden in the converted design; show it in SolidCraft if you need it.",
         Shown::Yes,
     ),
     coded(

@@ -94,6 +94,19 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
             println!("dutchman-sync {}", dutchman::BUILD_VERSION);
             return ExitCode::SUCCESS;
         }
+        // Read-only packaging check: resolve the converter without starting the tray or a watcher.
+        Some("--print-converter") => {
+            return match std::env::current_exe() {
+                Ok(exe) => {
+                    println!("{}", app::converter(&exe).display());
+                    ExitCode::SUCCESS
+                }
+                Err(reason) => {
+                    eprintln!("dutchman-sync: cannot find the program: {reason}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Some(app::WINDOW_ARG) => window::run(),
         Some(app::ADD_ARG) => {
             let Some((source, output)) = app::parse_add(&args) else {

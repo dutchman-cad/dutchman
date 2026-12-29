@@ -53,6 +53,7 @@ pub mod handover;
 mod helix;
 pub mod hidden;
 mod hole;
+mod hole_controls;
 mod imported;
 mod json;
 pub(crate) mod left_out;
@@ -65,13 +66,14 @@ mod pattern;
 mod pattern_compute;
 mod pick;
 mod picked_face;
+pub(crate) use hole_controls::unstored_control;
 pub(crate) use pattern::restates_note;
 pub(crate) use sweep::unread_control;
 mod plane;
 mod primitive;
 mod profile_reference;
 #[cfg(feature = "onshape")]
-mod reference;
+pub(crate) mod reference;
 pub(crate) mod references;
 pub mod retention;
 mod shape_binder;
@@ -505,6 +507,7 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
 pub(crate) fn project_doubting(
     ir: &CadIr,
     doubts: &states::Doubts,
+    links: Option<Links>,
     report: &mut Report,
 ) -> Option<(Value, Projected)> {
     #[cfg(test)]
@@ -512,6 +515,7 @@ pub(crate) fn project_doubting(
     let design = history_design(ir).ok()?;
     let rewritten = Rewritten {
         doubts: doubts.clone(),
+        links,
         ..Rewritten::default()
     };
     let planned = project_planned(ir, &design, &rewritten, report);
@@ -531,6 +535,9 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     planned.map(|(rows, projected, _)| (rows, projected))
 }
 
+/// The designs that linked steps insert, by the step's id, or why one cannot be used.
+pub(crate) type Links = BTreeMap<String, Result<String, String>>;
+
 /// Feature records the projection rewrites. The plan borrows them, so its caller keeps them.
 #[derive(Default)]
 struct Rewritten {
@@ -538,6 +545,9 @@ struct Rewritten {
     every_body: OnceCell<BTreeMap<String, Value>>,
     /// What the reader of the document reported as assumed in its stored states.
     doubts: states::Doubts,
+    /// The linked designs, where their bodies were taken out of the document.
+    #[cfg_attr(not(feature = "onshape"), allow(dead_code))]
+    links: Option<Links>,
 }
 
 /// [`project_design`], with the plan the rows were built from. A design saved without history
@@ -571,7 +581,10 @@ fn project_planned<'a>(
     };
     #[cfg(feature = "onshape")]
     {
-        plan.references = reference::references(ir, &plan.features);
+        plan.references = match &rewritten.links {
+            Some(links) => links.clone(),
+            None => reference::references(ir, &plan.features),
+        };
     }
     // A source diagnostic can refuse a particular feature without discarding the
     // recipe before it. Unscoped diagnostics establish no feature boundary.
@@ -1507,11 +1520,10 @@ impl<'a> Plan<'a> {
                 let input = feature
                     .pointer(element)
                     .and_then(|value| value.pointer("/inputs/0/reference"));
-                let rests_on_a_plane = !datum::is_onshape(feature)
-                    && feature
-                        .pointer("/definition/operation/kind")
-                        .and_then(Value::as_str)
-                        == Some("datum")
+                let rests_on_a_plane = feature
+                    .pointer("/definition/operation/kind")
+                    .and_then(Value::as_str)
+                    == Some("datum")
                     && feature
                         .pointer(element)
                         .is_some_and(|value| value.get("resolved").is_none())
@@ -2631,7 +2643,9 @@ fn unsupported_envelope(feature: &Value) -> Option<String> {
             .and_then(Value::as_str)
             == Some("hole")
     {
-        return Some("the reader assumed missing hole controls; replay of these unstated controls is not supported yet".into());
+        if let Some(reason) = hole_controls::refusal(feature) {
+            return Some(reason);
+        }
     }
 
     // Picks by surface carry no count of their own: a face the reader left out would stay shut.

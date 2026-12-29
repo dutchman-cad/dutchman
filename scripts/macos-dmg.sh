@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# Packages Dutchman Convert for macOS as one disk image: Dutchman Convert.app (the desktop app, with the
-# `dutchman` and `dutchman-mcp` commands inside it) and Dutchman Sync.app (the menu bar helper that
-# keeps converted designs up to date, with the `dutchman` command it converts with) for Apple
-# silicon and Intel alike, a link to Applications, and a note on opening it the first time.
+# Packages one universal Dutchman Convert.app, with Dutchman Sync enclosed, a link to
+# Applications, and a first-open note in a laid-out, read-only disk image.
 #
 #   scripts/macos-dmg.sh <version> <label> <aarch64-dir> <x86_64-dir> <out.dmg>
 #
@@ -20,7 +18,8 @@ if [[ $# -ne 5 ]]; then
 fi
 version=$1 label=$2 arm=$3 intel=$4 out=$5
 root=$(cd "$(dirname "$0")/.." && pwd)
-work=$(mktemp -d)
+# The real path, as the programs report their own (macOS links /var to /private/var).
+work=$(cd "$(mktemp -d)" && pwd -P)
 mount="" device=""
 detach_volume() {
   local attempt
@@ -58,12 +57,10 @@ for program in dutchman dutchman-mcp; do
 done
 lipo -info "$app/Contents/MacOS/Dutchman"
 
-# Dutchman Sync.app: a menu bar program with no Dock icon (LSUIElement). The dutchman command it
-# converts with is a helper of its own, as an app bundle must hold what it runs.
-sync_app="$stage/Dutchman Sync.app"
-mkdir -p "$sync_app/Contents/MacOS" "$sync_app/Contents/Helpers" "$sync_app/Contents/Resources/licences"
+# Sync retains its identity but shares the enclosing app's converter.
+sync_app="$app/Contents/Library/LoginItems/Dutchman Sync.app"
+mkdir -p "$sync_app/Contents/MacOS" "$sync_app/Contents/Resources/licences"
 lipo -create -output "$sync_app/Contents/MacOS/DutchmanSync" "$arm/dutchman-sync" "$intel/dutchman-sync"
-lipo -create -output "$sync_app/Contents/Helpers/dutchman" "$arm/dutchman" "$intel/dutchman"
 lipo -info "$sync_app/Contents/MacOS/DutchmanSync"
 cp "$root/crates/dutchman-gui/assets/DutchmanSync.icns" "$sync_app/Contents/Resources/Dutchman.icns"
 cp "$root/LICENSE" "$root/NOTICE" "$sync_app/Contents/Resources/"
@@ -133,37 +130,45 @@ plutil -lint "$app/Contents/Resources/en.lproj/InfoPlist.strings"
 
 # A supplied module folder is already fetched; packaging must not download it again.
 if [[ ${DUTCHMAN_ELECTRONICS_DIR+x} ]]; then
-  cp "$DUTCHMAN_ELECTRONICS_DIR/dutchman-electronics" "$app/Contents/MacOS/"
-  cp -R "$DUTCHMAN_ELECTRONICS_DIR/THIRD-PARTY" "$app/Contents/MacOS/"
+  cp "$DUTCHMAN_ELECTRONICS_DIR/dutchman-electronics" "$app/Contents/Helpers/"
+  cp -R "$DUTCHMAN_ELECTRONICS_DIR/THIRD-PARTY" "$app/Contents/Resources/"
 else
-  "$root/scripts/fetch-electronics.sh" macos-universal "$app/Contents/MacOS"
+  "$root/scripts/fetch-electronics.sh" macos-universal "$app/Contents/Helpers"
+  mv "$app/Contents/Helpers/THIRD-PARTY" "$app/Contents/Resources/"
 fi
-cp "$app/Contents/MacOS/dutchman-electronics" "$app/Contents/Helpers/"
-mv "$app/Contents/MacOS/THIRD-PARTY" "$app/Contents/Resources/"
-codesign --force --sign - --timestamp=none "$app/Contents/MacOS/dutchman-electronics"
-# Ad hoc: the helpers first, then the bundle, which seals them with the app.
+# Sign inside out. Do not ask signing to repair an incorrectly ordered bundle.
 for program in dutchman dutchman-mcp dutchman-electronics; do
   codesign --force --sign - --timestamp=none "$app/Contents/Helpers/$program"
 done
-codesign --force --deep --sign - --timestamp=none "$app"
-codesign --verify --strict --verbose=2 "$app"
-codesign --force --sign - --timestamp=none "$sync_app/Contents/Helpers/dutchman"
+codesign --force --sign - --timestamp=none "$sync_app/Contents/MacOS/DutchmanSync"
 codesign --force --sign - --timestamp=none "$sync_app"
-codesign --verify --strict --verbose=2 "$sync_app"
+codesign --force --sign - --timestamp=none "$app/Contents/MacOS/Dutchman"
+codesign --force --sign - --timestamp=none "$app"
+codesign --verify --deep --strict --verbose=2 "$sync_app"
+codesign --verify --deep --strict --verbose=2 "$app"
 "$app/Contents/Helpers/dutchman" --version
 "$sync_app/Contents/MacOS/DutchmanSync" --version
+converter=$("$sync_app/Contents/MacOS/DutchmanSync" --print-converter)
+if [[ $converter != "$app/Contents/Helpers/dutchman" ]]; then
+  echo "Enclosed Dutchman Sync could not find the app's converter: $converter" >&2
+  exit 1
+fi
 bash "$root/scripts/smoke-electronics.sh" "$app/Contents/Helpers/dutchman"
 
 ln -s /Applications "$stage/Applications"
 cat > "$stage/Read me first.txt" <<'NOTE'
 Dutchman Convert, part of Dutchman CAD, converts native CAD designs into SolidCraft designs.
 
-Install: drag Dutchman Convert.app onto Applications. Launchpad, the Dock and Finder show it as
+Install: drag Dutchman Convert.app onto Applications. Launchpad, the Dock, and Finder show it as
 Dutchman.
 
-Dutchman Sync.app is optional. Drag it onto Applications too: it lives in the menu bar and keeps
-converted designs up to date with their source files. It is not signed with an Apple Developer ID
-either, so open it the first time the same way.
+Dutchman Sync is inside Dutchman Convert.app, in Contents/Library/LoginItems/Dutchman Sync.app.
+Turn it on with "Keep this folder up to date" in Dutchman. It lives in the menu bar and keeps
+converted designs up to date with their source files. Homebrew installs it with the app too.
+
+An old Dutchman Sync.app in Applications can be deleted. If it is still running, quit it from
+its menu bar icon before using the enclosed copy. Dutchman updates an existing Start at login
+entry when you open the installed app; it does not turn Start at login on for you.
 
 Opening it the first time
 -------------------------
@@ -193,94 +198,41 @@ ref=main
 printf '\nFirst opening: https://github.com/dutchman-cad/dutchman/blob/%s/docs/install.md#opening-the-app-the-first-time\nCommand line: https://github.com/dutchman-cad/dutchman/blob/%s/docs/command-line.md\n' "$ref" "$ref" \
   >> "$stage/Read me first.txt"
 
-# Finder owns its view metadata. Configure a disposable writable image so a missing
-# desktop or denied Finder access can fall back to the untouched staging folder.
-read -r -d '' finder_script <<'APPLESCRIPT' || true
-on run arguments
-  set mountPath to item 1 of arguments
-  with timeout of 30 seconds
-    tell application "Finder"
-      set imageFolder to (POSIX file mountPath) as alias
-      open imageFolder
-      set imageWindow to container window of imageFolder
-      set current view of imageWindow to icon view
-      -- Hiding the toolbar also hides Finder's sidebar.
-      set toolbar visible of imageWindow to false
-      set statusbar visible of imageWindow to false
-      -- About 440 points of content below the title bar. The background is 480 points tall, so
-      -- a shorter title bar on older macOS shows more of it rather than a blank strip.
-      set bounds of imageWindow to {100, 100, 740, 576}
-      set viewOptions to icon view options of imageWindow
-      set arrangement of viewOptions to not arranged
-      set icon size of viewOptions to 96
-      set text size of viewOptions to 13
-      set background picture of viewOptions to (POSIX file (mountPath & "/.background/background.tiff")) as alias
-      set position of item "Dutchman Convert.app" of imageFolder to {140, 190}
-      set position of item "Dutchman Sync.app" of imageFolder to {320, 190}
-      set position of item "Applications" of imageFolder to {500, 190}
-      set position of item "Read me first.txt" of imageFolder to {320, 330}
-      close imageWindow
-      open imageFolder
-      update imageFolder without registering applications
-      delay 2
-      close container window of imageFolder
-    end tell
-  end timeout
-end run
-APPLESCRIPT
+# Finder has one icon-size setting for the whole window. Give the read-me a small paper
+# glyph on a transparent canvas so it stays secondary to the two drag targets.
+python3 "$root/scripts/macos-readme-icon.py" "$work/readme.iconset"
+iconutil -c icns "$work/readme.iconset" -o "$work/readme.icns"
+# A relative name: Rez cannot open the file by a long path.
+echo "read 'icns' (-16455) \"readme.icns\";" > "$work/readme.r"
+(cd "$work" && xcrun Rez -append readme.r -o "$stage/Read me first.txt")
+xcrun SetFile -a C "$stage/Read me first.txt"
 
-# One Finder pass, bounded outside AppleScript's own timeout too, as Finder's launch and
-# permission prompts are not covered by it.
-style_window() {
-  local finder_pid watchdog_pid status=0
-  osascript - "$mount" <<< "$finder_script" &
-  finder_pid=$!
-  (sleep 45; kill "$finder_pid" 2>/dev/null || true) >/dev/null 2>&1 &
-  watchdog_pid=$!
-  wait "$finder_pid" || status=$?
-  kill "$watchdog_pid" 2>/dev/null || true
-  wait "$watchdog_pid" 2>/dev/null || true
-  [[ $status == 0 && -s "$mount/.DS_Store" ]]
-}
+# Layout metadata is written without a desktop session. A failed layout is a failed package.
+python3 -m venv "$work/venv"
+"$work/venv/bin/python" -m pip install --disable-pip-version-check --no-cache-dir \
+  --only-binary=:all: --require-hashes -r "$root/scripts/macos-dmg-requirements.txt"
+sips -s format tiff -s dpiWidth 72 -s dpiHeight 72 \
+  "$root/assets/dmg/background.png" --out "$work/background.tiff"
+sips -s format tiff -s dpiWidth 144 -s dpiHeight 144 \
+  "$root/assets/dmg/background@2x.png" --out "$work/background@2x.tiff"
+tiffutil -cathidpicheck "$work/background.tiff" "$work/background@2x.tiff" \
+  -out "$work/background-multi.tiff"
+# Room for the files, a fifth more, and 256 MB. The checks below find a file that is missing.
+size=$(( $(du -sk "$stage" | cut -f1) * 6 / 5 + 262144 ))
+df -h "$work"
+"$work/venv/bin/dmgbuild" -s "$root/scripts/macos-dmg-settings.py" \
+  -D stage="$stage" -D size="${size}K" -D background="$work/background-multi.tiff" \
+  -D volume_icon="$root/crates/dutchman-gui/assets/Dutchman.icns" \
+  "Dutchman Convert $label" "$out"
 
-prepare_window() {
-  hdiutil create -volname "Dutchman Convert $label" -srcfolder "$stage" -fs HFS+ \
-    -format UDRW -ov "$work/window.dmg" || return 1
-  # Finder only shows (and so only lays out) a volume mounted where it browses volumes.
-  local attached attempt
-  attached=$(hdiutil attach -readwrite -noverify -noautoopen "$work/window.dmg") || return 1
-  device=$(awk -F '\t' '/Apple_HFS/ { sub(/[ \t]+$/, "", $1); print $1; exit }' <<< "$attached")
-  mount=$(awk -F '\t' '/Apple_HFS/ { print $NF; exit }' <<< "$attached")
-  [[ -n $device && -d $mount ]] || return 1
-  mkdir -p "$mount/.background" || return 1
-  sips -s format tiff -s dpiWidth 72 -s dpiHeight 72 \
-    "$root/assets/dmg/background.png" --out "$work/background.tiff" || return 1
-  sips -s format tiff -s dpiWidth 144 -s dpiHeight 144 \
-    "$root/assets/dmg/background@2x.png" --out "$work/background@2x.tiff" || return 1
-  tiffutil -cathidpicheck "$work/background.tiff" "$work/background@2x.tiff" \
-    -out "$mount/.background/background.tiff" || return 1
-
-  # Finder sometimes stalls on a volume it has only just noticed: give it a moment, and
-  # a second and third try.
-  for attempt in 1 2 3; do
-    sleep 2
-    style_window && return 0
-    echo "Finder did not lay out the disk image window (try $attempt of 3)." >&2
-  done
-  return 1
-}
-
-if prepare_window; then
-  detach_volume "$device"
-  device=""
-  hdiutil convert "$work/window.dmg" -format UDZO -ov -o "$out"
-else
-  echo "Disk image window could not be styled; packaging the plain installation window." >&2
-  # Discard all partial Finder metadata rather than copying it into the fallback.
-  if [[ -n $device ]]; then
-    detach_volume "$device"
-    device=""
-  fi
-  hdiutil create -volname "Dutchman Convert $label" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$out"
-fi
+# Inspect the finished image, not the staging folder or an intermediate writable image.
+mount="$work/verify"
+mkdir -p "$mount"
+hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount" "$out"
+device="$mount"
+python3 "$root/scripts/check-macos-dmg.py" "$mount"
+# The seal covers every file of the app, so one that was not copied is found here.
+codesign --verify --deep --strict --verbose=2 "$mount/Dutchman Convert.app"
+detach_volume "$device"
+device=""
 hdiutil verify "$out"
