@@ -106,7 +106,8 @@ pub(super) fn stored_axial_cap(
         .iter()
         .filter(|s| s.get("input_of") == feature.get("id"));
     let input = inputs.next()?;
-    if inputs.next().is_some() {
+    // A face of a body that was not read would count as new.
+    if inputs.next().is_some() || !dutchman_core::state_parts::holds_every_face(input) {
         return None;
     }
     let old = input.get("faces")?.as_array()?;

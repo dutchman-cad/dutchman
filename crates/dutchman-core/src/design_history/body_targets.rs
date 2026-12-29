@@ -8,6 +8,7 @@
 //! stops the history at the step that names it, with the reason.
 
 use std::cell::OnceCell;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
@@ -35,6 +36,8 @@ pub(super) struct BodyTargets {
     copied: BTreeSet<String>,
     /// Why each other step with such a list stops the history.
     refusals: BTreeMap<String, String>,
+    /// The steps that nothing but this list stops.
+    refused: BTreeSet<String>,
 }
 
 /// One body, or several that later steps joined.
@@ -383,6 +386,11 @@ impl BodyTargets {
         self.makers.extend(makers.iter().cloned());
     }
 
+    /// Whether only its target list stops the step `id`, which a stored input state can settle.
+    pub(super) fn refused(&self, id: &str) -> bool {
+        self.refused.contains(id)
+    }
+
     /// Whether the target body of the step has copies that a pattern or mirror made.
     pub(super) fn counts_copies(&self, id: &str) -> bool {
         self.copied.contains(id)
@@ -521,7 +529,10 @@ pub(super) fn settle<'a>(
         plan.features.insert(id.clone(), record);
     }
     for (id, reason) in std::mem::take(&mut found.refusals) {
-        plan.order.refusals.entry(id).or_insert(reason);
+        if let Entry::Vacant(free) = plan.order.refusals.entry(id) {
+            found.refused.insert(free.key().clone());
+            free.insert(reason);
+        }
     }
     found
 }

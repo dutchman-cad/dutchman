@@ -42,6 +42,33 @@ pick one. Each distinct entry of the large lists (`edge_geometry`, `face_geometr
 list names its entries. A reader of those lists takes the row whole with
 `dutchman_core::state_parts::whole`, one row at a time.
 
+A state with more than 2,000 faces, edges, bodies, or names is not sampled whole. A Fusion extrude,
+hole, fillet, chamfer, Move Face, or Delete Face is then projected without an input row, as where
+the file stores no state. When that fails, or leaves an operand open, the bodies that the step
+picks or changes are sampled, with all their faces and edges. The same is tried for a step that
+names a face or edge the finished design no longer has, or keeps a pick in the source's own terms;
+its row is kept only when it settles those picks. Such a row lists every body, and `unread_bodies`
+names the ones whose faces and edges it leaves out. When the picked body is the whole model,
+nothing is left out and the key is missing. A state with a face that belongs to no body gives no
+such row: the face could be one of the picked body's. What is left out is unknown: a reader that
+needs all faces, or finds one by its surface or its name, asks
+`dutchman_core::state_parts::holds_every_face` and refuses. A pick by identity in a body that was
+read is as good as in a whole row.
+
+A row read in part has at most 10,000 faces, edges, bodies, and names each. All such rows of one
+projection hold at most 4 million JSON values, counting once what several rows share, and at most
+20 million records are looked through for them. Steps that stop without a row come first. The
+parts of an assembly share both limits. A part that is also projected with the steps of other
+components that change it can use its share for each of the two. The shares are fixed before any
+part is projected, so they don't depend on which is projected first. Only parts with a step that
+such a row may help count, and those with a step that stops without one come first. In the order
+of the document, each gets 250,000 values and 1 million records, enough for a row with
+2,000 faces and 5,000 edges, until 16 parts have got them; the parts after that get nothing. What
+is over is divided among those that got a share, by the records their geometry and states are
+stored in. Repeats of a part come after all others. The designs of a Fusion archive are read into
+one document first and count as one source. Once a limit is reached, no further state is composed.
+Of the steps above, one that gets no row it needs says why (`design-history/input-too-large` in [json.md](json.md)).
+
 ## Crates
 
 | Crate | Role | Depends on |

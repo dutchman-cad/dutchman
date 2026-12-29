@@ -63,7 +63,9 @@ fn pointed(pick: &Value) -> Option<(Value, [f64; 3])> {
 /// The one face on `surface` that holds `point`. Every other face that may lie on the surface
 /// must be proven not to hold it.
 fn holder<'a>(state: &'a Value, surface: &Value, point: [f64; 3]) -> Option<&'a str> {
-    if super::native_picks::unsampled_face_on(state, surface) {
+    if super::native_picks::unsampled_face_on(state, surface)
+        || !crate::state_parts::holds_every_face(state)
+    {
         return None;
     }
     let witness = json!({ "surface": surface });
