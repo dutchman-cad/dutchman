@@ -535,9 +535,6 @@ pub(super) fn select(
         counts.first_placed = by_id.len() as u64;
         report.record_part_positions(mode, counts);
         note_assumptions(document, mode, &outer, &BTreeSet::new(), report);
-        if mode != PartPositions::FirstPlaced {
-            note_misplaced(document, &BTreeSet::new(), &pasted, report)?;
-        }
         unsure.clear();
         if !contradicted.is_empty() {
             let mut worlds = BTreeMap::new();
@@ -640,7 +637,6 @@ pub(super) fn select(
     report.record_part_positions(mode, counts);
     outer.extend(accepted);
     note_assumptions(document, mode, &outer, &display, report);
-    note_misplaced(document, &display, &pasted, report)?;
     // Pinned holders are placed where they were first placed, so joints check them too.
     display.extend(pinned.iter().cloned());
     Ok(Settled {
@@ -1200,17 +1196,22 @@ fn stated_before_a_move(
     false
 }
 
-/// Names the parts that do not stand where the file says. A design states the place of parts
-/// inside a design it inserts, in its own frame. Such a statement is only taken as the last word
-/// when it names every component around the insertion: one that leaves an owner out can be from
-/// before that owner moved. Parts with a displayed pose are left out, and those cut and pasted,
-/// whose statement can be older than the paste.
-fn note_misplaced(
+/// Names the parts that do not stand where the file says. `worlds` are the places the parts are
+/// written at, so the joints have to be solved before: a joint can move a part to its place or
+/// away from it.
+///
+/// A design states the place of parts inside a design it inserts, in its own frame. Such a
+/// statement is only taken as the last word when it names every component around the insertion:
+/// one that leaves an owner out can be from before that owner moved. When something it goes
+/// through was cut and pasted, it also has to be made after the paste. Parts with a displayed
+/// pose are left out.
+pub(super) fn note_misplaced(
+    model: &Model,
     document: &Value,
-    display: &BTreeSet<String>,
-    pasted: &BTreeMap<String, Paste>,
+    settled: &Settled,
+    worlds: &BTreeMap<&str, Placement3x4>,
     report: &mut Report,
-) -> Result<(), String> {
+) {
     let arena = |name: &str| {
         document
             .pointer(name)
@@ -1227,8 +1228,10 @@ fn note_misplaced(
         .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
         .collect();
     if references.is_empty() {
-        return Ok(());
+        return;
     }
+    let pastes = last_pastes(model);
+    let paste = |id: &str| pastes.get(products::source_occurrence_id(id).as_ref());
     let inserted: BTreeSet<&str> = arena("/native/f3d/xref_references")
         .iter()
         .filter_map(|row| row.get("id")?.as_str())
@@ -1297,6 +1300,27 @@ fn note_misplaced(
         else {
             continue;
         };
+        let inside = || {
+            std::iter::once(*target)
+                .chain(holders(target))
+                .take_while(|id| id != insertion)
+        };
+        // A paste inside the inserted design has its record there, which says nothing about
+        // whether it is older than a statement made outside.
+        if inside().any(|id| paste(id).is_some()) {
+            continue;
+        }
+        let member = native(insertion).and_then(id_member);
+        let moved: Vec<&Paste> = std::iter::once(insertion)
+            .chain(&own)
+            .filter_map(|id| paste(id))
+            .collect();
+        let made_after_pastes = |pose: &Value| {
+            let made = pose.get("carrier_record_index").and_then(Value::as_u64);
+            moved.iter().all(|paste| {
+                paste.member.as_deref() == member && made.is_some_and(|made| made > paste.record)
+            })
+        };
         let stated = reference
             .get("contained_poses")
             .and_then(Value::as_array)
@@ -1311,6 +1335,7 @@ fn note_misplaced(
                         .flatten()
                         .zip(&chain)
                         .all(|(named, own)| named.as_u64() == Some(*own))
+                    && made_after_pastes(pose)
             })
             .map(|pose| native_transform(pose.get("transform")))
             .collect::<Result<Vec<_>, _>>();
@@ -1325,17 +1350,19 @@ fn note_misplaced(
         if own.is_empty() && stated_before_a_move(target, insertion, first, reference, &by_id) {
             continue;
         }
-        // The target's place in the design that states it: everything up to the next insertion.
-        let mut written = IDENTITY;
-        let path = std::iter::once(*target)
-            .chain(holders(target))
-            .take_while(|id| id != insertion)
-            .chain(std::iter::once(*insertion))
-            .chain(around.iter().copied().take_while(|id| !is_inserted(id)));
-        for id in path {
-            let row = by_id.get(id).ok_or("a posed component names no parent")?;
-            written = compose(&transform(row)?, &written);
-        }
+        // The target's place in the frame of the design that states it.
+        let Some(world) = worlds.get(target) else {
+            continue;
+        };
+        let written = match around.iter().find(|id| is_inserted(id)) {
+            Some(design) => {
+                let Some(design) = worlds.get(design) else {
+                    continue;
+                };
+                compose(&inverse(design), world)
+            }
+            None => *world,
+        };
         misplaced.insert(*target, !same_place(&written, first));
     }
 
@@ -1353,10 +1380,11 @@ fn note_misplaced(
             continue;
         }
         let around = holders(id);
-        let mut path = std::iter::once(*id).chain(around.iter().copied());
-        // The innermost statement speaks for the part.
-        if path.clone().find_map(|id| misplaced.get(id)) != Some(&true)
-            || path.any(|id| display.contains(id) || pasted.contains_key(id))
+        let path = || std::iter::once(*id).chain(around.iter().copied());
+        // The innermost statement speaks for the part, unless a paste moved it in there.
+        let speaks = path().find(|id| misplaced.contains_key(id) || paste(id).is_some());
+        if speaks.and_then(|id| misplaced.get(id)) != Some(&true)
+            || path().any(|id| settled.held.contains(id) && !settled.pinned.contains(id))
         {
             continue;
         }
@@ -1366,7 +1394,6 @@ fn note_misplaced(
     if !names.is_empty() {
         report.record_misplaced_parts(names);
     }
-    Ok(())
 }
 
 /// Names the parts whose placement nothing in the file confirms (#512): a part the decoder put
@@ -1700,23 +1727,37 @@ mod tests {
                 "xref_references":[{"id":"d","transform":at(10.0),"contained_poses":poses}]}}})
     }
 
+    /// The parts named when they are written where their records place them.
     fn misplaced(document: &mut Value, mode: crate::PartPositions) -> Vec<String> {
+        misplaced_in(&empty_model(), document, mode)
+    }
+
+    fn misplaced_in(
+        model: &Model,
+        document: &mut Value,
+        mode: crate::PartPositions,
+    ) -> Vec<String> {
         let mut report = Report::default();
-        select(&empty_model(), document, mode, &mut report).unwrap();
+        let settled = select(model, document, mode, &mut report).unwrap();
+        let rows: Vec<_> = document["model"]["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .collect();
+        let worlds = world_placements(&rows).unwrap();
+        note_misplaced(model, document, &settled, &worlds, &mut report);
         report.misplaced_parts().to_vec()
     }
 
     #[test]
     fn a_part_written_away_from_its_stated_place_is_named() {
-        use crate::PartPositions::{FirstPlaced, Smart};
+        use crate::PartPositions::Smart;
         let pose = |x: f64| json!({"contained_record_index": 40, "transform": at(x)});
         // Written at 105 mm, stated at 341 mm.
         let wrong = json!([pose(34.1)]);
         let got = misplaced(&mut door(None, &wrong), Smart);
         assert_eq!(got.len(), 1);
         assert!(got[0].ends_with("Hinge"), "{got:?}");
-        // Whoever asks for the first places gets them.
-        assert!(misplaced(&mut door(None, &wrong), FirstPlaced).is_empty());
         // At its place, within what a look at the design shows.
         assert!(misplaced(&mut door(None, &json!([pose(10.5)])), Smart).is_empty());
         assert!(misplaced(&mut door(None, &json!([pose(10.504)])), Smart).is_empty());
@@ -1729,6 +1770,24 @@ mod tests {
         let mut empty = door(None, &wrong);
         empty["model"]["product_definitions"][0]["bodies"] = json!([]);
         assert!(misplaced(&mut empty, Smart).is_empty());
+    }
+
+    #[test]
+    fn a_part_in_a_holder_whose_displayed_parts_disagree_is_still_compared() {
+        // The door's two displayed panels put it at different places, so it stays at 100 mm.
+        // The hinge has no displayed pose.
+        let mut document = door(
+            None,
+            &json!([{"contained_record_index": 40, "transform": at(34.1)}]),
+        );
+        let rows = document["model"]["occurrences"].as_array_mut().unwrap();
+        rows.push(occurrence("left", Some("door"), "", 10.0));
+        rows.push(occurrence("right", Some("door"), "", 20.0));
+        document["native"]["f3d"]["display_poses"] =
+            json!([displayed("left", 200.0), displayed("right", 400.0)]);
+        let got = misplaced(&mut document, crate::PartPositions::LastShown);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].ends_with("Hinge"), "{got:?}");
     }
 
     #[test]
@@ -1765,6 +1824,39 @@ mod tests {
             let mut document = door(Some("frame"), &pose(owners.clone()));
             assert!(misplaced(&mut document, mode).is_empty(), "{owners}");
         }
+    }
+
+    #[test]
+    fn a_statement_speaks_for_a_pasted_part_only_when_it_is_newer_than_the_paste() {
+        use crate::design_history::tests::design_only;
+        let step = "f3d:model:feature#1:Design1/BulkStream.dat:CutPaste1:200";
+        let mut model = empty_model();
+        model.ir = design_only(vec![place_step(step, "CutPaste", false)], Vec::new(), None).into();
+        let pose = |made: Option<u64>, x: f64| {
+            let mut pose = json!({"contained_record_index": 40, "transform": at(x)});
+            if let Some(made) = made {
+                pose["carrier_record_index"] = json!(made);
+            }
+            pose
+        };
+        // The parts named when `pasted` was cut and pasted in record 200.
+        let named = |pasted: &str, poses: Value| {
+            let text = door(None, &poses).to_string();
+            let text = text.replace(&format!("\"{pasted}\""), "\"f3d:model:occurrence#moved\"");
+            let mut document = serde_json::from_str(&text).unwrap();
+            misplaced_in(&model, &mut document, crate::PartPositions::Smart).len()
+        };
+        // Written at 105 mm; the statement says 341 mm.
+        assert_eq!(named("door", json!([pose(Some(300), 34.1)])), 1);
+        assert_eq!(named("door", json!([pose(Some(200), 34.1)])), 0);
+        assert_eq!(named("door", json!([pose(Some(100), 34.1)])), 0);
+        assert_eq!(named("door", json!([pose(None, 34.1)])), 0);
+        // The newer of two statements counts.
+        let two = |old: f64, new: f64| json!([pose(Some(100), old), pose(Some(300), new)]);
+        assert_eq!(named("door", two(34.1, 10.5)), 0);
+        assert_eq!(named("door", two(10.5, 34.1)), 1);
+        // The paste of a part inside the inserted design is a record of that design.
+        assert_eq!(named("hinge", json!([pose(Some(300), 34.1)])), 0);
     }
 
     #[test]
