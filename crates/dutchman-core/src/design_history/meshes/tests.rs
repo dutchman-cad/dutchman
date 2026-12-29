@@ -529,7 +529,7 @@ fn a_conversion_the_design_ends_with_takes_the_current_solid() {
 fn within(wire: &Value, n: u32, most: usize) -> Result<Converted, String> {
     let ir: CadIr = crate::ir_wire::from_str(&wire.to_string()).unwrap();
     let mut index = StateIndex::new(&ir);
-    index.doubt(Doubts::read(carried(&[1]).losses()));
+    index.doubt(Doubts::read(carried(&[1]).losses(), &ir));
     index.converted_within(&step(n), Some(SCOPE), most)
 }
 
