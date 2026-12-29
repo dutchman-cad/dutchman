@@ -37,6 +37,7 @@ mod coil;
 pub(crate) mod configuration;
 mod datum;
 mod dress_up;
+mod edge_names;
 mod extent;
 mod helix;
 pub mod hidden;
@@ -1191,6 +1192,8 @@ impl Plan {
             let label = format!("{} profile", header.name);
             primitive::piece(
                 payload(&normalized),
+                id,
+                self,
                 &format!("{id}/profile"),
                 &label,
                 binder,

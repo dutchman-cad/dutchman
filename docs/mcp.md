@@ -221,7 +221,8 @@ existing schemas and contain local input paths, never the original share link.
 
 `read_report` takes `input`, the absolute path of a `.sc` design or its adjacent
 `<stem>.report.json`. Legacy `.solidcraft`/`.solvecraft` design paths and explicit
-`.failed.json` reports also work. It reads only the saved JSON; neither the original nor
+`.failed.json` reports also work, including older incomplete reports. A design's
+`.report.json` is preferred, with `.failed.json` as a fallback when it is absent. It reads only the saved JSON; neither the original nor
 the design needs to exist, and nothing is decoded, converted, verified again, or written.
 Desktop conversions and watch mode save these per-file reports. A missing sidecar is
 reported as an error; the tool never falls back to converting.
@@ -691,7 +692,7 @@ the helix with `needs SolidCraft 0.25 patch 1 or newer` and the target version, 
 original geometry. The CLI equivalent is `--solidcraft-version x.y.z` on `convert`,
 `convert-all`, and `watch` (default: found CLI version, even with `--no-verify`, else
 the default, currently 0.69). The rolling 14-day window
-is currently 0.63–0.73; older targets down to 0.18.2 get simplified features.
+is currently 0.65–0.76; older targets down to 0.18.2 get simplified features.
 Pitch/height/turn laws, handedness, axis, reversed travel, and Boolean operation carry across. Feature parameter
 bindings are retained when available, otherwise dimensions use resolved values. Conical
 and spiral sweeps report the missing SolidCraft cone-angle/radial-growth option.
@@ -1013,6 +1014,9 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `solidcraft.target_reason` | Why the target was selected. |
 | `link_record` | Written local link-record path. |
 | `link_record_error` | Why the link record could not be written. |
+| `fusion_exporter` | Advice when a Fusion archive fails, is incomplete, or loses history steps. |
+| `fusion_exporter.install_command` | Command that installs the Fusion add-in. |
+| `fusion_exporter.releases` | Where the exporter's releases are. |
 | `error` | Failure details. |
 | `error.kind` | Finer step that failed, as `kind` in `dutchman.convert/1` errors; `canceled` when the client canceled the conversion. |
 | `error.message` | What failed and what to do next. |
@@ -1270,7 +1274,7 @@ fields require no network check. See [JSON reports](json.md).
 SolidCraft version presentation uses minors: `solidcraft.target` and
 `solidcraft.known_newest` now contain `x.y` strings (for example, `"0.50"`), changing their
 previous `x.y.z` representation. `solidcraft.found` keeps the full CLI release (for example,
-`"0.44.0"`). Status comparisons use minors, so all 0.73 patches are current; 0.74 is newer
+`"0.44.0"`). Status comparisons use minors, so all 0.76 patches are current; 0.77 is newer
 and 0.17 is too old. Patch-sensitive writer gates and the internal 0.18.2 verification
 floor remain unchanged. Explicit `solidcraft_version` inputs still accept `x.y.z` for
 precise gate control.
@@ -1780,3 +1784,8 @@ requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB
 Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
+
+Conversion reports may include the optional `fusion_exporter` object when a Fusion archive
+fails, is incomplete, or loses history steps. It supplies an install command and a releases
+URL as advice; it installs nothing. See [the JSON field](json.md) and
+[Export from inside Fusion](fusion.md#export-from-inside-fusion).

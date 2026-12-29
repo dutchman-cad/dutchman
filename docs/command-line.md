@@ -155,7 +155,7 @@ CAD extension selects conversion.
 | `--json` | One final JSON report on stdout, with progress JSON lines on stderr. |
 | `--quiet`, `-q` | Hide conversion progress and the volunteer invitation. |
 | `--verbose` | Print every loss, each note in full. Without it, a file with more than 12 losses is summarized by component (below), repeated notes of the same kind are grouped with a count, and long notes are cut to their first sentence. The JSON report always has them all in full. |
-| `--part N`, `--with-children` | Convert only part N, as `dutchman diagnose` numbers it (with the parts inside it, for a sub-assembly). See [Find what breaks in a large private file](diagnose.md). |
+| `--part N`, `--with-children` | Convert only part N, as `dutchman diagnose` numbers it (with the parts inside it, for a sub-assembly). Part N alone returns exit code 0 even when other parts of the assembly are missing. See [Find what breaks in a large private file](diagnose.md). |
 | `--log FILE` | Also write the whole text report, every loss in full, grouped by component, to `FILE`. |
 
 History checks remain enabled by default. After reading, Dutchman estimates the extra
@@ -389,14 +389,18 @@ read-only folder or volume fails with exit code `1`; the message names the folde
 you to choose a writable folder or enable write access. For a new folder, the check uses
 its nearest existing parent. Write access can still change after this check.
 
-- **Exit code:** `0` when the design was written; `3` when it was written but some parts
-  couldn't be placed (the JSON report says which); `1` when it was not written (missing or
+- **Exit code:** `0` when the design was written; `3` when it was written but linked parts
+  are missing, parts couldn't be placed, or geometry is missing (the report says which);
+  `1` when it was not written (missing or
   unreadable file, a format Dutchman cannot read, a decode refusal). Check the exit code first.
 - **stdout:** exactly one JSON line, schema `dutchman.convert/1` (see
   [the JSON report](json.md)). With `--quiet`, stderr has no progress lines; without it,
   stderr carries `dutchman.progress/1` lines, which a script can ignore.
-- **What came across:** `ok` is `true` whenever the design was written, including a design
-  written as geometry only. To tell an editable part from a geometry-only import, read
+- **What came across:** `ok` is `true` when the design was written without unplaced parts,
+  parts without separate files, or missing geometry, including a design written as geometry
+  only. Missing linked parts alone keep `ok: true`, but return exit code `3`;
+  read `missing_linked_components` and `completeness.left_out` for the omissions.
+  To tell an editable part from a geometry-only import, read
   `mode` (`history`, `partial_history` or `import`) and `history.rebuilt` out of
   `history.needing`; each `history.features[]` row names a feature that did not come across
   and gives its `reason`.
@@ -468,6 +472,13 @@ It takes the same options as
 `dutchman.convert/1` report per file. One run converts at most 10,000 files and searches
 folders at most 32 levels deep.
 
+A written design with missing linked parts has an `incomplete` line naming the missing
+parts and their count. The summary counts it as incomplete, separately from converted
+and failed files, including members of archives and project ZIPs. For example, two complete
+designs and one assembly missing a linked part give `2 converted, 1 incomplete, 0 failed`.
+The command exits with code `3` when any file is incomplete and none failed. A failed
+file keeps the usual failure exit code. Per-file JSON values stay unchanged.
+
 Files beyond the 10,000-file cap receive failure reports. Split larger batches into
 separate folders of at most 10,000 files and run each folder separately.
 
@@ -489,8 +500,13 @@ Large batches:
   Run the same command again and the files already recorded, unchanged since, are not
   converted again; their results come from the journal. A file counts as changed when its
   size or its modification time differs from what the journal recorded; it is converted again
-  and its new result is recorded. Files another version of Dutchman
-  recorded, or an older journal format (before 0.1.4), are converted again.
+  and its new result is recorded. Assemblies record the linked files they used and the
+  filenames they could not find. A changed or removed linked file, a missing part appearing
+  in the search folders, or changed search options converts only the affected assemblies again. Unrelated files
+  do not affect reuse. If we cannot check a dependency, we convert the assembly again.
+  An unchanged incomplete result is reused and still counts as incomplete, with exit `3`
+  if no file failed. Unchanged project ZIP members are reused too.
+  Files another version of Dutchman recorded, or an older journal format, are converted again.
 - **Every positional argument is an input.** `convert-all` takes files and folders only; the
   output folder is `--out-dir DIR`. A missing argument that looks like an output path (no
   extension, or an output extension such as `.sc`) draws a warning on stderr before
@@ -660,7 +676,7 @@ Dutchman is made for the current SolidCraft (any release from the last two weeks
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
 `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The target defaults to the found CLI's version, even with `--no-verify`, else the
-default minor (currently 0.69). The current window is 0.63–0.73.
+default minor (currently 0.69). The current window is 0.65–0.76.
 Constant-radius FreeCAD helices keep editable sketch-profile coils only for targets
 0.25 patch 1 or newer; older targets preserve the original geometry and report the version needed.
 Onshape fillets and chamfers blend exactly the edges Onshape blended (its tangent chain resolved
@@ -784,7 +800,7 @@ explicitly requested. Read the actual output path from the report.
 | 0 | Successful conversion. Ordinary loss notes can still be present; inspect `losses`. |
 | 1 | Conversion failed. Read the JSON error. |
 | 2 | Usage error or memory-budget refusal. |
-| 3 | Partial conversion: an output was produced, but parts are unplaced or geometry is missing (`verification.status` is `partial`). The message says which. |
+| 3 | Partial conversion: an output was produced, but linked parts are missing, parts are unplaced, or geometry is missing. Missing linked parts alone keep the existing JSON values, including `ok: true`; read `missing_linked_components` and `completeness.left_out`. Unplaced parts and missing geometry set `verification.status` to `partial`. The message says which. |
 | 101 | An unexpected internal panic stopped the command. Report the diagnostic to Dutchman. |
 | 130 | Handled cancellation. |
 | 141 | The program reading stdout closed the pipe early. |

@@ -5,3 +5,4 @@
 # The next run that is green with the line in place becomes the one later runs are compared with,
 # and the check then reports the line as no longer needed. Remove it then: left in place, it would
 # accept that design's next regression too.
+PrintersForAnts/Micron/Mods/L.e.o.p.a.r.d/EasierZDrives/CAD/for_metal_60ts/Z-New Z Drive.SLDASM | the file it gave had no bodies: every part is saved inside the assembly, and that is now an error (#2162) | 2026-12-26

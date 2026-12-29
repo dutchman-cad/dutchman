@@ -17,6 +17,11 @@ It converts exactly as `dutchman convert-all` does, each file in a process of it
 when it runs past its time or memory limit. Uploads and designs stay on the server, and are
 deleted after a while (an hour by default).
 
+Failed or incomplete Fusion archives, including lost history steps, show one Fusion exporter
+suggestion per batch. The releases link is for Fusion on your own computer; it does not install
+anything on the server. **Not now** hides it in this browser for this Dutchman version, using
+local browser storage when available.
+
 ## Project inputs
 
 Files whose names start with `~$` are lock files. They are ignored in project planning
@@ -60,7 +65,7 @@ It checks histories in SolidCraft when it finds `solidcraft-cli`, as the command
 its path, or put it on the server's `PATH`. The form's **Target SolidCraft version**
 accepts x.y.z, at least 0.18.2. Leave it empty to target the found CLI's version, else
 the default (currently 0.69). The rolling 14-day window is currently
-0.63–0.73; older targets get simplified features. FreeCAD helix history needs a target of 0.25 patch 1 or newer; older targets preserve
+0.65–0.76; older targets get simplified features. FreeCAD helix history needs a target of 0.25 patch 1 or newer; older targets preserve
 the original geometry and report the required version.
 
 ## Settings

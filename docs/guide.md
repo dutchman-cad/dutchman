@@ -1,5 +1,8 @@
 # Getting started
 
+On GitHub, this guide describes the development version, which can do more than the released one. Every
+download includes the guide for its own version.
+
 Use `dutchman --help` to list commands and `dutchman <command> --help`
 to read the command’s arguments and options.
 CLI help wraps descriptions within 100 columns, including when `COLUMNS` is unset.
@@ -215,8 +218,14 @@ them when cleared or when the app closes. Converted outputs stay in your output 
 
 ## Ask your assistant about a saved desktop result
 
-A desktop conversion saves `<stem>.report.json` beside its design (`.failed.json` for a
-failure), using the CLI's full per-file JSON schema. These reports contain private local
+A desktop conversion saves `<stem>.report.json` beside its design, including an incomplete
+design. `.failed.json` is used when no output was written. Older `.failed.json` reports still
+open through the design or the report itself. The app says the design was written and names
+what is missing. When items are missing and SolidCraft has not opened the design, the result
+says once: "SolidCraft hasn't opened this design yet, so more can be missing than listed here."
+A complete design without feature history keeps the "Geometry without history" outcome;
+missing history alone does not make a design incomplete.
+The saved report uses the CLI's full per-file JSON schema. These reports contain private local
 paths. A converted card with losses (and a failed card) has **Ask your AI about this file**: it
 copies a short prompt, shown under the button too, naming the original, the design, the saved
 report and the run's log. Paste it into an assistant with local file and command access.
@@ -254,7 +263,7 @@ Dutchman Convert turns native CAD files into [SolidCraft](https://github.com/tan
 designs (`.sc`). This page takes you from install to an open design in four steps: install, convert, read the report, and open the result; the
 [docs list](../README.md#docs) has everything else.
 
-The current release is v0.6.2. See the [v0.6.2 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.6.2) and the
+See the [release notes of the current version](https://github.com/dutchman-cad/dutchman/releases/latest) and the
 [changelog](../CHANGELOG.md).
 
 A design stores its geometry compressed, so a large assembly stays small: SolidCraft refuses design files over its limit (256 MB by default).
@@ -272,9 +281,9 @@ If one part alone is too large, simplify it in the source application and conver
 - **Windows:** the [per-user installer](install.md#windows-the-installer) adds the app to Start
   and the commands to your user PATH without administrator rights, and updates itself. A [portable ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.zip) is also available. Or `scoop bucket add dutchman-cad https://github.com/dutchman-cad/scoop-bucket`,
   then `scoop install dutchman-cad/dutchman`.
-- **Linux:** [x86_64 AppImage](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-0.6.2-x86_64.AppImage) or [ARM64 AppImage](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-0.6.2-aarch64.AppImage), with [install instructions](install.md#linux-the-appimage).
-- **Arch Linux (x86_64):** Download the [v0.6.2 package](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-bin-0.6.2-x86_64.pkg.tar.zst) and install it with `sudo pacman -U dutchman-bin-0.6.2-x86_64.pkg.tar.zst`.
-- **SolidCraft plugin:** Install from the SolidCraft Workshop, which picks a compatible build. For SolidCraft 0.55 or newer, download [dutchman-plugin-0.6.2.zip](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-plugin-0.6.2.zip) (also named `dutchman-plugin.zip`) and use **Install plugin...** in SolidCraft. For SolidCraft 0.52 to 0.54, use [dutchman-plugin-0.6.2-solidcraft-0.52-0.54.zip](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-plugin-0.6.2-solidcraft-0.52-0.54.zip) and update it by hand; see [the plugin guide](solidcraft-plugin.md).
+- **Linux:** [x86_64 AppImage](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64.AppImage) or [ARM64 AppImage](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-aarch64.AppImage), with [install instructions](install.md#linux-the-appimage).
+- **Arch Linux (x86_64):** Download the `.pkg.tar.zst` file from the [current release](https://github.com/dutchman-cad/dutchman/releases/latest) and install it with `sudo pacman -U` and the file's name.
+- **SolidCraft plugin:** Install from the SolidCraft Workshop, which picks a compatible build. For SolidCraft 0.55 or newer, download [dutchman-plugin.zip](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip) and use **Install plugin...** in SolidCraft. For SolidCraft 0.52 to 0.54, use the file ending in `-solidcraft-0.52-0.54.zip` from the [current release](https://github.com/dutchman-cad/dutchman/releases/latest) and update it by hand; see [the plugin guide](solidcraft-plugin.md).
 - **FreeCAD add-on:** Follow the [Addon Manager custom repository instructions](freecad-addon.md#install) to open other CAD formats in FreeCAD.
 - **Any system:** a [release archive](install.md#from-a-release-archive), [Docker](docker.md),
   or [from source](install.md#from-source).
@@ -610,6 +619,11 @@ Lines from the examples above, in plain words:
 file cannot be found is reported as `Dropped: <part>: its part is not in a separate file
 Dutchman can find`, and the rest of the assembly still converts.
 
+Joint mapping notes use the source's browser name when it has one, such as
+`joint "Latch pivot": it joins a component of another design`. Unnamed joints keep
+their one-based number (`joint 1`). Duplicate names also include that number, such as
+`joint "Latch pivot" (joint 2)`, so you can tell the joints apart.
+
 The first part of a subject such as `f3d/material.not-transferred` is a stable code from
 cadmpeg; in `--json` it is the `code` field, which scripts can match on.
 
@@ -872,7 +886,7 @@ planned designs: "Job: file 1 of 1 · design 2 of 5", including the file count f
 single input. Under the Part bar, the step reads "Building history: 0 s" without
 repeating the part name. Single-part cards retain their existing step wording.
 CLI `convert-all` progress includes skipped files and planning failures as completed
-inputs, so its final file count matches the converted, failed, and skipped summary.
+inputs, so its final file count matches the converted, incomplete, failed, and skipped summary.
 The job bar weights source features when
 available, with one unit for a design without a feature count.
 
@@ -923,12 +937,19 @@ For ordinary folder runs, both text and `--json` output use the same exit codes:
 
 | Outcome | Exit code |
 | --- | --- |
-| All designs converted | `0` |
+| All designs converted completely | `0` |
+| Linked parts are missing, and no design failed | `3` |
 | Some designs failed | `1` |
 | All designs failed | `1` |
 | Nothing to convert (empty folder or only skipped files) | `0` |
 
 Skipped files do not count as failures. A memory-budget refusal uses exit code `2`.
+Written designs with missing linked parts count as `incomplete`, separately from `converted`
+and `failed`. Their lines name the missing parts and their count, including inside archives
+and project ZIPs. Two complete files and one assembly missing a linked part give
+`2 converted, 1 incomplete, 0 failed`; the exit code is `3`. If any file fails, the usual
+failure exit code takes priority. The per-file JSON values stay unchanged.
+
 When explicitly named files share an output name, the first keeps that name and
 later inputs get `-2`, `-3`, and so on before the extension. For example,
 `first/part.f3d second/part.f3d` produces `part.sc` and `part-2.sc` in the output
@@ -971,8 +992,12 @@ one file. A quoted pattern such as `'designs/*.step'` is treated as a literal
 input path.
 
 Ctrl+C keeps finished outputs and removes pending output writes. With `--journal FILE`,
-run the same command again with the same journal path to resume. Without a journal,
-repeating the command converts finished files again.
+run the same command again with the same journal path to resume. An unchanged incomplete
+file is reused and still counts as incomplete. A missing part appearing in the search
+folders, a changed or removed linked file, or changed search options converts only the
+affected assemblies again. Unrelated files do not affect reuse. If we cannot check a
+dependency, we convert the assembly again. This also applies to project ZIP members.
+Without a journal, repeating the command converts finished files again.
 
 [Convert a whole folder: convert-all](command-line.md#convert-a-whole-folder-convert-all)
 
@@ -1403,7 +1428,7 @@ The result is incomplete, with `verification.status` set to `partial`. Output is
 still written; JSON `ok` is `false` and the CLI returns exit code 3
 when parts are unplaced. That report has no `error`; its `reason` object (`stage`, `kind`,
 `code: "unplaced_parts"`, `message`, such as “47 of 49 parts placed: 2 parts couldn't be
-placed …”) says why, in batch results and in `failed.json`. This also covers single designs whose local components
+placed …”) says why, in batch results and in `<stem>.report.json`. This also covers single designs whose local components
 remain flattened because their occurrence positions could not be read. A replay
 against the same flattened source cannot prove their positions. Geometry and
 fallback transforms are unchanged. Decoded bodies without a written component
@@ -1667,6 +1692,8 @@ with no summary rows. Each file has its relative input path, output path,
 outcome (Full history, Partial N of M, Geometry only, or Failed), and first reason. Partial counts use
 rebuilt features and features needing rebuilding, with older mapped/total counts
 as a fallback. These local summaries include names and paths.
+Saved results include both `.report.json` and older `.failed.json` reports. When reports
+name the same input, the newest report wins, regardless of its name or outcome.
 
 The CSV is UTF-8 without a byte order mark (BOM), uses comma delimiters and
 CRLF line endings, and begins with a build identity line before the column header.
@@ -1963,7 +1990,7 @@ The report also counts multi-coedge bounds with unstated edge endpoints. Their d
 order is retained: endpoints are not evaluated from the edge curve. These diagnostics
 do not change the STEP geometry or repair the source topology.
 
-Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. When no SolidCraft is found and you picked no version, the report and the end screen say "This file needs SolidCraft 0.69 or newer" and how to pick an older one. The desktop app says it above the results. For a target older than 0.69 they name the first step 0.69 or newer would keep editable, when that is known. The newest known release is 0.73. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.69 if none is found)**, **SolidCraft 0.73 (newest)**, **SolidCraft 0.69**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
+Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. When no SolidCraft is found and you picked no version, the report and the end screen say "This file needs SolidCraft 0.69 or newer" and how to pick an older one. The desktop app says it above the results. For a target older than 0.69 they name the first step 0.69 or newer would keep editable, when that is known. The newest known release is 0.76. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.69 if none is found)**, **SolidCraft 0.76 (newest)**, **SolidCraft 0.69**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
 ### Reading body conversion notes
 
 In the desktop report, browser HTML report, saved text report, and command-line summary,
@@ -2096,6 +2123,7 @@ Defaults below apply before you make a choice. See also the [desktop guide](desk
 | `onshape_assembly_step` | Uses the assembly STEP export route for Onshape; off by default. |
 | `onshape_keys_saved` | Remembers whether Onshape credentials have been stored; false by default. This marker contains no keys. |
 | `report_ids` | Remembers report identifiers associated with report consent; empty by default. |
+| `fusion_exporter_dismissed` | Remembers the Dutchman version whose Fusion exporter suggestion you dismissed; null by default. A different version offers it again. |
 | `dismissed_unfinished` | Remembers the unfinished conversion notice you dismissed; absent by default. |
 | `update` | Groups the remembered update and header-link choices below. |
 | `update.automatic` | Checks for updates automatically; on by default. |
@@ -2180,8 +2208,11 @@ opens as an open surface, or when SolidCraft can't measure a volume for it.
 With SolidCraft installed, the opened design decides. Without it, we go by the faces and edges
 we couldn't read. Faces that SolidCraft merges are not missing.
 
-A part file that an assembly refers to, but that wasn't supplied, doesn't change the exit
-code. The result line then starts with "incomplete" and names the part.
+A part file that an assembly refers to, but that wasn't supplied, also returns exit code 3
+when output is written. The result line starts with "incomplete" and names the part.
+This includes missing linked or inserted Fusion designs. The JSON fields stay unchanged:
+missing linked parts alone keep `ok: true` and the existing verification status. Read
+`missing_linked_components` and `completeness.left_out` for the omissions.
 
 ### SolidCraft discovery on Linux
 
@@ -2212,3 +2243,10 @@ When STEP writes a solid as an open sheet, the conversion report names the affec
 and records `geometry/solid-written-open`. The part can still come out complete, for example
 when its steps are rebuilt. If it opens incomplete in SolidCraft, export STEP from the source
 application and convert that instead.
+
+When a part contains solid geometry and separate open surfaces, the report names each
+surface and its count once per part, even when an assembly places that part repeatedly.
+These surfaces stay in the design, and the note does not change the exit code or placement.
+The source identifies them as sheet bodies; the note does not judge whether they were
+intentional. A solid that opens as a surface is reported separately as a geometry fault.
+A part containing only surfaces keeps its existing report wording.

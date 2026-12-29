@@ -81,7 +81,7 @@ them the newest or the default. Published changelog entries are not checked.
 1. Refresh the SolidCraft window alongside the cadmpeg pin. `WINDOW_OLDEST` records the
    exact oldest release from the rolling 14-day window, never below the internal
    `OLDEST_SOLIDCRAFT` floor (0.18.2). `NEWEST_SOLIDCRAFT` names only the newest known
-   minor, currently `[0, 73]`; a patch release requires no Dutchman constant or docs update.
+   minor, currently `[0, 76]`; a patch release requires no Dutchman constant or docs update.
    Choose the oldest release and newest minor from SolidCraft's release dates, then run
    `GITHUB_TOKEN=... scripts/solidcraft-window.sh 0.40.0 0.50` with a read-only GitHub token.
    The script reads the authenticated GitHub releases list, selects the highest published
@@ -608,6 +608,10 @@ becomes the new reference, memory or time that grows by less than the limit each
 
 A scheduled run does nothing while the `RELEASE_WINDOW` variable is `1`, including the jobs not yet
 started when it is set. A run started by hand ignores the window on purpose.
+
+A design that needs nearly all of the runner's 16 GB fits on one day and not on the next. When it
+gave a file with at least 12.5 GB and is stopped for memory now, the run lists it as a note and
+doesn't fail.
 
 To accept a change on purpose, add a line to `corpus/accepted-regressions.txt`: the design (source
 and path), the reason, and the date. After the next green run the check reports the line as unused.

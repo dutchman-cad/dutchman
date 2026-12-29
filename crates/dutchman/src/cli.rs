@@ -1397,6 +1397,17 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 } else {
                     print!("{}", batch::text(&report, verbose));
                 }
+                if let Some(hint) = dutchman::fusion_advice::hint(
+                    report
+                        .get("results")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten(),
+                    json,
+                    quiet,
+                ) {
+                    eprintln!("dutchman: {hint}");
+                }
                 let log = log.unwrap_or_else(|| out_dir.join(batch::LOG_NAME));
                 if let Err(err) =
                     dutchman::write_file(&log, batch::full_log(&report).as_bytes(), options.replace)
@@ -1641,6 +1652,17 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                         println!("{pitch}");
                     }
                 }
+            }
+            if let Some(hint) = dutchman::fusion_advice::hint(
+                report
+                    .get("results")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten(),
+                json,
+                quiet,
+            ) {
+                eprintln!("dutchman: {hint}");
             }
             if batch_report {
                 let results = report
@@ -2280,6 +2302,15 @@ fn convert(
             println!("{pitch}");
         }
     }
+    if let Some(hint) = dutchman::fusion_advice::hint([&report], as_json, quiet) {
+        eprintln!("dutchman: {hint}");
+    }
+    // The report names the missing files of the whole assembly. One part converted alone lacks
+    // none of them; a sub-assembly converted with the parts inside it can.
+    let alone = options.part.is_some_and(|part| !part.children);
+    if alone && report.get("ok") == Some(&Value::Bool(true)) {
+        return ExitCode::from(crate::exit_codes::SUCCESS);
+    }
     exit(&report)
 }
 
@@ -2436,10 +2467,19 @@ fn contents(
     ExitCode::SUCCESS
 }
 
-/// Success when the report says the run succeeded.
+/// A written design is partial when linked parts are missing, even if `ok` stays true.
 fn exit(report: &Value) -> ExitCode {
     if report.get("ok") == Some(&Value::Bool(true)) {
-        ExitCode::from(crate::exit_codes::SUCCESS)
+        if json::has_missing_linked_parts(report)
+            || report
+                .get("results")
+                .and_then(Value::as_array)
+                .is_some_and(|results| results.iter().any(json::has_missing_linked_parts))
+        {
+            ExitCode::from(crate::exit_codes::PARTIAL)
+        } else {
+            ExitCode::from(crate::exit_codes::SUCCESS)
+        }
     } else if report
         .pointer("/verification/status")
         .and_then(Value::as_str)
@@ -2971,6 +3011,7 @@ mod output_tests {
                 "0.18.2", "0.25.1", "0.50.0", "0.53.2", "0.54.1", "0.55.0", "0.56.0", "0.57.0",
                 "0.58.0", "0.59.0", "0.60.0", "0.61.0", "0.62.0", "0.63.0", "0.64.0", "0.65.0",
                 "0.66.0", "0.67.0", "0.68.0", "0.69.0", "0.70.0", "0.71.0", "0.72.0", "0.73.0",
+                "0.74.0", "0.75.0", "0.76.0",
             ] {
                 let mut valid = args.clone();
                 valid.extend(["--solidcraft-version", version, "--no-verify"]);
@@ -3388,11 +3429,12 @@ mod target_alias_tests {
 #[cfg(test)]
 mod integration_exit_contract {
     #[test]
-    fn pathless_parts_return_three_while_missing_files_alone_return_zero() {
+    fn pathless_parts_and_missing_files_return_three_while_complete_returns_zero() {
         use dutchman_core::{Completeness, LeftOutGroup, Report, Stage};
         use serde_json::{json, Value};
 
         for (without_file, missing_file, copies) in [
+            (false, false, 1),
             (false, true, 1),
             (true, false, 1),
             (true, true, 1),
@@ -3432,7 +3474,7 @@ mod integration_exit_contract {
             assert_eq!(value["ok"], !without_file);
             assert_eq!(
                 super::exit(&value),
-                std::process::ExitCode::from(if without_file { 3 } else { 0 })
+                std::process::ExitCode::from(if without_file || missing_file { 3 } else { 0 })
             );
             if without_file {
                 assert_eq!(value["verification"]["status"], "partial");
@@ -3446,14 +3488,104 @@ mod integration_exit_contract {
                 assert!(message.contains("Inside"));
                 assert_eq!(message.contains("Missing.sldprt"), missing_file);
                 assert!(crate::present::incomplete(&value));
-            } else {
+            } else if missing_file {
                 assert!(value.get("parts_without_files").is_none());
+                assert!(value.get("reason").is_none());
+                assert!(value.get("verification").is_none());
                 assert_eq!(
                     crate::json::missing_parts_message(&value).as_deref(),
                     Some("The assembly is missing 1 part: Missing.sldprt.")
                 );
+            } else {
+                assert!(crate::json::missing_parts_message(&value).is_none());
             }
         }
+    }
+
+    #[test]
+    fn missing_linked_parts_return_three_without_changing_json() {
+        use dutchman_core::{Check, Completeness, Mode, Outcome, Report, Severity};
+        use serde_json::{json, Value};
+
+        for inserted in [false, true] {
+            for (assembly, unplaced) in [(false, false), (true, false), (true, true)] {
+                let mut report = Report::default();
+                if assembly {
+                    report.set_completeness(Completeness {
+                        placed: 2,
+                        unplaced: if unplaced {
+                            [("Synthetic panel".into(), 1)].into()
+                        } else {
+                            Default::default()
+                        },
+                        ..Default::default()
+                    });
+                }
+                let names = ["Synthetic peg".into(), String::new()];
+                if inserted {
+                    report.record_missing_inserted_designs(&names);
+                } else {
+                    report.record_missing_links(&names);
+                }
+                report.set_outcome(Outcome {
+                    mode: Mode::Import,
+                    check: Check::Verified,
+                    features: vec![],
+                });
+                let mut value = Value::Object(crate::json::success(
+                    crate::json::CONVERT,
+                    json!({"path": "synthetic.f3d"}),
+                    &report,
+                ));
+                crate::json::ensure_reason(&mut value);
+                assert_eq!(value["ok"], !unplaced);
+                assert_eq!(value["missing_linked_components"]["count"], 2);
+                assert_eq!(value.get("completeness").is_some(), assembly);
+                assert_eq!(
+                    value["verification"]["status"],
+                    if unplaced { "partial" } else { "unverified" }
+                );
+                let message = crate::json::missing_links_message(&value).unwrap();
+                assert!(report
+                    .losses()
+                    .iter()
+                    .any(|loss| { loss.severity == Severity::Dropped && loss.detail == message }));
+                assert!(crate::batch::line(&value).starts_with("incomplete"));
+                assert_eq!(super::exit(&value), std::process::ExitCode::from(3));
+                let mut batch = json!({"ok": !unplaced, "results": [value]});
+                assert_eq!(
+                    super::exit(&batch),
+                    std::process::ExitCode::from(if unplaced { 1 } else { 3 })
+                );
+                // A failed file still takes priority over missing links in another result.
+                batch["ok"] = json!(false);
+                assert_eq!(super::exit(&batch), std::process::ExitCode::FAILURE);
+            }
+        }
+    }
+
+    #[test]
+    fn empty_placements_and_zero_missing_links_keep_exit_zero() {
+        use dutchman_core::{Completeness, Report};
+        use serde_json::{json, Value};
+
+        let mut report = Report::default();
+        report.record_missing_links(&[]);
+        report.set_completeness(Completeness {
+            placed: 2,
+            placed_empty: 1,
+            ..Default::default()
+        });
+        let mut value = Value::Object(crate::json::success(
+            crate::json::CONVERT,
+            json!({}),
+            &report,
+        ));
+        assert_eq!(value["ok"], true);
+        assert!(value.get("missing_linked_components").is_none());
+        assert_eq!(super::exit(&value), std::process::ExitCode::SUCCESS);
+        value["missing_linked_components"] = json!({"count": 0, "message": "No parts missing."});
+        assert_eq!(super::exit(&value), std::process::ExitCode::SUCCESS);
     }
 
     #[test]
