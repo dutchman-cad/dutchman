@@ -68,6 +68,7 @@ pub(crate) fn map(
         axis
     };
     let (sketch_id, mut profiles) = profile(construction.get("profile"), ctx)?;
+    one_area(&profiles)?;
     let reference = construction.get("profile").map(super::profile::planar);
     super::profile::keep_holes(reference, &sketch_id, &mut profiles, ctx);
     let mapped = ctx
@@ -205,6 +206,15 @@ pub(crate) fn map(
         );
     }
     Ok(out)
+}
+
+/// Refuses a section of several picked areas: SolidCraft's coil takes one closed profile.
+fn one_area(profiles: &Value) -> Result<(), String> {
+    let points = profiles.get("points").and_then(Value::as_array);
+    if points.is_some_and(|points| points.len() > 1) {
+        return Err("its section is several areas of its sketch, or one that other curves of the sketch divide; this is not supported yet for a helix".to_owned());
+    }
+    Ok(())
 }
 
 /// The sketch the coil takes its profile from. SolidCraft needs the profile on a plane through
@@ -468,6 +478,7 @@ fn spiral(
         .and_then(unit)
         .ok_or("its spiral axis is unread")?;
     let (sketch_id, mut profiles) = profile(c.get("profile"), ctx)?;
+    one_area(&profiles)?;
     let reference = c.get("profile").map(super::profile::planar);
     super::profile::keep_holes(reference, &sketch_id, &mut profiles, ctx);
     let mapped = ctx

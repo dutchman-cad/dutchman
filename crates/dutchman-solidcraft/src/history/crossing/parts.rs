@@ -7,7 +7,8 @@ use serde_json::Value;
 
 use super::super::sketch::{distance, number, P2};
 use super::{
-    chord_error, distance_to_edge, edges, inside, intersection, samples_at, CIRCLE_SAMPLES,
+    chord_error, distance_to_edge, edges, ellipse_axes, ellipse_range, inside, intersection,
+    samples_at,
 };
 
 /// The closest two points can be and still be told apart (mm): ends within this are one point in
@@ -16,38 +17,84 @@ const SNAP: f64 = super::super::sketch::GAP;
 /// The most pieces of boundaries and curves that one region is divided with.
 const MAX_PIECES: usize = 20_000;
 
+/// How far a point may lie from the line that stands for it when points are left out (mm).
+const THIN: f64 = 1e-3;
+
 /// A solid curve as points along it, and how far it can lie from the lines between them.
 pub(in crate::history) struct Drawn {
     pub points: Vec<P2>,
     pub error: f64,
 }
 
+/// `points` without those that lie within [`THIN`] of a line between others, and how far the
+/// line through the rest can now lie from the one through all.
+pub(in crate::history) fn thinned(points: &[P2]) -> (Vec<P2>, f64) {
+    /// The most points that one line stands for.
+    const RUN: usize = 64;
+    let mut out: Vec<P2> = Vec::new();
+    let mut from = 0_usize;
+    for (at, &point) in points.iter().enumerate() {
+        let Some(&anchor) = points.get(from).filter(|_| at > from) else {
+            out.push(point);
+            continue;
+        };
+        let between = points.get(from.saturating_add(1)..at).unwrap_or(&[]);
+        let straight = between.len() < RUN
+            && between
+                .iter()
+                .all(|p| distance_to_edge(*p, anchor, point) <= THIN);
+        if !straight {
+            from = at.saturating_sub(1);
+            out.extend(points.get(from));
+        }
+    }
+    if points.len() > 1 {
+        out.extend(points.last());
+    }
+    let error = if out.len() < points.len() { THIN } else { 0.0 };
+    (out, error)
+}
+
 /// The points along a whole curve of a sketch. `None` for one that cannot be followed.
 pub(in crate::history) fn drawn(entity: &Value) -> Option<Drawn> {
+    /// Points along a full ellipse.
+    const ELLIPSE: usize = 512;
     let geometry = entity.get("geometry")?;
-    let kind = geometry.get("kind")?.as_str()?;
-    let (points, error) = match kind {
+    let (points, error) = match geometry.get("kind")?.as_str()? {
         "nurbs" => super::super::sketch::spline_boundary(geometry.get("curve"))
             .or_else(|| super::super::sketch::conic_boundary(geometry))?,
         "parabola" | "hyperbola" => super::super::sketch::conic_boundary(geometry)?,
-        _ => {
-            let points = samples_at(entity, true)?;
-            let error = match kind {
-                "arc" => {
-                    let angle = |key: &str| number(geometry.get(key));
-                    let sweep = (angle("end_angle")? - angle("start_angle")?).abs();
-                    chord_error(geometry, sweep, points.len())?
-                }
-                "ellipse" => {
-                    number(geometry.get("major_radius"))?
-                        * (1.0 - (std::f64::consts::PI / CIRCLE_SAMPLES as f64).cos())
-                }
-                _ => chord_error(geometry, std::f64::consts::TAU, points.len())?,
+        "ellipse" => {
+            let (from, to) = ellipse_range(geometry)?;
+            let ([x, y], [ax, ay], [bx, by]) = ellipse_axes(geometry)?;
+            if from == to || (to - from).abs() > std::f64::consts::TAU + 1e-9 {
+                return None;
+            }
+            let at = |k: usize| {
+                let (sin, cos) = (from + (to - from) * k as f64 / ELLIPSE as f64).sin_cos();
+                [x + ax * cos + bx * sin, y + ay * cos + by * sin]
             };
+            let error = number(geometry.get("major_radius"))?
+                * (1.0 - (std::f64::consts::PI / ELLIPSE as f64).cos());
+            ((0..=ELLIPSE).map(at).collect(), error)
+        }
+        kind => {
+            let points = samples_at(entity, true)?;
+            let sweep = if kind == "arc" {
+                let angle = |key: &str| number(geometry.get(key));
+                (angle("end_angle")? - angle("start_angle")?).abs()
+            } else {
+                std::f64::consts::TAU
+            };
+            let error = chord_error(geometry, sweep, points.len())?;
             (points, error)
         }
     };
-    Some(Drawn { points, error })
+    let (points, moved) = thinned(&points);
+    Some(Drawn {
+        points,
+        error: error + moved,
+    })
 }
 
 /// What divides a region.
@@ -61,11 +108,12 @@ pub(in crate::history) enum Parts {
     },
 }
 
-/// One piece of a boundary (`curve` is `None`) or of a curve.
+/// One piece of a boundary or of a curve.
 struct Piece {
     a: P2,
     b: P2,
-    curve: Option<usize>,
+    /// Whether it is of a curve, not of a boundary.
+    drawn: bool,
     cuts: Vec<f64>,
 }
 
@@ -123,10 +171,17 @@ impl Nodes {
     }
 }
 
+/// Whether `p` lies within `reach` of one of the `rings`.
+fn near<'a>(p: P2, rings: impl Iterator<Item = &'a [P2]>, reach: f64) -> bool {
+    let mut rings = rings;
+    rings.any(|ring| edges(ring).any(|(a, b)| distance_to_edge(p, a, b) <= reach))
+}
+
 /// The parts that `curves` divide the region inside `outer` and outside `holes` into. A curve
-/// that only ends in the region, and one closed curve that touches nothing, divide nothing.
-/// `error` is how far the boundaries can lie from their points. `None` when the curves cannot be
-/// told apart, or when it takes more than `left` comparisons.
+/// that only ends in the region divides nothing, nor does a closed curve that meets the
+/// boundaries at one place at most and no other curve. `error` is how far the boundaries can lie
+/// from their points. `None` when the curves cannot be told apart, or when it takes more than
+/// `left` comparisons.
 pub(in crate::history) fn parts(
     outer: &[P2],
     holes: &[Vec<P2>],
@@ -134,24 +189,47 @@ pub(in crate::history) fn parts(
     error: f64,
     left: &mut usize,
 ) -> Option<Parts> {
-    let bound = curves.iter().map(|curve| curve.error).fold(error, f64::max);
-    let reach = (2.0 * bound).max(SNAP);
     let rings = || std::iter::once(outer).chain(holes.iter().map(Vec::as_slice));
+    // Only these count for how closely anything is told apart.
+    let mut inner: Vec<&Drawn> = Vec::new();
+    for curve in curves {
+        let reach = (2.0 * error.max(curve.error)).max(SNAP);
+        if !super::disjoint(&curve.points, outer, reach) && comes_in(curve, outer, reach, left)? {
+            inner.push(curve);
+        }
+    }
+    let bound = inner.iter().map(|curve| curve.error).fold(error, f64::max);
+    let reach = (2.0 * bound).max(SNAP);
+    let mut floating: Vec<Vec<P2>> = Vec::new();
+    let mut dividing: Vec<&Drawn> = Vec::new();
+    for (index, curve) in inner.iter().enumerate() {
+        let others = inner.iter().enumerate().filter(|(at, _)| *at != index);
+        if floats(
+            curve,
+            outer,
+            holes,
+            others.map(|(_, other)| *other),
+            reach,
+            left,
+        )? {
+            floating.push(curve.points.clone());
+        } else {
+            dividing.push(curve);
+        }
+    }
+
     let mut pieces: Vec<Piece> = Vec::new();
-    let piece = |(a, b): (P2, P2), curve| Piece {
+    let piece = |(a, b): (P2, P2), drawn| Piece {
         a,
         b,
-        curve,
+        drawn,
         cuts: vec![0.0, 1.0],
     };
-    pieces.extend(rings().flat_map(edges).map(|edge| piece(edge, None)));
+    pieces.extend(rings().flat_map(edges).map(|edge| piece(edge, false)));
     let boundary = pieces.len();
-    for (index, curve) in curves.iter().enumerate() {
-        if super::disjoint(&curve.points, outer, reach) || !comes_in(curve, outer, reach, left)? {
-            continue;
-        }
+    for curve in dividing {
         let steps = curve.points.iter().zip(curve.points.iter().skip(1));
-        pieces.extend(steps.map(|(a, b)| piece((*a, *b), Some(index))));
+        pieces.extend(steps.map(|(a, b)| piece((*a, *b), true)));
     }
     if pieces.len() == boundary {
         return Some(Parts::Whole);
@@ -161,41 +239,39 @@ pub(in crate::history) fn parts(
     }
     cut(&mut pieces, boundary, reach, left)?;
 
-    // The pieces between the cuts, as pairs of nodes, and the curve each is of.
+    // The pieces between the cuts, as pairs of nodes, and whether each is of a curve.
     let mut nodes = Nodes {
         reach,
         points: Vec::new(),
         cells: HashMap::new(),
     };
-    let mut links: BTreeMap<(usize, usize), Option<usize>> = BTreeMap::new();
+    let mut links: BTreeMap<(usize, usize), bool> = BTreeMap::new();
     let mut ringed: BTreeSet<usize> = BTreeSet::new();
-    let (ring, drawn) = pieces.split_at_mut(boundary);
-    for part in ring.iter_mut().chain(drawn.iter_mut()) {
+    // In the region, by more than its boundary can be off.
+    let within = |p: P2| {
+        inside(p, outer) && !holes.iter().any(|hole| inside(p, hole)) && !near(p, rings(), reach)
+    };
+    for part in &mut pieces {
         part.cuts.sort_by(f64::total_cmp);
         for (from, to) in part.cuts.iter().zip(part.cuts.iter().skip(1)) {
-            let ends = (nodes.id(part.at(*from)), nodes.id(part.at(*to)));
-            if ends.0 == ends.1 {
-                continue;
-            }
-            let key = (ends.0.min(ends.1), ends.0.max(ends.1));
-            if part.curve.is_none() {
-                ringed.extend([ends.0, ends.1]);
-            } else {
-                *left = left.checked_sub(boundary)?;
-                let middle = part.at((from + to) / 2.0);
-                let on_ring = || {
-                    rings()
-                        .flat_map(edges)
-                        .any(|(a, b)| distance_to_edge(middle, a, b) <= reach)
-                };
-                if !inside(middle, outer)
-                    || holes.iter().any(|hole| inside(middle, hole))
-                    || on_ring()
-                {
+            let (a, b) = (part.at(*from), part.at(*to));
+            if part.drawn {
+                // What crosses a boundary is cut there, so one point in the region is enough. A
+                // curve that touches the boundary leaves it by a piece that starts beside it.
+                *left = left.checked_sub(boundary.saturating_mul(3))?;
+                if ![a, part.at((from + to) / 2.0), b].into_iter().any(within) {
                     continue;
                 }
             }
-            links.entry(key).or_insert(part.curve);
+            let ends = (nodes.id(a), nodes.id(b));
+            if ends.0 == ends.1 {
+                continue;
+            }
+            if !part.drawn {
+                ringed.extend([ends.0, ends.1]);
+            }
+            let key = (ends.0.min(ends.1), ends.0.max(ends.1));
+            links.entry(key).or_insert(part.drawn);
         }
     }
 
@@ -215,40 +291,31 @@ pub(in crate::history) fn parts(
             }
         }
     }
-    let mut floating = BTreeSet::new();
-    let mut divides = false;
-    for (&(a, _), curve) in &links {
-        if let Some(curve) = curve {
-            if held.contains(&a) {
-                divides = true;
-            } else {
-                floating.insert(*curve);
-            }
-        }
-    }
-    if !divides {
+    if !links
+        .iter()
+        .any(|((a, _), drawn)| *drawn && held.contains(a))
+    {
         return Some(Parts::Whole);
     }
-    // A closed curve of its own keeps its inside out of the part around it. What several curves
-    // close together is not told apart.
-    let floating = floating
-        .into_iter()
-        .map(|curve| {
-            let points = &curves.get(curve)?.points;
-            (distance(*points.first()?, *points.last()?) <= reach).then(|| points.clone())
-        })
-        .collect::<Option<Vec<_>>>()?;
-    links.retain(|(a, _), _| held.contains(a));
+    // What several curves close together inside a part is not told apart from it.
+    if links.keys().any(|(a, _)| !held.contains(a)) {
+        return None;
+    }
     let traced = faces(&nodes.points, &links)?;
     let mut parts = Vec::with_capacity(traced.len());
     for face in traced {
         let around: f64 = edges(&face).map(|(a, b)| distance(a, b)).sum();
+        let area = super::ring_area(&face);
         // Too thin to be more than two readings of one boundary.
-        if super::ring_area(&face) <= reach * around {
+        if area <= reach * around {
             continue;
         }
+        // The inside of a hole is no part. A part can hold a hole, and is larger then.
         let point = super::narrow_interior_point(&face, &[], 0.0, left)?;
-        if !holes.iter().any(|hole| inside(point, hole)) {
+        let hole = holes
+            .iter()
+            .any(|hole| inside(point, hole) && area <= super::ring_area(hole) + reach * around);
+        if !hole {
             parts.push(face);
         }
     }
@@ -259,6 +326,86 @@ pub(in crate::history) fn parts(
     })
 }
 
+/// Whether a closed curve stays in the region, meets its boundaries at one place at most, and
+/// comes near none of the `others`. SolidCraft finds it as a profile of its own there.
+fn floats<'a>(
+    curve: &Drawn,
+    outer: &[P2],
+    holes: &[Vec<P2>],
+    others: impl Iterator<Item = &'a Drawn>,
+    reach: f64,
+    left: &mut usize,
+) -> Option<bool> {
+    let (Some(&first), Some(&last)) = (curve.points.first(), curve.points.last()) else {
+        return Some(false);
+    };
+    if curve.points.len() < 4 || distance(first, last) > SNAP {
+        return Some(false);
+    }
+    let rings = || std::iter::once(outer).chain(holes.iter().map(Vec::as_slice));
+    let size: usize = rings().map(<[P2]>::len).sum();
+    let work = size.checked_mul(curve.points.len())?.checked_mul(2)?;
+    *left = left.checked_sub(work)?;
+    let stays = curve.points.iter().all(|&p| {
+        (inside(p, outer) && !holes.iter().any(|hole| inside(p, hole))) || near(p, rings(), reach)
+    });
+    // A boundary that is partly in the curve crosses it, also between two of its points.
+    let crosses = rings().enumerate().any(|(at, ring)| {
+        let mut clear = ring
+            .iter()
+            .filter(|p| !near(**p, std::iter::once(curve.points.as_slice()), reach))
+            .map(|p| inside(*p, &curve.points));
+        let first = clear.next();
+        (at == 0 && first == Some(true)) || clear.any(|other| Some(other) != first)
+    });
+    if !stays || crosses {
+        return Some(false);
+    }
+    let meets = |(a, b): (P2, P2), (c, d): (P2, P2)| {
+        !matches!(intersection(a, b, c, d), Ok(None))
+            || distance_to_edge(a, c, d) <= reach
+            || distance_to_edge(b, c, d) <= reach
+            || distance_to_edge(c, a, b) <= reach
+            || distance_to_edge(d, a, b) <= reach
+    };
+    let steps = || {
+        curve
+            .points
+            .iter()
+            .copied()
+            .zip(curve.points.iter().copied().skip(1))
+    };
+    let beside: Vec<bool> = steps()
+        .map(|step| rings().flat_map(edges).any(|edge| meets(step, edge)))
+        .collect();
+    let next = beside.iter().cycle().skip(1);
+    let places = beside
+        .iter()
+        .zip(next)
+        .filter(|(now, next)| !**now && **next)
+        .count();
+    if places > 1 || !beside.contains(&false) {
+        return Some(false);
+    }
+    for other in others {
+        if super::disjoint(&curve.points, &other.points, reach) {
+            continue;
+        }
+        *left = left.checked_sub(curve.points.len().checked_mul(other.points.len())?)?;
+        let along = || {
+            other
+                .points
+                .iter()
+                .copied()
+                .zip(other.points.iter().copied().skip(1))
+        };
+        if steps().any(|step| along().any(|edge| meets(step, edge))) {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
 /// Whether some of a curve lies inside `outer` or within `reach` of it.
 fn comes_in(curve: &Drawn, outer: &[P2], reach: f64, left: &mut usize) -> Option<bool> {
     for (&a, &b) in curve.points.iter().zip(curve.points.iter().skip(1)) {
@@ -266,7 +413,7 @@ fn comes_in(curve: &Drawn, outer: &[P2], reach: f64, left: &mut usize) -> Option
         let step = Piece {
             a,
             b,
-            curve: None,
+            drawn: false,
             cuts: Vec::new(),
         };
         if inside(a, outer)
@@ -275,7 +422,7 @@ fn comes_in(curve: &Drawn, outer: &[P2], reach: f64, left: &mut usize) -> Option
                 let side = Piece {
                     a: c,
                     b: d,
-                    curve: None,
+                    drawn: false,
                     cuts: Vec::new(),
                 };
                 !far(&step, &side, reach)
@@ -290,14 +437,21 @@ fn comes_in(curve: &Drawn, outer: &[P2], reach: f64, left: &mut usize) -> Option
     Some(false)
 }
 
-/// Whether some of a curve lies inside the `part` of a region and apart from its outline: a loose
-/// end or a closed curve that floats there.
-pub(in crate::history) fn lies_in(curve: &Drawn, part: &[P2], error: f64) -> bool {
+/// Whether some of a curve lies inside the `part` of a region and apart from its outline and from
+/// the other `boundaries`: a loose end that is in the way of a point.
+pub(in crate::history) fn lies_in(
+    curve: &Drawn,
+    part: &[P2],
+    boundaries: &[&[P2]],
+    error: f64,
+) -> bool {
     let clear = (2.0 * error.max(curve.error)).max(SNAP);
+    let middles = curve.points.iter().zip(curve.points.iter().skip(1));
+    let middles = middles.map(|(a, b)| super::along(*a, *b, 0.5));
+    let rings = || std::iter::once(part).chain(boundaries.iter().copied());
     !super::disjoint(&curve.points, part, 0.0)
-        && curve.points.iter().any(|&p| {
-            inside(p, part) && edges(part).all(|(a, b)| distance_to_edge(p, a, b) > clear)
-        })
+        && (curve.points.iter().copied().chain(middles))
+            .any(|p| inside(p, part) && !near(p, rings(), clear))
 }
 
 /// Cuts each piece where it meets another. The first `boundary` pieces are of the region's
@@ -354,10 +508,7 @@ fn far(p: &Piece, q: &Piece, reach: f64) -> bool {
 }
 
 /// The links that are on no closed way: without one, what it joined falls apart.
-fn bridges(
-    count: usize,
-    links: &BTreeMap<(usize, usize), Option<usize>>,
-) -> BTreeSet<(usize, usize)> {
+fn bridges(count: usize, links: &BTreeMap<(usize, usize), bool>) -> BTreeSet<(usize, usize)> {
     let mut beside: Vec<Vec<usize>> = vec![Vec::new(); count];
     for &(a, b) in links.keys() {
         for (from, to) in [(a, b), (b, a)] {
@@ -414,7 +565,7 @@ fn bridges(
 }
 
 /// The bounded areas between the links, each as the points around it, counterclockwise.
-fn faces(points: &[P2], links: &BTreeMap<(usize, usize), Option<usize>>) -> Option<Vec<Vec<P2>>> {
+fn faces(points: &[P2], links: &BTreeMap<(usize, usize), bool>) -> Option<Vec<Vec<P2>>> {
     let mut beside: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for &(a, b) in links.keys() {
         beside.entry(a).or_default().push(b);
@@ -550,6 +701,93 @@ mod tests {
         assert_eq!(divided(&hole, &[through]).0, [48.0, 48.0]);
         let beside = line(&[[3.0, 0.0], [3.0, 10.0]]);
         assert_eq!(divided(&hole, &[beside]).0, [30.0, 70.0]);
+    }
+
+    #[test]
+    fn a_part_that_holds_a_hole_at_its_widest_place_is_kept() {
+        let corners = [
+            line(&[[0.0, 2.0], [2.0, 0.0]]),
+            line(&[[8.0, 0.0], [10.0, 2.0]]),
+        ];
+        for x in [5.0, 5.36] {
+            let hole = vec![circle(x, 5.0, 1.0).points[..64].to_vec()];
+            let (areas, _) = divided(&hole, &corners);
+            assert_eq!(areas, [2.0, 2.0, 96.0], "{x}");
+            assert_eq!(divided(&hole, &corners[..1]).0, [2.0, 98.0]);
+        }
+    }
+
+    #[test]
+    fn an_arc_that_touches_two_sides_cuts_the_corner_off() {
+        for radius in [1.0, 2.0, 3.0, 7.5, 9.0] {
+            let at = |k: i32| {
+                let angle = std::f64::consts::FRAC_PI_2 * f64::from(k) / 256.0;
+                [radius * (1.0 - angle.cos()), radius * (1.0 - angle.sin())]
+            };
+            let error = radius * (1.0 - (std::f64::consts::FRAC_PI_2 / 512.0).cos());
+            let points: Vec<P2> = (0..=256).map(at).collect();
+            let corner = radius * radius * (1.0 - std::f64::consts::FRAC_PI_4);
+            for points in [points.clone(), super::thinned(&points).0] {
+                let error = error + super::THIN;
+                let (areas, _) = divided(&[], &[Drawn { points, error }]);
+                assert_eq!(areas.len(), 2, "{radius}");
+                assert!(
+                    (areas[0] - corner).abs() < 0.05 + 0.01 * radius,
+                    "{radius} {areas:?}"
+                );
+                assert!(
+                    (areas[0] + areas[1] - 100.0).abs() < 0.05,
+                    "{radius} {areas:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_circle_that_touches_one_side_floats_and_one_that_touches_two_divides() {
+        for radius in [0.8, 2.0, 4.0] {
+            let touching = || circle(5.0, radius, radius);
+            assert_eq!(divided(&[], &[touching()]).0, [0.0; 0], "{radius}");
+            let beside = line(&[[0.5, 0.0], [0.5, 10.0]]);
+            assert_eq!(divided(&[], &[beside, touching()]), (vec![5.0, 95.0], 1));
+        }
+        // Between the lower and the upper side: the disc, and what lies left and right of it.
+        assert_eq!(divided(&[], &[circle(5.0, 5.0, 5.0)]).0.len(), 5);
+        let wide = [[0.0, 0.0], [20.0, 0.0], [20.0, 10.0], [0.0, 10.0]];
+        let round = [circle(10.0, 5.0, 5.0)];
+        let found = parts(&wide, &[], &round, 0.0, &mut 100_000_000).unwrap();
+        assert!(matches!(found, Parts::Divided { parts, .. } if parts.len() == 3));
+    }
+
+    #[test]
+    fn a_coarse_curve_far_away_changes_nothing() {
+        let strip = || {
+            vec![
+                line(&[[3.0, 0.0], [3.0, 10.0]]),
+                line(&[[3.2, 0.0], [3.2, 10.0]]),
+            ]
+        };
+        let mut curves = strip();
+        curves.push(circle(500.0, 0.0, 100.0));
+        assert_eq!(divided(&[], &curves).0, divided(&[], &strip()).0);
+        assert_eq!(divided(&[], &curves).0, [2.0, 30.0, 68.0]);
+    }
+
+    #[test]
+    fn thinning_keeps_ends_and_corners() {
+        let (points, moved) = super::thinned(&SQUARE);
+        assert_eq!((points.as_slice(), moved), (&SQUARE[..], 0.0));
+        let round = circle(0.0, 0.0, 3.0).points;
+        let fine: Vec<P2> = (0..=512)
+            .map(|k| {
+                let angle = std::f64::consts::TAU * f64::from(k % 512) / 512.0;
+                [3.0 * angle.cos(), 3.0 * angle.sin()]
+            })
+            .collect();
+        let (points, moved) = super::thinned(&fine);
+        assert!(points.len() < 100 && moved > 0.0, "{}", points.len());
+        assert_eq!((points[0], points[points.len() - 1]), (fine[0], fine[512]));
+        assert_eq!(super::thinned(&round).0.len(), round.len());
     }
 
     #[test]

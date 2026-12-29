@@ -599,7 +599,9 @@ solid), it uses an editable profile copy of the sketch. The copy retains its poi
 constraints, and parameter expressions, with every unused curve that touches, enters or
 crosses a selected loop as construction geometry. Trimmed selections, which take parts of
 curves, continue to use the shared sketch. SolidCraft takes only the undivided area around a
-point, so a trimmed region that solid curves divide is named by a point in each part. Each selected boundary must still match exactly one
+point, so a trimmed region that solid curves divide is named by a point in each part. A helix
+takes one area only and is refused then. A sketch with a curve that cannot be followed, or with
+too many curves in the region to compare, keeps one point for each region. Each selected boundary must still match exactly one
 SolidCraft region; unavailable or ambiguous boundaries remain history blockers.
 
 Resolved `to_plane` extrude ends map before any body-building feature when the terminating
