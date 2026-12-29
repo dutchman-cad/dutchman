@@ -41376,15 +41376,62 @@ fn selected_region_union_keeps_adjacent_rectangles_and_overlapping_circles() {
             history_line(&report).starts_with("2 of 2 features rebuilt"),
             "{report:?}"
         );
-        let extrude = document["features"]
+        let extrudes: Vec<&Value> = document["features"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|f| f["type"] == "extrude")
-            .unwrap();
-        assert_eq!(extrude["profiles"]["type"], "points");
-        assert_eq!(extrude["profiles"]["points"].as_array().unwrap().len(), 2);
+            .filter(|f| f["type"] == "extrude")
+            .collect();
+        if circles {
+            // A point takes only the smallest area around it, so two of them would leave a part
+            // of the union out: each circle gets a sweep of its own.
+            assert_eq!(extrudes.len(), 2);
+            assert_eq!(extrudes[1]["operation"], "join");
+        } else {
+            assert_eq!(extrudes.len(), 1);
+            assert_eq!(extrudes[0]["profiles"]["type"], "points");
+            assert_eq!(
+                extrudes[0]["profiles"]["points"].as_array().unwrap().len(),
+                2
+            );
+        }
     }
+}
+
+#[test]
+fn solidcraft_builds_the_union_of_two_overlapping_circles() {
+    let Some(cli) = solidcraft() else { return };
+    let model = cube_with_history(2.0, whole_sketch(), None);
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let regions: Vec<Value> = [1, 2]
+        .iter()
+        .map(|key| {
+            json!({"kind":"trimmed","hole_boundaries":[],"outer_boundary":[{
+                "entity":format!("f3d:model:sketch-entity#{key}"),
+                "parameter_range":[0.0, std::f64::consts::TAU],"reversed":false}]})
+        })
+        .collect();
+    wire["model"]["sketch_entities"] =
+        json!([circle(1, [0.0, 0.0], 4.0), circle(2, [4.0, 0.0], 4.0)]);
+    wire["model"]["sketch_constraints"] = json!([]);
+    wire["model"]["features"][1]["outputs"] = json!([]);
+    wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] = json!({
+        "kind":"planar","value":{"kind":"sketch_regions","value":{
+            "sketch":SKETCH,"regions":regions}}});
+    let mut model = model;
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (bytes, report) = written_with(&model, &writer);
+    assert!(
+        history_line(&report).starts_with("2 of 2 features rebuilt"),
+        "{report:?}"
+    );
+    // Both circles less the area they share once, 2 mm high.
+    let shared = 32.0 * 0.5_f64.acos() - 2.0 * 48.0_f64.sqrt();
+    let expected = 2.0 * (2.0 * std::f64::consts::PI * 16.0 - shared);
+    let got = volumes(&cli, &bytes);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!((got[0] - expected).abs() < 1e-3, "{got:?} for {expected}");
 }
 
 /// Two 6 by 4 rectangles taken whole by one new-body extrusion, the second shifted by
@@ -45145,7 +45192,7 @@ fn two_sketch_cut(side: &str, sketches: [&[[f64; 2]]; 2], ring: &[[f64; 2]]) -> 
     let id = |n: usize| format!("synthetic:several:sketch#profile{n}");
     for (n, points) in sketches.iter().enumerate() {
         for (i, ends) in points.windows(2).enumerate() {
-            let mut curve = line((100 + 10 * n + i) as u32, ends[0], ends[1]);
+            let mut curve = line((100 + 50 * n + i) as u32, ends[0], ends[1]);
             curve["sketch"] = json!(id(n));
             m["sketch_entities"].as_array_mut().unwrap().push(curve);
         }
