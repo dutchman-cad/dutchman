@@ -331,6 +331,10 @@ fn feature(feature: &Value) -> (Kind, Outcome, Reason) {
         Some("mapped") if feature.get("reapplied").and_then(Value::as_bool) == Some(true) => {
             (Outcome::Changed, Reason::Reapplied)
         }
+        // Its stored solid stands in for it, as for a frozen step.
+        Some("mapped") if feature.get("converted_mesh").and_then(Value::as_bool) == Some(true) => {
+            (Outcome::Changed, Reason::MappingLimit)
+        }
         Some("mapped") => (Outcome::Mapped, Reason::None),
         Some("not_needed") => (Outcome::Mapped, Reason::NotNeeded),
         Some("left_out") => (Outcome::Dropped, Reason::LeftOut),
@@ -485,6 +489,21 @@ mod tests {
             };
             assert_ne!(Verification::read(Some(word)), Verification::Unknown);
         }
+    }
+
+    #[test]
+    fn a_converted_mesh_is_not_counted_as_mapped_like_a_rebuilt_step() {
+        let row = json!({"status": "mapped", "kind": "base_feature"});
+        assert_eq!(
+            feature(&row),
+            (Kind::BaseFeature, Outcome::Mapped, Reason::None)
+        );
+        let mut converted = row;
+        converted["converted_mesh"] = json!(true);
+        assert_eq!(
+            feature(&converted),
+            (Kind::BaseFeature, Outcome::Changed, Reason::MappingLimit)
+        );
     }
 
     #[test]

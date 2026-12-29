@@ -755,6 +755,9 @@ fn plan_parts(
             Ok(history) if history.stop.is_some() => {
                 Check::Partial(crate::partial_summary(history))
             }
+            Ok(_) if crate::only_converted_meshes(&mapping.features) => {
+                Check::Flattened(crate::ONLY_CONVERTED_MESHES.to_owned())
+            }
             Ok(_) => Check::Unverified("not checked: inspect writes nothing".to_owned()),
             Err(reason) => unwritten(
                 part,
@@ -763,7 +766,7 @@ fn plan_parts(
                 history_left_out(report, part, design_file),
             ),
         };
-        report.push_part(part_history(part, &mapping.features, check));
+        report.push_part(part_history(part, &mapping.features, check.clone()));
         match mapping.result {
             Ok(ref history) if history.stop.is_some() => {
                 report.append_prefixed(part_report, file);
@@ -782,10 +785,7 @@ fn plan_parts(
             }
             Ok(_) => {
                 report.append_prefixed(part_report, file);
-                checks.push((
-                    part.name.clone(),
-                    Check::Unverified("not checked: inspect writes nothing".to_owned()),
-                ));
+                checks.push((part.name.clone(), check));
             }
             Err(reason) if !mapping.features.is_empty() => {
                 report.append_prefixed(part_report, file);
@@ -815,7 +815,7 @@ fn part_history(part: &Model, features: &[FeatureOutcome], check: Check) -> Part
             .count(),
         rebuilt: counted
             .clone()
-            .filter(|f| f.status == FeatureStatus::Mapped && !f.reapplied)
+            .filter(|f| f.status == FeatureStatus::Mapped && !f.reapplied && !f.is_converted_mesh())
             .count(),
         reapplied: counted
             .clone()
@@ -2168,6 +2168,17 @@ impl Builder<'_> {
             }
         };
         let partial = history.stop.is_some();
+        // The part is written as its stored solids, checked or not, and nothing is rebuilt.
+        let check = if !partial && crate::only_converted_meshes(&mapping.features) {
+            self.report.push(
+                Severity::Info,
+                HISTORY,
+                format!("{file}: flattened: {}", crate::ONLY_CONVERTED_MESHES),
+            );
+            Check::Flattened(crate::ONLY_CONVERTED_MESHES.to_owned())
+        } else {
+            check
+        };
         self.report.append_prefixed(part_report, &file);
         if partial && history::base::only_stored(&history) {
             // Nothing in it could be edited: the visible Import already is the part.
@@ -2575,6 +2586,7 @@ fn retain_unassigned_rows(
             profile_unverified: false,
             reapplied: false,
             final_body: false,
+            converted_mesh: false,
             inferred: None,
             stated: None,
         });
@@ -2658,6 +2670,7 @@ fn independent_sketch_outcomes(
                 body_unchecked: false,
                 reapplied: false,
                 final_body: false,
+                converted_mesh: false,
                 inferred: None,
                 stated: None,
             })

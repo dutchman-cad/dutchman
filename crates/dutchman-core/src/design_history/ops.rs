@@ -1126,7 +1126,14 @@ fn one_body_before(feature: &str, plan: &Plan) -> bool {
         let Some(operation) = row.pointer("/definition/operation") else {
             return false;
         };
-        if matches!(kind(operation), Some("sketch" | "datum")) || plan.constructions.contains(id) {
+        if matches!(kind(operation), Some("sketch" | "datum"))
+            || plan.constructions.contains(id)
+            || plan.meshes.left_out.contains_key(id)
+        {
+            continue;
+        }
+        if let Some(solids) = plan.meshes.converted.get(id) {
+            bodies = bodies.saturating_add(solids.bodies.len());
             continue;
         }
         match super::suppressed(row) {
@@ -7922,7 +7929,15 @@ pub(super) fn single_body_proof(feature: &str, plan: &Plan) -> Result<bool, Stri
             return Ok(false);
         };
         // Sketches and datums cannot add a body, regardless of suppression.
-        if matches!(kind(operation), Some("sketch" | "datum")) {
+        if matches!(kind(operation), Some("sketch" | "datum"))
+            || plan.meshes.left_out.contains_key(id)
+        {
+            continue;
+        }
+        if let Some(solids) = plan.meshes.converted.get(id) {
+            count = count
+                .checked_add(solids.bodies.len())
+                .ok_or("its body count exceeds the limit")?;
             continue;
         }
         match super::suppressed(row)? {

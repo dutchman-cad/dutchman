@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 use super::omitted::OmittedBodies;
 
 mod chains;
+mod converted;
 mod hole_change;
 pub mod measures;
 mod motion;
@@ -127,6 +128,7 @@ const KEPT_RECORDS: usize = 600_000;
 /// The states kept whatever their size: a step is read with the states on both sides of it.
 const FEWEST_KEPT_STATES: usize = 4;
 
+pub(super) use converted::{Converted, MeshChange};
 pub(super) use hole_change::{HoleChange, NoChange};
 pub(crate) use qualified::Doubts;
 

@@ -354,9 +354,42 @@ Export > Fusion Archive), which carries the linked components. The JSON error ha
 A Base Mesh Feature is kept at its position in the editable timeline when cadmpeg resolves
 its tessellation IDs to decoded mesh bodies. Later independent features can continue replaying.
 Operations that use the mesh as an operand are not supported yet and stop replay with a named
-reason. Unresolved or unavailable mesh geometry also keeps the existing fallback. Mesh history
+reason, except a Convert Mesh whose solid the file stores (below). Unresolved or unavailable mesh geometry also keeps the existing fallback. Mesh history
 uses the same placed vertices, welding, colors, and version-dependent shading normals as the
 mesh output described below; mesh imports are supported throughout the SolidCraft target window.
+
+A Convert Mesh turns a mesh into a solid, and the mesh usually doesn't last to the end of the
+design. The file then holds only the solid, in the state it stores right after the step. Dutchman
+writes that solid as a SolidCraft Import at the step's place in the timeline, and later features
+work on it. Nothing is converted again: the mesh isn't in the converted design, and a change to
+the mesh doesn't carry over. The Degraded loss `history/converted-mesh-stored` and the step's own
+reason say so, and the step counts as mapped but not as rebuilt.
+
+The step is taken only when the stored states prove it: it adds at least one body, changes and
+removes none, each new body is a complete closed solid of the step's own component, and the
+reader (cadmpeg) didn't assume one of these states. Each of several conversions takes only the
+solids it added. An open mesh becomes a surface in Fusion; that stops the history. So do a
+missing state, a cavity that STEP can't hold, and a solid that is too large to check: at most
+200,000 records are read of the converted solid (about 20,000 triangles), and as many of the
+solids that were there before it. Only the first is a reason to make the mesh coarser.
+
+When the design ends with the conversion and no other step maps, nothing is rebuilt: the report
+says `flattened`, and the converted design holds the stored solid.
+
+Before such a conversion, the steps of the same component that only work on a mesh no longer stop
+the history: the Base Mesh Feature of a mesh that doesn't last, an operation on a mesh such as
+face groups, and a move whose picks only Fusion can read. Each is left out with the note
+`design-history/mesh-step`, and only when the stored states on both sides of it show every solid
+unchanged. A move, or a mesh operation that the reader can't read, needs more: where the
+file stores no state of its own for it (`f3d/history.state-held`), it still stops the history if
+it could have worked on a solid. A move also stops it when the design ends with a mesh, since it
+may be that mesh that moved. Without a conversion after them, or without stored states, all of
+these steps stop the history as before. A mesh that lasts to the end of the design is still
+written as a mesh import, also beside converted ones.
+
+Later steps on a large solid have limits of their own: the faces and edges a step picks are read
+only from a state with at most 2,000 of each, so a split by one of the solid's faces, for example,
+stops the history on a finer mesh. A move of the whole body has no such limit.
 
 A Fusion mesh body (an imported STL, OBJ, or 3MF, or a scan) is kept as a SolidCraft mesh
 body. Dutchman writes the triangles cadmpeg decodes as one Mesh feature, in millimeters with the
@@ -462,6 +495,7 @@ Fusion's own STEP export leaves hidden bodies out, so a STEP you export from Fus
 | A thin extrude whose wall thickness is still undecoded (its loss `f3d/feature.extrude-wall-thickness-native` names the extrude). | Stops the history at that extrude with "its wall thickness is not decoded yet, so this thin extrude is not supported yet", keeping the final geometry. |
 | A Canvas: a reference image placed in the design, including a native `Canvas` operation retained by older decoders. | Needs no feature: it builds no geometry, so it is counted as not needed and doesn't stop the history. |
 | Stored geometry from any format (`stored_geometry`) with output bodies, solids, and sheets. | The same Import, holding exactly the bodies it outputs. |
+| A Convert Mesh whose new solid the file stores right after it. | Writes the stored solid as a SolidCraft Import at the step's place in the timeline; the mesh and the steps on it are left out. See [Mesh bodies](#mesh-bodies). |
 | A mesh body whose container cadmpeg cannot decode. | Leaves it out and reports it as an undecoded mesh body. |
 | Parameters, planar sketches with typed and native constraints. | Mapped, including point-on-curve coincidences, point-to-line distances, resolved finite-endpoint distances, and parallel-line spacing. Dimensions keep their parameter expressions, so user parameters drive the editable geometry. Native constraints without neutral operands are reported as not carried. |
 | Spatial (3D) sketches. | Mapped as SolidCraft 3D sketches at their solved positions (lines, arcs, circles, splines, points). On targets 0.44 and newer, neutral point joins, point distances, line lengths (including repeated lengths), principal-axis directions, and line-to-line and line-to-arc endpoint tangencies carry across; dimensions keep their parameters. Meeting endpoints alone do not create relations. Sweep paths and rails follow their selected curves. Other constraints and links to model edges are reported as not carried; a relation that cannot be read does not drop the curves. Curves and points projected, intersected, or included from model geometry, such as a model edge included in the sketch, are kept where the source last solved them, with a note of how many no longer follow the model. A curve projected onto a curved face comes in as a drawn curve, with no link to the model and no such note. A curve that cannot be written, such as an ellipse or elliptical arc, is left out and reported alone, and a feature that uses it stops with its own reason. |

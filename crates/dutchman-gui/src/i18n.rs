@@ -127,6 +127,8 @@ texts! {
     ResultRestNone => "result.rest_none" [from],
     ResultRestOne => "result.rest_one" [from],
     ResultRestMany => "result.rest_many" [count, from],
+    ResultRestMeshOne => "result.rest_mesh_one" [from],
+    ResultRestMeshMany => "result.rest_mesh_many" [count, from],
     LeftLabel2 => "left.label_2",
     LeftLabel6 => "left.label_6",
     LeftLabel9 => "left.label_9",
@@ -1909,6 +1911,8 @@ fn rest_imported_in(locale: Locale, source: &str) -> Option<String> {
         Text::ResultRestNone,
         Text::ResultRestOne,
         Text::ResultRestMany,
+        Text::ResultRestMeshOne,
+        Text::ResultRestMeshMany,
     ] {
         let capital = text(Locale::En, id);
         let mut chars = capital.chars();
@@ -2302,6 +2306,16 @@ mod tests {
             result_text_in(Locale::De, &assembly),
             "Arm: Feature 1 ist bearbeitbar; ab Hole 1 ist das Teil ein importierter Körper."
         );
+        for (sketches, german) in [
+            (1, "1 Feature ist bearbeitbar, das umgewandelte Netz aber nicht; ab Hole 1 ist das Teil ein importierter Körper."),
+            (2, "2 Features sind bearbeitbar, das umgewandelte Netz aber nicht; ab Hole 1 ist das Teil ein importierter Körper."),
+        ] {
+            let mut rows = vec![(FeatureStatus::Mapped, Some("Convert Mesh 1"), None, true)];
+            rows.extend((0..sketches).map(|_| (FeatureStatus::Mapped, Some("Sketch"), None, false)));
+            rows.push((FeatureStatus::Blocked, Some("Hole 1"), None, false));
+            let source = RestImported::find_among(rows).unwrap().sentence();
+            assert_eq!(result_text_in(Locale::De, &source), german);
+        }
         // Not this sentence: left as written.
         let other =
             "Features x\u{2013}y are editable; from Hole 1 on, the part is one imported body.";
