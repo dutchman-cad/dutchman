@@ -116,8 +116,9 @@ Combine that takes all the bodies of one extrude or revolve needs no such answer
 of all of them, or a cut, join, or intersection that uses all of them as tools. When a later step
 picks one of them, SolidCraft's replay up to the step that made them has to show it. Dutchman looks
 for up to eight of the flat faces stored for that body, those whose whole boundary it can read:
-exactly one rebuilt body has to have all of them. Its name then goes to that solid, also when the
-step already named its bodies in another order. A body the replay does not show keeps the name its
+exactly one rebuilt body has to have all of them. One that no rebuilt body has, as where SolidCraft
+leaves a flat face divided, is passed over when at least three others are found for it. The name
+then goes to that solid, also when the step already named its bodies in another order. A body the replay does not show keeps the name its
 step gives it now, or has none. When the replay shows that the step's names are on the wrong solids
 and more than one body is not shown, or SolidCraft makes more or fewer solids, those bodies lose
 their names. The history stops at a step that picks a body without a name, and the reason names the
@@ -128,17 +129,26 @@ which share 240 SolidCraft calls and two minutes; bodies made by later steps sta
 The pieces of cuts and splits have an allowance of their own, which they share: 8 replays, 120 calls
 and one minute.
 Both pieces of a body split by a plane can be picked too, also one that a later step removes: the
-shapes stored before and after the split show the side each piece is on. A cut can leave a body in
-several pieces too. When a later step picks a new one, the same kind of replay has to show every
-new piece. Where SolidCraft leaves the cut body's name on another piece than Fusion, the names change
-places, unless Fusion has a name of its own for one of the two. Picking one body or one piece needs
-SolidCraft 0.69 or newer. When a later step picks the body that is left of several a join makes into one, the join names them as its
-targets, that body first: SolidCraft keeps the first target the join meets, or the oldest body when
-none is named. Dutchman does so where SolidCraft would keep another body, or where the order it
-would take them in isn't known. The finished body then has the name and color Fusion keeps. This
-needs SolidCraft 0.69, and a join written as several features is left as it is. A stored body that
-the finished design no longer holds, such as a pasted body that a Combine uses up, gets a name when
-a later step can only be written with it. Selecting the same body twice, or a native body reference
+shapes stored before and after the split show the side each piece is on. Where a split leaves
+several pieces on one side, the same kind of replay has to show every piece when a later step
+picks one. When Fusion keeps the split body as the first piece behind the plane, the plane is
+turned round, which takes a second replay. Where SolidCraft still leaves the split body's name on
+another piece than Fusion, or Fusion keeps none as the split body, the pieces are named only if
+that piece has no name of its own in Fusion, nor the split body. In a model too large to read
+whole, only the bodies in question are read, and of bodies that are too large themselves only a
+few flat faces; bodies made together there use the allowance of cuts and splits. A cut can leave
+a body in several pieces too. When a later step picks a new one, the same kind of replay has to
+show every new piece. Where SolidCraft leaves the cut body's name on another piece than Fusion,
+the names change places, unless Fusion has a name of its own for one of the two. Picking one body
+or one piece needs SolidCraft 0.69 or newer. When a later step picks the body that is left of
+several a join makes into one, the join names them as its targets, that body first: SolidCraft
+keeps the first target the join meets, or the oldest body when none is named. Dutchman does so
+where SolidCraft would keep another body, or where the order it would take them in isn't known.
+The finished body then has the name and color Fusion keeps. This needs SolidCraft 0.69, and a
+join written as several features is left as it is. A stored body that the finished design no
+longer holds, such as a pasted body that a Combine uses up, gets a name when a later step can
+only be written with it.
+Selecting the same body twice, or a native body reference
 that resolves to no body, is
 not supported yet; Dutchman keeps the final geometry and reports the reason. Bodies a definition
 holds without being placed (stored frames) are placed with the occurrence that inserts them,
@@ -750,7 +760,9 @@ the Split. When a Base Feature already imported that same body, or the history a
 body that earlier state belongs to, the Split reuses it. The body check after a Split compares the
 source's bodies with the result of the Split itself, not with the import placed ahead of it.
 Each piece is told apart by which side of the plane its vertices lie on, and the plane is written
-facing the piece that the source treats as the split body: the one with its id, or else its name. A piece whose body
+facing the piece that the source treats as the split body: the one with its id, or else its name.
+Where several pieces lie on one side, SolidCraft's replay has to show each of them when a later step
+picks one. The plane is turned to face the split body then too, when that shows it in front. A piece whose body
 has a placement of its own is placed by it first, so a piece of a moved body is named too.
 A Split Body by a plane needs only the list of bodies right before it, so it also works when that
 model is too large to read face by face. A Split Face whose tool is picked as a body by Fusion's own
