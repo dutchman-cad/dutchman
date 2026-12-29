@@ -19,7 +19,7 @@ use cadmpeg_ir::design::evaluation::{Evaluation, EvaluationStatus, StateBase, St
 use cadmpeg_ir::design::feature::{Feature, FeatureOperation, OperationFamily};
 use cadmpeg_ir::design::refs::RecordRef;
 use cadmpeg_ir::document::Topology;
-use cadmpeg_ir::geometry::SolvedSurfaceGeometry;
+use cadmpeg_ir::geometry::{SolvedCurveGeometry, SolvedSurfaceGeometry};
 use cadmpeg_ir::topology::BodyKind;
 use cadmpeg_ir::units::FinitePoint3;
 use cadmpeg_ir::CadIr;
@@ -767,13 +767,12 @@ fn step(
         .iter()
         .any(|body| !known.contains_key(body.id.as_str()))
     {
-        let mut fresh = records.clone();
-        fresh.bodies.retain(|body| {
-            body.kind != BodyKind::Wire
-                && !left_out.contains(body.id.as_str())
-                && !known.contains_key(body.id.as_str())
-        });
-        crate::ir_retain::drop_unowned_shells(&mut fresh);
+        let unknown = kept
+            .iter()
+            .map(|body| body.id.as_str())
+            .filter(|body| !known.contains_key(*body))
+            .collect();
+        let fresh = alone(records, &unknown);
         *faces_left = faces_left.checked_sub(fresh.faces.len())?;
         // The passes are many and most are short: worker threads would keep the memory each one
         // frees. One over many faces takes seconds, and its faces don't depend on each other.
@@ -800,6 +799,69 @@ fn step(
             })
             .collect(),
     )
+}
+
+/// The records `bodies` are made of. A state holds the whole design, of which most steps change
+/// one body, so the others are not copied. Only a record that certainly belongs to another body
+/// is left out: one that several bodies share, or that no body holds directly, stays.
+fn alone(records: &Topology, bodies: &BTreeSet<&str>) -> Topology {
+    let held = holders(records);
+    let elsewhere = |id: &str| matches!(held.get(id), Some(Some(body)) if !bodies.contains(body));
+    // A construction, or a curve put together from others, can be made from a curve or a surface
+    // that another body's records hold.
+    let mut named: BTreeSet<String> = BTreeSet::new();
+    let mut read: BTreeSet<&str> = BTreeSet::new();
+    loop {
+        let stays = |id: &str| !elsewhere(id) || named.contains(id);
+        let surfaces = records.surfaces.iter().filter_map(|surface| {
+            let made = surface.geometry.procedural_construction()?;
+            stays(surface.id.as_str()).then_some(made.as_str())
+        });
+        let curves = records.curves.iter().filter_map(|curve| {
+            let made = curve.geometry.procedural_construction()?;
+            stays(curve.id.as_str()).then_some(made.as_str())
+        });
+        let used: BTreeSet<&str> = surfaces.chain(curves).collect();
+        let next = |id: &str| (used.contains(id) || stays(id)) && !read.contains(id);
+        let mut rows = Vec::new();
+        for made in &records.procedural_surfaces {
+            if next(made.id.as_str()) {
+                rows.push((made.id.as_str(), serde_json::to_value(made)));
+            }
+        }
+        for made in &records.procedural_curves {
+            if next(made.id.as_str()) {
+                rows.push((made.id.as_str(), serde_json::to_value(made)));
+            }
+        }
+        for curve in &records.curves {
+            let joined = matches!(
+                curve.geometry.solved(),
+                Some(SolvedCurveGeometry::Composite { .. } | SolvedCurveGeometry::Transformed(_))
+            );
+            if joined && next(curve.id.as_str()) {
+                rows.push((curve.id.as_str(), serde_json::to_value(curve)));
+            }
+        }
+        if rows.is_empty() {
+            break;
+        }
+        let mut found = Vec::new();
+        for (id, row) in rows {
+            read.insert(id);
+            if elsewhere(id) {
+                named.insert(id.to_owned());
+            }
+            if let Ok(row) = row {
+                crate::ir_retain::texts(row, &mut found);
+            }
+        }
+        named.extend(found.into_iter().filter(|id| elsewhere(id)));
+    }
+    let mut kept = crate::ir_retain::geometry(records, &|id| !elsewhere(id) || named.contains(id));
+    kept.bodies.retain(|body| bodies.contains(body.id.as_str()));
+    crate::ir_retain::drop_unowned_shells(&mut kept);
+    kept
 }
 
 /// The most records `evaluation` can hold: those of the state it is stated from, and its own.

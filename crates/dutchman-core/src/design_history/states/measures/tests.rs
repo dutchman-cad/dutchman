@@ -950,3 +950,82 @@ fn a_pass_over_many_faces_measures_the_same_on_one_thread_and_on_several() {
     assert!(single.iter().all(|body| body.volume.is_some()));
     assert_eq!(single, several);
 }
+
+/// Two cubes, one of whose surfaces may be made from a curve of the other's.
+fn two_cubes(made_from_the_other: bool) -> CadIr {
+    let mut wire = crate::ir_wire::to_value(&design(|_, _| Vec::new())).unwrap();
+    let one = wire["geometry"].clone();
+    let mut all = both(&one, &moved(&one, "synthetic:second:", 100.0));
+    if made_from_the_other {
+        let surface = one["surfaces"][0]["id"].as_str().unwrap();
+        let mine = one["curves"][0]["id"].as_str().unwrap();
+        let theirs = mine.replace("synthetic:cube:", "synthetic:second:");
+        all["surfaces"][0]["geometry"] = json!({"kind": "solved", "value": {"kind": "unknown"}});
+        all["procedural_surfaces"] = json!([{"id": format!("{surface}:construction"),
+            "surface": surface, "definition": {"kind": "extrusion", "directrix": theirs,
+                "direction": {"x": 0.0, "y": 0.0, "z": 1.0}}}]);
+    }
+    wire["geometry"] = all;
+    crate::ir_wire::from_value(wire).unwrap()
+}
+
+#[test]
+fn a_body_copied_alone_measures_as_among_the_others() {
+    let ir = two_cubes(false);
+    let all = &ir.geometry;
+    let alone = super::alone(all, &[CUBE].into());
+    assert_eq!(alone.faces.len() * 2, all.faces.len());
+    let ids = |records| {
+        let ids = crate::ir_retain::identities(records).into_iter();
+        ids.map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert!(ids(&alone)
+        .iter()
+        .all(|id| id.starts_with("synthetic:cube:")));
+    assert_eq!(ids(&alone).len() * 2, ids(all).len());
+    let among = super::measure(&ir, all.clone());
+    let single = super::measure(&ir, alone);
+    assert_eq!((single.len(), among.len()), (1, 2));
+    assert!(single[0].volume.is_some() && single[0].bounds.is_some());
+    assert!(among.contains(&single[0]));
+}
+
+#[test]
+fn a_body_copied_alone_keeps_what_its_surfaces_are_made_from() {
+    let ir = two_cubes(true);
+    let alone = super::alone(&ir.geometry, &[CUBE].into());
+    assert_eq!(alone.bodies.len(), 1);
+    assert_eq!(alone.procedural_surfaces.len(), 1);
+    let theirs = |id: &&str| id.starts_with("synthetic:second:");
+    let kept: Vec<&str> = crate::ir_retain::identities(&alone)
+        .into_iter()
+        .filter(theirs)
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let curves = alone.curves.iter().map(|curve| curve.id.as_str());
+    assert_eq!(curves.filter(theirs).count(), 1);
+}
+
+#[test]
+fn a_body_copied_alone_keeps_the_curves_one_of_its_curves_is_joined_from() {
+    let mut wire = crate::ir_wire::to_value(&two_cubes(false)).unwrap();
+    let curves = wire["geometry"]["curves"].as_array_mut().unwrap();
+    let at = |curves: &[Value], space: &str| {
+        let of = |row: &Value| row["id"].as_str().unwrap().starts_with(space);
+        curves.iter().position(of).unwrap()
+    };
+    let (mine, theirs) = (
+        at(curves, "synthetic:cube:"),
+        at(curves, "synthetic:second:"),
+    );
+    let child = curves[theirs]["id"].clone();
+    curves[mine]["geometry"] = json!({"kind": "solved", "value": {"kind": "composite",
+        "segments": [{"curve": child, "same_sense": true, "transition": "continuous"}]}});
+    let ir: CadIr = crate::ir_wire::from_value(wire).unwrap();
+    let alone = super::alone(&ir.geometry, &[CUBE].into());
+    let kept: Vec<&str> = crate::ir_retain::identities(&alone)
+        .into_iter()
+        .filter(|id| id.starts_with("synthetic:second:"))
+        .collect();
+    assert_eq!(kept, [child.as_str().unwrap()]);
+}

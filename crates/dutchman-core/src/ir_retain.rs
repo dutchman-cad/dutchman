@@ -129,7 +129,8 @@ topology_arenas!(
     procedural_curves,
 );
 
-fn texts(value: serde_json::Value, found: &mut Vec<String>) {
+/// Every text `value` holds.
+pub(crate) fn texts(value: serde_json::Value, found: &mut Vec<String>) {
     match value {
         serde_json::Value::String(text) => found.push(text),
         serde_json::Value::Array(values) => {
