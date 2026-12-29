@@ -588,8 +588,39 @@ pub(crate) fn release_solidworks_display(model: &mut Model, report: &mut Report)
 
 // Configuration selections have separate decoded model cache entries.
 // Cache decoded models, not resolved trees: cycle and depth checks depend on ancestors.
-type SolidWorksReads =
-    BTreeMap<(PathBuf, Option<String>), Result<std::rc::Rc<Model>, (Stage, String)>>;
+type SolidWorksModels = BTreeMap<(PathBuf, Option<String>), Result<Rc<Model>, (Stage, String)>>;
+
+#[derive(Default)]
+struct SolidWorksReads {
+    models: SolidWorksModels,
+    /// The parts in `models` whose bodies were checked, by address. `models` keeps them alive.
+    checked: BTreeSet<*const Model>,
+}
+
+impl SolidWorksReads {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether `model`, a part of `models`, is used for the first time.
+    fn first_use(&mut self, model: &Rc<Model>) -> bool {
+        self.checked.insert(Rc::as_ptr(model))
+    }
+}
+
+impl std::ops::Deref for SolidWorksReads {
+    type Target = SolidWorksModels;
+
+    fn deref(&self) -> &Self::Target {
+        &self.models
+    }
+}
+
+impl std::ops::DerefMut for SolidWorksReads {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.models
+    }
+}
 
 #[allow(clippy::too_many_arguments)] // Decode context plus the occurrence configuration.
 fn read_cached(
@@ -645,15 +676,17 @@ fn read_cached(
                     Rc::new(selected)
                 })
                 .unwrap_or(source);
-            if format == Format::SolidWorksPart && !open.is_empty() {
-                crate::reference_bodies::check(&model, report);
-            }
             if cacheable {
                 reads.insert(cache_key, Ok(Rc::clone(&model)));
             }
             model
         }
     };
+    // A part can come from the cache here without having been placed before: the read that
+    // another configuration was selected from.
+    if format == Format::SolidWorksPart && !open.is_empty() && reads.first_use(&model) {
+        crate::reference_bodies::check(&model, report);
+    }
     if matches!(format, Format::SolidEdgePart | Format::SolidEdgeSheetMetal) {
         linked_copy::attach(Rc::make_mut(&mut model), input, report, decode, finder);
     }
