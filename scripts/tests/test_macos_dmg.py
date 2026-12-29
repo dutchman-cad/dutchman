@@ -39,10 +39,10 @@ class MacosDmgTests(unittest.TestCase):
             for other in boxes:
                 self.assertTrue(box[2] < other[0] or other[2] < box[0] or box[3] < other[1] or other[3] < box[1])
             boxes.append(box)
-        # The lowest line of the picture ends at 455 of its 480 points. It must stay above the
-        # window's edge under a title bar of up to 32 points, and the picture must fill the rest.
-        self.assertGreaterEqual(height - 32, 460)
-        self.assertLessEqual(height - 22, 480)
+        # The lowest line of the picture ends at 455 of its 512 points. Under a title bar of up to
+        # 32 points, 40 stay free for the path bar, and the picture fills the window.
+        self.assertGreaterEqual(height - 32 - 455, 40)
+        self.assertLessEqual(height - 22, 512)
         self.assertEqual(settings["icon_size"], 112)
         self.assertEqual(settings["text_size"], 13)
         self.assertEqual(settings["size"], "100K")
