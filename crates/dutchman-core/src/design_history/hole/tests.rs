@@ -421,33 +421,26 @@ fn a_cosmetic_thread_names_its_face_size_pitch_and_length() {
 }
 
 #[test]
-fn a_thread_reads_the_dimensions_its_parameters_state() {
-    let bound =
-        |n: u32| json!({"kind": "parameter", "value": format!("test:design:parameter#{n}")});
-    let operation = thread_operation(|thread| {
-        thread["spec"]["length"] = json!({"kind": "blind", "value": bound(1)});
-        thread["spec"]["pitch"] = bound(2);
-    });
-    let parameters = |length: Option<f64>| {
-        vec![
-            length_parameter(1, "ThreadLength", length),
-            length_parameter(2, "Pitch", Some(1.25)),
-        ]
+fn a_thread_reads_the_length_its_parameter_states() {
+    let bound = json!({"kind": "parameter", "value": "test:design:parameter#1"});
+    let project = |change: &dyn Fn(&mut Value), length: Option<f64>| {
+        let (rows, _) = project_bound(
+            thread_operation(|thread| change(&mut thread["spec"])),
+            vec![length_parameter(1, "ThreadLength", length)],
+        );
+        rows.last().unwrap()["definition"]["value"].clone()
     };
-    let (rows, _) = project_bound(operation.clone(), parameters(Some(6.5)));
-    let row = &rows.last().unwrap()["definition"]["value"];
+    let length = |spec: &mut Value| spec["length"] = json!({"kind": "blind", "value": bound});
+    let row = project(&length, Some(6.5));
     assert_eq!(row["kind"], "cosmetic_thread");
     assert_eq!(
         row["value"]["extent"],
         json!({"kind": "blind", "length": 6.5})
     );
-    assert_eq!(row["value"]["pitch"], 1.25);
-    // A parameter without a value gives no length.
-    let (rows, _) = project_bound(operation, parameters(None));
-    assert_eq!(
-        rows.last().unwrap()["definition"]["value"]["kind"],
-        "native"
-    );
+    // A parameter without a value gives no length, and a pitch has to be a number of its own.
+    assert_eq!(project(&length, None)["kind"], "native");
+    let pitch = |spec: &mut Value| spec["pitch"] = bound.clone();
+    assert_eq!(project(&pitch, Some(1.25))["kind"], "native");
 }
 
 fn axis_position(resolved: Option<Value>) -> Value {

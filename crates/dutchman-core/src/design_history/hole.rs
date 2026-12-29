@@ -489,11 +489,11 @@ pub(super) fn thread(operation: &Value, binder: &Binder<'_>) -> Projection {
         (None, _) => {}
     }
     if let Some(pitch) = spec.get("pitch") {
-        row.insert("pitch".to_owned(), json!(binder.number(pitch)?));
+        row.insert("pitch".to_owned(), json!(plain_number(pitch)?));
     }
     if size.is_none() {
         if let Some(major) = spec.get("major_diameter") {
-            row.insert("diameter".to_owned(), json!(binder.number(major)?));
+            row.insert("diameter".to_owned(), json!(plain_number(major)?));
         }
     }
     if let Some(modeled) = spec.get("modeled") {
@@ -520,6 +520,12 @@ pub(super) fn thread(operation: &Value, binder: &Binder<'_>) -> Projection {
         row.insert("extent".to_owned(), extent);
     }
     Ok((json!({"kind": "cosmetic_thread", "value": row}), Vec::new()))
+}
+
+/// The number of a literal pitch or diameter. The mapper compares these with the design's own
+/// literals, so a binding is refused.
+fn plain_number(dimension: &Value) -> Result<f64, String> {
+    super::json::number(dimension)
 }
 
 /// The cylindrical face a thread names: the faces the pick resolved to, or the selection
