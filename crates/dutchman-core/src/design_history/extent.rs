@@ -2163,6 +2163,24 @@ mod face_operand_tests {
     }
 
     #[test]
+    fn a_resolved_face_of_another_component_is_not_looked_up_among_the_input_faces() {
+        let surface = json!({"kind":"plane","origin":{"x":0.0,"y":0.0,"z":4.0},
+            "normal":{"x":0.0,"y":0.0,"z":1.0},"u_axis":{"x":1.0,"y":0.0,"z":0.0}});
+        let state = json!({"id":"input","input_of":"consumer","faces":["face"],
+            "face_geometry":[{"face":"face","surface":surface}]});
+        let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},
+            "resolved":[{"kind":"face","value":"face"}],
+            "witness":{"surface":surface}}]}});
+        let read =
+            |selection: &Value| input_faces(selection, "consumer", std::slice::from_ref(&state));
+        assert!(read(&selection).is_ok());
+        selection["picks"]["value"][0]["context"] = json!({"kind":"in_context","value":{}});
+        let why = read(&selection).unwrap_err();
+        assert!(why.contains("context"), "{why}");
+    }
+
+    #[test]
     fn constructed_planes_keep_the_frame_and_refuse_dependencies() {
         let mut construction = json!({"inputs":[],"after":[],"resolved_in":{},"resolved":{
             "origin":{"x":0.0,"y":0.0,"z":12.0},"normal":{"x":0.0,"y":0.0,"z":1.0},"x_axis":{"x":1.0,"y":0.0,"z":0.0}}});

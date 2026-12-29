@@ -869,8 +869,8 @@ into the part as a plane, so the step no longer follows the other component:
   part's coordinates.
 
 cadmpeg can also state such a position, or say that it couldn't confirm one, for a face without
-naming its component: it then lies in another copy of the step's own component. That step used to
-end at the part's own face. It now stops.
+naming its component: it then lies in another copy of the step's own component. The history stops
+at such a step.
 
 Until cadmpeg names that copy in every case, a step whose component is placed more than once keeps
 the part's own face, and the report names it (`history/foreign-plane-unsure`) unless a cap of the

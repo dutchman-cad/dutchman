@@ -6234,7 +6234,7 @@ fn slice(
                     foreign_face::Verdict::Moves(by, why) => {
                         if let Some(why) = why {
                             let note = format!(
-                                "{name}: {} {} at the place it has now, which isn't certain to be right: {why}; check where the step is",
+                                "{name}: {} {}, and that isn't certain to be right: {why}; check where the step is",
                                 shown_name(id),
                                 limit.name()
                             );
@@ -9857,6 +9857,32 @@ mod tests {
             let model = at_a_face(step(face_in(1, &flat())), &[json!(TURNED)], &[]);
             assert_plane(&face_of(&model).unwrap(), [8.0, 5.0, 0.0], [0.0, 1.0, 0.0]);
             assert!(!unsure_of_a_plane(&model));
+        }
+    }
+
+    #[test]
+    fn a_face_resolved_in_the_other_component_is_read_by_its_plane() {
+        // The identity is of one of the part's own faces, so a lookup there would find it.
+        let cube = cadmpeg_ir::examples::unit_cube().unwrap();
+        let resolved = json!([{"kind": "face", "value": cube.geometry.faces[0].id.as_str()}]);
+        for step in [up_to_a_face, from_a_face] {
+            let mut face = face_in(1, &flat());
+            face["picks"]["value"][0]["resolved"] = resolved.clone();
+            let model = at_a_face(step(face), &[json!(TURNED)], &[]);
+            assert_plane(&face_of(&model).unwrap(), [8.0, 5.0, 0.0], [0.0, 1.0, 0.0]);
+            assert!(!unsure_of_a_plane(&model));
+            // The part doesn't keep the identity, which belongs to the other component.
+            let (part, _) = block_of(&model);
+            let id = crate::design_history::tests::feature_id(1);
+            let row = row_of(&part["design"]["features"], &id).unwrap();
+            let operation = &row["definition"]["operation"]["value"];
+            for at in ["/span/end/value/target", "/origin/value/faces"] {
+                let pick = operation.pointer(&format!("{at}/picks/value/0"));
+                assert!(
+                    pick.is_none_or(|pick| pick.get("resolved").is_none()),
+                    "{pick:?}"
+                );
+            }
         }
     }
 

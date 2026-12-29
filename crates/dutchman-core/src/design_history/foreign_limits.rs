@@ -53,6 +53,12 @@ struct Open<'a> {
 /// limit is meant: the others can be about another one.
 fn read<'a>(code: &str, message: &'a str) -> Option<Open<'a>> {
     let (place, sides) = match code {
+        // The faces of a profile share the code. They are no limit.
+        "f3d/feature.face-recipe-own-name-assumed"
+            if side_of(message).is_none() && words(message).any(|word| word == "profile") =>
+        {
+            return None
+        }
         "f3d/feature.face-recipe-own-name-assumed"
         | "f3d/feature.extrude-target-direction-assumed" => (false, vec![side_of(message)]),
         "f3d/feature.design-operand-omitted" => {
@@ -406,6 +412,12 @@ mod tests {
                 "Extrude STEP travels to its target in another component.",
                 false,
                 true,
+            ),
+            (
+                OWN_NAME,
+                "feature STEP: the profile selects the faces [4] of state 3 by the names of its recipes; they lie in another component.",
+                false,
+                false,
             ),
             // Any other wording leaves both open, and never none.
             (OWN_NAME, "feature STEP: worded in another way.", true, true),
