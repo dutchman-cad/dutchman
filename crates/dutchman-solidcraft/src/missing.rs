@@ -1049,6 +1049,7 @@ pub(crate) fn parts_in_doubt(
 }
 
 /// The bodies with faces that an assembly's parts bring into it, each as often as it is placed.
+/// A part whose solids are joined in the design brings one: a board's overlay or plating.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PlacedBodies {
     pub solids: u64,
@@ -1065,8 +1066,13 @@ impl PlacedBodies {
                 let source = Source::of(part);
                 let sheets = source.bodies.saturating_sub(source.solids);
                 let all = |each: u64| each.saturating_mul(times as u64);
+                let solids = if part.merge_bodies {
+                    source.solids.min(1)
+                } else {
+                    source.solids
+                };
                 Self {
-                    solids: held.solids.saturating_add(all(source.solids)),
+                    solids: held.solids.saturating_add(all(solids)),
                     sheets: held.sheets.saturating_add(all(sheets)),
                 }
             })
@@ -1116,6 +1122,8 @@ pub(crate) fn solids_only_in_assembly(
                         .saturating_add(known.no_volume)
                         .saturating_add(known.bodies_missing)
                 });
+            // Pieces that are joined in the assembly are one solid less there at most.
+            let lost = if part.merge_bodies { lost.min(1) } else { lost };
             total.saturating_add(lost.saturating_mul(times as u64))
         });
     let named = |solid: bool| -> HashSet<&str> {
@@ -2897,6 +2905,46 @@ mod tests {
             blocks_opening_as(2, &[("Skin", true)], (6, true), MINUTE),
             (None, 0)
         );
+    }
+
+    #[test]
+    fn solids_joined_in_one_body_are_not_missing() {
+        // A board's overlay: two closed pieces, which the design joins in one body.
+        let mut overlay = cube_as(BodyKind::Solid);
+        overlay.name = "Copper".to_owned();
+        let mut piece = overlay.ir.geometry.bodies[0].clone();
+        piece.id = cadmpeg_ir::ids::BodyId::mint("test:model:body#piece").unwrap();
+        overlay.ir.geometry.bodies.push(piece);
+        let mut region = overlay.ir.geometry.regions[0].clone();
+        region.id = cadmpeg_ir::ids::RegionId::mint("test:model:region#piece").unwrap();
+        region.body = overlay.ir.geometry.bodies[1].id.clone();
+        let mut shell = overlay.ir.geometry.shells[0].clone();
+        shell.id = cadmpeg_ir::ids::ShellId::mint("test:model:shell#piece").unwrap();
+        shell.region = region.id.clone();
+        let mut face = overlay.ir.geometry.faces[0].clone();
+        face.id = cadmpeg_ir::ids::FaceId::mint("test:model:face#piece").unwrap();
+        face.shell = shell.id.clone();
+        overlay.ir.geometry.regions.push(region);
+        overlay.ir.geometry.shells.push(shell);
+        overlay.ir.geometry.faces.push(face);
+        assert_eq!(Source::of(&overlay).solids, 2);
+        let mut block = cube_as(BodyKind::Solid);
+        block.name = "Block".to_owned();
+
+        let said = |joined: bool, solids: u64| {
+            let mut overlay = overlay.clone();
+            overlay.merge_bodies = joined;
+            let mut report = Report::default();
+            let found = whole_assembly(solids, 0, Some(0));
+            solids_only_in_assembly("Board", &[&overlay, &block], &[1, 2], &found, &mut report);
+            report.missing_geometry_message()
+        };
+        assert_eq!(said(true, 3), None);
+        // One solid too few is still said, and so are pieces that nothing joins.
+        let short = "1 of 3 bodies is missing from \"Board\".";
+        assert_eq!(said(true, 2).as_deref(), Some(short));
+        let short = "1 of 4 bodies is missing from \"Board\".";
+        assert_eq!(said(false, 3).as_deref(), Some(short));
     }
 
     #[test]
