@@ -9456,6 +9456,33 @@ fn circle(key: u32, center: [f64; 2], radius: f64) -> Value {
     )
 }
 
+/// Moves the finished body 5 mm up, so that no face of it ends the extrude. The finished cube
+/// has none of the holes a region states, which would show that another area was swept.
+fn lift_finished_body(wire: &mut Value) {
+    fn lift(value: &mut Value, lifted: &mut usize) {
+        match value {
+            Value::Object(fields) => {
+                for (key, inner) in fields {
+                    let place = matches!(key.as_str(), "origin" | "position");
+                    match inner.get("z").and_then(Value::as_f64).filter(|_| place) {
+                        Some(z) => {
+                            inner["z"] = json!(z + 5.0);
+                            *lifted += 1;
+                        }
+                        None => lift(inner, lifted),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| lift(item, lifted)),
+            _ => {}
+        }
+    }
+    let mut lifted = 0;
+    lift(&mut wire["geometry"], &mut lifted);
+    // Eight corners, twelve edges and six faces.
+    assert_eq!(lifted, 26);
+}
+
 /// The 10 mm square loop taken by its extrude, beside loops no feature takes: with `tab`, a
 /// 4 by 4 mm tab whose inner edge lies along part of the square's right side; else a 1 mm
 /// hole the region keeps (loop 1) inside a 2 mm ring (loop 2).
@@ -9470,6 +9497,9 @@ fn unused_loop_history(tab: bool) -> Model {
     let mut wire = cube_wire_with_history(10.0, profile, None);
     let id =
         |key: u32| json!({"entity": format!("f3d:model:sketch-entity#{key}"), "reversed": false});
+    if !tab {
+        lift_finished_body(&mut wire);
+    }
     let (entities, loops) = if tab {
         (
             vec![
@@ -10297,6 +10327,7 @@ fn panel_region() -> Model {
     let profile = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH,
         "regions": [{"kind": "loops", "outer": 0, "holes": (2..22).rev().collect::<Vec<_>>()}]}});
     let mut wire = cube_wire_with_history(10.0, profile, None);
+    lift_finished_body(&mut wire);
     let m = &mut wire["model"];
     m["sketch_constraints"] = json!([]);
     let mut entities = vec![
