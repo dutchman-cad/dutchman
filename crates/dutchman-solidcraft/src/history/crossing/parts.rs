@@ -852,16 +852,21 @@ mod tests {
     #[test]
     fn a_part_around_another_gets_a_point_outside_it() {
         let ring = |x: f64, y: f64| circle(x, y, 0.5).points[..64].to_vec();
-        // Four lines join two holes into a diamond that touches no side.
-        let diamond = [
-            line(&[[5.0, 2.5], [1.0, 5.0]]),
-            line(&[[1.0, 5.0], [5.0, 7.5]]),
-            line(&[[5.0, 7.5], [9.0, 5.0]]),
-            line(&[[9.0, 5.0], [5.0, 2.5]]),
+        // Two lines join two holes on both sides, and touch no side of the square.
+        let joined = [
+            line(&[[4.5, 2.0], [4.5, 8.0]]),
+            line(&[[5.5, 2.0], [5.5, 8.0]]),
         ];
-        let points = named(&[ring(5.0, 2.0), ring(5.0, 8.0)], &diamond, 0.0);
-        let inner = |p: &&P2| (p[0] - 5.0).abs() / 4.0 + (p[1] - 5.0).abs() / 2.5 < 1.0;
+        let holes = [ring(5.0, 2.0), ring(5.0, 8.0)];
+        let points = named(&holes, &joined, 0.0);
+        let inner = |p: &&P2| (p[0] - 5.0).abs() < 0.5 && (p[1] - 5.0).abs() < 3.0;
         assert_eq!((points.len(), points.iter().filter(inner).count()), (2, 1));
+        // A diamond that hangs between them by its tips closes by itself.
+        let diamond = [
+            line(&[[5.0, 2.5], [1.0, 5.0], [5.0, 7.5]]),
+            line(&[[5.0, 7.5], [9.0, 5.0], [5.0, 2.5]]),
+        ];
+        assert_eq!(divided(&holes, &diamond).0, [0.0; 0]);
         // A circle that meets a hole.
         let points = named(&[ring(9.2, 5.0)], &[circle(5.0, 5.0, 4.5)], 0.0);
         let inner = |p: &&P2| (p[0] - 5.0).hypot(p[1] - 5.0) < 4.5;
