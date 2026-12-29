@@ -1,6 +1,9 @@
 //! The reference body of a SolidWorks Smart Feature. A part with a Smart Feature also stores the
 //! body that stands for the component the feature belongs to, in a section of its own. The part
 //! opened alone keeps it. An assembly places the part without it, as SolidWorks does.
+//!
+//! A Tab and Slot feature also keeps its tools, the solids it joins and cuts, in a section of its
+//! own. Its result is in the part's bodies already, so the tools are never bodies of the part.
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::annotations::{AnnotationTarget, Annotations};
@@ -14,6 +17,9 @@ const SMART_FEATURES: &str = "smartcomp/";
 /// Where a part file holds the part's own bodies: the modeled ones in `Contents/Config-0-Partition`,
 /// and the imported ones in `Config-0-FeatureBodies/LocalBodies`.
 const OWN: [&str; 2] = ["contents/", "config-"];
+
+/// The end of the name of the section that holds the tools of Tab and Slot features.
+const TAB_AND_SLOT: &str = "-tabandslotbodies";
 
 /// The file sections that each body comes from. A body of another configuration is stated under
 /// that configuration's state, so one body can have several.
@@ -73,6 +79,43 @@ fn sort(ir: &CadIr, sections: &Sections<'_>) -> Bodies {
         Bodies::Unknown
     } else {
         Bodies::Reference(reference)
+    }
+}
+
+/// Takes the tools of Tab and Slot features out of `ir`, a part. When the part has no other body,
+/// they stay.
+pub(crate) fn leave_out_tools(ir: &mut CadIr, annotations: &Annotations, report: &mut Report) {
+    let sections = sections(annotations);
+    let tools: BTreeSet<String> = ir
+        .geometry
+        .bodies
+        .iter()
+        .map(|body| body.id.as_str())
+        .filter(|id| {
+            sections
+                .get(id)
+                .is_some_and(|from| from.iter().all(|section| section.ends_with(TAB_AND_SLOT)))
+        })
+        .map(str::to_owned)
+        .collect();
+    if tools.is_empty() || tools.len() == ir.geometry.bodies.len() {
+        return;
+    }
+    let count = match tools.len() {
+        1 => "1 tool body".to_owned(),
+        n => format!("{n} tool bodies"),
+    };
+    match crate::hidden::leave_out(ir, &tools) {
+        Ok(()) => report.push(
+            Severity::Info,
+            "bodies",
+            format!("{count} that Tab and Slot features used up were not converted"),
+        ),
+        Err(why) => report.push(
+            Severity::Degraded,
+            "bodies",
+            format!("{count} that Tab and Slot features used up were converted too, as {why}"),
+        ),
     }
 }
 
@@ -227,6 +270,41 @@ mod tests {
             assert_eq!(model.ir.geometry.bodies.len(), 2);
             assert!(report.losses().is_empty());
             assert!(report.incomplete_message().is_none());
+        }
+    }
+
+    #[test]
+    fn the_tools_of_a_tab_and_slot_feature_are_not_bodies_of_the_part() {
+        const TOOLS: &str = "Contents/Config-0-TabAndSlotBodies";
+        for (from, left) in [
+            ([PARTITION, TOOLS], 1),
+            ([TOOLS, PARTITION], 1),
+            ([PARTITION, PARTITION], 2),
+            ([TOOLS, TOOLS], 2),
+        ] {
+            let mut model = part(from.map(Some));
+            let own: Vec<_> = model
+                .ir
+                .geometry
+                .bodies
+                .iter()
+                .zip(from)
+                .filter(|(_, section)| left == 2 || *section == PARTITION)
+                .map(|(body, _)| body.id.clone())
+                .collect();
+            let annotations = model.fidelity.take().unwrap().annotations;
+            let mut report = Report::default();
+            leave_out_tools(&mut model.ir, &annotations, &mut report);
+            let kept: Vec<_> = model
+                .ir
+                .geometry
+                .bodies
+                .iter()
+                .map(|body| body.id.clone())
+                .collect();
+            assert_eq!(kept, own);
+            assert_eq!(model.ir.geometry.faces.len(), 6 * left);
+            assert_eq!(report.losses().len(), 2 - left);
         }
     }
 

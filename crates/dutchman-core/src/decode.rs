@@ -1652,6 +1652,9 @@ fn decode_native(
     if let Some(planning) = planning {
         planning.check_time()?;
     }
+    if format == Format::SolidWorksPart {
+        crate::reference_bodies::leave_out_tools(&mut ir, &fidelity.annotations, report);
+    }
     let open_bodies = crate::open_bodies::find(&ir, &decode_report.losses);
     let bodies = if open_bodies.is_empty() {
         Default::default()

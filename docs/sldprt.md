@@ -283,6 +283,10 @@ If the file does not say where one of several bodies comes from, all of them are
 report names the part under `missing_geometry` with `own_bodies_unknown: true`, and the conversion
 returns exit code 3.
 
+A part with a Tab and Slot feature also stores the feature's tools as bodies, in a section of
+their own. The part's bodies already have the tabs and slots, so the tools are left out, and a
+note says how many.
+
 See [finding part files](inventor.md#finding-the-part-files) for the shared search rules.
 
 The file's root component stays around its placed parts, including when CADIR stores
