@@ -5,7 +5,8 @@
 use serde_json::{json, Value};
 
 use super::super::tests::{
-    blind, design_only, extrude, feature, feature_id, new_body, sketch_id, square_sketch,
+    blind, design_only, design_with_parameters, extrude, feature, feature_id, length_parameter,
+    new_body, sketch_id, square_sketch,
 };
 
 use crate::Report;
@@ -64,13 +65,19 @@ fn bore(diameter: f64) -> Value {
 }
 
 fn project_hole(operation: Value) -> (Vec<Value>, Report) {
-    let ir = design_only(
+    project_bound(operation, Vec::new())
+}
+
+/// [`project_hole`] in a design with these `parameters`.
+fn project_bound(operation: Value, parameters: Vec<Value>) -> (Vec<Value>, Report) {
+    let ir = design_with_parameters(
         vec![
             feature(1, "Block", extrude(1, Some(blind(10.0)), new_body())),
             feature(2, "Hole", operation),
         ],
         vec![square_sketch(1, 1), hole_sketch()],
         None,
+        parameters,
     );
     let mut report = Report::default();
     super::super::project(&ir, &mut report);
@@ -411,6 +418,36 @@ fn a_cosmetic_thread_names_its_face_size_pitch_and_length() {
         thread["spec"]["length"] = json!({"kind": "standard"});
     }));
     assert!(why.contains("tapped-hole rule"), "{why}");
+}
+
+#[test]
+fn a_thread_reads_the_dimensions_its_parameters_state() {
+    let bound =
+        |n: u32| json!({"kind": "parameter", "value": format!("test:design:parameter#{n}")});
+    let operation = thread_operation(|thread| {
+        thread["spec"]["length"] = json!({"kind": "blind", "value": bound(1)});
+        thread["spec"]["pitch"] = bound(2);
+    });
+    let parameters = |length: Option<f64>| {
+        vec![
+            length_parameter(1, "ThreadLength", length),
+            length_parameter(2, "Pitch", Some(1.25)),
+        ]
+    };
+    let (rows, _) = project_bound(operation.clone(), parameters(Some(6.5)));
+    let row = &rows.last().unwrap()["definition"]["value"];
+    assert_eq!(row["kind"], "cosmetic_thread");
+    assert_eq!(
+        row["value"]["extent"],
+        json!({"kind": "blind", "length": 6.5})
+    );
+    assert_eq!(row["value"]["pitch"], 1.25);
+    // A parameter without a value gives no length.
+    let (rows, _) = project_bound(operation, parameters(None));
+    assert_eq!(
+        rows.last().unwrap()["definition"]["value"]["kind"],
+        "native"
+    );
 }
 
 fn axis_position(resolved: Option<Value>) -> Value {

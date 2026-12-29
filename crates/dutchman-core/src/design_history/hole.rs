@@ -445,7 +445,7 @@ fn placement_axis(placement: &Value) -> Result<Option<(Value, Value)>, String> {
 }
 
 /// A thread on a cylindrical face as a `cosmetic_thread` row.
-pub(super) fn thread(operation: &Value, _feature: &str) -> Projection {
+pub(super) fn thread(operation: &Value, binder: &Binder<'_>) -> Projection {
     refuse_stated(operation, THREAD_KEYS, &[])?;
     let selection = operation.get("face").ok_or("it states no face")?;
     let mut row = Map::new();
@@ -489,11 +489,11 @@ pub(super) fn thread(operation: &Value, _feature: &str) -> Projection {
         (None, _) => {}
     }
     if let Some(pitch) = spec.get("pitch") {
-        row.insert("pitch".to_owned(), json!(plain_number(pitch)?));
+        row.insert("pitch".to_owned(), json!(binder.number(pitch)?));
     }
     if size.is_none() {
         if let Some(major) = spec.get("major_diameter") {
-            row.insert("diameter".to_owned(), json!(plain_number(major)?));
+            row.insert("diameter".to_owned(), json!(binder.number(major)?));
         }
     }
     if let Some(modeled) = spec.get("modeled") {
@@ -505,7 +505,7 @@ pub(super) fn thread(operation: &Value, _feature: &str) -> Projection {
     if let Some(length) = spec.get("length") {
         let extent = match kind(length) {
             Some("full") => json!({"kind": "through"}),
-            Some("blind") => json!({"kind": "blind", "length": plain_number(payload(length))?}),
+            Some("blind") => json!({"kind": "blind", "length": binder.number(payload(length))?}),
             Some("standard") => {
                 return Err(
                     "a thread length from the standard's tapped-hole rule is not projected yet"
@@ -520,12 +520,6 @@ pub(super) fn thread(operation: &Value, _feature: &str) -> Projection {
         row.insert("extent".to_owned(), extent);
     }
     Ok((json!({"kind": "cosmetic_thread", "value": row}), Vec::new()))
-}
-
-/// The number of a literal dimension. A thread's dimensions are never bound to a parameter
-/// the row could name, so a binding is refused.
-fn plain_number(dimension: &Value) -> Result<f64, String> {
-    super::json::number(dimension)
 }
 
 /// The cylindrical face a thread names: the faces the pick resolved to, or the selection

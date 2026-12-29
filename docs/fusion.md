@@ -1498,8 +1498,9 @@ carrier, keeps its ordinary refusal.
 Fusion thread construction records carry a designation, nominal-size text, profile/type,
 physical pitch, and, in extended records, class and hand controls. The cosmetic mapper reads
 the designation, numeric `diameter`, string `standard`, pitch, and extent from CADIR, or
-the nominal size and standard from an extended ThreadSpec. It does not reproduce the
-class annotation, hand, or pitch diameter;
+the nominal size and standard from an extended ThreadSpec. A length, pitch, or diameter
+that a parameter drives is written as the number the parameter has in the file. The mapper
+does not reproduce the class annotation, hand, or pitch diameter;
 modeled operations stop before that mapping. Their presence alone does not prove an exact
 target groove profile.
 Dutchman uses only that neutral operation. The table designation supplies the nominal size;
