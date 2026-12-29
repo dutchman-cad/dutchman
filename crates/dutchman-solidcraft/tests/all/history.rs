@@ -10220,11 +10220,8 @@ fn solidcraft_rebuilds_each_parts_history_in_the_assembly() {
     assert_eq!(grown, [1000.0, 4000.0, 4000.0]);
 }
 
-#[test]
-fn solidcraft_repeats_each_parts_own_step_in_the_assembly() {
-    let _integration_test = crate::parallel_test();
-    let Some(cli) = solidcraft() else { return };
-    // Both parts have a "Block" and a pattern that repeats it.
+/// An assembly of two parts that both have a "Block" and a pattern that repeats it.
+fn assembly_of_patterns() -> Model {
     let mut model = assembly_of_histories();
     let copies = patterned(
         json!({"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
@@ -10234,7 +10231,36 @@ fn solidcraft_repeats_each_parts_own_step_in_the_assembly() {
     for part in assembly.parts.iter_mut() {
         part.ir = copies.ir.clone();
     }
-    let (bytes, _) = written(&model);
+    model
+}
+
+#[test]
+fn a_pattern_in_an_assembly_names_the_step_of_its_own_part() {
+    let (bytes, _) = written(&assembly_of_patterns());
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let document: Value =
+        serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+    let rows = document["features"].as_array().unwrap();
+    let mut own = Vec::new();
+    for pattern in rows.iter().filter(|row| row["type"] == "pattern") {
+        let seed = pattern["features"][0].as_str().unwrap();
+        let step = rows
+            .iter()
+            .find(|row| row["id"].as_u64() == seed.parse().ok())
+            .unwrap();
+        assert_eq!(step["name"], "Block");
+        assert_eq!(step["component"], pattern["component"]);
+        own.push(seed.to_owned());
+    }
+    own.dedup();
+    assert_eq!(own.len(), 2, "{own:?}");
+}
+
+#[test]
+fn solidcraft_repeats_each_parts_own_step_in_the_assembly() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let (bytes, _) = written(&assembly_of_patterns());
     let total = |bytes: &[u8]| volumes(&cli, bytes).iter().sum::<f64>();
     let whole = total(&bytes);
     assert!((whole - 6000.0).abs() < 1e-6, "{whole}");
