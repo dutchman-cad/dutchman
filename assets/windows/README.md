@@ -39,7 +39,7 @@ with ImageMagick:
 
 ```sh
 magick -background '#F4F6F3' assets/windows/banner.svg -alpha off -type TrueColor -depth 8 BMP3:assets/windows/banner.bmp
-magick -background '#F4F6F3' assets/windows/dialog.svg -alpha off -type TrueColor -depth 8 BMP3:assets/windows/dialog.bmp
+magick -background '#F0F0F0' assets/windows/dialog.svg -alpha off -type TrueColor -depth 8 BMP3:assets/windows/dialog.bmp
 ```
 
 The package owns its executables, license notices, bundled skills and docs, installed

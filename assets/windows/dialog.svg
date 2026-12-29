@@ -1,6 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="493" height="312" viewBox="0 0 493 312">
-  <!-- Original artwork; the stock welcome and finish text occupies the right two thirds. -->
-  <path fill="#F4F6F3" d="M0 0h493v312H0z"/>
+  <!-- Original artwork; the stock welcome and finish text occupies the right two thirds.
+       It has the dialogs' own gray: Windows Installer draws a checkbox on an opaque box. -->
+  <path fill="#F0F0F0" d="M0 0h493v312H0z"/>
   <path fill="#E4ECE7" d="M0 0h150v312H0z"/>
   <g fill="none" stroke="#1F7A6A" stroke-opacity=".09">
     <path d="M22 0v312M54 0v312M86 0v312M118 0v312M0 28h150M0 60h150M0 92h150M0 124h150M0 156h150M0 188h150M0 220h150M0 252h150M0 284h150"/>
