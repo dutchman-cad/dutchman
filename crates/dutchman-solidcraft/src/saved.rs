@@ -140,6 +140,18 @@ pub(crate) fn splits_faces(bytes: &[u8]) -> bool {
     })
 }
 
+/// Whether a design has a sweep that turns its section along the path and is not suppressed. A
+/// design that can't be read has none.
+pub(crate) fn twists_a_sweep(bytes: &[u8]) -> bool {
+    container::document(bytes).is_ok_and(|document| {
+        list(&document, "features").iter().any(|row| {
+            row.get("type").and_then(Value::as_str) == Some("sweep")
+                && row.get("twist").is_some_and(|twist| !twist.is_null())
+                && row.get("suppressed").and_then(Value::as_bool) != Some(true)
+        })
+    })
+}
+
 /// Reads a `.sc` container or a bare JSON design.
 pub fn read(bytes: &[u8]) -> Result<SavedDesign, Error> {
     let mut document = container::document(bytes)?;

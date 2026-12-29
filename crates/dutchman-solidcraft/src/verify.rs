@@ -1814,7 +1814,15 @@ fn compare_measurements(
     let outcome = if complete {
         match_complete_bodies(&replayed.bodies, &expected.bodies)
     } else {
-        match_bodies(&replayed.bodies, &expected.bodies)
+        let outcome = match_bodies(&replayed.bodies, &expected.bodies);
+        match &outcome {
+            Outcome::Differs(why)
+                if why.starts_with(AREA_DIFFERS) && crate::saved::twists_a_sweep(history) =>
+            {
+                match_twisted_bodies(&replayed.bodies, &expected.bodies)
+            }
+            _ => outcome,
+        }
     };
     // The check of a finished history also looks at the surfaces of bodies whose measures match.
     // It names the small features of a body whose measures can't tell.
@@ -3511,6 +3519,28 @@ pub(crate) const SURFACE_STAGE: u8 = 6;
 /// Whether two sets of bodies match, regardless of body order: in position and box,
 /// volume, and area, within what SolidCraft's measuring meshes can miss.
 fn match_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
+    match_bodies_by(replayed, expected, area_allowed)
+}
+
+/// How a comparison that found another area starts.
+const AREA_DIFFERS: &str = "a body's area is ";
+
+/// [`match_bodies`] for a replay with a twisted sweep. SolidWorks stores the surface of such a
+/// sweep as a fitted one, which lies some hundredths of a millimeter about the exact surface and
+/// so has a slightly larger area. The volume, the center of mass, and the box still have to agree
+/// as those of any other two bodies.
+fn match_twisted_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
+    match_bodies_by(replayed, expected, |got, want| {
+        let larger = got.area.unwrap_or(0.0).max(want.area.unwrap_or(0.0));
+        AREA_TOLERANCE * larger
+    })
+}
+
+fn match_bodies_by(
+    replayed: &[Measured],
+    expected: &[Measured],
+    area_allowed: impl Fn(&Measured, &Measured) -> f64,
+) -> Outcome {
     if replayed.len() != expected.len() {
         return Outcome::Differs(format!(
             "{} bodies replayed, {} expected",
@@ -5990,6 +6020,41 @@ mod tests {
             match_bodies(std::slice::from_ref(&complete), std::slice::from_ref(&body)),
             Outcome::Matches
         );
+    }
+
+    #[test]
+    fn only_the_area_of_a_twisted_sweep_may_be_that_of_a_fitted_surface() {
+        let exact = |area: f64, volume: f64, center: f64| {
+            let mut body = boxed([0.0; 3], [10.0; 3]);
+            body.area = Some(area);
+            body.volume = volume;
+            body.exact_centroid = Some([center, 5.0, 5.0]);
+            [body]
+        };
+        let original = exact(600.0, 1000.0, 5.0);
+        let fitted = exact(600.1, 1000.0, 5.0);
+        assert!(matches!(match_bodies(&fitted, &original),
+            Outcome::Differs(why) if why.starts_with(AREA_DIFFERS)));
+        assert_eq!(match_twisted_bodies(&fitted, &original), Outcome::Matches);
+        for other in [
+            exact(601.0, 1000.0, 5.0),
+            exact(600.1, 1000.1, 5.0),
+            // A section that turns the other way moves the center of mass.
+            exact(600.1, 1000.0, 5.013),
+        ] {
+            assert!(matches!(
+                match_twisted_bodies(&other, &original),
+                Outcome::Differs(_)
+            ));
+        }
+        let design = |feature: Value| json!({"features": [feature]}).to_string().into_bytes();
+        let twists = |feature: Value| crate::saved::twists_a_sweep(&design(feature));
+        assert!(twists(json!({"type": "sweep", "twist": "450 deg"})));
+        assert!(!twists(json!({"type": "sweep"})));
+        assert!(!twists(
+            json!({"type": "sweep", "twist": "450 deg", "suppressed": true})
+        ));
+        assert!(!twists(json!({"type": "extrude", "twist": "450 deg"})));
     }
 
     #[test]
