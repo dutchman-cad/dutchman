@@ -10,13 +10,13 @@
     <!-- No default: a quiet install keeps the original files and registry footprint. -->
     <Property Id="ADDDESKTOPSHORTCUT" Secure="yes" />
     <Property Id="DESKTOPCHOICEMADE" Secure="yes" />
-    <Property Id="SavedDesktopShortcut">
+    <Property Id="SAVEDDESKTOPSHORTCUT">
       <RegistrySearch Id="FindDesktopShortcut" Root="HKCU" Key="Software\Dutchman CAD\Dutchman Convert"
                       Name="DesktopShortcut" Type="raw" />
     </Property>
     <!-- AppSearch returns a REG_DWORD with a leading #. Do not undo a UI choice. -->
     <SetProperty Id="ADDDESKTOPSHORTCUT" Value="1" After="AppSearch" Sequence="both"
-                 Condition='NOT ADDDESKTOPSHORTCUT AND SavedDesktopShortcut = "#1" AND NOT DESKTOPCHOICEMADE' />
+                 Condition='NOT ADDDESKTOPSHORTCUT AND SAVEDDESKTOPSHORTCUT = "#1" AND NOT DESKTOPCHOICEMADE' />
     <CustomAction Id="OpenDutchman" FileRef="GuiExe" ExeCommand="" Execute="immediate"
                   Return="asyncNoWait" Impersonate="yes" />
     <UIRef Id="DutchmanUI" />

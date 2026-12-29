@@ -101,7 +101,7 @@ class InstallerTests(unittest.TestCase):
         search = self.package.find(".//w:RegistrySearch[@Id='FindDesktopShortcut']", NS)
         self.assertEqual((search.get("Root"), search.get("Key"), search.get("Name")), ("HKCU", KEY, "DesktopShortcut"))
         restore = self.package.find(".//w:SetProperty[@Id='ADDDESKTOPSHORTCUT']", NS)
-        self.assertIn('SavedDesktopShortcut = "#1"', restore.get("Condition"))
+        self.assertIn('SAVEDDESKTOPSHORTCUT = "#1"', restore.get("Condition"))
         self.assertIn("NOT DESKTOPCHOICEMADE", restore.get("Condition"))
         self.assertEqual(restore.get("Sequence"), "both")
         self.assertIsNotNone(self.package.find(".//w:ComponentRef[@Id='DesktopShortcut']", NS))
