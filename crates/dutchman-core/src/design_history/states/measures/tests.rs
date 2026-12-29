@@ -767,6 +767,38 @@ fn stale_ambiguous_and_broken_states_are_unknown() {
 }
 
 #[test]
+fn a_state_is_measured_when_it_is_asked_for() {
+    let part = model(chain());
+    let asked = |waiting: usize| {
+        let mut states = states(&part, &[]);
+        states.limits = Limits { waiting, ..LIMITS };
+        states
+    };
+    let measured = |states: &DesignStates<'_>| {
+        [1, 2, 3].map(|n| {
+            let bodies = &states.measured().steps[&feature_id(n)].bodies;
+            bodies
+                .iter()
+                .all(|held| held.measures.measured.get().is_some())
+        })
+    };
+    let lazy = asked(LIMITS.waiting);
+    assert_eq!(measured(&lazy), [false; 3]);
+    let last = lazy.after(&part, &feature_id(3)).unwrap();
+    assert!(last.bodies.iter().all(|body| body.volume.is_some()));
+    // The second step ends with the same cube; the first still has its own.
+    assert_eq!(measured(&lazy), [false, true, true]);
+    // With no room to wait, all are measured at once, and the answers are the same.
+    let eager = asked(0);
+    assert_eq!(measured(&eager), [true; 3]);
+    for n in 1..=3 {
+        let step = eager.after(&part, &feature_id(n));
+        assert!(step.is_some());
+        assert_eq!(step, lazy.after(&part, &feature_id(n)));
+    }
+}
+
+#[test]
 fn only_fusion_states_are_measured() {
     let mut part = model(chain());
     part.ir.source = None;
@@ -973,7 +1005,7 @@ fn two_cubes(made_from_the_other: bool) -> CadIr {
 fn a_body_copied_alone_measures_as_among_the_others() {
     let ir = two_cubes(false);
     let all = &ir.geometry;
-    let alone = super::alone(all, &[CUBE].into());
+    let alone = super::alone(all, &super::holders(all), &[CUBE].into());
     assert_eq!(alone.faces.len() * 2, all.faces.len());
     let ids = |records| {
         let ids = crate::ir_retain::identities(records).into_iter();
@@ -993,7 +1025,7 @@ fn a_body_copied_alone_measures_as_among_the_others() {
 #[test]
 fn a_body_copied_alone_keeps_what_its_surfaces_are_made_from() {
     let ir = two_cubes(true);
-    let alone = super::alone(&ir.geometry, &[CUBE].into());
+    let alone = super::alone(&ir.geometry, &super::holders(&ir.geometry), &[CUBE].into());
     assert_eq!(alone.bodies.len(), 1);
     assert_eq!(alone.procedural_surfaces.len(), 1);
     let theirs = |id: &&str| id.starts_with("synthetic:second:");
@@ -1022,7 +1054,7 @@ fn a_body_copied_alone_keeps_the_curves_one_of_its_curves_is_joined_from() {
     curves[mine]["geometry"] = json!({"kind": "solved", "value": {"kind": "composite",
         "segments": [{"curve": child, "same_sense": true, "transition": "continuous"}]}});
     let ir: CadIr = crate::ir_wire::from_value(wire).unwrap();
-    let alone = super::alone(&ir.geometry, &[CUBE].into());
+    let alone = super::alone(&ir.geometry, &super::holders(&ir.geometry), &[CUBE].into());
     let kept: Vec<&str> = crate::ir_retain::identities(&alone)
         .into_iter()
         .filter(|id| id.starts_with("synthetic:second:"))
