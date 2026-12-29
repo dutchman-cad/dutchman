@@ -936,8 +936,11 @@ Full-turn circular angles that repeat the seed endpoint keep only the distinct l
 Composite mirror chains allow up to 32 stages; patterns are limited to 10,000 instances,
 including the product of the counts in a chain. For mirror chains and repeated full-turn
 endpoints, an attempted replay that cannot finish keeps the original geometry and reports
-why; turning verification off, or having no usable CLI, still writes unverified history. Nonuniform or
-skipped instances, progressive scaling, face seeds, and unresolved body or path references
+why; turning verification off, or having no usable CLI, still writes unverified history.
+On SolidCraft 0.69 and newer, instances that a linear or circular pattern leaves out are left
+out there too. Older targets keep the original geometry, and so does a pattern that leaves out
+its original, or that runs to both sides and leaves instances out. Nonuniform
+instances, progressive scaling, face seeds, and unresolved body or path references
 stop editable body-building history with a specific reason. This CADIR version has no solid-pattern symmetry
 or extent fields, so Dutchman cannot recover those settings independently of the decoded
 spacing and locations.

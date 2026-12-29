@@ -335,18 +335,23 @@ fn copies_stay_apart(
 /// How many instances, the original among them, a single-run layout places.
 fn instance_total(pattern: &Value) -> Option<u64> {
     let count = |run: &Value| run.get("count").and_then(Value::as_u64);
-    match kind(pattern)? {
-        "mirror" => Some(2),
-        "circular" => count(pattern),
-        "linear" if pattern.get("omitted_instances").is_none() => {
+    let places = match kind(pattern)? {
+        "mirror" => 2,
+        "circular" => count(pattern)?,
+        "linear" => {
             let first = count(pattern)?;
             match pattern.get("second") {
-                Some(second) => first.checked_mul(count(second)?),
-                None => Some(first),
+                Some(second) => first.checked_mul(count(second)?)?,
+                None => first,
             }
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    let skipped = match pattern.get("omitted_instances") {
+        Some(omitted) => u64::try_from(omitted.as_array()?.len()).ok()?,
+        None => 0,
+    };
+    places.checked_sub(skipped)
 }
 
 /// A producer's body identities belong to the state immediately after that producer.
@@ -484,7 +489,7 @@ fn feature_picks(selection: &Value, feature: &str, plan: &Plan) -> Result<Vec<St
     Ok(ids)
 }
 
-/// The instances the design skips, which the row lists so the mapper can refuse them.
+/// The instances the design skips, by their steps from the original, which the row lists.
 fn instances(instances: Option<&Value>) -> Result<Vec<Value>, String> {
     let Some(instances) = instances else {
         return Ok(Vec::new());
@@ -524,17 +529,15 @@ fn layout(
     binder: &Binder<'_>,
 ) -> Result<Value, String> {
     let body = payload(layout);
-    // Skipped positions are a feature of grid layouts only.
-    let grid = matches!(kind(layout), Some("linear"));
-    if !omitted.is_empty() && !grid {
+    if !omitted.is_empty() && !matches!(kind(layout), Some("linear" | "circular")) {
         return Err(
-            "it skips instances of a layout that is not a linear one, which is not projected yet"
+            "it skips instances of a layout that is neither linear nor circular, which is not projected yet"
                 .to_owned(),
         );
     }
     match kind(layout) {
         Some("linear") => linear(body, omitted, feature, plan, binder),
-        Some("circular") => circular(body, feature, plan, binder),
+        Some("circular") => circular(body, omitted, feature, plan, binder),
         Some("path") => path(body, feature, plan, sketches, binder),
         Some("mirror") => mirror(body, feature, plan),
         Some("composite") => {
@@ -543,7 +546,9 @@ fn layout(
             for stage in stages {
                 let pattern = match kind(stage) {
                     Some("linear") => linear(payload(stage), Vec::new(), feature, plan, binder)?,
-                    Some("circular") => circular(payload(stage), feature, plan, binder)?,
+                    Some("circular") => {
+                        circular(payload(stage), Vec::new(), feature, plan, binder)?
+                    }
                     Some("mirror") => mirror(payload(stage), feature, plan)?,
                     Some("scale") => json!({"kind": "scale"}),
                     _ => json!({"kind": "native"}),
@@ -1107,6 +1112,7 @@ fn full_turn(run: &Value, binder: &Binder<'_>) -> bool {
 
 fn circular(
     layout: &Value,
+    omitted: Vec<Value>,
     feature: &str,
     plan: &Plan,
     binder: &Binder<'_>,
@@ -1145,9 +1151,10 @@ fn circular(
         } if full_turn(angular, binder) => Placed::Fit(count),
         placed => placed,
     };
-    // Instances that divide a whole turn lie at the same places either way round.
+    // Instances that divide a whole turn lie at the same places either way round, but which
+    // of them are missing depends on the way they are counted.
     let direction = match placed {
-        Placed::Fit(_) => direction,
+        Placed::Fit(_) if omitted.is_empty() => direction,
         _ => turned(axis, direction, feature, plan)?,
     };
     let mut out = Map::new();
@@ -1175,6 +1182,9 @@ fn circular(
             out.insert("kind".into(), json!("circular_angles"));
             out.insert("angles".into(), json!(angles));
         }
+    }
+    if !omitted.is_empty() {
+        out.insert("omitted_instances".into(), Value::Array(omitted));
     }
     Ok(Value::Object(out))
 }
@@ -2013,9 +2023,24 @@ mod tests {
         operation["value"]["instances"] =
             json!({"kind": "implicit", "value": [{"index": [1], "change": {"kind": "skipped"}}]});
         let (rows, _) = history(operation);
-        let omitted =
-            &rows.last().unwrap()["definition"]["value"]["value"]["pattern"]["omitted_instances"];
-        assert_eq!(omitted.as_array().unwrap().len(), 1);
+        let row = &rows.last().unwrap()["definition"]["value"]["value"]["pattern"];
+        assert_eq!(row["omitted_instances"], json!([[1]]));
+        assert_eq!(instance_total(row), Some(2));
+        let axis =
+            construction(json!({"origin": xyz([0.0; 3]), "direction": xyz([0.0, 0.0, 1.0])}));
+        let fit = json!({"kind": "fit", "value": {"count": whole(6.0)}});
+        let mut around = pattern(
+            of_features(&[1]),
+            json!({"kind": "circular", "value": {"axis": axis, "angular": run(fit)}}),
+        );
+        around["value"]["instances"] = json!({"kind": "implicit", "value": [
+            {"index": [2], "change": {"kind": "skipped"}},
+            {"index": [5], "change": {"kind": "skipped"}}]});
+        let (rows, _) = history(around);
+        let row = &rows.last().unwrap()["definition"]["value"]["value"]["pattern"];
+        assert_eq!(row["kind"], "circular");
+        assert_eq!(row["omitted_instances"], json!([[2], [5]]));
+        assert_eq!(instance_total(row), Some(4));
         assert_eq!(
             project(json!({"kind": "scale", "value": {"center": {"kind": "centroid"}}})).unwrap()
                 ["pattern"]["kind"],

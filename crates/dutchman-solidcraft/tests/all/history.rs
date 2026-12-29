@@ -11188,6 +11188,39 @@ fn solidcraft_replays_feature_patterns() {
     );
 }
 
+/// The lower corners of the boxes a pattern of the 10 mm cube gives, rounded and in order.
+fn copies_at(cli: &std::path::Path, layout: Value) -> Vec<[i64; 2]> {
+    let mut corners: Vec<[i64; 2]> = bounds(cli, &written(&patterned(layout)).0)
+        .iter()
+        .map(|(min, _)| [min[0].round() as i64, min[1].round() as i64])
+        .collect();
+    corners.sort_unstable();
+    corners
+}
+
+#[test]
+fn solidcraft_leaves_out_the_instances_a_pattern_skips() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let default = dutchman_solidcraft::SolidCraftVersion::default();
+    if !dutchman_solidcraft::VersionGate::SkippedInstances.supported(default) {
+        return;
+    }
+    // Three along x and two along y, without the one at (1, 1) and the one at (2, 0).
+    let grid = json!({"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+        "spacing": 20.0, "count": 3, "symmetric": false,
+        "second": {"direction": {"x": 0.0, "y": 1.0, "z": 0.0}, "spacing": 30.0, "count": 2,
+            "symmetric": false},
+        "omitted_instances": [[1, 1], [2, 0]]});
+    assert_eq!(copies_at(&cli, grid), [[0, 0], [0, 30], [20, 0], [40, 30]]);
+    // Quarter turns about (-20, 0), counted against the clock: the first copy is the one at +y.
+    let around = json!({"kind": "circular",
+        "axis_origin": {"x": -20.0, "y": 0.0, "z": 0.0},
+        "axis_dir": {"x": 0.0, "y": 0.0, "z": 1.0},
+        "angle": std::f64::consts::TAU, "count": 4, "omitted_instances": [[1]]});
+    assert_eq!(copies_at(&cli, around), [[-50, -10], [-20, -30], [0, 0]]);
+}
+
 /// A 10 mm cube and a pattern of it at the points of a sketch turned about Y and 20 mm up,
 /// whose copies put the seed's `reference` on each point.
 fn point_pattern(points: &[[f64; 2]], reference: [f64; 3]) -> Model {
