@@ -645,6 +645,9 @@ fn read_cached(
                     Rc::new(selected)
                 })
                 .unwrap_or(source);
+            if format == Format::SolidWorksPart && !open.is_empty() {
+                crate::reference_bodies::check(&model, report);
+            }
             if cacheable {
                 reads.insert(cache_key, Ok(Rc::clone(&model)));
             }

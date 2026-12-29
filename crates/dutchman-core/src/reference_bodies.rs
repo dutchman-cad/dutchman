@@ -5,6 +5,7 @@
 //! A Tab and Slot feature also keeps its tools, the solids it joins and cuts, in a section of its
 //! own. Its result is in the part's bodies already, so the tools are never bodies of the part.
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use cadmpeg_ir::annotations::{AnnotationTarget, Annotations};
 use cadmpeg_ir::CadIr;
@@ -12,99 +13,110 @@ use cadmpeg_ir::CadIr;
 use crate::report::MissingGeometry;
 use crate::{Model, Report, Severity};
 
-/// The folder of a part file that holds what its Smart Features refer to.
-const SMART_FEATURES: &str = "smartcomp/";
-/// Where a part file holds the part's own bodies: the modeled ones in `Contents/Config-0-Partition`,
-/// and the imported ones in `Config-0-FeatureBodies/LocalBodies`.
-const OWN: [&str; 2] = ["contents/", "config-"];
+/// What a section of a part file holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Section {
+    /// The part's own bodies: the modeled ones in `Contents/Config-0-Partition`, or in
+    /// `Config-0-Body` where a file has no partition, and the imported ones in
+    /// `Config-0-FeatureBodies/LocalBodies`.
+    Own,
+    /// What a Smart Feature refers to, as in `SmartComp/SC_LIB_FEAT_0`.
+    Reference,
+    /// The tools of Tab and Slot features, in `Contents/Config-0-TabAndSlotBodies`.
+    Tools,
+    /// Anything else. Its name does not prove that its bodies are the part's.
+    Other,
+}
 
-/// The end of the name of the section that holds the tools of Tab and Slot features.
-const TAB_AND_SLOT: &str = "-tabandslotbodies";
+impl Section {
+    fn named(name: &str) -> Self {
+        let name = name.replace('\\', "/").to_ascii_lowercase();
+        let name = name.trim_start_matches('/');
+        if name.starts_with("smartcomp/") {
+            return Self::Reference;
+        }
+        let name = name.strip_prefix("contents/").unwrap_or(name);
+        let Some(numbered) = name.strip_prefix("config-") else {
+            return Self::Other;
+        };
+        let rest = numbered.trim_start_matches(|digit: char| digit.is_ascii_digit());
+        if rest.len() == numbered.len() {
+            return Self::Other;
+        }
+        match rest {
+            "-partition" | "-body" | "-featurebodies/localbodies" => Self::Own,
+            "-tabandslotbodies" => Self::Tools,
+            _ => Self::Other,
+        }
+    }
+}
 
-/// The file sections that each body comes from. A body of another configuration is stated under
-/// that configuration's state, so one body can have several.
-type Sections<'a> = BTreeMap<&'a str, BTreeSet<String>>;
+/// The kinds of section that each body comes from. A body of another configuration is stated
+/// under that configuration's state, so one body can have several.
+type Sections<'a> = BTreeMap<&'a str, BTreeSet<Section>>;
 
-fn sections(annotations: &Annotations) -> Sections<'_> {
+/// The sections of the records of which `wanted` holds.
+fn sections<'a>(annotations: &'a Annotations, wanted: impl Fn(&str) -> bool) -> Sections<'a> {
     let mut found = Sections::new();
     for (key, at) in &annotations.provenance {
         let id = match key.target() {
             AnnotationTarget::Entity(id) => id,
             AnnotationTarget::Delta { record, .. } => record,
         };
-        found
-            .entry(id)
-            .or_default()
-            .insert(at.stream().trim_start_matches('/').to_ascii_lowercase());
+        if wanted(id) {
+            found
+                .entry(id)
+                .or_default()
+                .insert(Section::named(at.stream()));
+        }
     }
     found
 }
 
-/// What the file says about the bodies of one configuration.
-#[derive(Debug, PartialEq, Eq)]
-enum Bodies {
-    /// Every body is the part's own.
-    Own,
-    /// These are reference bodies, and at least one other body is the part's own.
-    Reference(BTreeSet<String>),
-    /// The file does not say of each body which it is.
-    Unknown,
-}
-
-fn sort(ir: &CadIr, sections: &Sections<'_>) -> Bodies {
-    // One body needs no telling apart.
-    if ir.geometry.bodies.len() < 2 {
-        return Bodies::Own;
-    }
-    let mut reference = BTreeSet::new();
-    for body in &ir.geometry.bodies {
-        let Some(from) = sections.get(body.id.as_str()) else {
-            return Bodies::Unknown;
-        };
-        if from
-            .iter()
-            .all(|section| section.starts_with(SMART_FEATURES))
-        {
-            reference.insert(body.id.as_str().to_owned());
-        } else if !from
-            .iter()
-            .all(|section| OWN.iter().any(|own| section.starts_with(own)))
-        {
-            return Bodies::Unknown;
-        }
-    }
-    if reference.is_empty() {
-        Bodies::Own
-    } else if reference.len() == ir.geometry.bodies.len() {
-        Bodies::Unknown
-    } else {
-        Bodies::Reference(reference)
-    }
-}
-
-/// Takes the tools of Tab and Slot features out of `ir`, a part. When the part has no other body,
-/// they stay.
-pub(crate) fn leave_out_tools(ir: &mut CadIr, annotations: &Annotations, report: &mut Report) {
-    let sections = sections(annotations);
-    let tools: BTreeSet<String> = ir
+fn sections_of<'a>(ir: &CadIr, annotations: &'a Annotations) -> Sections<'a> {
+    let bodies: BTreeSet<&str> = ir
         .geometry
+        .bodies
+        .iter()
+        .map(|body| body.id.as_str())
+        .collect();
+    sections(annotations, |id| bodies.contains(id))
+}
+
+/// The bodies of `ir` that come from sections of the one kind `from`.
+fn bodies_from(ir: &CadIr, sections: &Sections<'_>, from: Section) -> BTreeSet<String> {
+    ir.geometry
         .bodies
         .iter()
         .map(|body| body.id.as_str())
         .filter(|id| {
             sections
                 .get(id)
-                .is_some_and(|from| from.iter().all(|section| section.ends_with(TAB_AND_SLOT)))
+                .is_some_and(|found| found.iter().all(|section| *section == from))
         })
         .map(str::to_owned)
-        .collect();
-    if tools.is_empty() || tools.len() == ir.geometry.bodies.len() {
+        .collect()
+}
+
+/// Takes the tools of Tab and Slot features out of `ir`, a part. When the part has no other body,
+/// they stay.
+pub(crate) fn leave_out_tools(ir: &mut CadIr, annotations: &Annotations, report: &mut Report) {
+    let tools = bodies_from(ir, &sections_of(ir, annotations), Section::Tools);
+    if tools.is_empty() {
         return;
     }
     let count = match tools.len() {
         1 => "1 tool body".to_owned(),
         n => format!("{n} tool bodies"),
     };
+    if tools.len() == ir.geometry.bodies.len() {
+        report.push(
+            Severity::Degraded,
+            "bodies",
+            format!("{count} of Tab and Slot features stand in for the part, because no body of the part itself was read"),
+        );
+        return;
+    }
     match crate::hidden::leave_out(ir, &tools) {
         Ok(()) => report.push(
             Severity::Info,
@@ -119,61 +131,101 @@ pub(crate) fn leave_out_tools(ir: &mut CadIr, annotations: &Annotations, report:
     }
 }
 
-/// Takes the reference bodies out of `model`, a part that an assembly places. When the file does
-/// not say which bodies are the part's own, all of them stay and the part counts as incomplete.
+/// Takes the tools of Tab and Slot features out of each configuration that a part stores. Where
+/// they stay, [`check`] names the part once an assembly places that configuration.
+pub(crate) fn leave_out_stored_tools(
+    configurations: &mut BTreeMap<String, Arc<CadIr>>,
+    annotations: &Annotations,
+) {
+    leave_out_stored(configurations, annotations, Section::Tools);
+}
+
+fn leave_out_stored(
+    configurations: &mut BTreeMap<String, Arc<CadIr>>,
+    annotations: &Annotations,
+    from: Section,
+) {
+    for ir in configurations.values_mut() {
+        let bodies = bodies_from(ir, &sections_of(ir, annotations), from);
+        if bodies.is_empty() || bodies.len() == ir.geometry.bodies.len() {
+            continue;
+        }
+        let mut without = CadIr::clone(ir);
+        if crate::hidden::leave_out(&mut without, &bodies).is_ok() {
+            *ir = Arc::new(without);
+        }
+    }
+}
+
+/// The ids of what a part file holds for the tools of its Tab and Slot features.
+pub(crate) fn tool_ids(annotations: &Annotations) -> BTreeSet<&str> {
+    sections(annotations, |_| true)
+        .into_iter()
+        .filter(|(_, from)| from.iter().all(|section| *section == Section::Tools))
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// Takes the reference bodies out of `model`, a part that an assembly places, in each of its
+/// configurations. [`check`] then names the part if one stays.
 pub(crate) fn leave_out(model: &mut Model, report: &mut Report) {
     let Some(fidelity) = &model.fidelity else {
-        if model.ir.geometry.bodies.len() > 1 {
-            unknown(model, report);
-        }
         return;
     };
-    let sections = sections(&fidelity.annotations);
-    let here = sort(&model.ir, &sections);
-    let stored: Vec<(String, Bodies)> = model
-        .configuration_geometry
-        .iter()
-        .map(|(name, ir)| (name.clone(), sort(ir, &sections)))
-        .collect();
-    let mut unsure = here == Bodies::Unknown;
-    if let Bodies::Reference(bodies) = &here {
-        match crate::hidden::leave_out(&mut model.ir, bodies) {
-            Ok(()) => {
-                // The bodies that stay are a part of the file's: restate them.
-                model.source_step = None;
-                let (count, are) = match bodies.len() {
-                    1 => ("1 reference body".to_owned(), "is"),
-                    n => (format!("{n} reference bodies"), "are"),
-                };
-                report.push(
-                    Severity::Info,
-                    "bodies",
-                    format!("{count} of a Smart Feature {are} left out here, because the assembly places only the part's own bodies"),
-                );
-            }
-            Err(why) => {
-                report.push(
-                    Severity::Degraded,
-                    "bodies",
-                    format!("the reference body of a Smart Feature stays, as {why}"),
-                );
-                unsure = true;
-            }
-        }
+    let annotations = &fidelity.annotations;
+    let bodies = bodies_from(
+        &model.ir,
+        &sections_of(&model.ir, annotations),
+        Section::Reference,
+    );
+    leave_out_stored(
+        &mut model.configuration_geometry,
+        annotations,
+        Section::Reference,
+    );
+    if bodies.is_empty() || bodies.len() == model.ir.geometry.bodies.len() {
+        return;
     }
-    for (name, bodies) in stored {
-        match bodies {
-            Bodies::Own => {}
-            Bodies::Unknown => unsure = true,
-            Bodies::Reference(bodies) => {
-                if let Some(ir) = model.configuration_geometry.get_mut(&name) {
-                    unsure |=
-                        crate::hidden::leave_out(std::sync::Arc::make_mut(ir), &bodies).is_err();
-                }
-            }
+    match crate::hidden::leave_out(&mut model.ir, &bodies) {
+        Ok(()) => {
+            // The bodies that stay are a part of the file's: restate them.
+            model.source_step = None;
+            let (count, are) = match bodies.len() {
+                1 => ("1 reference body".to_owned(), "is"),
+                n => (format!("{n} reference bodies"), "are"),
+            };
+            report.push(
+                Severity::Info,
+                "bodies",
+                format!("{count} of a Smart Feature {are} left out here, because the assembly places only the part's own bodies"),
+            );
         }
+        Err(why) => report.push(
+            Severity::Degraded,
+            "bodies",
+            format!("the reference body of a Smart Feature stays, as {why}"),
+        ),
     }
-    if unsure {
+}
+
+/// Names `model`, a part in the configuration that an assembly places, as incomplete unless the
+/// file says that each of its bodies is the part's own.
+pub(crate) fn check(model: &Model, report: &mut Report) {
+    let bodies = &model.ir.geometry.bodies;
+    let own = match &model.fidelity {
+        None => bodies.len() < 2,
+        Some(fidelity) => {
+            let sections = sections_of(&model.ir, &fidelity.annotations);
+            bodies
+                .iter()
+                .all(|body| match sections.get(body.id.as_str()) {
+                    Some(from) => from.iter().all(|section| *section == Section::Own),
+                    // One body without a stated section needs no telling apart.
+                    None => bodies.len() < 2,
+                })
+        }
+    };
+    if !own {
         unknown(model, report);
     }
 }
@@ -216,6 +268,7 @@ mod tests {
     fn placed(mut model: Model) -> (Model, Report) {
         let mut report = Report::default();
         leave_out(&mut model, &mut report);
+        check(&model, &mut report);
         (model, report)
     }
 
@@ -292,7 +345,7 @@ mod tests {
                 .filter(|(_, section)| left == 2 || *section == PARTITION)
                 .map(|(body, _)| body.id.clone())
                 .collect();
-            let annotations = model.fidelity.take().unwrap().annotations;
+            let annotations = model.fidelity.clone().unwrap().annotations;
             let mut report = Report::default();
             leave_out_tools(&mut model.ir, &annotations, &mut report);
             let kept: Vec<_> = model
@@ -304,7 +357,64 @@ mod tests {
                 .collect();
             assert_eq!(kept, own);
             assert_eq!(model.ir.geometry.faces.len(), 6 * left);
-            assert_eq!(report.losses().len(), 2 - left);
+            // The tools left out, or the tools that are all there is.
+            assert_eq!(report.losses().len(), usize::from(from.contains(&TOOLS)));
+            let (_, report) = placed(model);
+            assert_eq!(
+                report.incomplete_message().is_some(),
+                from == [TOOLS, TOOLS]
+            );
+        }
+    }
+
+    #[test]
+    fn the_tools_of_a_configuration_that_is_not_active_are_left_out_too() {
+        let mut model = part([Some(PARTITION), Some("Contents/Config-1-TabAndSlotBodies")]);
+        let own = model.ir.geometry.bodies[0].id.clone();
+        let tool = model.ir.geometry.bodies[1].id.clone();
+        let mut configurations =
+            BTreeMap::from([("Tall".to_owned(), Arc::new(CadIr::clone(&model.ir)))]);
+        let annotations = model.fidelity.clone().unwrap().annotations;
+        assert_eq!(
+            tool_ids(&annotations).into_iter().collect::<Vec<_>>(),
+            [tool.as_str()]
+        );
+        leave_out_stored_tools(&mut configurations, &annotations);
+        let bodies = &configurations["Tall"].geometry.bodies;
+        assert_eq!(bodies.len(), 1);
+        assert_eq!(bodies[0].id, own);
+        *model.ir = CadIr::clone(&configurations["Tall"]);
+        assert!(placed(model).1.incomplete_message().is_none());
+    }
+
+    #[test]
+    fn a_configuration_that_is_not_placed_does_not_make_the_part_incomplete() {
+        let doubtful = part([Some(PARTITION), Some("Contents/Config-1-NewBodies")]);
+        let mut model = part([Some(PARTITION), Some(PARTITION)]);
+        model
+            .configuration_geometry
+            .insert("Tall".to_owned(), Arc::new(CadIr::clone(&doubtful.ir)));
+        assert!(placed(model).1.incomplete_message().is_none());
+        assert!(placed(doubtful).1.incomplete_message().is_some());
+    }
+
+    #[test]
+    fn a_lone_body_counts_as_the_parts_own_unless_its_section_says_otherwise() {
+        for (section, own) in [
+            (Some(PARTITION), true),
+            (Some("Config-0-Body"), true),
+            (Some(IMPORTED), true),
+            (None, true),
+            (Some(SMART), false),
+            (Some("Contents/Config-0-TabAndSlotBodies"), false),
+            (Some("Contents/Config-0-NewBodies"), false),
+        ] {
+            let mut model = part([section, Some(PARTITION)]);
+            let second = model.ir.geometry.bodies[1].id.to_string();
+            crate::hidden::leave_out(&mut model.ir, &BTreeSet::from([second])).unwrap();
+            let (model, report) = placed(model);
+            assert_eq!(model.ir.geometry.bodies.len(), 1);
+            assert_eq!(report.incomplete_message().is_none(), own, "{section:?}");
         }
     }
 
@@ -313,6 +423,8 @@ mod tests {
         for from in [
             [Some(PARTITION), None],
             [Some(PARTITION), Some("Other/Bodies")],
+            [Some(PARTITION), Some("Contents/Config-0-NewBodies")],
+            [Some(PARTITION), Some("Config-Partition")],
             [Some(SMART), Some(SMART)],
         ] {
             let mut model = part(from);

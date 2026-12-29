@@ -3732,7 +3732,7 @@ cover the wrong side of its edge. `ok` is then `false`, `verification.status` is
 | `parts[].missing_copies` | Set when a FreeCAD file shows an array or a link whose copies aren't in the design: `kind` (`array` or `link`) and `count` (`null` when the file doesn't say). The other counts are then 0. Hidden objects, and arrays and links that show nothing in FreeCAD either, are not listed. |
 | `parts[].first_feature_only` | `true` when the part's stored faces couldn't be read and only its first feature could be rebuilt. What later features change may be missing, and we can't say how many faces that is. |
 | `parts[].flexible_part` | `true` when a SolidWorks assembly makes the part flexible. It then has the shape of its own file, not the one the assembly gives it. `parts[].name` is the component in the assembly, or empty when we can't tell which one it is. The counts are then 0. |
-| `parts[].own_bodies_unknown` | `true` when a SolidWorks part in an assembly has several bodies and its file does not say which of them the assembly places. All of them are then there. The counts are then 0. |
+| `parts[].own_bodies_unknown` | `true` when a SolidWorks part in an assembly has a body that its file does not state as one of the bodies the assembly places. All of them are then there. The counts are then 0. |
 | `parts[].edges_unread` | Edges whose curve we couldn't read, when SolidCraft didn't check the result. |
 | `parts[].solids`, `parts[].open_solids`, `parts[].solids_without_volume` | Solids in the source, how many open as open surfaces, and how many SolidCraft can't measure a volume for. |
 | `parts[].bodies`, `parts[].bodies_missing` | Bodies in the source, and how many the result lacks. |

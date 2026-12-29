@@ -1664,12 +1664,16 @@ fn decode_native(
     };
     drop_removed_bodies(&mut ir, report);
     crate::open_bodies::record(open_bodies, &bodies, &ir, report);
+    let mut tools = Default::default();
     let configuration_geometry = if format == Format::SolidWorksPart {
-        retain_configuration_geometry(&ir)
+        let mut configurations = retain_configuration_geometry(&ir);
+        crate::reference_bodies::leave_out_stored_tools(&mut configurations, &fidelity.annotations);
+        tools = crate::reference_bodies::tool_ids(&fidelity.annotations);
+        configurations
     } else {
         Default::default()
     };
-    report_left_out_configurations(&ir, report);
+    report_left_out_configurations(&ir, &tools, report);
     // The history the mappers read comes from the design layer; say what it holds. Its rows
     // stay with the document for them.
     let mut ir = crate::ModelIr::from(ir);
@@ -2909,8 +2913,12 @@ pub(crate) fn retain_configuration_geometry(
 
 /// Says which bodies are not in the converted design because only other configurations hold
 /// them: the current geometry is the saved configuration's, and the design stores the others
-/// apart. A body no stored state lists is not counted.
-fn report_left_out_configurations(ir: &cadmpeg_ir::CadIr, report: &mut Report) {
+/// apart. A body no stored state lists is not counted, and neither are the `tools` of features.
+fn report_left_out_configurations(
+    ir: &cadmpeg_ir::CadIr,
+    tools: &std::collections::BTreeSet<&str>,
+    report: &mut Report,
+) {
     use std::collections::BTreeSet;
     let Some(active) = active_configuration(ir) else {
         return;
@@ -2930,7 +2938,7 @@ fn report_left_out_configurations(ir: &cadmpeg_ir::CadIr, report: &mut Report) {
                     .bodies
                     .iter()
                     .map(|body| body.id.clone())
-                    .filter(|id| !current.contains(id)),
+                    .filter(|id| !current.contains(id) && !tools.contains(id.as_str())),
             );
         }
     }
@@ -7555,7 +7563,7 @@ mod configuration_tests {
     fn bodies_only_other_configurations_hold_are_left_out_and_reported() {
         let ir = configured();
         let mut report = Report::default();
-        report_left_out_configurations(&ir, &mut report);
+        report_left_out_configurations(&ir, &Default::default(), &mut report);
         let [loss] = report.losses() else {
             panic!("{:?}", report.losses());
         };
@@ -7576,11 +7584,11 @@ mod configuration_tests {
         let mut ir = configured();
         ir.design.evaluations.clear();
         let mut report = Report::default();
-        report_left_out_configurations(&ir, &mut report);
+        report_left_out_configurations(&ir, &Default::default(), &mut report);
         assert!(report.losses().is_empty());
         let mut ir = configured();
         ir.design.scopes[0].active_configuration = None;
-        report_left_out_configurations(&ir, &mut report);
+        report_left_out_configurations(&ir, &Default::default(), &mut report);
         assert!(report.losses().is_empty());
         assert!(active_configuration(&ir).is_none());
         assert!(retain_configuration_geometry(&ir).contains_key("Tall"));
