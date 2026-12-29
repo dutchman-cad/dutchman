@@ -10,6 +10,11 @@ use super::Plan;
 mod chain;
 mod onshape_corner;
 
+/// The ids of a sketch's curves where they are one open chain of lines and arcs.
+pub(super) fn open_chain(rows: &[Value]) -> Option<Vec<String>> {
+    chain::ordered(rows).ok()
+}
+
 /// The miter position code of a contour flange without miters.
 const NO_MITER: f64 = 44.0;
 
