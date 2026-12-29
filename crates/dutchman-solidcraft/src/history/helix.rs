@@ -948,3 +948,18 @@ mod path_tests {
             .contains("needs SolidCraft"));
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod section_tests {
+    use serde_json::{json, Value};
+
+    #[test]
+    fn a_section_of_several_areas_is_refused() {
+        let picked = |points: Value| json!({"type": "points", "points": points});
+        assert!(super::one_area(&picked(json!([[0.0, 0.0]]))).is_ok());
+        assert!(super::one_area(&json!({"type": "all"})).is_ok());
+        let why = super::one_area(&picked(json!([[0.0, 0.0], [1.0, 0.0]]))).unwrap_err();
+        assert!(why.contains("not supported yet for a helix"), "{why}");
+    }
+}

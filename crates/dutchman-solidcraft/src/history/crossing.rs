@@ -1906,7 +1906,7 @@ const MAX_EDGES: usize = 16_384;
 const MAX_POINTS: usize = 2048;
 /// The most points of a region and those beside it that [`narrow_interior_point`] searches. Its
 /// callers sample curves up to eight times as densely as others.
-pub(super) const MAX_NARROW_POINTS: usize = 8192;
+const MAX_NARROW_POINTS: usize = 8192;
 /// The most edges that the searches of [`narrow_interior_point`] for one step compare points
 /// with: a few seconds of work.
 pub(super) const NARROW_WORK: usize = 1_000_000_000;

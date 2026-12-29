@@ -2230,7 +2230,7 @@ fn region_points(
     if !trimmed {
         return Some(points);
     }
-    points_in_parts(regions, points, ctx, sketch, mapped)
+    in_every_part(regions, points, ctx, sketch, mapped)
 }
 
 /// The outline of a region as points along it, and those of its holes.
@@ -2293,17 +2293,17 @@ fn region_rings(
 }
 
 /// `points`, one for each of `regions`, with a point in every part of a region that solid curves
-/// of the written sketch divide: SolidCraft takes only the part around a point. `None` when a
-/// part has no point clear of the curves around it. Where a curve cannot be followed, or they are
-/// too many to compare, the points stay as they are.
-fn points_in_parts(
+/// of the written sketch divide: SolidCraft takes only the part around a point. Where a curve
+/// cannot be followed, they are too many to compare, or a part is too narrow for a point, the
+/// one point stays.
+fn in_every_part(
     regions: &[Value],
     points: Vec<P2>,
     ctx: &Context,
     sketch: &str,
     mapped: &Mapped,
 ) -> Option<Vec<P2>> {
-    use super::crossing::parts::{drawn, lies_in, parts, Drawn, Parts};
+    use super::crossing::parts::{drawn, points_in_parts, Drawn};
     let entities = sketch_entities(ctx, sketch);
     let Some((rings, error)) = region_rings(regions, ctx, sketch, &entities) else {
         return Some(points);
@@ -2313,7 +2313,10 @@ fn points_in_parts(
     let demoted = super::crossing::demoted(source, &entities, ctx.arena("features"), pinch);
     let mut curves: Vec<Drawn> = Vec::new();
     for entity in &entities {
+        let kind = entity.pointer("/geometry/kind").and_then(Value::as_str);
         let solid = entity.get("construction").and_then(Value::as_bool) != Some(true)
+            // Always written as construction.
+            && kind != Some("reference_line")
             && entity.get("id").and_then(Value::as_str).is_some_and(|id| {
                 !demoted.crossing.contains(id)
                     && !demoted.stray.contains(id)
@@ -2330,57 +2333,24 @@ fn points_in_parts(
     let frame = sketch_to_mapped(source, mapped)?;
     let mut out = Vec::with_capacity(points.len());
     for ((outer, holes), point) in rings.iter().zip(points) {
-        let divided = match parts(outer, holes, &curves, error, &mut left) {
-            Some(Parts::Divided { parts, floating }) => (parts, floating),
-            Some(Parts::Whole) | None => {
-                out.push(point);
-                continue;
-            }
+        let bounds = (error, mapped.point_displacement * 3.0);
+        let Some(named) = points_in_parts(outer, holes, &curves, bounds, &mut left) else {
+            out.push(point);
+            continue;
         };
+        // A smaller region picked beside this one can cover a part, and names it itself.
         let area = super::crossing::ring_area(outer);
-        let mut named = Vec::with_capacity(divided.0.len());
-        for part in &divided.0 {
-            let held: Vec<&[P2]> = holes
-                .iter()
-                .chain(&divided.1)
-                .map(Vec::as_slice)
-                .filter(|ring| ring.iter().any(|p| super::crossing::inside(*p, part)))
-                .collect();
-            let loose: Vec<&Drawn> = curves
-                .iter()
-                .filter(|curve| lies_in(curve, part, &held, error))
-                .collect();
-            // An open curve, walked out and back, encloses nothing but is kept clear of.
-            let walked: Vec<Vec<P2>> = loose
-                .iter()
-                .map(|curve| {
-                    let back = curve.points.iter().rev().skip(1);
-                    curve.points.iter().chain(back).copied().collect()
-                })
-                .collect();
-            let mut others = held;
-            others.extend(walked.iter().map(Vec::as_slice));
-            let size = others.iter().fold(part.len(), |sum, ring| sum + ring.len());
-            let bound = 2.0 * loose.iter().map(|curve| curve.error).fold(error, f64::max)
-                + mapped.point_displacement * 3.0;
-            let found = super::crossing::narrow_interior_point(part, &others, bound, &mut left);
-            let Some(inner) = found else {
-                if size > super::crossing::MAX_NARROW_POINTS || left < size {
-                    // Too much to search: as for a region that is not looked at.
-                    named = vec![point];
-                    break;
-                }
-                return None;
-            };
-            // A smaller region picked beside this one can cover the part, and names it itself.
-            let covered = rings.iter().any(|(ring, _)| {
-                super::crossing::ring_area(ring) < area && super::crossing::inside(inner, ring)
-            });
-            if !covered {
-                named.push(frame(inner));
-            }
-        }
-        out.extend(named);
+        let covered = |point: &P2| {
+            rings.iter().any(|(ring, _)| {
+                super::crossing::ring_area(ring) < area && super::crossing::inside(*point, ring)
+            })
+        };
+        out.extend(
+            named
+                .into_iter()
+                .filter(|point| !covered(point))
+                .map(&frame),
+        );
     }
     Some(out)
 }
