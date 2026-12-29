@@ -89,7 +89,7 @@ fn dimension(values: &Values<'_>, value: f64, unit: &str, stated: Option<&Value>
 /// read: the assumptions in it are part of what a module has to know.
 pub fn history(ir: &CadIr, format: &str, name: &str, read: &Report) -> Value {
     let mut report = Report::default();
-    let design = super::history_design(ir).unwrap_or(Value::Null);
+    let design = super::projected_design(ir).unwrap_or(Value::Null);
     let rewritten = super::Rewritten {
         doubts: states::Doubts::read(read.losses(), ir),
         ..super::Rewritten::default()

@@ -691,6 +691,14 @@ pub(super) fn profile<'a>(
         };
         // A pick's own native name and witnessed geometry do not change the entity it names.
         if !same || !super::pick::states_only(pick, super::pick::NAME_AND_WITNESS) {
+            // A slice that knows where the sketch was has taken the component out of the pick.
+            let elsewhere = matches!(
+                pick.pointer("/context/kind").and_then(Value::as_str),
+                Some("in_context" | "occurrence")
+            );
+            if same && elsewhere && super::pick::states_only(pick, super::pick::WITH_CONTEXT) {
+                return Err("its profile is a sketch of another component, and the source doesn't state where that component was when the profile was picked".to_owned());
+            }
             return Err("its profile picks are not boundaries of one sketch".to_owned());
         }
     }

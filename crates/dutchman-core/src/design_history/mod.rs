@@ -470,8 +470,22 @@ thread_local! {
 pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     #[cfg(test)]
     PROJECTION_CALLS.with(|calls| calls.set(calls.get() + 1));
-    let design = history_design(ir).ok()?;
+    let design = projected_design(ir)?;
     project_design(ir, &design, report)
+}
+
+/// [`history_design`] without the frames that say where profiles were picked. A pick that names a
+/// component beside such a frame would hide its step from the readers of the rows. The slicing of
+/// components reads the frames from the document.
+fn projected_design(ir: &CadIr) -> Option<Value> {
+    let mut design = history_design(ir).ok()?;
+    let features = design.get_mut("features").and_then(Value::as_array_mut);
+    for feature in features.into_iter().flatten() {
+        if let Some(definition) = feature.get_mut("definition") {
+            crate::assembly::picked_place::forget(definition);
+        }
+    }
+    Some(design)
 }
 
 /// [`project`], for a document whose reader reported `doubts` about its stored states.
@@ -482,7 +496,7 @@ pub(crate) fn project_doubting(
 ) -> Option<(Value, Projected)> {
     #[cfg(test)]
     PROJECTION_CALLS.with(|calls| calls.set(calls.get() + 1));
-    let design = history_design(ir).ok()?;
+    let design = projected_design(ir)?;
     let rewritten = Rewritten {
         doubts: doubts.clone(),
         ..Rewritten::default()

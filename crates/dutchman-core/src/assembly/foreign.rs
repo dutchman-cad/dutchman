@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use cadmpeg_ir::design::feature::Feature;
 use cadmpeg_ir::CadIr;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::{definition_key, scope, strings, transform, MAX_DEPTH};
 use crate::design_history::references::{self, Target};
@@ -321,21 +321,35 @@ impl Lookup {
                 Target::Feature(id) if self.datums.contains(&id) => {
                     needs.datums.insert(id);
                 }
-                Target::Feature(id) => {
-                    needs.sketches.extend(self.built.get(&id).cloned());
-                }
-                Target::Sketch(id) | Target::SketchPart(id) => {
-                    needs.sketches.insert(id);
-                }
-                Target::SketchEntity(id) => {
-                    needs.sketches.extend(self.sketch_of.get(&id).cloned());
-                }
+                target => needs.sketches.extend(self.sketch_named(target)),
             }
         }
         if let Some(own) = own {
             needs.sketches.remove(own);
         }
         Ok(needs)
+    }
+
+    /// The sketch that `target` is, lies in, or builds.
+    fn sketch_named(&self, target: Target) -> Option<String> {
+        match target {
+            Target::Feature(id) => self.built.get(&id).cloned(),
+            Target::Sketch(id) | Target::SketchPart(id) => Some(id),
+            Target::SketchEntity(id) => self.sketch_of.get(&id).cloned(),
+        }
+    }
+
+    /// The sketches the step `feature` takes its profile from, and a revolve its axis.
+    pub fn profile_sketches(&self, feature: &Feature) -> Result<BTreeSet<String>, String> {
+        let row = serde_json::to_value(&feature.definition).map_err(|err| err.to_string())?;
+        let profile = row.pointer("/operation/value/profile");
+        let axis = row.pointer("/operation/value/axis");
+        let only =
+            json!({"definition": {"operation": {"value": {"profile": profile, "axis": axis}}}});
+        Ok(references::of(&only, None, std::iter::empty::<&Value>())
+            .into_iter()
+            .filter_map(|reference| self.sketch_named(reference.target))
+            .collect())
     }
 
     /// The sketch the sketch feature `id` builds.
@@ -709,9 +723,8 @@ fn picks(value: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
+    use crate::design_history::tests as design;
 
     /// A path from the design's root, through occurrences and, after `!`, native keys.
     fn path(steps: &[&str]) -> Value {
@@ -909,5 +922,32 @@ mod tests {
         let tree = Tree::new(&rows);
         assert_eq!(x(tree.worlds("inner")), None);
         assert_eq!(x(tree.worlds("nothing")), None);
+    }
+
+    #[test]
+    fn a_revolve_takes_sketches_for_its_profile_and_its_axis() {
+        let mut revolve = design::revolve(1, design::blind(1.5));
+        revolve["value"]["axis"]["inputs"] = json!([{
+            "role": {"subject": "whole", "relation": {"kind": "coincident"}},
+            "reference": {"kind": "picks", "value": {"at": {"kind": "input"},
+                "picks": {"kind": "named", "value": [{"target": {"kind": "sketch_entity",
+                    "value": "test:design:sketch-entity#23"}}]}}}}]);
+        let sketch = |n: u32| json!({"kind": "sketch", "value": design::sketch_id(n)});
+        let ir = design::design_only(
+            vec![
+                design::feature(1, "Profile", sketch(1)),
+                design::feature(2, "Axis", sketch(2)),
+                design::feature(3, "Revolve", revolve),
+            ],
+            vec![design::square_sketch(1, 1), design::square_sketch(2, 2)],
+            None,
+        );
+        let id = design::feature_id(3);
+        let step = ir.design.features.iter().find(|row| row.id.as_str() == id);
+        let found = Lookup::new(&ir)
+            .unwrap()
+            .profile_sketches(step.unwrap())
+            .unwrap();
+        assert_eq!(found, BTreeSet::from([1, 2].map(design::sketch_id)));
     }
 }

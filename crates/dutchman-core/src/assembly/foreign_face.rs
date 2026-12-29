@@ -12,7 +12,6 @@
 //! - a step stops when neither gives a place.
 
 use cadmpeg_ir::design::feature::{Feature, FeatureOperation};
-use cadmpeg_ir::design::options::NativeOption;
 use cadmpeg_ir::document::Design;
 use serde_json::{json, Value};
 
@@ -20,13 +19,9 @@ use super::foreign::{between, SCALED};
 use super::primitive_frame::{field, unit, Vector};
 use super::profile_frame::{moved, turned};
 use super::solved_plane::{Faces, Plane};
-use super::{transform, MAX_DEPTH};
+use super::{picked_place, transform, MAX_DEPTH};
 use crate::design_history::foreign_limits::{self, END_PLACEMENTS, START_PLACEMENT};
-use crate::placement::{compose, rigid, Placement3x4, IDENTITY};
-
-/// Where the component of the profile's sketch was in the extrude's at the pick, when that is not
-/// where it is now.
-const PROFILE_PLACEMENT: &str = "f3d:ProfilePlacement";
+use crate::placement::{compose, Placement3x4, IDENTITY};
 
 const NOT_FLAT: &str = "it isn't flat, which is not supported yet";
 const BOTH_ENDS: &str =
@@ -86,15 +81,17 @@ pub(super) fn limits(definition: &Value) -> Vec<Limit> {
 }
 
 /// The one face of another component that the extrude `definition` starts or ends at, when it ends
-/// there and the file states where that component was at the pick. Otherwise none. A step that
-/// states such a place for its sketch too was drawn in another component, so it has none either.
+/// there and the file states where that component was at the pick. Otherwise none. This is for a
+/// step of another component that its own sketch places in the part. One that states such a place
+/// for its sketch too took it from elsewhere, so that sketch doesn't say where the step's component
+/// is, and it has none either. A step in the part's own coordinates doesn't ask this.
 pub(super) fn stated_end(definition: &Value) -> Vec<Limit> {
     let options = definition.pointer("/operation/value/native_options");
     let states = |key: &str| options.is_some_and(|options| options.get(key).is_some());
     let stated = END_PLACEMENTS.iter().filter(|key| states(key)).count();
     let limits = limits(definition);
     if stated == 1
-        && !states(PROFILE_PLACEMENT)
+        && !states(picked_place::OPTION)
         && matches!(limits.as_slice(), [limit] if !limit.start)
     {
         limits
@@ -247,7 +244,10 @@ fn at_pick(
     let FeatureOperation::Extrude(extrude) = &feature.definition.operation else {
         return Ok(None);
     };
-    let read = |key: &str| extrude.native_options.get(key).map(placement).transpose();
+    let read = |key: &str| {
+        let stated = extrude.native_options.get(key).map(picked_place::read);
+        stated.transpose().map_err(|_| NOT_RIGID)
+    };
     if limit.start {
         return read(START_PLACEMENT);
     }
@@ -270,23 +270,6 @@ fn at_pick(
         [by] if foreign == 1 && faces == 1 => Ok(Some(*by)),
         [by, other] if foreign == 2 && super::poses::close(by, other) => Ok(Some(*by)),
         _ => Err(BOTH_ENDS),
-    }
-}
-
-/// The placement that `option` states as a frame.
-fn placement(option: &NativeOption) -> Result<Placement3x4, &'static str> {
-    let NativeOption::Frame(frame) = option else {
-        return Err(NOT_RIGID);
-    };
-    let origin = frame.origin.get();
-    let [x, y, z] = [frame.x_axis, frame.y_axis, frame.z_axis].map(cadmpeg_ir::math::Vector3::from);
-    match rigid(&[
-        [x.x, y.x, z.x, origin.x],
-        [x.y, y.y, z.y, origin.y],
-        [x.z, y.z, z.z, origin.z],
-    ]) {
-        Ok((placement, false)) => Ok(placement),
-        _ => Err(NOT_RIGID),
     }
 }
 

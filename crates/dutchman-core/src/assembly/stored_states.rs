@@ -737,9 +737,18 @@ impl Index {
             let (Some(body), None) = (held.next(), held.next()) else {
                 continue;
             };
-            if let Some(found) =
-                super::profile_frame::Evidence::of(feature, &ir.design, body.id.as_str(), records)
-            {
+            // Bodies the reader only assumed around the step don't show which faces it made.
+            let picked = matches!(super::picked_place::stated(feature), Some(Ok(_)));
+            let before = (picked && !stored.rests_on_assumed(id))
+                .then(|| stored.faces_before(id))
+                .flatten();
+            if let Some(found) = super::profile_frame::Evidence::of(
+                feature,
+                &ir.design,
+                body.id.as_str(),
+                records,
+                before.as_ref(),
+            ) {
                 evidence.insert(id.to_owned(), found);
             }
         }

@@ -9,6 +9,10 @@ pub(super) const NAME_AND_WITNESS: &[&str] = &["target", "native", "witness"];
 /// The same, and the `resolved` cache, for a projection that reads the target and not the cache.
 pub(super) const WITH_RESOLVED: &[&str] = &["target", "native", "witness", "resolved"];
 
+/// The same as [`NAME_AND_WITNESS`], and the component the pick resolves in, to say why it is
+/// refused.
+pub(super) const WITH_CONTEXT: &[&str] = &["target", "native", "witness", "context"];
+
 /// Whether `pick` states nothing beyond `allowed`. `context` (an occurrence or definition the pick
 /// resolves in) and `domain` (the part of the entity it is restricted to) are never in the list a
 /// caller passes unless it reads them, so they stay refusals.
