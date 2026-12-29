@@ -1066,6 +1066,50 @@ fn same_place(a: &Placement3x4, b: &Placement3x4) -> bool {
     })
 }
 
+/// Whether `stated` is the place `target` had before its insertion was moved: the insertion
+/// stands at a later place of its own, and the statement is where its first placement would put
+/// the part. Such a statement says nothing about where the part sits now.
+fn stated_before_a_move(
+    target: &str,
+    insertion: &str,
+    stated: &Placement3x4,
+    reference: &Value,
+    by_id: &BTreeMap<&str, &Value>,
+) -> bool {
+    let Some(later) = current_pose(reference) else {
+        return false;
+    };
+    let (Ok(later), Ok(first), Some(Ok(now))) = (
+        native_transform(later.get("transform")),
+        native_transform(reference.get("transform")),
+        by_id.get(insertion).map(|row| transform(row)),
+    ) else {
+        return false;
+    };
+    if !same_place(&now, &later) || same_place(&now, &first) {
+        return false;
+    }
+    let mut within = IDENTITY;
+    let mut at = target;
+    for _ in 0..MAX_DEPTH {
+        if at == insertion {
+            return same_place(&compose(&first, &within), stated);
+        }
+        let Some(row) = by_id.get(at) else {
+            return false;
+        };
+        let (Ok(place), Some(holder)) = (
+            transform(row),
+            row.pointer("/parent/occurrence").and_then(Value::as_str),
+        ) else {
+            return false;
+        };
+        within = compose(&place, &within);
+        at = holder;
+    }
+    false
+}
+
 /// Names the parts that do not stand where the file says. A design states the place of parts
 /// inside a design it inserts, in its own frame. Such a statement is only taken as the last word
 /// when it names every component around the insertion: one that leaves an owner out can be from
@@ -1186,6 +1230,9 @@ fn note_misplaced(
             continue;
         };
         if !stated.iter().all(|pose| same_place(pose, first)) {
+            continue;
+        }
+        if own.is_empty() && stated_before_a_move(target, insertion, first, reference, &by_id) {
             continue;
         }
         // The target's place in the design that states it: everything up to the next insertion.
@@ -1592,6 +1639,27 @@ mod tests {
         let mut empty = door(None, &wrong);
         empty["model"]["product_definitions"][0]["bodies"] = json!([]);
         assert!(misplaced(&mut empty, Smart).is_empty());
+    }
+
+    #[test]
+    fn a_statement_from_before_its_insertion_moved_names_no_part() {
+        // The door was first placed at 300 mm and later moved to 100 mm.
+        let moved = |x: f64, later: Value| {
+            let stated = json!([{"contained_record_index": 40, "transform": at(x)}]);
+            let mut document = door(None, &stated);
+            let reference = &mut document["native"]["f3d"]["xref_references"][0];
+            reference["transform"] = json!(at(30.0));
+            reference["current_pose"] = later;
+            misplaced(&mut document, crate::PartPositions::Smart).len()
+        };
+        let later = json!({"transform": at(10.0)});
+        assert_eq!(moved(30.5, later.clone()), 0);
+        // Neither the place before the move nor the one after it.
+        assert_eq!(moved(34.1, later), 1);
+        // No later place explains the difference.
+        assert_eq!(moved(30.5, Value::Null), 1);
+        let superseded = json!({"transform": at(10.0), "superseded": true});
+        assert_eq!(moved(30.5, superseded), 1);
     }
 
     #[test]
