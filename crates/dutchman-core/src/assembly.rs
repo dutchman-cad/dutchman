@@ -21,7 +21,6 @@ mod position_smart;
 mod primitive_frame;
 pub(crate) mod products;
 mod profile_frame;
-pub(crate) mod same_component;
 mod sketch_instance;
 mod slicing;
 mod solidworks;
@@ -6055,15 +6054,7 @@ fn slice(
             } else {
                 Vec::new()
             };
-            let own_copies = match frame_of {
-                HistoryOwner::Definition(component)
-                    if rows.get(id).is_some_and(|entry| in_part(entry.row)) =>
-                {
-                    same_component::applies(&model.ir, Some(component), &definition)
-                }
-                _ => false,
-            };
-            if uses.is_empty() && limits.is_empty() && !own_copies {
+            if uses.is_empty() && limits.is_empty() {
                 continue;
             }
             let needs = lookup.needs(&model.ir, feature)?;
@@ -6210,9 +6201,6 @@ fn slice(
                         ),
                     );
                 }
-            }
-            if own_copies && !same_component::capped(&definition, drawn.as_ref(), faces) {
-                taken.own_copies.insert(id.to_owned());
             }
             let occurrence = |id: &str| {
                 let mut placed = model.ir.model.occurrences.iter();
@@ -6534,8 +6522,6 @@ struct Taken {
     planes: BTreeMap<String, Vec<(solved_plane::Use, Placement3x4)>>,
     /// The faces of other components that a step starts or ends at, moved into the part.
     limits: BTreeMap<String, Vec<(foreign_face::Limit, Placement3x4)>>,
-    /// The steps that take a face which can lie in another copy of the part's component.
-    own_copies: BTreeSet<String>,
     /// Why a step stops that uses a solved plane of another component, by id.
     unplaced: BTreeMap<String, String>,
     /// What the report says of a step whose solved plane has no certain place, by id.
@@ -6569,7 +6555,6 @@ fn typed_part(
     if let Some(own) = definition {
         foreign_face::settle(&mut ir.design, &taken.limits, own)?;
     }
-    same_component::record(&mut ir, &taken.own_copies);
     history_slice::refuse(&mut ir.design, refused)?;
     history_slice::refuse(&mut ir.design, &taken.unplaced)?;
     for feature in &mut ir.design.features {
@@ -10002,91 +9987,6 @@ mod tests {
         assert!(face_of(&model)
             .unwrap_err()
             .contains("another copy of its own"));
-    }
-
-    /// The steps of `Block` that take a face which can lie in another copy of it. The step ends at
-    /// a face on `surface`, which names no component unless it is `elsewhere`. Block is placed a
-    /// second time when `twice`, and with `stored` the shape after the step is the cube.
-    fn own_copies(surface: &Value, elsewhere: bool, twice: bool, stored: bool) -> Vec<String> {
-        use crate::design_history::tests as design;
-        let mut face = face_in(1, surface);
-        if !elsewhere {
-            face["picks"]["value"][0]
-                .as_object_mut()
-                .unwrap()
-                .remove("context");
-        }
-        let mut model = at_a_face(up_to_a_face(face), &[json!(TURNED)], &[]);
-        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-        if twice {
-            let first = "f3d:model:occurrence#0";
-            let rows = wire["model"]["occurrences"].as_array_mut().unwrap();
-            let mut second = rows.iter().find(|row| row["id"] == first).unwrap().clone();
-            second["id"] = json!("f3d:model:occurrence#9");
-            second["transform"][0][3] = json!(500.0);
-            rows.push(second);
-            for part in wire["model"]["product_definitions"].as_array_mut().unwrap() {
-                let held = part.get_mut("occurrences").and_then(Value::as_array_mut);
-                if let Some(held) = held.filter(|held| held.contains(&json!(first))) {
-                    held.push(json!("f3d:model:occurrence#9"));
-                }
-            }
-        }
-        if stored {
-            let mut records = wire["geometry"].clone();
-            records["bodies"]
-                .as_array_mut()
-                .unwrap()
-                .retain(|row| row["id"] == "synthetic:cube:body#0");
-            wire["design"]["evaluations"] = json!([{"id": "test:design:evaluation#after-1",
-                "scope": wire["design"]["scopes"][0]["definition"], "status": "current",
-                "of": {"kind": "state", "value": {"kind": "after",
-                    "value": {"kind": "feature", "value": design::feature_id(1)}}},
-                "content": {"base": {"kind": "empty"}, "delta": {"records": records,
-                    "removed": [], "names": [], "owners": {}, "members": {},
-                    "instance_bodies": [], "poses": []}}}]);
-        }
-        model.ir = crate::ir_wire::from_str(&wire.to_string()).unwrap().into();
-        let (assembly, _) = local_components_with_threads(
-            &model,
-            &BTreeMap::new(),
-            1,
-            crate::PartPositions::Smart,
-            &mut Report::default(),
-        )
-        .unwrap()
-        .unwrap();
-        let block = assembly.parts.iter().find(|part| part.name == "Block");
-        crate::faces_of_own_copies(block.unwrap())
-            .into_iter()
-            .collect()
-    }
-
-    #[test]
-    fn a_face_that_can_lie_in_another_copy_of_the_component_is_noted_unless_a_cap_shows_it() {
-        let id = crate::design_history::tests::feature_id(1);
-        assert_eq!(
-            own_copies(&flat(), false, true, false),
-            std::slice::from_ref(&id)
-        );
-        // Placed once, or in a component the pick names, there is no other copy to lie in.
-        assert!(own_copies(&flat(), false, false, false).is_empty());
-        assert!(own_copies(&flat(), true, true, false).is_empty());
-        // The shape after the step has a cap on the plane, or none.
-        let cube = cadmpeg_ir::examples::unit_cube().unwrap();
-        let side = cube
-            .geometry
-            .surfaces
-            .iter()
-            .map(|surface| serde_json::to_value(&surface.geometry).unwrap()["value"].clone())
-            .find(|surface| {
-                surface["kind"] == "plane" && surface["normal"]["x"].as_f64().unwrap().abs() > 0.5
-            })
-            .unwrap();
-        assert!(own_copies(&side, false, true, true).is_empty());
-        let mut off = side;
-        off["origin"]["x"] = json!(off["origin"]["x"].as_f64().unwrap() + 700.0);
-        assert_eq!(own_copies(&off, false, true, true), [id]);
     }
 
     #[test]

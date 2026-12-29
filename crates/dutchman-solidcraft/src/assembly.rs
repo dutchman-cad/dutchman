@@ -1159,14 +1159,6 @@ fn prepare_sliced_history(
     crate::note_circle_lofts(part, &mapping, checked.as_ref(), &mut part_report);
     mapping.withdraw_notes(&mut part_report);
     crate::report_sketches(&mapping.features, &mut part_report);
-    crate::own_copies::report(
-        &part.name,
-        &dutchman_core::faces_of_own_copies(part),
-        &mapping,
-        checked.as_ref(),
-        partial_check.as_ref(),
-        &mut part_report,
-    );
     if let Ok(history) = &mapping.result {
         if history.stop.is_some() {
             let original = writer.history_design(part, history, step, Live::Original, false)?;

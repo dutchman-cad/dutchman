@@ -650,7 +650,6 @@ impl Index {
                     .iter()
                     .any(|used| holders.get(used.datum.as_str()) != holders.get(id))
                     || !super::foreign_face::limits(&definition).is_empty()
-                    || super::same_component::applies(ir, holders.get(id).copied(), &definition)
             });
             // Bodies the reader only assumed around the step don't show which faces it made.
             if !away || stored.rests_on_assumed(id) {

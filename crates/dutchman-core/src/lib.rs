@@ -115,13 +115,6 @@ pub use progress::{
 /// the stored bodies; the model's own design does not hold them.
 pub const WITH_VISITING_STEPS: &str = "dutchman:with-visiting-steps";
 
-/// The steps of a part, by id, that take a face which can lie in another copy of the part's own
-/// component, where no face they made shows that it doesn't. An interim guard: see
-/// `assembly/same_component.rs`.
-pub fn faces_of_own_copies(part: &Model) -> std::collections::BTreeSet<String> {
-    assembly::same_component::recorded(&part.ir)
-}
-
 /// The neutral model every conversion passes through.
 #[derive(Clone, Debug)]
 pub struct Model {

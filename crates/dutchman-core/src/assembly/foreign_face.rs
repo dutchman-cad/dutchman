@@ -104,12 +104,12 @@ pub(super) fn stated_end(definition: &Value) -> Vec<Limit> {
 }
 
 /// A face an extrude starts or ends at, of its own component or of another one.
-pub(super) struct Face<'a> {
+struct Face<'a> {
     /// Where the step's definition states the selection.
     at: &'static str,
     start: bool,
     /// Whether the step starts on its sketch.
-    pub on_sketch: bool,
+    on_sketch: bool,
     pick: &'a Value,
 }
 
@@ -118,18 +118,13 @@ impl<'a> Face<'a> {
         self.pick.get(key).filter(|value| !value.is_null())
     }
 
-    /// Whether the pick names where the face lies, outside the step's own component.
-    pub fn elsewhere(&self) -> bool {
-        self.stated("context").is_some()
-    }
-
-    pub fn surface(&self) -> Option<&'a Value> {
+    fn surface(&self) -> Option<&'a Value> {
         self.stated("witness")?.get("surface")
     }
 }
 
 /// The faces that the extrude `definition` starts or ends at, where a limit is one face.
-pub(super) fn faces(definition: &Value) -> Vec<Face<'_>> {
+fn faces(definition: &Value) -> Vec<Face<'_>> {
     let text = |at: &str| definition.pointer(at).and_then(Value::as_str);
     if text("/operation/kind") != Some("extrude") {
         return Vec::new();
@@ -162,7 +157,7 @@ pub(super) fn faces(definition: &Value) -> Vec<Face<'_>> {
 }
 
 /// The plane a flat `surface` lies in.
-pub(super) fn plane_of(surface: &Value) -> Option<Plane> {
+fn plane_of(surface: &Value) -> Option<Plane> {
     if surface.get("kind")?.as_str()? != "plane" {
         return None;
     }
