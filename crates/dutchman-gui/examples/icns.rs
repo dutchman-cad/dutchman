@@ -2,6 +2,9 @@
 //! at each size macOS asks for:
 //!
 //!     cargo run -p dutchman-gui --example icns -- crates/dutchman-gui/assets/Dutchman.icns
+//!     python3 scripts/icns-small-sizes.py crates/dutchman-gui/assets/Dutchman.icns
+//!
+//! The second command stores the 16 and 32 pixel icons in the form macOS reads at those sizes.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

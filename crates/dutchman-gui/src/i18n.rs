@@ -1148,6 +1148,7 @@ texts! {
     SyncLoginCannotRemove => "sync_login.cannot_remove" [path, reason],
     SyncLoginRegFailed => "sync_login.reg_failed" [status],
     SyncLoginCannotRunReg => "sync_login.cannot_run_reg" [reason],
+    SyncLoginMoveToApplications => "sync_login.move_to_applications",
     SyncLoginNoHome => "sync_login.no_home",
     SyncArgsAddUsage => "sync_args.add_usage",
     SyncArgsCannotAdd => "sync_args.cannot_add" [folder, reason],

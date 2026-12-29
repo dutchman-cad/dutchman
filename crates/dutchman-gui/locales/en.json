@@ -731,6 +731,7 @@
   "sync_login.cannot_remove": "cannot remove {path}: {reason}",
   "sync_login.reg_failed": "reg failed: {status}",
   "sync_login.cannot_run_reg": "cannot run reg: {reason}",
+  "sync_login.move_to_applications": "Move Dutchman to Applications first, then turn on Start at login.",
   "sync_login.no_home": "cannot find the home folder",
   "sync_args.add_usage": "--add takes a source folder and an output folder. Run dutchman-sync --help for usage.",
   "sync_args.cannot_add": "cannot keep {folder} up to date: {reason}",

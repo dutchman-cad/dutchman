@@ -187,11 +187,11 @@ fn install_checked(
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|_| say(Text::ModuleUpdateIncludedFolderMissing, &[]))?;
-    let bundled = exe
-        .parent()
-        .ok_or_else(|| say(Text::ModuleUpdateIncludedFolderMissing, &[]))?
-        .join(program);
+    let bundled = dutchman_core::module::bundled_program(&exe, program)
+        .or_else(|| exe.parent().map(|dir| dir.join(program)))
+        .ok_or_else(|| say(Text::ModuleUpdateIncludedFolderMissing, &[]))?;
     let target = owned_target(folder, program, &bundled)?;
+
     std::fs::create_dir_all(folder).map_err(|_| say(Text::ModuleUpdateFolderNotCreated, &[]))?;
     let stage = download_stage(&std::env::temp_dir())?;
     let archive = stage.path().join("archive");
@@ -292,6 +292,22 @@ mod tests {
         }))
         .unwrap()
     }
+    #[test]
+    fn macos_module_updates_never_replace_the_bundled_helper() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir
+            .path()
+            .join("Dutchman Convert.app/Contents/MacOS/Dutchman");
+        let folder = dir.path().join("Dutchman Convert.app/Contents/Helpers");
+        let module = folder.join("dutchman-electronics");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&module, b"bundled").unwrap();
+        let bundled = dutchman_core::module::bundled_program(&exe, "dutchman-electronics").unwrap();
+        assert!(owned_target(&folder, "dutchman-electronics", &bundled).is_err());
+        assert!(owned_target(dir.path(), "dutchman-electronics", &bundled).is_ok());
+        assert_eq!(std::fs::read(module).unwrap(), b"bundled");
+    }
+
     #[test]
     fn failed_installed_info_offers_repair() {
         assert!(offer(

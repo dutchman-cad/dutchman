@@ -145,7 +145,14 @@ Homebrew quarantines the apps it installs, so the app needs the
 
 From 0.1.3 on, each release has `dutchman-VERSION-macos-universal.dmg`: **Dutchman
 Convert.app** (named **Dutchman.app** in 0.1.5 and earlier), for Apple silicon and Intel Macs
-alike, with the `dutchman` and `dutchman-mcp` commands inside it.
+alike, with the `dutchman` and `dutchman-mcp` commands inside it. Dutchman Sync is enclosed
+in `Contents/Library/LoginItems/Dutchman Sync.app`; Homebrew's cask installs it with the app.
+Turn it on with **Keep this folder up to date**. You only drag one app.
+
+An older separate `Dutchman Sync.app` in Applications can be deleted. Quit it from the
+menu bar first if it is running. Opening the installed Dutchman app redirects an existing
+Dutchman Sync **Start at login** entry to the enclosed copy; it does not create a login entry.
+Move Dutchman to Applications before turning on **Start at login**.
 
 1. Open the disk image and drag **Dutchman Convert** onto **Applications**.
 2. Open it from Applications or Launchpad, where it is shown as **Dutchman** (the file is

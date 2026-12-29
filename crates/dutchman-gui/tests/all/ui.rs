@@ -10042,6 +10042,26 @@ fn helper_discovery_finds_the_packaged_macos_sibling() {
     assert!(dutchman_gui::app::sync_helper_installed(&app, None));
 }
 
+#[test]
+fn helper_discovery_prefers_the_enclosed_macos_sync() {
+    use dutchman_gui::app::sync_helper_program;
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir
+        .path()
+        .join("Dutchman Convert.app/Contents/MacOS/Dutchman");
+    let enclosed = dir.path().join("Dutchman Convert.app/Contents/Library/LoginItems/Dutchman Sync.app/Contents/MacOS/DutchmanSync");
+    let sibling = dir
+        .path()
+        .join("Dutchman Sync.app/Contents/MacOS/DutchmanSync");
+    std::fs::create_dir_all(app.parent().unwrap()).unwrap();
+    for path in [&enclosed, &sibling] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"helper").unwrap();
+    }
+    let search = std::env::join_paths([sibling.parent().unwrap()]).unwrap();
+    assert_eq!(sync_helper_program(&app, Some(&search)), Some(enclosed));
+}
+
 /// The post-conversion offer in both actual catalog languages at the default desktop size.
 #[cfg(feature = "test-support")]
 #[test]

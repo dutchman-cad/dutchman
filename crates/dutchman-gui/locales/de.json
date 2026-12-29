@@ -4187,6 +4187,10 @@
     "source": "cannot run reg: {reason}",
     "text": "reg lässt sich nicht ausführen: {reason}"
   },
+  "sync_login.move_to_applications": {
+    "text": "Verschiebe Dutchman zuerst in den Ordner Programme und aktiviere dann Beim Anmelden starten.",
+    "source": "Move Dutchman to Applications first, then turn on Start at login."
+  },
   "sync_login.no_home": {
     "source": "cannot find the home folder",
     "text": "der Benutzerordner lässt sich nicht finden"

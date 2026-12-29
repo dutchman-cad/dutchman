@@ -752,6 +752,13 @@ everything else Dutchman sends or fetches.
 
 ## Installing it
 
+On macOS, Dutchman Sync is inside **Dutchman Convert.app**, in
+`Contents/Library/LoginItems/Dutchman Sync.app`. Turn it on with **Keep this folder up to date**;
+Homebrew's cask includes it too. A separate older **Dutchman Sync.app** in Applications can be
+deleted after quitting it from the menu bar. The two copies share one running-instance lock:
+starting the enclosed copy while the older one runs opens the older copy's window, and the older
+copy keeps watching until it quits. The next launch uses the enclosed copy.
+
 On macOS it comes as **Dutchman Convert.app** in a disk image: open it and drag it onto Applications in the window that appears (see
 [opening it the first time](install.md#opening-the-app-the-first-time): approve it once
 and the commands inside it run too). It ships in the
