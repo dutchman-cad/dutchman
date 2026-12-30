@@ -2346,11 +2346,16 @@ fn in_every_part(
             out.push(point);
             continue;
         };
-        // A smaller region picked beside this one can cover a part, and names it itself.
+        // A smaller region picked beside this one can cover a part, and names it itself. It
+        // doesn't cover what lies in its holes.
         let area = super::crossing::ring_area(outer);
         let covered = |point: &P2| {
-            rings.iter().any(|(ring, _)| {
-                super::crossing::ring_area(ring) < area && super::crossing::inside(*point, ring)
+            rings.iter().any(|(ring, holes)| {
+                super::crossing::ring_area(ring) < area
+                    && super::crossing::inside(*point, ring)
+                    && !holes
+                        .iter()
+                        .any(|hole| super::crossing::inside(*point, hole))
             })
         };
         out.extend(

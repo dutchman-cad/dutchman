@@ -599,7 +599,9 @@ solid), it uses an editable profile copy of the sketch. The copy retains its poi
 constraints, and parameter expressions, with every unused curve that touches, enters or
 crosses a selected loop as construction geometry. Trimmed selections, which take parts of
 curves, continue to use the shared sketch. SolidCraft takes only the undivided area around a
-point, so a trimmed region that solid curves divide is named by a point in each part. A helix
+point, so a trimmed region that solid curves divide is named by a point in each part. A part that a smaller
+picked region covers is left to that region, but what lies in its holes isn't covered. Lofts and
+sweeps take the parts as one section. A helix
 takes one area only and is refused then. One point stays for a region when a curve of the sketch
 that can reach it cannot be followed, when the region holds too much to compare (some 50 to 100
 round holes), or when a part is too narrow to hold a point. Each selected boundary must still
