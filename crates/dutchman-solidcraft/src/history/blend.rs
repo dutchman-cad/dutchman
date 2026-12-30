@@ -1312,6 +1312,13 @@ fn stored_inputs(
             return Err("sweep paths on closed or ambiguous input edge chains need a proven start and traversal direction, which is not supported yet".to_owned());
         }
         let input = if near(ends.0, ends.1) {
+            if matches!(
+                sample.pointer("/carrier/source").and_then(Value::as_str),
+                Some("incident_surfaces" | "whole_curve")
+            ) && !crate::VersionGate::StoredCircleBlend.supported(ctx.target_version)
+            {
+                return Err("blends on closed input circles recovered from whole curves or incident surfaces need SolidCraft 0.69 or newer".to_owned());
+            }
             if !crate::VersionGate::ClosedCircleBlend.supported(ctx.target_version) {
                 return Err(
                     "blends on closed input circles need SolidCraft 0.44 patch 1 or newer"
@@ -3707,6 +3714,14 @@ mod tests {
             super::Circle::stored(sample, input.ends.0, input.point, input.tangent)
         };
         assert!(stored(&sample).is_some());
+        // A circle stated by a source carrier still cannot replace a disagreeing midpoint.
+        assert!(super::Circle::stored(
+            &sample,
+            [5.0, 0.0, 10.0],
+            [-4.0, 3.0, 10.0],
+            [0.0, -1.0, 0.0],
+        )
+        .is_none());
         // The range may also run from zero around from the other side of the seam.
         let mut shifted = sample.clone();
         shifted["carrier"]["range"] = json!([-std::f64::consts::PI, std::f64::consts::PI]);

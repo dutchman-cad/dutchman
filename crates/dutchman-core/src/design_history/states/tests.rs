@@ -181,6 +181,174 @@ fn the_input_topology_of_a_feature_is_the_state_stored_before_it() {
 }
 
 #[test]
+fn a_partly_stated_face_keeps_the_input_topology_and_is_named() {
+    let mut face = String::new();
+    let ir = history(|earlier, nothing| {
+        let mut earlier = earlier.clone();
+        let row = &mut earlier["faces"][0];
+        face = row["id"].as_str().unwrap().to_owned();
+        let ring = match row["loops"].get("outer") {
+            Some(outer) => outer.clone(),
+            None => row["loops"]["loops"][0].clone(),
+        };
+        row["loops"] = json!({"kind": "partial_classified", "outer": ring, "inner": []});
+        vec![state(1, 1, &earlier), state(2, 2, nothing)]
+    });
+    let input = input_topology(&ir, &feature_id(2)).unwrap();
+    assert_eq!(input["partial_faces"], json!([face]));
+    assert_eq!(input["edge_geometry"].as_array().unwrap().len(), 12);
+}
+
+/// A synthetic stored rim, deliberately absent from the final geometry. Its curve is
+/// stated only by the cylinder and cap; no sampled points determine its radius.
+fn circular_state(change: impl FnOnce(&mut Value)) -> CadIr {
+    history(|earlier, nothing| {
+        let mut records = earlier.clone();
+        let shell = records["shells"][0]["id"].clone();
+        records["bodies"][0]["transform"] = json!([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]);
+        records["shells"][0]["members"] = json!([]);
+        for arena in [
+            "faces", "loops", "coedges", "edges", "curves", "vertices", "points", "surfaces",
+            "pcurves",
+        ] {
+            records[arena] = json!([]);
+        }
+        records["edges"] = json!([{"id":"test:ring:edge#0","carrier":{},
+            "ends":{"start":"test:ring:vertex#0","end":"test:ring:vertex#0"}}]);
+        records["vertices"] = json!([{"id":"test:ring:vertex#0","point":"test:ring:point#0"}]);
+        records["points"] = json!([{"id":"test:ring:point#0","position":xyz([26.,20.,10.])}]);
+        records["surfaces"] = json!([
+            {"id":"test:ring:surface#0","geometry":{"kind":"solved","value":{
+                "kind":"plane","origin":xyz([0.,0.,10.]),"normal":xyz([0.,0.,1.]),"u_axis":xyz([1.,0.,0.])}}},
+            {"id":"test:ring:surface#1","geometry":{"kind":"solved","value":{
+                "kind":"cylinder","origin":xyz([20.,20.,0.]),"axis":xyz([0.,0.,1.]),
+                "ref_direction":xyz([1.,0.,0.]),"radius":6.}}}
+        ]);
+        for i in 0..2 {
+            let id = |kind: &str| format!("test:ring:{kind}#{i}");
+            records["faces"].as_array_mut().unwrap().push(json!({"id":id("face"),"shell":shell,
+                "surface":id("surface"),"sense":"forward","loops":{"kind":"unspecified","loops":[id("loop")]}}));
+            records["loops"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":id("loop"),"face":id("face"),
+                "boundary":{"kind":"ring","coedges":[id("coedge")],"vertex_uses":[]}}));
+            records["coedges"].as_array_mut().unwrap().push(
+                json!({"id":id("coedge"),"edge":"test:ring:edge#0",
+                "owner_loop":id("loop"),"radial_next":format!("test:ring:coedge#{}",1-i),
+                "sense":if i==0 {"forward"} else {"reversed"},"pcurves":[]}),
+            );
+        }
+        change(&mut records);
+        vec![state(1, 1, &records), state(2, 2, nothing)]
+    })
+}
+
+#[test]
+fn a_closed_input_rim_gets_its_circle_from_its_own_cylinder_and_cap() {
+    for vertex in [true, false] {
+        let ir = circular_state(|records| {
+            if !vertex {
+                records["edges"][0].as_object_mut().unwrap().remove("ends");
+            }
+        });
+        let input = input_topology(&ir, &feature_id(2)).unwrap();
+        let [sample] = input["edge_geometry"].as_array().unwrap().as_slice() else {
+            panic!("{input}");
+        };
+        assert_eq!(sample["edge"], "test:ring:edge#0");
+        assert_eq!(sample["start"], xyz([26., 20., 10.]));
+        assert_eq!(sample["end"], sample["start"]);
+        assert_eq!(sample["interior"], xyz([14., 20., 10.]));
+        assert_eq!(sample["carrier"]["curve"]["center"], xyz([20., 20., 10.]));
+        assert_eq!(sample["carrier"]["curve"]["radius"], 6.);
+        assert_eq!(
+            sample["carrier"]["range"],
+            json!([0., std::f64::consts::TAU])
+        );
+        assert_eq!(sample["faces"].as_array().unwrap().len(), 2);
+        assert!(!ir
+            .geometry
+            .edges
+            .iter()
+            .any(|edge| edge.id.as_str() == "test:ring:edge#0"));
+    }
+}
+
+#[test]
+fn constructed_input_circles_follow_tilted_faces_and_body_placement() {
+    let ir = circular_state(|records| {
+        // Rotate the stated faces, and their seam, 90 degrees around X.
+        records["surfaces"][0]["geometry"]["value"]["origin"] = xyz([0., -10., 0.]);
+        records["surfaces"][0]["geometry"]["value"]["normal"] = xyz([0., -1., 0.]);
+        records["surfaces"][1]["geometry"]["value"]["origin"] = xyz([20., 0., 20.]);
+        records["surfaces"][1]["geometry"]["value"]["axis"] = xyz([0., -1., 0.]);
+        records["points"][0]["position"] = xyz([26., -10., 20.]);
+        records["bodies"][0]["transform"] = json!([[1, 0, 0, 3], [0, 1, 0, 4], [0, 0, 1, 5]]);
+    });
+    let input = input_topology(&ir, &feature_id(2)).unwrap();
+    let sample = &input["edge_geometry"][0];
+    assert_eq!(sample["carrier"]["curve"]["center"], xyz([23., -6., 25.]));
+    assert_eq!(sample["carrier"]["curve"]["axis"], xyz([0., -1., 0.]));
+    assert_eq!(sample["start"], xyz([29., -6., 25.]));
+    assert_eq!(sample["interior"], xyz([17., -6., 25.]));
+    assert_eq!(sample["tangent"], xyz([0., 0., -1.]));
+}
+
+#[test]
+fn a_surface_circle_never_overrides_a_curve_or_an_inconsistent_boundary() {
+    for change in [
+        ("/surfaces/0/geometry/value/normal", xyz([0., 0.6, 0.8])),
+        ("/surfaces/1/geometry/value/radius", json!(7.)),
+        ("/points/0/position", xyz([26., 20., 9.])),
+        (
+            "/edges/0/carrier",
+            json!({"curve":"test:ring:curve#missing"}),
+        ),
+        (
+            "/edges/0/carrier",
+            json!({"param_range":[0.,std::f64::consts::PI]}),
+        ),
+        ("/coedges/1/edge", json!("test:ring:edge#other")),
+        ("/coedges/1/owner_loop", json!("test:ring:loop#other")),
+        ("/loops/1/face", json!("test:ring:face#other")),
+        (
+            "/bodies/0/transform",
+            json!([[2, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]),
+        ),
+    ] {
+        let ir = circular_state(|records| *records.pointer_mut(change.0).unwrap() = change.1);
+        let input = input_topology(&ir, &feature_id(2)).unwrap();
+        assert!(
+            input["edge_geometry"].as_array().unwrap().is_empty(),
+            "{}: {input}",
+            change.0
+        );
+    }
+    // A coincident start and end alone is no proof of a complete boundary loop.
+    let ir = circular_state(|records| {
+        let mut extra = Vec::new();
+        for (i, ring) in records["loops"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            let id = ring["boundary"]["coedges"][0].clone();
+            let another = format!("test:ring:coedge#extra{i}");
+            extra.push(
+                json!({"id":another,"edge":"test:ring:edge#0","owner_loop":ring["id"],
+                "radial_next":another,"sense":"forward","pcurves":[]}),
+            );
+            ring["boundary"]["coedges"] = json!([id, another]);
+        }
+        records["coedges"].as_array_mut().unwrap().extend(extra);
+    });
+    let input = input_topology(&ir, &feature_id(2)).unwrap();
+    assert!(input["edge_geometry"].as_array().unwrap().is_empty());
+}
+
+#[test]
 fn final_outputs_bind_only_bodies_first_appearing_after_the_feature() {
     let mut ir = history(|_, _| Vec::new());
     let geometry = serde_json::to_value(&ir.geometry).unwrap();

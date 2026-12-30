@@ -1097,7 +1097,13 @@ evaluations; late results keep the refusal.
 Closed circular input edges can become editable fillets and equal-setback chamfers when
 targeting SolidCraft 0.44.1 or newer. Their source edge must reference an exact
 circle that the feature's input topology stores beside the edge, with center, axis, radius, and a
-full-turn parameter range. Its input topology must hold a single body that is one earlier named
+full-turn parameter range. When that state has no edge curve, a complete boundary ring
+between two incident faces can supply the circle if their stated surfaces are a cylinder
+and a plane square to its axis. Its center, axis, and radius come from those surfaces;
+an existing curve or disagreeing samples cannot be replaced. A whole stored circle without
+vertices or a trim retains its exact carrier too. These newly resolved carriers need
+SolidCraft 0.69 or newer; older targets keep the original geometry with a named refusal.
+Its input topology must hold a single body that is one earlier named
 body; only that body supplies replay candidates, even when another body has a coincident rim.
 A missing carrier or owner, and ellipses, remain refused. The rebuilt rim may be split into an edge path or have a different seam. SolidCraft must also confirm the circular carrier's center, axis, radius,
 and analytic length through `inspect.measure`; seam samples alone cannot establish its plane.

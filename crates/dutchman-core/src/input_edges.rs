@@ -72,7 +72,14 @@ pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Val
                 ],
             );
         }
-        let [a, b] = edge.param_range()?.get();
+        // With no vertices or trim, a stated circle denotes the whole curve.
+        // Do not assume a missing interval on an edge that does have vertices.
+        let whole = edge.ends.is_none() && edge.param_range().is_none() && kind == "circle";
+        let [a, b] = if whole {
+            [0.0, std::f64::consts::TAU]
+        } else {
+            edge.param_range()?.get()
+        };
         if matches!(kind, "circle" | "ellipse") && b - a > std::f64::consts::TAU {
             return None;
         }
@@ -93,8 +100,16 @@ pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Val
                 .find(|p| p.id == vertex.point)
                 .map(|p| p.position())
         };
-        let start = placed(position(edge.start()?)?)?;
-        let end = placed(position(edge.end()?)?)?;
+        let (start, end) = if whole {
+            let seam =
+                placed(cadmpeg_ir::eval::decode::curve_point(&ctx, &curve.geometry, a).ok()?)?;
+            (seam, seam)
+        } else {
+            (
+                placed(position(edge.start()?)?)?,
+                placed(position(edge.end()?)?)?,
+            )
+        };
         if curved {
             if a >= b {
                 return None;
@@ -127,7 +142,13 @@ pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Val
                 .and_then(|curve| serde_json::to_value(curve).ok())
         {
             if let Some(fields) = sample.as_object_mut() {
-                fields.insert("carrier".into(), json!({"curve": carrier, "range": [a, b]}));
+                let mut carrier = json!({"curve": carrier, "range": [a, b]});
+                if whole {
+                    carrier
+                        .as_object_mut()?
+                        .insert("source".into(), json!("whole_curve"));
+                }
+                fields.insert("carrier".into(), carrier);
             }
         }
         ctx.finish_session().ok()?;
@@ -154,7 +175,7 @@ fn curve_kind(mut geometry: &SolvedCurveGeometry) -> Option<&'static str> {
 }
 
 /// Reflections preserve lines and circles too; neither scale nor shear does in general.
-fn rigid(transform: cadmpeg_ir::transform::Transform) -> bool {
+pub(crate) fn rigid(transform: cadmpeg_ir::transform::Transform) -> bool {
     if transform.is_proper_rigid() {
         return true;
     }
@@ -593,6 +614,50 @@ mod curved_tests {
         let sample = sampled(&ir).unwrap();
         assert_eq!(sample["carrier"]["curve"], circle);
         assert_eq!(sample["carrier"]["range"], range);
+    }
+
+    #[test]
+    fn a_closed_edge_without_vertices_or_a_trim_keeps_its_whole_carrier() {
+        let circle = json!({"kind":"circle","center":point(0.,0.),
+            "axis":{"x":0.,"y":0.,"z":1.},"ref_direction":point(1.,0.),"radius":4.});
+        let mut ir = model(
+            circle.clone(),
+            json!([0., std::f64::consts::TAU]),
+            [point(4., 0.), point(4., 0.)],
+        );
+        ir.geometry.edges[0].set_param_range(None);
+        assert!(sampled(&ir).is_none(), "vertices still need a trim");
+        ir.geometry.edges[0].ends = None;
+        let sample = sampled(&ir).unwrap();
+        assert_eq!(sample["carrier"]["curve"], circle);
+        assert_eq!(
+            sample["carrier"]["range"],
+            json!([0., std::f64::consts::TAU])
+        );
+        assert_eq!(sample["start"], sample["end"]);
+        assert!((sample["interior"]["x"].as_f64().unwrap() + 4.).abs() < 1e-9);
+        let mut ir = model(
+            spline(false, true),
+            json!([0., 1.]),
+            [point(0., 0.), point(0., 0.)],
+        );
+        ir.geometry.edges[0].set_param_range(None);
+        ir.geometry.edges[0].ends = None;
+        assert!(
+            sampled(&ir).is_none(),
+            "a spline's interval is never assumed"
+        );
+        let mut ir = model(
+            ellipse(),
+            json!([0., std::f64::consts::TAU]),
+            [point(4., 0.), point(4., 0.)],
+        );
+        ir.geometry.edges[0].set_param_range(None);
+        ir.geometry.edges[0].ends = None;
+        assert!(
+            sampled(&ir).is_none(),
+            "whole non-circular boundaries stay unsupported"
+        );
     }
 
     #[test]

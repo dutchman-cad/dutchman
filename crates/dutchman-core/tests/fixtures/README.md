@@ -761,6 +761,15 @@ The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs
 private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
 and dimensions are invented in code; no additional native file is stored.
 
+The circular-input-state tests in `src/design_history/states/tests.rs` and
+`dutchman-solidcraft/tests/all/history/ring_edges.rs` author their CADIR states in code.
+The latter uses a synthetic 40 x 40 x 10 mm plate, a 12 mm pocket or a 12 mm boss,
+and 1 mm blends, including tilted and paired rims. These are FreeCAD-style pad and
+pocket histories with explicitly stated cylinders and planes; no FreeCAD source,
+native document, external design, or fitted sample circle supplies the tested carrier.
+They reuse only cadmpeg's public unit-cube example and the existing synthetic history
+helpers. No generated fixture file is committed.
+
 The mirrored-placement checks in `crates/dutchman-solidcraft/tests/all/assembly.rs`
 build an invented L plate with a square blind hole entirely in code. The boundary
 uses planar faces and straight edges; the optional history extrudes the L and cuts

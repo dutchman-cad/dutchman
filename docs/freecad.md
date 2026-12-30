@@ -138,8 +138,14 @@ also maps if its seam, opposite midpoint, and tangent describe a circle, and reb
 pieces cover that circle exactly once on one body. The proof compares plane, radius, and
 angular coverage rather than seam endpoints, then picks each rebuilt piece. An additional
 SolidCraft edge measurement must confirm its circular carrier and plane, with an analytic
-length; the seam and opposite midpoint cannot determine that plane alone. Closed splines
-that do not satisfy this circular proof remain unsupported. Older targets retain the
+length; the seam and opposite midpoint cannot determine that plane alone. The input state
+must state the exact circle, either as the edge's curve or as its two incident surfaces:
+a cylinder and a plane square to its axis, with the edge forming a complete boundary ring.
+The circle's center, axis, and radius come from those surfaces, never a fit through samples.
+Stated curves take precedence, and disagreements keep the refusal. A whole circle stored
+without vertices or a trim also keeps its carrier. These newly resolved carriers require
+SolidCraft 0.69 or newer; older targets retain the original geometry with a named reason.
+Other closed curves remain unsupported. Older targets retain the
 original geometry with the reason that closed input circles need SolidCraft 0.44 patch 1
 or newer. This requires a SolidCraft CLI to replay the history; `--no-verify` cannot
 prove blend edges. Final-body edge numbers are never substituted for base-feature edges.
