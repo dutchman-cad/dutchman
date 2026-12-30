@@ -15,6 +15,8 @@
 //!
 //! A cut can also leave a body in several pieces. SolidCraft keeps the name of the body on one
 //! of them and the step names the others, so a piece a later step picks is found the same way.
+//! A Split Body can leave several pieces on one side of its plane, which does not tell those apart.
+//! When a later step picks a piece, each of them is found on such a replay too ([`tell_split`]).
 //!
 //! Bodies that only a Combine of all of them uses need no order ([`super::body_groups`]) and no
 //! replay. Their names stay held back in their group when a replay does not show all of them.
@@ -58,13 +60,16 @@ const NOT_SHOWN: &str = "a SolidCraft replay did not show it either";
 const NOT_YET: &str = "telling the bodies of that step apart is not supported yet";
 const NAMED_PIECE: &str = "SolidCraft leaves the divided body's name on another piece than the \
      source does, and one of the two has a name of its own there, which is not supported yet";
+const DIVIDED_GONE: &str = "the source keeps no piece as the divided body, and SolidCraft leaves \
+     that body's name on a piece with a name of its own there, which is not supported yet";
 
 /// Which allowance of a history a replay counts against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Allowed {
     /// That of the bodies one step made together.
     MadeTogether,
-    /// That of the pieces of cuts and splits.
+    /// That of the pieces of cuts and splits, and of bodies made together in a state too large to
+    /// read whole.
     Pieces,
 }
 
@@ -260,15 +265,18 @@ pub(super) fn numbered(free: impl Fn(&str) -> bool) -> Option<String> {
         .find(|candidate| free(candidate))
 }
 
-/// Whether the bodies of a step of this kind can be told apart.
-fn told_apart(kind: Option<&str>) -> bool {
-    matches!(kind, Some("extrude" | "revolve" | "loft" | "sweep"))
+/// Whether the bodies the step `feature` makes can be told apart.
+fn told_apart(feature: &Value) -> bool {
+    match operation_kind(feature) {
+        Some("extrude" | "revolve" | "loft" | "sweep") => true,
+        Some("split_body") => super::of_fusion(feature),
+        _ => false,
+    }
 }
 
 /// Why nothing shows which of the bodies the step `step` made together is which.
 pub(super) fn untold(step: &str, ctx: &Context) -> String {
-    let kind = ctx.row("features", step).and_then(operation_kind);
-    if !told_apart(kind) {
+    if !ctx.row("features", step).is_some_and(told_apart) {
         return NOT_YET.to_owned();
     }
     if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
@@ -291,10 +299,11 @@ pub(super) fn tell_apart(
     params: &[Value],
     check: &mut infer::Check<'_>,
 ) {
-    if ctx.target_version < crate::SolidCraftVersion::V0_69_0
-        || !told_apart(operation_kind(feature))
-    {
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 || !told_apart(feature) {
         return;
+    }
+    if operation_kind(feature) == Some("split_body") {
+        return tell_split(feature, unnamed, ctx, history, params, check);
     }
     // One feature has to make all the bodies, or its names are not one list.
     let mut written = history
@@ -350,7 +359,7 @@ pub(super) fn tell_apart(
             .filter(|name| !given.contains(name))
             .cloned(),
     );
-    let Some(state) = ctx.states().and_then(|states| states.bodies_after(step)) else {
+    let Some((state, allowed)) = stored_after(step, &all, ctx) else {
         return;
     };
     let assumed = check.assumes_match();
@@ -365,7 +374,9 @@ pub(super) fn tell_apart(
                 .filter(|_| carried::can_be_found(&state, &body.id));
         }
     } else {
-        match find(&state, &trial, &mut made, ctx, history, params, check) {
+        match find(
+            &state, allowed, &trial, &mut made, ctx, history, params, check,
+        ) {
             Ok(counted) => complete = counted,
             Err(why) => {
                 ctx.untold.insert(step.to_owned(), why);
@@ -423,18 +434,20 @@ fn tell_pieces(
     let Some(step) = feature.get("id").and_then(Value::as_str) else {
         return;
     };
-    let Some((new, state)) = ctx.states().and_then(|states| {
-        let new = states.proven_new_bodies(step)?;
-        let few = (1..=MAX_BODIES).contains(&new.len());
-        few.then_some(())?;
-        Some((new, states.bodies_after(step)?))
-    }) else {
+    let Some(new) = ctx
+        .states()
+        .and_then(|states| states.proven_new_bodies(step))
+        .filter(|new| (1..=MAX_BODIES).contains(&new.len()))
+    else {
         return;
     };
     let ids: BTreeSet<&str> = new.iter().map(String::as_str).collect();
     if new.iter().any(|id| known_name(id, ctx).is_some()) || !picked_later(feature, &ids, ctx) {
         return;
     }
+    let Some((state, _)) = stored_after(step, &ids, ctx) else {
+        return;
+    };
     let mut trial: Vec<String> = Vec::with_capacity(new.len());
     for _ in &new {
         let Some(name) = numbered(|name| {
@@ -635,6 +648,278 @@ fn has_stated_name(name: &str, ctx: &Context) -> bool {
         .any(|(id, known)| known.as_str() == name && stated_name(id, ctx).is_some())
 }
 
+/// The state stored right after `step`. Of one too large to read whole, only the bodies `wanted`
+/// have faces and edges. With it, what a replay to find the bodies a step made together counts
+/// against: one for a state read in part takes none from the others.
+fn stored_after(step: &str, wanted: &BTreeSet<&str>, ctx: &Context) -> Option<(Value, Allowed)> {
+    let states = ctx.states()?;
+    match states.bodies_after(step) {
+        Some(state) => Some((state, Allowed::MadeTogether)),
+        None => Some((states.wanted_bodies_after(step, wanted)?, Allowed::Pieces)),
+    }
+}
+
+/// The ids of the bodies the stored `state` holds.
+fn held(state: &Value) -> Option<Vec<&str>> {
+    let bodies = state.get("bodies")?.as_array()?;
+    bodies.iter().map(Value::as_str).collect()
+}
+
+/// The replay of the history up to its last feature, the bodies that feature adds called
+/// `names`. `Err` says why there is none, as when it does not hold `count` bodies, one of each of
+/// these names.
+fn rebuilt_as(
+    names: &[String],
+    count: usize,
+    ctx: &Context,
+    history: &History,
+    params: &[Value],
+    check: &mut infer::Check<'_>,
+) -> Result<Replay, String> {
+    let mut prefix = infer::prefix(history, ctx, params);
+    let fields = prefix.features.last_mut().and_then(Value::as_object_mut);
+    let fields = fields.ok_or(NOT_YET)?;
+    fields.insert("body_names".to_owned(), json!(names));
+    let id = fields.get("id").and_then(Value::as_u64).ok_or(NOT_YET)?;
+    let replay = check.rebuilt(&prefix, id, Allowed::Pieces)?;
+    let has = |name: &String| replay.bodies.iter().any(|(body, _)| body == name);
+    if replay.bodies.len() != count || !names.iter().all(has) {
+        return Err(NOT_SHOWN.to_owned());
+    }
+    Ok(replay)
+}
+
+/// Names the pieces the Split Body `feature` left, when a later step picks one and the side of
+/// the plane it lies on did not name them ([`super::modify::split`]). SolidCraft makes each
+/// connected piece a body, as the source does. The split was just written as the last of
+/// `history`'s features. Either all pieces are found, or none gets a name.
+fn tell_split(
+    feature: &Value,
+    unnamed: bool,
+    ctx: &mut Context,
+    history: &mut History,
+    params: &[Value],
+    check: &mut infer::Check<'_>,
+) {
+    let definition = operation(feature);
+    let Some((target, given)) = history.features.last().and_then(|split| {
+        (split.get("type")?.as_str()? == "split").then_some(())?;
+        let [given] = split.get("body_names")?.as_array()?.as_slice() else {
+            return None;
+        };
+        let target = split.get("body")?.as_str()?;
+        Some((target.to_owned(), given.as_str()?.to_owned()))
+    }) else {
+        return;
+    };
+    // A name still in use is that of a piece the split could name.
+    if !super::modify::keeps_all(definition)
+        || [&target, &given]
+            .iter()
+            .any(|name| ctx.body_name_taken(name))
+    {
+        return;
+    }
+    let Some(step) = feature.get("id").and_then(Value::as_str) else {
+        return;
+    };
+    let Some(mut new) = ctx
+        .states()
+        .and_then(|states| states.proven_new_bodies(step))
+        .filter(|new| new.len() <= MAX_BODIES)
+    else {
+        return;
+    };
+    let split = definition
+        .get("targets")
+        .and_then(super::modify::selected_id);
+    let ids: BTreeSet<&str> = new.iter().map(String::as_str).chain(split).collect();
+    if !picked_later(feature, &ids, ctx) {
+        return;
+    }
+    let Some((state, _)) = stored_after(step, &ids, ctx) else {
+        return;
+    };
+    let Some(held) = held(&state) else {
+        return;
+    };
+    // One piece can keep the id of the body that was split. It comes first, else a piece without
+    // a name in the source: without a replay the first is taken to keep the split body's name.
+    new.sort_by_key(|id| stated_name(id, ctx).is_some());
+    let split = split.filter(|id| held.contains(id) && !new.iter().any(|new| new == id));
+    let count = held.len();
+    let pieces: Vec<String> = split.map(str::to_owned).into_iter().chain(new).collect();
+    if !(2..=MAX_BODIES).contains(&pieces.len()) {
+        return;
+    }
+    // The split body's name stays on one piece, and the step names the others.
+    let mut names = vec![target];
+    // A name the source has for one piece may not end up on another.
+    if !source_name(&given, ctx) {
+        names.push(given.clone());
+    }
+    while names.len() < pieces.len() {
+        let Some(name) = numbered(|name| {
+            !ctx.body_name_taken(name)
+                && !source_name(name, ctx)
+                && !names.iter().any(|taken| taken == name)
+        }) else {
+            return;
+        };
+        names.push(name);
+    }
+    let assumed = check.assumes_match();
+    let piece_at = |places: &[usize], place: usize| {
+        let found = pieces.iter().zip(places).find(|(_, at)| **at == place);
+        found.map(|(id, _)| id.as_str())
+    };
+    // Whether there was no replay left for the plane turned round.
+    let mut used_up = false;
+    let places: Option<Vec<usize>> = if assumed {
+        // Only pieces that a replay could show may count as shown.
+        pieces
+            .iter()
+            .all(|id| carried::can_be_found(&state, id))
+            .then(|| (0..pieces.len()).collect())
+    } else {
+        let places = split_places(&state, count, &pieces, &names, ctx, history, params, check);
+        match places {
+            // SolidCraft keeps the name on the first piece in front of the plane, and the first
+            // behind it comes next. Turned round, the plane cuts the same, and the two change
+            // places.
+            Ok(places)
+                if split.is_some() && piece_at(&places, 1) == split && turn_plane(history) =>
+            {
+                let turned =
+                    split_places(&state, count, &pieces, &names, ctx, history, params, check);
+                used_up = matches!(&turned, Err(why) if why == USED_UP);
+                let turned = turned.ok().filter(|places| piece_at(places, 0) == split);
+                if turned.is_none() {
+                    turn_plane(history);
+                }
+                Some(turned.unwrap_or(places))
+            }
+            Ok(places) => Some(places),
+            Err(why) => {
+                ctx.untold.insert(step.to_owned(), why);
+                return;
+            }
+        }
+    };
+    let Some(places) = places else {
+        return;
+    };
+    // The source's own names have to stay on their bodies: the piece that keeps the split body's
+    // name can't take another, and the split may already be to call that body something else.
+    let kept = piece_at(&places, 0);
+    let moved = kept != split;
+    let stated = |id: &&str| stated_name(id, ctx).is_some();
+    let renamed = |target: &String| ctx.split_names.iter().any(|name| name.made == *target);
+    if moved && (kept.iter().chain(&split).any(stated) || names.first().is_some_and(renamed)) {
+        let why = match split {
+            _ if used_up => USED_UP,
+            Some(_) => NAMED_PIECE,
+            None => DIVIDED_GONE,
+        };
+        ctx.untold.insert(step.to_owned(), why.to_owned());
+        return;
+    }
+    let mut made: Vec<Made> = Vec::with_capacity(pieces.len());
+    for (id, at) in pieces.iter().zip(places) {
+        // SolidCraft may have given the name to a body made before that has none here.
+        // What the split calls its first piece behind the plane is no new name.
+        let own = stated_name(id, ctx).filter(|name| {
+            at > 0
+                && (!unnamed || (at == 1 && *name == given))
+                && !ctx.body_name_taken(name)
+                && !names.contains(name)
+        });
+        let Some(name) = names.get_mut(at) else {
+            return;
+        };
+        if let Some(own) = own {
+            *name = own;
+        }
+        made.push(Made {
+            id: id.clone(),
+            name: name.clone(),
+            bound: false,
+            held: false,
+            solid: Some(at),
+        });
+    }
+    if assumed {
+        check.assumed_picks(picks(feature, &made, false, ctx));
+    }
+    let Some(fields) = history.features.last_mut().and_then(Value::as_object_mut) else {
+        return;
+    };
+    fields.insert("body_names".to_owned(), json!(names.get(1..)));
+    // What was noted for the split body goes with it.
+    let body = made.iter().find(|body| Some(body.id.as_str()) == split);
+    if let (true, Some(target), Some(body)) = (moved, names.first(), body) {
+        if let Some(look) = ctx.looks.remove(target) {
+            ctx.looks.insert(body.name.clone(), look);
+        }
+        if let Some(region) = ctx.imported_regions.remove(target) {
+            ctx.imported_regions.insert(body.name.clone(), region);
+        }
+    }
+    bind(feature, &made, unnamed, ctx);
+}
+
+/// Which of `names` each of the `pieces` of the stored `state` has on the replay of the history
+/// up to the split it ends with: the first is the split body's own, the others are those the split
+/// gives. `Err` says why, unless every piece is found, each under a name of its own, among `count`
+/// bodies.
+#[allow(clippy::too_many_arguments)]
+fn split_places(
+    state: &Value,
+    count: usize,
+    pieces: &[String],
+    names: &[String],
+    ctx: &Context,
+    history: &History,
+    params: &[Value],
+    check: &mut infer::Check<'_>,
+) -> Result<Vec<usize>, String> {
+    let replay = rebuilt_as(
+        names.get(1..).unwrap_or_default(),
+        count,
+        ctx,
+        history,
+        params,
+        check,
+    )?;
+    let place = |id: &String| {
+        let name = carried::stored_body(state, id, &replay)?;
+        names.iter().position(|known| known == name)
+    };
+    let places: Option<Vec<usize>> = pieces.iter().map(place).collect();
+    places
+        .filter(|places| places.iter().collect::<BTreeSet<_>>().len() == places.len())
+        .ok_or_else(|| NOT_SHOWN.to_owned())
+}
+
+/// Turns the plane of the split that `history` ends with to face the other way. Whether it has one
+/// to turn.
+fn turn_plane(history: &mut History) -> bool {
+    let plane = history
+        .features
+        .last_mut()
+        .and_then(|split| split.pointer_mut("/plane/plane")?.as_object_mut());
+    let Some(plane) = plane else {
+        return false;
+    };
+    // Its normal is the cross product of the two.
+    let (Some(x), Some(y)) = (plane.get("x_dir").cloned(), plane.get("y_dir").cloned()) else {
+        return false;
+    };
+    plane.insert("x_dir".to_owned(), y);
+    plane.insert("y_dir".to_owned(), x);
+    true
+}
+
 /// The name the source gives the body `id` of the finished design.
 fn stated_name(id: &str, ctx: &Context) -> Option<String> {
     ctx.row("bodies", id)?
@@ -711,8 +996,10 @@ fn made(feature: &Value, given: &[String], ctx: &Context) -> Option<Vec<Made>> {
 /// up to it, the step's solids called `trial`. Two bodies found on one solid prove nothing about
 /// either. Returns whether the step made one solid for each name and no other. `Err` says why
 /// there is no replay.
+#[allow(clippy::too_many_arguments)]
 fn find(
     state: &Value,
+    allowed: Allowed,
     trial: &[String],
     made: &mut [Made],
     ctx: &Context,
@@ -725,7 +1012,7 @@ fn find(
     let fields = fields.ok_or(NOT_YET)?;
     fields.insert("body_names".to_owned(), json!(trial));
     let id = fields.get("id").and_then(Value::as_u64).ok_or(NOT_YET)?;
-    let replay = check.rebuilt(&prefix, id, Allowed::MadeTogether)?;
+    let replay = check.rebuilt(&prefix, id, allowed)?;
     let solids: Vec<Option<usize>> = made
         .iter()
         .map(|body| {
@@ -859,6 +1146,8 @@ fn bind(feature: &Value, made: &[Made], unnamed: bool, ctx: &mut Context) {
 pub(super) mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
+    use std::collections::BTreeMap;
+
     use crate::history::face_profile::carried::tests::{replay, Block};
     use crate::testing::{cube, design_feature, designed, native_operation};
 
@@ -1584,6 +1873,350 @@ pub(super) mod tests {
         }
     }
 
+    /// Rebuilds the pieces of a split at these X positions: the one that keeps the name "Body 1",
+    /// then those the step names, and as many bodies more as the second field says. Counts the
+    /// replays.
+    struct Split(Vec<f64>, usize, usize);
+
+    impl infer::Host for Split {
+        fn fit(
+            &mut self,
+            _: &History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> infer::Fit {
+            infer::Fit::Unknown
+        }
+
+        fn rebuilt(
+            &mut self,
+            prefix: &History,
+            _: u64,
+            allowed: Allowed,
+        ) -> Result<Replay, String> {
+            assert_eq!(allowed, Allowed::Pieces);
+            self.2 += 1;
+            let last = prefix.features.last().unwrap();
+            let mut names = vec!["Body 1".to_owned()];
+            let given = last["body_names"].as_array().unwrap();
+            names.extend(given.iter().map(|name| name.as_str().unwrap().to_owned()));
+            let more: Vec<f64> = (0..self.1).map(|n| 500.0 + 50.0 * n as f64).collect();
+            names.extend((0..more.len()).map(|n| format!("More {n}")));
+            let mut solids = self.0.clone();
+            // The two sides change places with the plane.
+            if last["plane"]["plane"]["x_dir"] == json!([0, 1, 0]) {
+                solids.swap(0, 1);
+            }
+            let blocks: Vec<[Block<'_>; 1]> = solids
+                .iter()
+                .chain(&more)
+                .map(|x| [("", [*x, 0.0, 0.0], [x + 10.0, 10.0, 10.0])])
+                .collect();
+            let bodies: Vec<(&str, &[Block<'_>])> = names
+                .iter()
+                .zip(&blocks)
+                .map(|(name, block)| (name.as_str(), block.as_slice()))
+                .collect();
+            Ok(replay(&bodies))
+        }
+    }
+
+    const LOW: &str = "synthetic:low:body#0";
+
+    /// Splits the left body, "Body 1", into itself, the right one and the low one, of which
+    /// `picked` can hold some. The names the step gives, those of the three bodies after it, and
+    /// whether a body has no name.
+    fn halves(
+        bodies: Value,
+        pieces: &str,
+        picked: &[&str],
+        check: &mut infer::Check<'_>,
+    ) -> (Value, [Option<String>; 3], bool) {
+        let (found, _) = halves_among(false, Value::Null, bodies, pieces, picked, check);
+        found
+    }
+
+    /// [`halves`], after a body that has no name or not, by the plane `plane`, and that plane after.
+    fn halves_among(
+        unnamed: bool,
+        plane: Value,
+        bodies: Value,
+        pieces: &str,
+        picked: &[&str],
+        check: &mut infer::Check<'_>,
+    ) -> ((Value, [Option<String>; 3], bool), Value) {
+        halves_called(
+            "Body 1 (split)",
+            unnamed,
+            plane,
+            bodies,
+            pieces,
+            picked,
+            check,
+        )
+    }
+
+    /// [`halves_among`], where the split calls its second piece `given` before the replay.
+    fn halves_called(
+        given: &str,
+        unnamed: bool,
+        plane: Value,
+        bodies: Value,
+        pieces: &str,
+        picked: &[&str],
+        check: &mut infer::Check<'_>,
+    ) -> ((Value, [Option<String>; 3], bool), Value) {
+        let after = [("left", -50.0), ("right", 50.0), ("low", 100.0)];
+        halves_told(&after, given, unnamed, plane, bodies, pieces, picked, check).0
+    }
+
+    /// [`halves_called`], which leaves the blocks `after`, and why the pieces were not told apart.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn halves_told(
+        after: &[(&str, f64)],
+        given: &str,
+        unnamed: bool,
+        plane: Value,
+        bodies: Value,
+        pieces: &str,
+        picked: &[&str],
+        check: &mut infer::Check<'_>,
+    ) -> (((Value, [Option<String>; 3], bool), Value), Option<String>) {
+        let source = stored(&[(1, &[("left", -50.0)]), (2, after)]);
+        let mut model = rows(&[], picked);
+        model["bodies"] = bodies;
+        model["features"][1]["definition"]["value"] = json!({"kind": "split_body", "value": {
+            "pieces": pieces, "targets": {"kind": "bodies", "value": [LEFT]}}});
+        let mut ctx = context(&source, &model);
+        // The plane has two of the pieces on one side, so the split named none.
+        ctx.unnamed_bodies = true;
+        let mut history = History::default();
+        history.features.push(json!({"id": 1, "type": "extrude",
+            "operation": "new_body", "body_names": ["Body 1"]}));
+        history
+            .features
+            .push(json!({"id": 2, "type": "split", "body": "Body 1",
+            "body_names": [given], "plane": plane}));
+        let feature = &model["features"][1];
+        ctx.looks.insert("Body 1".to_owned(), json!("look"));
+        tell_apart(feature, 1, unnamed, &mut ctx, &mut history, &[], check);
+        // The split body keeps its look, whatever it is called.
+        let split = name(&ctx, LEFT).unwrap_or_else(|| "Body 1".to_owned());
+        assert_eq!(ctx.looks, BTreeMap::from([(split, json!("look"))]));
+        let found = (
+            history.features[1]["body_names"].clone(),
+            [LEFT, RIGHT, LOW].map(|id| name(&ctx, id)),
+            ctx.unnamed_bodies,
+        );
+        let why = ctx.untold.get(&step(2)).cloned();
+        ((found, history.features[1]["plane"].clone()), why)
+    }
+
+    #[test]
+    fn a_later_step_can_pick_a_piece_of_a_split_that_left_several_on_one_side() {
+        let named = |names: [&str; 3]| names.map(|name| Some(name.to_owned()));
+        let (one, half, two) = ("Body 1", "Body 1 (split)", "Body 2");
+        for (solids, expected) in [
+            ([-50.0, 50.0, 100.0], [one, half, two]),
+            ([-50.0, 100.0, 50.0], [one, two, half]),
+            // The replay keeps the name on another piece than the source.
+            ([50.0, 100.0, -50.0], [two, one, half]),
+        ] {
+            let mut check = Split(solids.to_vec(), 0, 0);
+            let found = halves(json!([]), "all", &[RIGHT], &mut check);
+            assert_eq!(found, (json!([half, two]), named(expected), false));
+            assert_eq!(check.2, 1);
+        }
+        // A piece has a name in the source.
+        let boss = json!([{"id": LOW, "name": "Boss"}]);
+        let mut check = Split(vec![-50.0, 100.0, 50.0], 0, 0);
+        let found = halves(boss.clone(), "all", &[LEFT], &mut check);
+        let names = json!(["Boss", two]);
+        assert_eq!(found, (names, named([one, two, "Boss"]), false));
+        // Not after a body that SolidCraft could have given that name.
+        let mut check = Split(vec![-50.0, 100.0, 50.0], 0, 0);
+        let (found, _) = halves_among(true, Value::Null, boss, "all", &[LEFT], &mut check);
+        let names = json!([half, two]);
+        assert_eq!(found, (names, named([one, two, half]), true));
+    }
+
+    #[test]
+    fn a_split_gives_the_name_of_a_piece_in_the_source_to_no_other_piece() {
+        let boss = json!([{"id": LOW, "name": "Boss"}]);
+        let named = |right: &str, low: &str| ["Body 1", right, low].map(|n| Some(n.to_owned()));
+        for (unnamed, solids, names, expected) in [
+            // The first piece behind the plane is another one, or the one with that name.
+            (
+                false,
+                [-50.0, 50.0, 100.0],
+                ["Body 2", "Boss"],
+                named("Body 2", "Boss"),
+            ),
+            (
+                false,
+                [-50.0, 100.0, 50.0],
+                ["Boss", "Body 3"],
+                named("Body 3", "Boss"),
+            ),
+            (
+                true,
+                [-50.0, 100.0, 50.0],
+                ["Boss", "Body 3"],
+                named("Body 3", "Boss"),
+            ),
+        ] {
+            let mut check = Split(solids.to_vec(), 0, 0);
+            let bodies = boss.clone();
+            let (found, _) = halves_called(
+                "Boss",
+                unnamed,
+                Value::Null,
+                bodies,
+                "all",
+                &[RIGHT],
+                &mut check,
+            );
+            assert_eq!(found, (json!(names), expected, unnamed), "{solids:?}");
+        }
+    }
+
+    #[test]
+    fn a_split_faces_the_piece_that_keeps_the_split_bodys_name_in_the_source() {
+        let plane = |x: Value, y: Value| json!({"type": "custom", "plane": {"origin": [0, 0, 0], "x_dir": x, "y_dir": y}});
+        let (x, y) = (json!([1, 0, 0]), json!([0, 1, 0]));
+        let (as_stated, turned) = (plane(x.clone(), y.clone()), plane(y, x));
+        let base = json!([{"id": LEFT, "name": "Base"}]);
+        for (solids, after, named, asked) in [
+            // The split body is in front already, behind, or not the first piece on either side.
+            ([-50.0, 50.0, 100.0], &as_stated, true, 1),
+            ([50.0, -50.0, 100.0], &turned, true, 2),
+            ([50.0, 100.0, -50.0], &as_stated, false, 1),
+        ] {
+            let mut check = Split(solids.to_vec(), 0, 0);
+            let (found, plane) = halves_among(
+                false,
+                as_stated.clone(),
+                base.clone(),
+                "all",
+                &[RIGHT],
+                &mut check,
+            );
+            assert_eq!((&plane, check.2), (after, asked), "{solids:?}");
+            let kept = found.1[0].as_deref();
+            assert_eq!(kept, named.then_some("Body 1"), "{solids:?}");
+            assert_eq!(found.1[1].is_some(), named, "{solids:?}");
+        }
+    }
+
+    #[test]
+    fn a_split_whose_pieces_are_not_all_shown_names_none() {
+        let left = [-50.0, 50.0, 100.0];
+        let boss = json!([{"id": LOW, "name": "Boss"}]);
+        for (bodies, pieces, picked, solids, more, asked) in [
+            // A piece is somewhere else, SolidCraft makes a body more, or two on one place.
+            (json!([]), "all", RIGHT, [-50.0, 50.0, 130.0], 0, 1),
+            (json!([]), "all", RIGHT, left, 1, 1),
+            (json!([]), "all", RIGHT, [-50.0, 50.0, 50.0], 0, 1),
+            // The piece that keeps the split body's name has another in the source.
+            (boss, "all", RIGHT, [100.0, 50.0, -50.0], 0, 1),
+            // No later step picks one, or the source does not say it keeps them all.
+            (json!([]), "all", "another body", left, 0, 0),
+            (json!([]), "unread", RIGHT, left, 0, 0),
+        ] {
+            let mut check = Split(solids.to_vec(), more, 0);
+            let found = halves(bodies, pieces, &[picked], &mut check);
+            let none = (json!(["Body 1 (split)"]), [None, None, None], true);
+            assert_eq!((found, check.2), (none, asked), "{solids:?} {more}");
+        }
+        let found = halves(json!([]), "all", &[RIGHT], &mut infer::Unmeasured);
+        assert_eq!(found.1, [None, None, None]);
+    }
+
+    /// Has one replay only.
+    struct Once(Split);
+
+    impl infer::Host for Once {
+        fn fit(
+            &mut self,
+            _: &History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> infer::Fit {
+            infer::Fit::Unknown
+        }
+
+        fn rebuilt(
+            &mut self,
+            prefix: &History,
+            after: u64,
+            allowed: Allowed,
+        ) -> Result<Replay, String> {
+            if self.0 .2 > 0 {
+                return Err(USED_UP.to_owned());
+            }
+            self.0.rebuilt(prefix, after, allowed)
+        }
+    }
+
+    #[test]
+    fn a_split_whose_shown_pieces_get_no_name_says_why() {
+        let plane = json!({"type": "custom", "plane": {"origin": [0, 0, 0],
+            "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]}});
+        let base = json!([{"id": LEFT, "name": "Base"}]);
+        let both = json!([{"id": RIGHT, "name": "Front"}, {"id": LOW, "name": "Boss"}]);
+        let all = [("left", -50.0), ("right", 50.0), ("low", 100.0)];
+        for (after, bodies, solids, reason) in [
+            // The split body is no first piece on either side, or has to be turned to the front.
+            (&all[..], &base, vec![50.0, 100.0, -50.0], NAMED_PIECE),
+            (&all[..], &base, vec![50.0, -50.0, 100.0], USED_UP),
+            // It is gone, and both pieces have names.
+            (&all[1..], &both, vec![50.0, 100.0], DIVIDED_GONE),
+        ] {
+            let mut check = Once(Split(solids, 0, 0));
+            let ((found, turned), why) = halves_told(
+                after,
+                "Body 1 (split)",
+                false,
+                plane.clone(),
+                bodies.clone(),
+                "all",
+                &[RIGHT],
+                &mut check,
+            );
+            assert_eq!(why.as_deref(), Some(reason));
+            assert_eq!(found.1, [None, None, None]);
+            assert_eq!(turned, plane);
+        }
+    }
+
+    #[test]
+    fn only_a_fusion_split_says_why_its_pieces_were_not_shown() {
+        for (id, why) in [("f3d:split", NOT_SHOWN), ("other:split", NOT_YET)] {
+            let model = json!({"features": [{"id": id, "ordinal": 1, "definition": {
+                "kind": "operation", "value": {"kind": "split_body", "value": {}}}}]});
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+            ctx.untold.insert(id.to_owned(), NOT_SHOWN.to_owned());
+            assert_eq!(untold(id, &ctx), why);
+        }
+    }
+
+    #[test]
+    fn a_plan_says_which_steps_need_the_pieces_of_a_split() {
+        // Also where the finished design names the split body and a piece.
+        for bodies in [
+            json!([]),
+            json!([{"id": LEFT, "name": "Base"}, {"id": LOW, "name": "Boss"}]),
+        ] {
+            let mut check = Planned(Vec::new());
+            let found = halves(bodies, "all", &[RIGHT], &mut check);
+            assert!(found.1.iter().all(Option::is_some));
+            assert_eq!(check.0, [step(3)]);
+        }
+    }
+
     /// Takes every candidate without measuring, and keeps the steps that depend on it.
     struct Planned(Vec<String>);
 
@@ -1616,6 +2249,50 @@ pub(super) mod tests {
         write(1, &model, &mut ctx, &mut History::default(), &mut check);
         assert_eq!(name(&ctx, RIGHT).unwrap(), "Body 2");
         assert_eq!(check.0, [step(3)]);
+    }
+
+    /// Of a body too large to read whole only some faces are, which can all be where it touches
+    /// the next piece.
+    #[test]
+    fn a_body_is_found_by_faces_that_no_other_body_has() {
+        let at = |x: f64, [y, z]: [f64; 2]| json!({"x": x, "y": y, "z": z});
+        let state = |faces: &[f64]| {
+            let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+            let mut state = json!({"face_owners": [], "face_geometry": [], "edge_geometry": []});
+            let mut add = |key: &str, row: Value| state[key].as_array_mut().unwrap().push(row);
+            for (n, x) in faces.iter().enumerate() {
+                let face = format!("f{n}");
+                add("face_owners", json!({"face": face, "body": "b"}));
+                let plane = json!({"kind": "plane"});
+                add("face_geometry", json!({"face": face, "surface": plane}));
+                for k in 0..4 {
+                    let (from, to) = (corners[k], corners[(k + 1) % 4]);
+                    let mid = [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0];
+                    let row = json!({"edge": format!("{face}e{k}"), "faces": [face],
+                        "start": at(*x, from), "end": at(*x, to), "interior": at(*x, mid)});
+                    add("edge_geometry", row);
+                }
+            }
+            state
+        };
+        let one: [Block<'_>; 2] = [
+            ("a", [0.0; 3], [10.0; 3]),
+            ("b", [30.0, 0.0, 0.0], [40.0, 10.0, 10.0]),
+        ];
+        let next: [Block<'_>; 1] = [("", [10.0, 0.0, 0.0], [20.0, 10.0, 10.0])];
+        let replay = replay(&[("One", &one[..]), ("Next", &next[..])]);
+        let found = |faces: &[f64]| carried::stored_body(&state(faces), "b", &replay).cloned();
+        assert!(carried::can_be_found(&state(&[10.0]), "b"));
+        assert_eq!(found(&[10.0]), None);
+        assert_eq!(found(&[10.0, 0.0]).as_deref(), Some("One"));
+        assert_eq!(found(&[10.0, 20.0]).as_deref(), Some("Next"));
+        // A face that no body has, as where SolidCraft leaves it divided, needs three that one has.
+        assert_eq!(found(&[0.0, 30.0, 99.0, 40.0]).as_deref(), Some("One"));
+        assert_eq!(found(&[0.0, 99.0, 40.0]), None);
+        assert_eq!(found(&[0.0, 98.0, 30.0, 99.0, 40.0]), None);
+        assert_eq!(found(&[99.0]), None);
+        // One that another body has is never let pass.
+        assert_eq!(found(&[0.0, 10.0, 30.0, 40.0, 20.0]), None);
     }
 
     #[test]

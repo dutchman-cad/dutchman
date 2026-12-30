@@ -154,6 +154,170 @@ pub(crate) fn designed(
     }
 }
 
+/// The records of a prism `length` mm along X from X = 0, whose section is the closed outline
+/// `profile` in (Y, Z), counterclockwise seen from +X. Its one body is `synthetic:cube:body#0`.
+#[allow(clippy::indexing_slicing)]
+pub(crate) fn prism(profile: &[[f64; 2]], length: f64) -> Value {
+    use serde_json::json;
+    let n = profile.len();
+    let id = |arena: &str, key: &dyn std::fmt::Display| format!("synthetic:cube:{arena}#{key}");
+    let p = |[x, y, z]: [f64; 3]| json!({"x": x, "y": y, "z": z});
+    let mut records = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+    records["bodies"] = json!([{"id": id("body", &0), "kind": "solid"}]);
+    records["regions"] =
+        json!([{"id": id("region", &0), "body": id("body", &0), "shells": [id("shell", &0)]}]);
+    records["shells"] = json!([{"id": id("shell", &0), "region": id("region", &0), "members": []}]);
+    let corner = |i: usize| {
+        let [y, z] = profile[i % n];
+        [if i < n { 0.0 } else { length }, y, z]
+    };
+    let (mut points, mut vertices) = (Vec::new(), Vec::new());
+    for i in 0..2 * n {
+        points.push(json!({"id": id("point", &i), "position": p(corner(i))}));
+        vertices.push(json!({"id": id("vertex", &i), "point": id("point", &i)}));
+    }
+    // Along the outline at X = 0, then at the far end, then from one end to the other.
+    let ends = (0..n)
+        .map(|i| (i, (i + 1) % n))
+        .chain((0..n).map(|i| (n + i, n + (i + 1) % n)))
+        .chain((0..n).map(|i| (i, n + i)));
+    let (mut curves, mut edges) = (Vec::new(), Vec::new());
+    for (i, (from, to)) in ends.enumerate() {
+        let (a, b) = (corner(from), corner(to));
+        let run = [0, 1, 2].map(|k| b[k] - a[k]);
+        let reach = run.iter().map(|part| part * part).sum::<f64>().sqrt();
+        curves.push(
+            json!({"id": id("curve", &i), "geometry": {"kind": "solved", "value":
+            {"kind": "line", "origin": p(a), "direction": p(run.map(|part| part / reach))}}}),
+        );
+        edges.push(json!({"id": id("edge", &i),
+            "carrier": {"curve": id("curve", &i), "param_range": [0.0, reach]},
+            "ends": {"start": id("vertex", &from), "end": id("vertex", &to)}}));
+    }
+    // Each face: its name, outward normal, a point, a direction in it, and its ring of edges.
+    let mut sides = vec![
+        (
+            "near".to_owned(),
+            [-1.0, 0.0, 0.0],
+            corner(0),
+            [0.0, 1.0, 0.0],
+            (0..n).rev().map(|i| (i, false)).collect::<Vec<_>>(),
+        ),
+        (
+            "far".to_owned(),
+            [1.0, 0.0, 0.0],
+            corner(n),
+            [0.0, 1.0, 0.0],
+            (0..n).map(|i| (n + i, true)).collect(),
+        ),
+    ];
+    for i in 0..n {
+        let next = (i + 1) % n;
+        let ([_, y, z], [_, to_y, to_z]) = (corner(i), corner(next));
+        let reach = (to_y - y).hypot(to_z - z);
+        sides.push((
+            format!("side{i}"),
+            [0.0, (to_z - z) / reach, (y - to_y) / reach],
+            corner(i),
+            [1.0, 0.0, 0.0],
+            vec![
+                (i, true),
+                (2 * n + next, true),
+                (n + i, false),
+                (2 * n + i, false),
+            ],
+        ));
+    }
+    let (mut faces, mut surfaces, mut loops) = (Vec::new(), Vec::new(), Vec::new());
+    let mut coedges: Vec<Value> = Vec::new();
+    for (name, normal, origin, along, ring) in &sides {
+        surfaces.push(
+            json!({"id": id("surface", name), "geometry": {"kind": "solved", "value":
+            {"kind": "plane", "origin": p(*origin), "normal": p(*normal), "u_axis": p(*along)}}}),
+        );
+        let mut uses = Vec::new();
+        for (at, (edge, forward)) in ring.iter().enumerate() {
+            let coedge = id("coedge", &format!("{name}:{at}"));
+            coedges.push(json!({"id": coedge, "owner_loop": id("loop", name),
+                "edge": id("edge", edge), "radial_next": coedge,
+                "sense": if *forward { "forward" } else { "reversed" }, "pcurves": []}));
+            uses.push(coedge);
+        }
+        loops.push(json!({"id": id("loop", name), "face": id("face", name),
+            "boundary": {"kind": "ring", "coedges": uses, "vertex_uses": []}}));
+        faces.push(json!({"id": id("face", name), "shell": id("shell", &0),
+            "surface": id("surface", name), "sense": "forward",
+            "loops": {"kind": "unspecified", "loops": [id("loop", name)]}}));
+    }
+    // The two uses of each edge follow each other around it.
+    for at in 0..coedges.len() {
+        let other = (0..coedges.len())
+            .find(|other| *other != at && coedges[*other]["edge"] == coedges[at]["edge"])
+            .unwrap();
+        coedges[at]["radial_next"] = coedges[other]["id"].clone();
+    }
+    for (arena, rows) in [
+        ("points", points),
+        ("vertices", vertices),
+        ("curves", curves),
+        ("edges", edges),
+        ("coedges", coedges),
+        ("loops", loops),
+        ("faces", faces),
+        ("surfaces", surfaces),
+    ] {
+        records[arena] = Value::Array(rows);
+    }
+    records
+}
+
+/// `records` of a [`prism`], under ids that start with `prefix`.
+pub(crate) fn renamed(records: &Value, prefix: &str) -> Value {
+    let text = records.to_string().replace("synthetic:cube:", prefix);
+    serde_json::from_str(&text).unwrap()
+}
+
+/// The records of both `one` and `other`.
+pub(crate) fn together(one: &Value, other: &Value) -> Value {
+    let mut both = one.clone();
+    for (arena, rows) in other.as_object().unwrap() {
+        let rows = rows.as_array().unwrap().iter().cloned();
+        both[arena].as_array_mut().unwrap().extend(rows);
+    }
+    both
+}
+
+/// The example cube as a Fusion design of two steps, `f3d:design:feature#1` and `#2`, which
+/// stores the records `before` after the first and `after` after the second.
+pub(crate) fn stored_steps(before: &Value, after: &Value) -> Model {
+    use serde_json::json;
+    let mut source = designed(
+        cube(),
+        vec![
+            design_feature(1, "First", native_operation()),
+            design_feature(2, "Second", native_operation()),
+        ],
+        vec![],
+        vec![],
+    );
+    let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    let state = |n: u32, records: &Value| {
+        json!({"id": format!("test:design:evaluation#{n}"), "scope": scope, "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after", "value":
+                {"kind": "feature", "value": format!("test:design:feature#{n}")}}},
+            "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
+                "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
+    };
+    let states = json!([state(1, before), state(2, after)]);
+    wire["design"]["evaluations"] = states;
+    let text = wire
+        .to_string()
+        .replace("test:design:feature#", "f3d:design:feature#");
+    *source.ir = dutchman_core::ir_wire::from_str(&text).unwrap();
+    source
+}
+
 /// A design feature row of the given number, name and operation.
 pub(crate) fn design_feature(key: u32, name: &str, operation: Value) -> Value {
     serde_json::json!({"id": format!("test:design:feature#{key}"), "name": name,
