@@ -877,6 +877,9 @@ pub enum VersionGate {
     /// An emboss or deboss on a picked face. 0.68.0 is the first release whose inspection
     /// reports the face name an emboss captures, which the written step needs.
     Emboss,
+    /// Several flat faces that one translation moves, as one Transform Face after another. New
+    /// work, so it starts at the default target, inside the support window.
+    FlatFaceMoves,
 }
 
 impl VersionGate {
@@ -934,7 +937,8 @@ impl VersionGate {
             | Self::SkippedInstances
             | Self::FlangeSetback
             | Self::SketchCircleDistance
-            | Self::MiteredFlangeCorner => SolidCraftVersion::V0_69_0,
+            | Self::MiteredFlangeCorner
+            | Self::FlatFaceMoves => SolidCraftVersion::V0_69_0,
             Self::Emboss => SolidCraftVersion::V0_68_0,
         }
     }
@@ -2889,6 +2893,39 @@ pub(crate) fn same_as_stored(
         free.remove(slot);
     }
     Some(Ok(()))
+}
+
+/// How many times the volume that a comparison lets pass a difference has to be to show clearly.
+const CLEAR: f64 = 4.0;
+
+/// Whether a difference of `volume` would show clearly in every body of `design`, over what the
+/// comparisons of bodies let pass.
+pub(crate) fn volume_shows(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    design: &[u8],
+    volume: f64,
+) -> Result<(), String> {
+    let unmeasured = || "the rebuilt bodies could not be measured".to_owned();
+    let Ok(Evaluation::Done(eval)) = evaluate(cli, timeout, "place volume", design) else {
+        return Err(unmeasured());
+    };
+    if !eval.errors.is_empty()
+        || eval.bodies.is_empty()
+        || eval.bodies.iter().any(|body| body.unmeasured)
+    {
+        return Err(unmeasured());
+    }
+    let passed = eval
+        .bodies
+        .iter()
+        .map(|body| (VOLUME_TOLERANCE * body.volume.abs()).max(mesh_slack(body, body)))
+        .fold(0.0, f64::max);
+    if volume > CLEAR * passed {
+        Ok(())
+    } else {
+        Err("its two places lie too close together to show in the volume of the body".to_owned())
+    }
 }
 
 /// Whether two designs replay to the same solids: as many bodies, each with a partner of the

@@ -221,7 +221,9 @@ The default is the found CLI's version, even with `--no-verify`, else the defaul
 0.61–0.70. Targets before 0.25 patch 1 block the helix with
 `needs SolidCraft 0.25 patch 1 or newer` and the target version, preserving the original
 geometry. Resolved feature parameter
-bindings drive the coil dimensions; dimensions without bindings keep their values.
+bindings drive the coil dimensions; dimensions without bindings keep their values. When a
+formula sets the turning direction, the coil keeps its resolved direction, and the loss
+`design-history/helix-hand-resolved` says that later changes don't carry over.
 Spreadsheet parameters follow the usual expression/value fallback. Conical helices are not
 supported yet: SolidCraft's sketch-profile coil has no cone angle or radial growth. Flat
 spirals map to sweeps on SolidCraft 0.69 or newer; see [history.md](history.md). Replay verification still applies, including fallback when a profile or
