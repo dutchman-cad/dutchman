@@ -1284,7 +1284,7 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `missing_geometry.parts[].missing_copies.kind` | string | `array` or `link`. | When `missing_copies` is set. |
 | `missing_geometry.parts[].first_feature_only` | boolean | True when only the part's first feature could be read, so an unknown part of its shape may be missing. | For each affected part. |
 | `missing_geometry.parts[].flexible_part` | boolean | True when the part has the shape of its own file and not the one a SolidWorks assembly gives it. | For each affected part. |
-| `missing_geometry.parts[].own_bodies_unknown` | boolean | True when a SolidWorks part file does not say which of its bodies an assembly places, so all of them are there. | For each affected part. |
+| `missing_geometry.parts[].own_bodies_unknown` | boolean | True when a SolidWorks part file does not say which of its bodies are the part's own, as an assembly places it or as it was saved, so all of them are there. | For each affected part. |
 | `missing_geometry.parts[].assembly_bodies` | integer | How many solids and surfaces a SolidWorks assembly with parts holds itself. They can be parts with a cut or hole made in the assembly, and the whole parts are there too. 0 for everything else. | For each affected part. |
 | `missing_geometry.parts[].message` | string | What is missing from this part. | For each affected part. |
 | `missing_geometry.parts[].missing_bodies` | array of objects | Missing bodies that SolidCraft named; empty when it named none clearly. At most `bodies_missing`. | For each affected part. |
@@ -3737,7 +3737,7 @@ cover the wrong side of its edge. `ok` is then `false`, `verification.status` is
 | `parts[].missing_copies` | Set when a FreeCAD file shows an array or a link whose copies aren't in the design: `kind` (`array` or `link`) and `count` (`null` when the file doesn't say). The other counts are then 0. Hidden objects, and arrays and links that show nothing in FreeCAD either, are not listed. |
 | `parts[].first_feature_only` | `true` when the part's stored faces couldn't be read and only its first feature could be rebuilt. What later features change may be missing, and we can't say how many faces that is. |
 | `parts[].flexible_part` | `true` when a SolidWorks assembly makes the part flexible. It then has the shape of its own file, not the one the assembly gives it. `parts[].name` is the component in the assembly, or empty when we can't tell which one it is. The counts are then 0. |
-| `parts[].own_bodies_unknown` | `true` when a SolidWorks part in an assembly has a body that its file does not state as one of the bodies the assembly places. All of them are then there. The counts are then 0. |
+| `parts[].own_bodies_unknown` | `true` when a SolidWorks part has a body that its file does not state as one of the part's own, as an assembly places it or as it was saved. All of them are then there. The counts are then 0. |
 | `parts[].assembly_bodies` | How many solids and surfaces a SolidWorks assembly with parts holds itself. SolidWorks stores a part there when a cut or hole is made in the assembly. We can't tell which part it is yet, so the whole part is there too. `parts[].name` is the assembly. The counts are then 0. |
 | `parts[].edges_unread` | Edges whose curve we couldn't read, when SolidCraft didn't check the result. |
 | `parts[].solids`, `parts[].open_solids`, `parts[].solids_without_volume` | Solids in the source, how many open as open surfaces, and how many SolidCraft can't measure a volume for. |

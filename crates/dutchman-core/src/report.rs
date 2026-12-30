@@ -652,8 +652,8 @@ pub struct MissingGeometry {
     /// The part is flexible: the assembly gives it a shape that its own file does not have, and
     /// it has the shape of that file.
     pub flexible_part: bool,
-    /// The part's file does not say which of its bodies are the part's own and which a Smart
-    /// Feature only refers to, so the assembly has all of them.
+    /// The part's file does not say which of its bodies are the part's own, and which a Smart
+    /// Feature only refers to or another configuration has, so all of them are there.
     pub own_bodies_unknown: bool,
     /// A SolidWorks assembly with parts holds this many bodies itself. They can be its parts with
     /// a cut or hole made in the assembly, and the whole parts are there too.
@@ -881,8 +881,8 @@ impl MissingGeometry {
         }
         if self.own_bodies_unknown {
             said.push(format!(
-                "the file does not say which bodies of {name} the assembly places, so all of them \
-                 are here"
+                "the file does not say which of its bodies belong to {name}, so all of them are \
+                 here"
             ));
         }
         if self.assembly_bodies > 0 {

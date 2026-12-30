@@ -5726,6 +5726,7 @@ fn sketches_only(model: &Model) -> bool {
                             | "spatial_sketch"
                             | "spreadsheet"
                             | "datum"
+                            | "curve"
                             | "native"
                             | "reference_image"
                     )

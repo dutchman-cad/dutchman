@@ -84,6 +84,10 @@ those count as above. When that can't be shown, every solid with cavities does.
 
 A part saved with several configurations converts in the configuration it was saved in.
 Bodies belonging only to the other configurations are left out, and the report says so.
+When the file does not say which other configuration a body belongs to, the body is kept hidden,
+and a note says how many there are. When it does not say which configuration was saved, or no other
+body is left, all of them stay, the report names the part under `missing_geometry` with
+`own_bodies_unknown: true`, and the conversion returns exit code 3.
 Its planes, axes, and points take their position in that configuration.
 Source bodies retained for derived or mirrored geometry are also left out of the current
 body set. Unresolved body, shell, or face ownership is reported.

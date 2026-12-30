@@ -1692,6 +1692,10 @@ fn decode_native(
     };
     drop_removed_bodies(&mut ir, report);
     crate::open_bodies::record(open_bodies, &bodies, &ir, report);
+    if format == Format::SolidWorksPart {
+        let name = design_name(path);
+        crate::other_configurations::hide(&mut ir, &decode_report.losses, &name, report);
+    }
     if format == Format::SolidWorksAssembly {
         crate::assembly_bodies::record(&ir, report);
     }
