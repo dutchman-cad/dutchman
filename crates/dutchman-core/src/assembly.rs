@@ -710,6 +710,9 @@ fn read_cached(
             freecad::resolve(&model, input, report, decode, finder, open)
         } else if format == Format::SolidWorksAssembly {
             solidworks::resolve(&model, input, report, decode, finder, open, reads)
+        } else if model.ir.model.occurrences.is_empty() && !model.ir.geometry.bodies.is_empty() {
+            // Its own bodies are all it holds: it is written as a part.
+            Ok(None)
         } else {
             resolve(&model, input, report, decode, finder, open).map(Some)
         };
@@ -1007,8 +1010,10 @@ pub(crate) fn resolve(
         );
     }
     // An assembly that places nothing, as Inventor's own templates do, is empty: there is
-    // nothing to search for, so it converts as an empty design.
+    // nothing to search for, so it converts as an empty design. One that holds more than that
+    // would lose it without a word.
     if occurrences.is_empty() {
+        refuse_an_emptied_assembly(model, report)?;
         report.push(
             Severity::Info,
             "assembly",
@@ -1029,6 +1034,28 @@ pub(crate) fn resolve(
         identities,
         definitions: Vec::new(),
     })
+}
+
+/// Refuses an assembly without components when its file holds steps that would be left out, or
+/// when something in it was not read.
+fn refuse_an_emptied_assembly(model: &Model, report: &Report) -> Result<(), Error> {
+    let unread = report
+        .losses()
+        .iter()
+        .find(|loss| loss.severity == Severity::Dropped);
+    let why = if let Some(loss) = unread {
+        format!(
+            "part of its file could not be read: {}",
+            loss.detail.trim().trim_end_matches('.')
+        )
+    } else if crate::decode::has_own_steps(&model.ir) {
+        "it holds only sketches or steps of its own, which are not converted yet".to_owned()
+    } else {
+        return Ok(());
+    };
+    Err(Error::Assembly(format!(
+        "this assembly places no parts, and {why}. Dutchman does not write an empty assembly. Not supported yet; please report the file"
+    )))
 }
 
 /// The refusal of an assembly that places nothing because every part is in `left_out`: a file
@@ -8550,7 +8577,8 @@ mod tests {
 
     #[test]
     fn an_assembly_that_places_nothing_is_empty_rather_than_missing_its_parts() {
-        let project = Project::new(&[("empty.iam", vec![])]);
+        let mut project = Project::new(&[("empty.iam", vec![])]);
+        *project.cube.ir = cadmpeg_ir::CadIr::empty();
         let mut report = Report::default();
         let model = project.read("empty.iam", &mut report).unwrap();
         let assembly = model.assembly.unwrap();
@@ -8562,6 +8590,37 @@ mod tests {
                 .any(|loss| loss.severity == Severity::Info
                     && loss.detail.contains("the assembly places no parts")),
             "{report:?}"
+        );
+    }
+
+    #[test]
+    fn an_assembly_that_places_nothing_and_holds_more_is_never_written_empty() {
+        use crate::design_history::tests::{design_only, square_sketch};
+        let mut project = Project::new(&[("own.iam", vec![])]);
+        // Its own bodies are written as a part.
+        *project.cube.ir = design_only(Vec::new(), Vec::new(), None);
+        let model = project.read("own.iam", &mut Report::default()).unwrap();
+        assert!(model.assembly.is_none() && !model.ir.geometry.bodies.is_empty());
+        // Its own sketches would be left out.
+        *project.cube.ir = design_only(Vec::new(), vec![square_sketch(1, 1)], None);
+        project.cube.ir.geometry.bodies.clear();
+        let said = project
+            .read("own.iam", &mut Report::default())
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("sketches or steps of its own"), "{said}");
+        assert!(said.contains("does not write an empty assembly"), "{said}");
+        // Something in the file was not read.
+        *project.cube.ir = cadmpeg_ir::CadIr::empty();
+        let mut report = Report::default();
+        report.push(Severity::Dropped, "decode", "a record is damaged.");
+        let model = project.read("own.iam", &mut Report::default()).unwrap();
+        let said = refuse_an_emptied_assembly(&model, &report)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            said.contains("not be read: a record is damaged. Dutchman"),
+            "{said}"
         );
     }
 

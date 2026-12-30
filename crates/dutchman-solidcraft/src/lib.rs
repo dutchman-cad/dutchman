@@ -6550,6 +6550,15 @@ impl SolidCraftWriter {
             }
             let mapping = history::map_with_sketches(model, report, self.resolved_version(), true);
             let history = mapping.result.map_err(Error::Encode)?;
+            if let Some(reason) = history
+                .stop
+                .as_ref()
+                .filter(|_| history.features.is_empty())
+            {
+                return Err(Error::NoGeometry(format!(
+                    "the design contains only sketches, and none of them could be converted: {reason}"
+                )));
+            }
             report.push(
                 Severity::Info,
                 GEOMETRY,

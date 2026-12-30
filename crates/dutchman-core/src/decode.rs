@@ -1664,6 +1664,7 @@ fn decode_native(
         "model_validation",
         bytes.len() as u64,
     );
+    let own_steps = has_own_steps(&ir);
     let checked = if drawings {
         validate_decoded(&mut ir, depth, &policy, bytes.len() as u64, report)
     } else {
@@ -1671,6 +1672,13 @@ fn decode_native(
     };
     if let Some(planning) = planning {
         planning.check_time()?;
+    }
+    if format.is_assembly() && !drawings && own_steps && lost_everything(&ir) {
+        checked?;
+        return Err(Error::Decode(
+            "this assembly places no parts, and its own sketches and steps could not be used. Dutchman does not write an empty assembly. Not supported yet; please report the file"
+                .to_owned(),
+        ));
     }
     if format == Format::SolidWorksPart {
         crate::reference_bodies::leave_out_tools(&mut ir, &fidelity.annotations, report);
@@ -2150,28 +2158,52 @@ fn undecoded_mesh_only_error(
 /// cadmpeg's loss for a record it could not decode.
 const RECORD_UNDECODED: (&str, &str) = ("decode", "record.undecoded");
 
-/// Name an assembly that ends with no placed component, no body and no feature although
+/// Whether the design layer holds steps of the design's own. The origin planes, axes, and points
+/// that a source program puts into every new file are none.
+pub(crate) fn has_own_steps(ir: &cadmpeg_ir::CadIr) -> bool {
+    use cadmpeg_ir::design::feature::FeatureOperation;
+    !ir.design.sketch_entities.is_empty()
+        || ir
+            .design
+            .features
+            .iter()
+            .any(|feature| !matches!(feature.definition.operation, FeatureOperation::Datum(_)))
+}
+
+/// Whether neither a body, a component, nor a step of its own is left of a design.
+fn lost_everything(ir: &cadmpeg_ir::CadIr) -> bool {
+    ir.geometry.bodies.is_empty() && ir.model.occurrences.is_empty() && !has_own_steps(ir)
+}
+
+/// The record of an Inventor assembly that lists its components.
+const INVENTOR_COMPONENT_LIST: &str = "part ufrx-stream ";
+
+/// Name an assembly that ends with no placed component, no body and no step of its own although
 /// cadmpeg reported a record it could not decode: its components were lost, and writing the
-/// empty design would report success for nothing.
+/// empty design would report success for nothing. When that record is the list of components
+/// itself, what else was read does not make up for them.
 fn undecoded_assembly_error(
     format: Format,
     ir: &cadmpeg_ir::CadIr,
     losses: &[cadmpeg_ir::report::loss::LossNote],
     geometry_transferred: bool,
 ) -> Option<Error> {
-    if !format.is_assembly()
-        || geometry_transferred
-        || !ir.geometry.bodies.is_empty()
-        || !ir.model.occurrences.is_empty()
-        || !ir.design.features.is_empty()
-        || has_assembly_content(ir, losses)
+    if !format.is_assembly() || !ir.model.occurrences.is_empty() || has_assembly_content(ir, losses)
     {
         return None;
     }
     let (namespace, code) = RECORD_UNDECODED;
-    let note = losses
-        .iter()
-        .find(|note| note.code.namespace() == namespace && note.code.local_code() == code)?;
+    let undecoded = || {
+        losses
+            .iter()
+            .filter(|note| note.code.namespace() == namespace && note.code.local_code() == code)
+    };
+    let list = undecoded().find(|note| {
+        format == Format::InventorAssembly && note.message.starts_with(INVENTOR_COMPONENT_LIST)
+    });
+    let read_otherwise =
+        geometry_transferred || !ir.geometry.bodies.is_empty() || has_own_steps(ir);
+    let note = list.or_else(|| undecoded().next().filter(|_| !read_otherwise))?;
     let reason = note.message.trim().trim_end_matches('.');
     Some(Error::Decode(format!(
         "this assembly's components could not be read: {reason}. Dutchman does not write an empty assembly. Not supported yet; please report the file"
@@ -5927,6 +5959,63 @@ mod tests {
         assert!(
             undecoded_assembly_error(Format::InventorAssembly, &ir, &undecoded, false).is_none()
         );
+    }
+
+    #[test]
+    fn an_assembly_whose_component_list_is_unread_is_refused_whatever_else_was_read() {
+        use crate::design_history::tests::{datum, design_only, square_sketch};
+        use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
+        use serde_json::json;
+        let undecoded = |message: &str| {
+            vec![LossNote::new(
+                NamespacedLossKind::new_owned(
+                    "decode".to_owned(),
+                    "record.undecoded".to_owned(),
+                    LossTaxonomy::GeometryNotTransferred,
+                )
+                .unwrap(),
+                message,
+            )]
+        };
+        let list = undecoded(
+            "part ufrx-stream stream=\"inventor:UFRxDoc\" offset=0: not implemented yet: a count",
+        );
+        let other =
+            undecoded("part browser stream=\"inventor:Browser\" offset=0: not implemented yet");
+        let plane = datum(
+            1,
+            "XY Plane",
+            "plane",
+            json!({"inputs": [], "after": [], "resolved_in": {}}),
+        );
+        let bodiless = |features, sketches| {
+            let mut ir = design_only(features, sketches, None);
+            ir.geometry.bodies.clear();
+            ir
+        };
+        let empty = bodiless(Vec::new(), Vec::new());
+        let origin = bodiless(vec![plane], Vec::new());
+        let sketched = bodiless(Vec::new(), vec![square_sketch(1, 1)]);
+        assert!(!has_own_steps(&empty) && !has_own_steps(&origin) && has_own_steps(&sketched));
+        let refused = |ir: &cadmpeg_ir::CadIr, losses: &[LossNote]| {
+            undecoded_assembly_error(Format::InventorAssembly, ir, losses, false)
+                .map(|error| error.to_string())
+        };
+        // The origin that Inventor puts into every file is no content.
+        for ir in [&empty, &origin, &sketched] {
+            let said = refused(ir, &list).unwrap();
+            assert!(said.contains("components could not be read"), "{said}");
+            assert!(said.contains("does not write an empty assembly"), "{said}");
+        }
+        assert!(refused(&origin, &other).is_some());
+        assert!(refused(&sketched, &other).is_none());
+        // Bodies of the assembly itself do not replace its components.
+        let own = design_only(Vec::new(), Vec::new(), None);
+        assert!(refused(&own, &list).is_some());
+        assert!(refused(&own, &other).is_none());
+        // Nothing was left out: the assembly is empty in its source too.
+        assert!(refused(&origin, &[]).is_none());
+        assert!(lost_everything(&origin) && !lost_everything(&sketched) && !lost_everything(&own));
     }
 
     #[test]
