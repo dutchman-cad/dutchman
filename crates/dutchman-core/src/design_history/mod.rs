@@ -651,7 +651,7 @@ fn project_planned<'a>(
         .cloned()
         .collect();
     // Before the pass, which releases the stored states it has read.
-    plan.collect_face_seeds(&outputs_index);
+    plan.collect_copied_steps(&outputs_index);
     let state_pass::Answers {
         steps,
         result_topologies,
@@ -903,20 +903,6 @@ struct PinnedExtent<'a> {
     faces: BTreeSet<&'a str>,
 }
 
-/// The earlier cuts that made the picked faces of a pattern, each picked face by one of them.
-struct FaceSeeds {
-    /// The cuts and holes that made them, in timeline order.
-    makers: Vec<String>,
-    /// Whether some face of those cuts is not picked. The number of the added faces and their
-    /// surfaces can then fit without a copy of that face, when a copy of another one is in two
-    /// pieces. Only a replay tells.
-    partial: bool,
-    /// The surface of each face those cuts made, picked or not.
-    made: Vec<states::measures::Carrier>,
-    /// The surface of each face the pattern itself added to the stored shape.
-    added: Vec<states::measures::Carrier>,
-}
-
 /// The history the design states, ahead of any row.
 ///
 /// It borrows the serialized design, which holds every stored state: a copy of it would double
@@ -964,8 +950,6 @@ struct Plan<'a> {
     input_wires: BTreeMap<String, BTreeSet<String>>,
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
-    /// What the picked faces of a pattern are, when they are all the faces earlier cuts made.
-    face_seeds: BTreeMap<String, FaceSeeds>,
     /// The steps behind each pattern of faces with what it changed in the stored shape, or why
     /// that can't be told.
     copied_steps: BTreeMap<String, Result<states::copied::Copied, &'static str>>,
@@ -1176,70 +1160,68 @@ impl<'a> Plan<'a> {
         })
     }
 
-    /// Finds the cuts behind each pattern of faces. SolidCraft repeats whole features, so all
-    /// that those cuts made has to lie where the cuts put it still. Whether the pattern copied
-    /// all of it, also what is not picked, shows in what it added.
-    fn collect_face_seeds(&mut self, index: &states::StateIndex<'_>) {
-        self.face_seeds = self
+    /// Finds the steps behind each pattern of faces. It walks the timeline once from its start,
+    /// as the stored states build on each other, and notes which step made each picked face.
+    fn collect_copied_steps(&mut self, index: &states::StateIndex<'_>) {
+        let picks: BTreeMap<&str, BTreeSet<String>> = self
             .order
             .members
             .iter()
-            .filter_map(|id| Some((id.clone(), self.face_seeds_of(id, index)?)))
+            .filter_map(|id| Some((id.as_str(), self.picked_by(id)?)))
             .collect();
-        self.copied_steps = self
-            .order
-            .members
-            .iter()
-            // A pattern that added one face for each face and copy of its cuts needs no more.
-            .filter(|id| {
-                self.face_seeds.get(*id).is_none_or(|seeds| {
-                    let copies = seeds.added.len().checked_rem(seeds.made.len());
-                    seeds.added.is_empty() || copies != Some(0)
-                })
-            })
-            .filter_map(|id| Some((id.clone(), self.copied_steps_of(id, index)?)))
-            .collect();
+        let wanted: BTreeSet<&str> = picks.values().flatten().map(String::as_str).collect();
+        let mut makers: BTreeMap<String, usize> = BTreeMap::new();
+        let mut found = BTreeMap::new();
+        for (at, id) in self.order.members.iter().enumerate() {
+            if found.len() == picks.len() {
+                break;
+            }
+            if let Some(faces) = picks.get(id.as_str()) {
+                let steps = self.steps_behind(id, faces, &makers, index);
+                found.insert(id.clone(), steps);
+            }
+            let new = index.new_faces(id).unwrap_or_default().into_iter();
+            makers.extend(
+                new.filter(|face| wanted.contains(face.as_str()))
+                    .map(|face| (face, at)),
+            );
+        }
+        self.copied_steps = found;
     }
 
-    /// The steps behind the picked faces of the pattern `id`, found as in
-    /// [`Self::face_seeds_of`], for a pattern of joins too, and one whose copies meet other
-    /// faces. The steps may have met others too, but each picked face has to be new with its
-    /// step. `None` for a step that is no pattern of faces, or has a pick that is not read.
-    fn copied_steps_of(
-        &self,
-        id: &str,
-        index: &states::StateIndex<'_>,
-    ) -> Option<Result<states::copied::Copied, &'static str>> {
+    /// The faces the pattern `id` picks. `None` for a step that is no pattern of faces, or has a
+    /// pick that is not read.
+    fn picked_by(&self, id: &str) -> Option<BTreeSet<String>> {
         let operation = self.features.get(id)?.pointer("/definition/operation")?;
         let seeds = operation
             .pointer("/value/seeds")
             .filter(|seeds| kind(operation) == Some("pattern") && kind(seeds) == Some("faces"))?;
-        let picked = pattern::picked_faces(seeds)?;
-        Some(self.steps_behind(id, picked, index))
+        pattern::picked_faces(seeds)
     }
 
+    /// The steps that made the faces `picked` by the pattern `id`, with `makers` the place of each
+    /// one's in the timeline. SolidCraft repeats whole steps, so all that those made has to be
+    /// there still. The source can leave some of it out of the picks, such as the floor of a hole
+    /// whose wall is picked, and copy it all the same. The steps may have met other faces, but
+    /// each picked face has to be new with its step.
     fn steps_behind(
         &self,
         id: &str,
-        mut left: BTreeSet<String>,
+        picked: &BTreeSet<String>,
+        makers: &BTreeMap<String, usize>,
         index: &states::StateIndex<'_>,
     ) -> Result<states::copied::Copied, &'static str> {
         use states::copied::{Copied, NO_SHAPES};
         let changed = index.changed_faces(id).ok_or(NO_SHAPES)?;
+        let mut by_step: BTreeMap<usize, Vec<&String>> = BTreeMap::new();
+        for face in picked {
+            let maker = makers.get(face).ok_or(pattern::UNKNOWN_MAKER)?;
+            by_step.entry(*maker).or_default().push(face);
+        }
         // Each step, and the faces that are new with it.
         let mut found: Vec<(String, BTreeSet<String>)> = Vec::new();
-        let end = *self.positions.get(id).ok_or(NO_SHAPES)?;
-        let earlier = self.order.members.get(..end).unwrap_or_default();
-        for maker in earlier.iter().rev() {
-            if left.is_empty() {
-                break;
-            }
-            let Some(new) = index.new_faces(maker) else {
-                continue;
-            };
-            if new.is_disjoint(&left) {
-                continue;
-            }
+        for (maker, faces) in by_step {
+            let maker = self.order.members.get(maker).ok_or(NO_SHAPES)?;
             let whole = self
                 .features
                 .get(maker)
@@ -1255,19 +1237,11 @@ impl<'a> Plan<'a> {
                 .filter(|(_, (_, recut))| !recut)
                 .map(|(face, _)| face)
                 .collect();
-            if left
-                .iter()
-                .any(|face| new.contains(face) && !own.contains(face))
-            {
+            if faces.into_iter().any(|face| !own.contains(face)) {
                 return Err(pattern::ONLY_TRIMMED);
             }
-            left.retain(|face| !own.contains(face));
             found.push((maker.clone(), own));
         }
-        if !left.is_empty() {
-            return Err(NO_SHAPES);
-        }
-        found.reverse();
         // Copies of the steps are copies of these faces only where nothing else reshaped them.
         // One of the steps may have: its own copy does the same to theirs. So from each step to
         // the next, and from the last to the pattern, the faces made so far have to stay.
@@ -1288,53 +1262,6 @@ impl<'a> Plan<'a> {
             makers: found.into_iter().map(|(step, _)| step).collect(),
             made,
             changed,
-        })
-    }
-
-    /// Walks the features before the pattern from late to early. A feature that added a picked
-    /// face has to be a cut: anything else ends the search with nothing. The source can leave a
-    /// face of the cut out of the picks, such as the floor of a hole whose wall is picked, and
-    /// copy it all the same.
-    fn face_seeds_of(&self, id: &str, index: &states::StateIndex<'_>) -> Option<FaceSeeds> {
-        let operation = self.features.get(id)?.pointer("/definition/operation")?;
-        let seeds = operation
-            .pointer("/value/seeds")
-            .filter(|seeds| kind(operation) == Some("pattern") && kind(seeds) == Some("faces"))?;
-        let picked = pattern::picked_faces(seeds)?;
-        let added = index.added_faces(id)?;
-        let mut left = picked;
-        let mut whole = BTreeSet::new();
-        let mut partial = false;
-        let mut makers = Vec::new();
-        let end = *self.positions.get(id)?;
-        for maker in self.order.members.get(..end)?.iter().rev() {
-            if left.is_empty() {
-                break;
-            }
-            let Some(made) = index.added_faces(maker) else {
-                continue;
-            };
-            if made.is_disjoint(&left) {
-                continue;
-            }
-            let operation = self.features.get(maker)?.pointer("/definition/operation")?;
-            if !pattern::only_cuts(operation) || !index.keeps_faces(maker, id, &made) {
-                return None;
-            }
-            partial |= !made.is_subset(&left);
-            left.retain(|face| !made.contains(face));
-            whole.extend(made);
-            makers.push(maker.clone());
-        }
-        if !left.is_empty() {
-            return None;
-        }
-        makers.reverse();
-        Some(FaceSeeds {
-            makers,
-            partial,
-            made: index.face_surfaces(id, &whole, false)?,
-            added: index.face_surfaces(id, &added, true)?,
         })
     }
 
@@ -1568,7 +1495,6 @@ impl<'a> Plan<'a> {
             hole_changes: BTreeMap::new(),
             input_wires: BTreeMap::new(),
             target_producers: BTreeMap::new(),
-            face_seeds: BTreeMap::new(),
             copied_steps: BTreeMap::new(),
             step_changes: BTreeMap::new(),
             target_windows: BTreeMap::new(),

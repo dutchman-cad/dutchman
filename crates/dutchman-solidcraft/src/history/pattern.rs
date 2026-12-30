@@ -1406,7 +1406,13 @@ mod tests {
             self.assumed.push(step.to_owned());
         }
 
-        fn shows_step(&mut self, prefix: &History, feature: &str) -> Result<(), String> {
+        fn shows_step(
+            &mut self,
+            prefix: &History,
+            feature: &str,
+            every_face: bool,
+        ) -> Result<(), String> {
+            assert!(every_face);
             // The pattern ends what is replayed, and nothing after it is there yet.
             let last = prefix.features.last().unwrap();
             assert_eq!(last["type"], "pattern");

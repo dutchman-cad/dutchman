@@ -1294,26 +1294,6 @@ impl Motion {
     }
 }
 
-/// Whether the surfaces `added` are exactly the surfaces `picked` moved by each of `motions`,
-/// each added surface used once.
-pub(in crate::design_history) fn copies_cover(
-    picked: &[Carrier],
-    motions: &[Motion],
-    added: &[Carrier],
-) -> bool {
-    let mut free: Vec<&Carrier> = added.iter().collect();
-    for motion in motions {
-        for surface in picked {
-            let moved = surface.moved(motion);
-            let Some(at) = free.iter().position(|other| other.same(&moved)) else {
-                return false;
-            };
-            free.swap_remove(at);
-        }
-    }
-    free.is_empty()
-}
-
 /// A surface as numbers that are the same for every way of storing the same carrier.
 #[derive(Clone, Debug)]
 pub(in crate::design_history) enum Carrier {

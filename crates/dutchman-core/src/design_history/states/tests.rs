@@ -4461,18 +4461,30 @@ fn face_pattern_of(
     (row, format!("{report:?}"))
 }
 
+/// Adds whole copies of the faces at `copied` to the shape after the pattern, 3 along X, and
+/// leaves every older face as it is.
+fn only_copies(wire: &mut Value, copied: &[usize]) {
+    let records = &mut wire["design"]["evaluations"][2]["content"]["delta"]["records"];
+    let first = records["faces"][0]["id"].clone();
+    add_whole_copies(records, copied, 3.0, 0.0);
+    records["faces"][0]["id"] = first;
+}
+
 #[test]
 fn a_pattern_of_every_face_a_cut_made_repeats_the_cut() {
-    let (row, report) = face_pattern([2, 4, 6], &[3, 2], 0.0, |_| {});
+    let (row, report) = face_pattern_of([2, 4, 4], &[3, 2], &[], 0.0, |wire| {
+        only_copies(wire, &[2, 3]);
+    });
     assert_eq!(
         row.pointer("/definition/value/value/seeds"),
         Some(&json!([{"kind": "feature", "value": feature_id(2)}])),
         "{row} {report}"
     );
     assert_eq!(row["dependencies"], json!([feature_id(2)]));
-    // With every face picked, the stored shape alone shows the copies.
+    // The cut may do more at a copy's place than the source's copy did, so a replay has to show
+    // the bodies.
     let replay = row.pointer("/definition/value/value/pattern/needs_replay");
-    assert_eq!(replay, None);
+    assert_eq!(replay, Some(&json!(true)));
 }
 
 #[test]
@@ -4509,7 +4521,9 @@ fn a_cut_is_repeated_when_its_unpicked_faces_are_copied_too() {
         assert_eq!(assumed, json!(true), "{saved}");
     }
     // The same where the pattern leaves every older face alone.
-    let (row, report) = face_pattern_of([2, 4, 6], &[2], &[3, 2], 0.0, |_| {});
+    let (row, report) = face_pattern_of([2, 4, 4], &[2], &[], 0.0, |wire| {
+        only_copies(wire, &[2, 3]);
+    });
     let value = |path: &str| row.pointer(&format!("/definition/value/value/{path}"));
     assert_eq!(value("seeds"), Some(&cut), "{row} {report}");
     assert_eq!(value("pattern/needs_replay"), Some(&json!(true)));
@@ -4771,7 +4785,7 @@ fn a_pattern_of_faces_that_are_not_proven_whole_cuts_keeps_its_face_seed() {
     );
     // The shape before the block's own step is not always stored.
     refused(
-        "",
+        "one of its picked faces",
         "a face of the block",
         face_pattern([2, 4, 6], &[1, 2], 0.0, |_| {}),
     );

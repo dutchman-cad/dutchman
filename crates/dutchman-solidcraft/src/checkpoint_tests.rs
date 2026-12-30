@@ -1423,7 +1423,7 @@ fn a_step_is_not_shown_without_a_replay_and_a_stored_state() {
             clock: Default::default(),
             shown: Default::default(),
         };
-        let shown = measuring.shows_step(&history, "synthetic:design:feature#9");
+        let shown = measuring.shows_step(&history, "synthetic:design:feature#9", true);
         assert!(shown.unwrap_err().contains(why));
     }
 }

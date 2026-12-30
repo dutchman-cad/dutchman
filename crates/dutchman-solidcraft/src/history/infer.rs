@@ -143,8 +143,14 @@ pub(crate) trait Host {
 
     /// Whether SolidCraft's replay of `prefix`, which ends with this source feature id, makes the
     /// bodies the design stores right after it. The error says what is missing, and no answer is
-    /// an error too. It has an allowance of its own.
-    fn shows_step(&mut self, _prefix: &History, _feature: &str) -> Result<(), String> {
+    /// an error too. With `every_face` the number of faces of each body has to be known and the
+    /// same as well. It has an allowance of its own.
+    fn shows_step(
+        &mut self,
+        _prefix: &History,
+        _feature: &str,
+        _every_face: bool,
+    ) -> Result<(), String> {
         Err(NOT_REPLAYED.to_owned())
     }
 

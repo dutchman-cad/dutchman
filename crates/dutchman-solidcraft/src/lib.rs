@@ -3900,7 +3900,12 @@ impl history::infer::Host for Measuring<'_, '_> {
         self.shown.start();
     }
 
-    fn shows_step(&mut self, prefix: &history::History, feature: &str) -> Result<(), String> {
+    fn shows_step(
+        &mut self,
+        prefix: &history::History,
+        feature: &str,
+        every_face: bool,
+    ) -> Result<(), String> {
         let (writer, model, step) = (self.writer, self.model, self.step);
         if let Some(why) = writer.memory_refusal() {
             return Err(why);
@@ -3913,7 +3918,7 @@ impl history::infer::Host for Measuring<'_, '_> {
             .after(model, feature)
             .ok_or("the design stores no bodies that can be compared there")?;
         let progress = self.progress;
-        self.shown.of(prefix, |time| {
+        self.shown.of(prefix, feature, || {
             let _measuring = progress.map(|p| p.measuring());
             // Imported steps are still without their shapes while the timeline is mapped.
             let mut prefix = prefix.clone();
@@ -3922,7 +3927,7 @@ impl history::infer::Host for Measuring<'_, '_> {
             let design = writer
                 .history_design(model, &prefix, step, Live::History, false)
                 .map_err(|why| format!("the history up to it could not be written: {why}"))?;
-            verify::states::shows(cli.as_ref(), writer.timeout.min(time), &design, &stored)
+            verify::states::shows(cli.as_ref(), writer.timeout, &design, &stored, every_face)
         })
     }
 
