@@ -668,7 +668,7 @@ relieve) needs no SolidCraft feature and is counted as not needed. Contour flang
 cadmpeg supplies one open chain of sketch lines and arcs, one blind distance along the sketch
 normal, and material on the left or right. Thickness,
 inside bend radius and any supplied K-factor become a separate sheet rule. A flange that states its
-own bend radius keeps it in place of its rule's. An edge flange whose rule states a K-factor maps
+own bend radius keeps it in place of its rule's; one whose own radius couldn't be read isn't mapped. An edge flange whose rule states a K-factor maps
 only onto a sheet with the same one, because SolidCraft's edge flange has none of its own. Flanges
 with a sharp bend (radius 0) are not supported yet; a flat sheet under a rule of sharp bends maps,
 with SolidCraft's own bend radius in its rule.

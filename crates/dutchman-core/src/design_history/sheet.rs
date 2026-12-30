@@ -13,6 +13,14 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
+    // cadmpeg says here that the operation has a bend radius of its own it couldn't read. Its
+    // empty radius must not be taken from the rule.
+    if sheet
+        .pointer("/native_options/f3d:bend_radius_overridden")
+        .is_some()
+    {
+        return Err("its own bend radius, used in place of its rule's, couldn't be read".into());
+    }
     let source_settings = unread_source_settings(sheet, plan);
     if source_settings > 0 && !checked_construction(sheet) {
         return Err("sheet-metal source_settings are not supported yet; their construction has no established SolidCraft equivalent".into());
