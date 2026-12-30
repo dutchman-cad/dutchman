@@ -503,7 +503,7 @@ not measure simultaneously busy CPU cores. Failed worker tasks can retry seriall
 
 The optional `note` string in `dutchman.convert/1` (and each result of
 `dutchman.convert-all/1`) describes a result that is neither a failure nor a loss.
-A part with only sketches says "This part has only sketches; Dutchman wrote them as
+A part with only sketches says "No solid in this file. This part has only sketches; Dutchman wrote them as
 sketches."
 
 Default SolidCraft paths use `.sc`; targets before 0.25.1 use `.solidcraft`.

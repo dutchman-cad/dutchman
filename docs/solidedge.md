@@ -18,7 +18,7 @@ The remaining work is tracked under [#840](https://github.com/dutchman-cad/dutch
 
 When cadmpeg supplies only sketches and helper features, with no geometry SolidCraft can
 import, Dutchman writes a SolidCraft design of those sketches. This also covers stored wire bodies and sheets that
-cannot supply an imported body. The report is `ok` and says: "This part has only sketches; Dutchman wrote them as sketches."
+cannot supply an imported body. The report is `ok` and says: "No solid in this file. This part has only sketches; Dutchman wrote them as sketches."
 
 See `note` in [JSON reports](json.md).
 
