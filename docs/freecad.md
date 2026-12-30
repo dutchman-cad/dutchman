@@ -463,7 +463,8 @@ Body. Examples include:
 - Sweeps along body edges or a 3D sketch; fixed-orientation, guided, twisted, scaled, or
   binormal sweeps and lofts; lofts ending at a point; coils about an axis other than Z; and
   hollow coils beside other bodies.
-- Patterns of bodies, along a path, in two directions, or centered on their original.
+- Patterns of bodies, along a path, in two directions, centered on their original, or that
+  leave out some of their copies.
 
 A hole's thread label and the curves of a 3D sketch are left out of a part that is otherwise
 rebuilt, with a note. The report gives one result per source feature, including the reason

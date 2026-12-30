@@ -282,7 +282,16 @@ pub(crate) fn map(
         return at_points(feature, pattern, &features, &bodies, ctx, preceding);
     }
     let layout = mapped_layout(pattern, ctx)?;
-    if repeated_endpoint(pattern) {
+    if layout.get("skip").is_some()
+        && !crate::VersionGate::SkippedInstances.supported(ctx.target_version)
+    {
+        return Err(format!(
+            "patterns that skip instances need SolidCraft 0.69 or newer (target {})",
+            ctx.target_version.minor()
+        ));
+    }
+    // A replay has to show that the right copies are missing.
+    if repeated_endpoint(pattern) || layout.get("skip").is_some() {
         ctx.pattern_replay_required = true;
     }
     let id = ctx.id();
@@ -829,18 +838,6 @@ fn layout(pattern: Option<&Value>) -> Result<Value, String> {
             Err(format!("cadmpeg does not decode its {} pattern layout yet", form.replace('_', " ")))
         }
         Some("linear") => {
-            // SolidCraft's rectangular pattern fills its whole grid; building it would add
-            // the instances the source suppressed.
-            if let Some(omitted) = pattern
-                .get("omitted_instances")
-                .and_then(Value::as_array)
-                .filter(|omitted| !omitted.is_empty())
-            {
-                return Err(format!(
-                    "patterns that skip grid positions are not supported yet: SolidCraft's rectangular pattern fills the whole grid ({} skipped)",
-                    omitted.len()
-                ));
-            }
             let dir = v3(pattern.get("direction"))
                 .and_then(unit)
                 .ok_or("its direction is not resolved")?;
@@ -880,29 +877,41 @@ fn layout(pattern: Option<&Value>) -> Result<Value, String> {
                 }
             }
             let count1 = instance_count(pattern.get("count"))?;
-            let count2 = pattern
-                .get("second")
-                .filter(|second| !second.is_null())
+            let second = pattern.get("second").filter(|second| !second.is_null());
+            let count2 = second
                 .map(|second| instance_count(second.get("count")))
-                .transpose()?
-                .unwrap_or(1);
-            if count1.saturating_mul(count2) > MAX_INSTANCES {
+                .transpose()?;
+            if count1.saturating_mul(count2.unwrap_or(1)) > MAX_INSTANCES {
                 return Err("patterns with more than 10000 instances are not supported yet".to_owned());
+            }
+            let skipped = skipped(pattern, count1, count2)?;
+            if !skipped.is_empty() {
+                if symmetric(pattern) || second.is_some_and(symmetric) {
+                    return Err("patterns to both sides that skip instances are not supported yet".to_owned());
+                }
+                if let Some(fields) = out.as_object_mut() {
+                    fields.insert("skip".to_owned(), Value::Array(skipped));
+                }
             }
             Ok(out)
         }
         Some("linear_offsets") => {
             let (count, spacing) = regular_locations(pattern.get("offsets"), "linear offsets")?;
             layout(Some(&json!({"kind": "linear", "direction": pattern.get("direction"),
-                "spacing": spacing, "count": count})))
+                "spacing": spacing, "count": count,
+                "omitted_instances": pattern.get("omitted_instances")})))
         }
         Some("circular_angles") => {
             let (mut count, spacing) = regular_locations(pattern.get("angles"), "circular angles")?;
             let span = spacing * (count.saturating_sub(1) as f64);
+            let mut omitted = pattern.get("omitted_instances").cloned();
             if count > 1 && (span - TAU).abs() <= FULL_TURN {
                 // The endpoint coincides with the seed. SolidCraft's full-turn layout
                 // already omits it, so retain just the distinct angular locations.
                 count -= 1;
+                if let Some(omitted) = omitted.as_mut().and_then(Value::as_array_mut) {
+                    omitted.retain(|index| index != &json!([count]));
+                }
             }
             let angle = if count == 1 || (spacing * count as f64 - TAU).abs() <= FULL_TURN {
                 TAU
@@ -910,7 +919,8 @@ fn layout(pattern: Option<&Value>) -> Result<Value, String> {
                 span
             };
             layout(Some(&json!({"kind": "circular", "axis_origin": pattern.get("axis_origin"),
-                "axis_dir": pattern.get("axis_dir"), "angle": angle, "count": count})))
+                "axis_dir": pattern.get("axis_dir"), "angle": angle, "count": count,
+                "omitted_instances": omitted})))
         }
         Some("circular") => {
             let origin = v3(pattern.get("axis_origin")).ok_or("its axis is malformed")?;
@@ -931,13 +941,19 @@ fn layout(pattern: Option<&Value>) -> Result<Value, String> {
             if !degrees.is_finite() {
                 return Err("its angle is malformed".to_owned());
             }
-            Ok(json!({
+            let count = instance_count(pattern.get("count"))?;
+            let mut out = json!({
                 "type": "circular",
                 "origin": origin,
                 "axis": axis,
-                "count": instance_count(pattern.get("count"))?.to_string(),
+                "count": count.to_string(),
                 "angle": format!("{degrees} deg"),
-            }))
+            });
+            let skipped = skipped(pattern, count, None)?;
+            if let Some(fields) = out.as_object_mut().filter(|_| !skipped.is_empty()) {
+                fields.insert("skip".to_owned(), Value::Array(skipped));
+            }
+            Ok(out)
         }
         Some("composite") => composite_layout(pattern),
         Some("scale") => Err("progressively scaled patterns are not supported yet: SolidCraft pattern commands have no scale option".to_owned()),
@@ -947,6 +963,43 @@ fn layout(pattern: Option<&Value>) -> Result<Value, String> {
         Some(other) => Err(format!("{other} patterns are not mapped yet")),
         None => Err("its layout is malformed".to_owned()),
     }
+}
+
+/// The places of the instances the source leaves out, as SolidCraft names them: each by its steps
+/// from the original in the first and the second direction. `second` is `None` for one direction.
+fn skipped(pattern: &Value, first: u64, second: Option<u64>) -> Result<Vec<Value>, String> {
+    let Some(omitted) = pattern.get("omitted_instances").filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let omitted = omitted
+        .as_array()
+        .ok_or("its skipped instances are malformed")?;
+    let mut places = std::collections::BTreeSet::new();
+    for index in omitted {
+        let steps: Option<Vec<i64>> = index
+            .as_array()
+            .and_then(|steps| steps.iter().map(Value::as_i64).collect());
+        let (along, across) = match (steps.as_deref(), second) {
+            (Some([along]), None) => (*along, 0),
+            (Some([along, across]), Some(_)) => (*along, *across),
+            _ => return Err("its skipped instances are malformed".to_owned()),
+        };
+        if (along, across) == (0, 0) {
+            return Err(
+                "patterns that skip their original are not supported yet: SolidCraft always keeps it"
+                    .to_owned(),
+            );
+        }
+        let within = |step: i64, count: u64| u64::try_from(step).is_ok_and(|step| step < count);
+        if !within(along, first) || !within(across, second.unwrap_or(1)) {
+            return Err("it skips an instance outside its own layout".to_owned());
+        }
+        places.insert((along, across));
+    }
+    Ok(places
+        .into_iter()
+        .map(|(along, across)| json!([[0, along, across]]))
+        .collect())
 }
 
 /// Explicit locations fit a regular pattern only when every interval is equal.
@@ -1484,11 +1537,27 @@ mod tests {
                    "spacing2": "15 mm"})
         );
         let mut skipping = linear.clone();
-        skipping["omitted_instances"] = json!([[1, 1], [2, 0]]);
+        skipping["omitted_instances"] = json!([[2, 0], [1, 1]]);
         assert_eq!(
-            layout(Some(&skipping)).unwrap_err(),
-            "patterns that skip grid positions are not supported yet: SolidCraft's rectangular pattern fills the whole grid (2 skipped)"
+            layout(Some(&skipping)).unwrap()["skip"],
+            json!([[[0, 1, 1]], [[0, 2, 0]]])
         );
+        for (index, why) in [
+            (json!([0, 0]), "skip their original"),
+            (json!([3, 0]), "outside its own layout"),
+            (json!([1, 2]), "outside its own layout"),
+            (json!([-1, 0]), "outside its own layout"),
+            (json!([1]), "malformed"),
+        ] {
+            skipping["omitted_instances"] = json!([index]);
+            let refused = layout(Some(&skipping)).unwrap_err();
+            assert!(refused.contains(why), "{refused}");
+        }
+        skipping["omitted_instances"] = json!([[1, 1]]);
+        skipping["second"]["symmetric"] = json!(true);
+        let refused = layout(Some(&skipping)).unwrap_err();
+        assert!(refused.contains("both sides"), "{refused}");
+        skipping["second"]["symmetric"] = json!(false);
         skipping["omitted_instances"] = json!([]);
         assert_eq!(layout(Some(&skipping)), layout(Some(&linear)));
     }
@@ -1575,6 +1644,35 @@ mod tests {
         let mapped = layout(Some(&ends)).unwrap();
         assert_eq!(mapped["count"], "5");
         assert_eq!(mapped["angle"], "360 deg");
+    }
+
+    #[test]
+    fn a_circular_pattern_leaves_out_what_its_source_skips() {
+        let around = |kind: &str, extra: Value| {
+            let mut pattern = json!({"kind": kind, "axis_origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "axis_dir": {"x": 0.0, "y": 0.0, "z": 1.0}, "omitted_instances": [[1], [3]]});
+            for (key, value) in extra.as_object().unwrap() {
+                pattern[key] = value.clone();
+            }
+            pattern
+        };
+        let skip = json!([[[0, 1, 0]], [[0, 3, 0]]]);
+        let whole = layout(Some(&around("circular", json!({"angle": TAU, "count": 4})))).unwrap();
+        assert_eq!(whole["skip"], skip);
+        assert_eq!(whole["count"], "4");
+        // The fourth place of this turn is the original's own, which SolidCraft's turn leaves out.
+        let third = TAU / 3.0;
+        let closing = around(
+            "circular_angles",
+            json!({"angles": [0.0, third, 2.0 * third, TAU]}),
+        );
+        let closing = layout(Some(&closing)).unwrap();
+        assert_eq!(closing["count"], "3");
+        assert_eq!(closing["skip"], json!([[[0, 1, 0]]]));
+        let part = around("circular_angles", json!({"angles": [0.0, 0.5, 1.0, 1.5]}));
+        assert_eq!(layout(Some(&part)).unwrap()["skip"], skip);
+        let short = around("circular", json!({"angle": TAU, "count": 3}));
+        assert!(layout(Some(&short)).unwrap_err().contains("outside"));
     }
 
     #[test]
