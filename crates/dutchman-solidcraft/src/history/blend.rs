@@ -4427,7 +4427,8 @@ fn rebuilt_length(edge: &ReplayedEdge, input: &Input, slack: f64) -> bool {
 
 /// Whether `edge` is `input` with ends the source stored within its own tolerance. The middle
 /// of the source's curve must still be the middle of the rebuilt edge, so that the curve itself
-/// ends where the rebuilt edge does.
+/// ends where the rebuilt edge does. A straight edge may also end elsewhere within that tolerance:
+/// a face that lies that close to another can be moved onto it.
 fn stored_ends_fit(input: &Input, edge: &ReplayedEdge) -> bool {
     let close = |a: V3, b: V3| {
         a.iter()
@@ -4435,7 +4436,16 @@ fn stored_ends_fit(input: &Input, edge: &ReplayedEdge) -> bool {
             .all(|(a, b)| (a - b).abs() <= TOLERANCE + input.slack)
     };
     let (start, end) = input.ends;
-    near(input.point, edge.mid)
+    // An end that lies elsewhere moves the middle of a straight edge by half as much. There it is
+    // enough that the picked point is on the rebuilt edge.
+    let along = || {
+        let middle = scale(add(edge.start, edge.end), 0.5);
+        input.straight
+            && straight(edge)
+            && near(edge.mid, middle)
+            && on_segment(input.point, (edge.start, edge.end))
+    };
+    (near(input.point, edge.mid) || along())
         && ((close(start, edge.start) && close(end, edge.end))
             || (close(start, edge.end) && close(end, edge.start)))
 }
@@ -5727,6 +5737,17 @@ mod tests {
             let mut far = edge.clone();
             far.end = super::add(far.end, super::scale(along, OFF));
             assert!(selected(&input, &far).is_err());
+            // The middle of a straight edge goes with its ends.
+            let mut moved = edge.clone();
+            moved.mid = super::add(moved.mid, super::scale(along, OFF / 2.0));
+            if input.straight {
+                moved.length += OFF;
+                far.mid = super::add(far.mid, super::scale(along, OFF));
+                far.length += 2.0 * OFF;
+                let refused = selected(&input, &far).unwrap_err();
+                assert!(refused.contains("has other ends"), "{refused}");
+            }
+            assert_eq!(selected(&input, &moved).is_ok(), input.straight);
             // Another middle: the curve itself ends elsewhere.
             let mut shifted = edge.clone();
             shifted.mid = super::add(shifted.mid, super::scale(input.tangent, OFF));
