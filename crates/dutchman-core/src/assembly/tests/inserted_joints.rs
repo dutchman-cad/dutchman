@@ -158,6 +158,25 @@ fn copies_placed_differently_each_take_the_joint_with_their_own_value() {
 }
 
 #[test]
+fn a_part_grounded_in_a_design_is_held_in_every_copy_of_it() {
+    // The finger stands lower in the second copy, so each copy is a component of its own.
+    let ground = json!({"id": "ground", "operands": {"kind": "grounded", "value": {
+        "connector": side(FINGER, IDENTITY)}}});
+    let model = hands(Some(lower()), false, ground);
+    let (assembly, notes) = local_components(&model).unwrap().unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    let held: Vec<_> = assembly
+        .held
+        .iter()
+        .map(|path| world_at(&assembly, path).unwrap())
+        .collect();
+    for (hand, z) in [(first(), -7.0), (second(), -12.0)] {
+        let finger = compose(&hand, &at([5.0, 0.0, z], 0.0));
+        assert!(held.iter().any(|world| near(world, &finger)), "{held:?}");
+    }
+}
+
+#[test]
 fn a_copy_whose_stored_parts_do_not_hold_the_joint_says_so() {
     let model = hands(Some(lower()), false, finger_joint("fixed"));
     let (assembly, notes) = local_components(&model).unwrap().unwrap();

@@ -1964,18 +1964,23 @@ fn local_components_in_document(
         .filter_map(|id| tree.paths.get(id))
         .map(|located| located.path.clone())
         .collect();
+    let grounded: BTreeSet<&str> = model
+        .ir
+        .design
+        .scopes
+        .iter()
+        .flat_map(|scope| scope.occurrences.iter())
+        .filter(|(id, state)| {
+            state.grounded == Some(true) && crate::joints::grounded_to_parent(id.as_str())
+        })
+        .map(|(id, _)| id.as_str())
+        .collect();
+    // A part is held in every copy of the component that states it.
     held.extend(
-        model
-            .ir
-            .design
-            .scopes
+        tree.paths
             .iter()
-            .flat_map(|scope| scope.occurrences.iter())
-            .filter(|(id, state)| {
-                state.grounded == Some(true) && crate::joints::grounded_to_parent(id.as_str())
-            })
-            .filter_map(|(id, _)| tree.paths.get(id.as_str()))
-            .map(|located| located.path.clone()),
+            .filter(|(id, _)| grounded.contains(products::source_occurrence_id(id).as_ref()))
+            .map(|(_, located)| located.path.clone()),
     );
     held.sort();
     held.dedup();
