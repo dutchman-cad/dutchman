@@ -677,6 +677,8 @@ pub struct StateIndex<'a> {
     /// [`FEWEST_KEPT_STATES`], at most `record_room` records.
     resolved: RefCell<BTreeMap<&'a str, Rc<StoredState>>>,
     record_room: usize,
+    /// [`COMPARED_RECORDS`], smaller in tests.
+    compare_room: usize,
     /// The ids in `resolved`, the one read last at the end.
     cache_order: RefCell<VecDeque<&'a str>>,
     /// The evaluations whose state cannot be composed, or whose base cannot.
@@ -804,6 +806,7 @@ impl<'a> StateIndex<'a> {
             evaluations: Evaluations::new(&ir.design.evaluations),
             resolved: RefCell::new(BTreeMap::new()),
             record_room: KEPT_RECORDS,
+            compare_room: COMPARED_RECORDS,
             cache_order: RefCell::new(VecDeque::new()),
             failed: RefCell::new(BTreeSet::new()),
             chains: OnceCell::new(),
@@ -2717,8 +2720,11 @@ impl<'a> StateIndex<'a> {
             }) && list("unsampled_faces").is_some_and(Vec::is_empty)
                 && list("faces").map(Vec::len) == list("face_owners").map(Vec::len)
         };
+        if !self.comparable_around(feature) {
+            return Err(TOO_LARGE);
+        }
         if self.rests_on_assumed(feature) {
-            return Err("a shape stored beside the step is only assumed to be the one there");
+            return Err(ONLY_ASSUMED);
         }
         let before = self
             .input_topology(feature)
@@ -2731,6 +2737,51 @@ impl<'a> StateIndex<'a> {
             .filter(whole)
             .ok_or("the file does not store the whole shape right after the step")?;
         Ok((before, after))
+    }
+
+    /// Whether the states beside `feature` are small enough to copy their records for a
+    /// comparison. Asked before anything copies them, and the state after the step is not even
+    /// composed when the one before is too large. A side that is not stored has nothing to copy.
+    fn comparable_around(&self, feature: &str) -> bool {
+        let small = |evaluation: Option<&'a Evaluation>| {
+            evaluation
+                .and_then(|evaluation| self.resolve(evaluation))
+                .is_none_or(|state| record_count(state.state.records()) <= self.compare_room)
+        };
+        small(input_evaluation(self, feature, None)) && small(self.result_evaluation(feature))
+    }
+
+    /// [`Self::shapes_around`], or only the bodies `feature` changed, made, or used up where the
+    /// model can't be sampled whole: it has too many faces, or one that can't be read. Every
+    /// body left out has the same records before and after, so each of its faces is still on its
+    /// surface. Where the changed bodies can't be read either, the error is the one for the whole
+    /// shapes.
+    pub fn changed_shapes_around(&self, feature: &str) -> Result<(Value, Value), &'static str> {
+        let why = match self.shapes_around(feature) {
+            Err(why) if why != TOO_LARGE && why != ONLY_ASSUMED => why,
+            settled => return settled,
+        };
+        let Some((Some(before), after)) = self.around(feature) else {
+            return Err(why);
+        };
+        let held = body_records(before.records()).ok_or(why)?;
+        let left = body_records(after.records()).ok_or(why)?;
+        let changed: BTreeSet<&str> = held
+            .keys()
+            .chain(left.keys())
+            .filter(|body| held.get(*body) != left.get(*body))
+            .map(String::as_str)
+            .collect();
+        let sampled = |state: &ResolvedState| {
+            let part = only_bodies(state.records(), &changed)?;
+            let shape = sample_records(&part, Vec::new())?;
+            let count = |key: &str| shape.get(key).and_then(Value::as_array).map(Vec::len);
+            (count("unsampled_faces") == Some(0)
+                && count("faces") == Some(part.faces.len())
+                && count("face_owners") == Some(part.faces.len()))
+            .then_some(shape)
+        };
+        Ok((sampled(&before).ok_or(why)?, sampled(&after).ok_or(why)?))
     }
 
     /// The current state that holds the model as it is immediately after `feature`.
@@ -3639,6 +3690,14 @@ pub fn topology(ir: &CadIr, body: &StateBody) -> Option<Topology> {
 /// The most edges of a stored input state the projection samples.
 const SAMPLED_EDGES: usize = 2_000;
 
+/// The most records of a state (faces, edges, curves, and all others) that are copied to compare
+/// it with the state on the other side of a step. A box has about 20 for each face, so this is a
+/// model of some 10,000 faces. The largest real one so far has 2,412 faces.
+const COMPARED_RECORDS: usize = 200_000;
+
+const TOO_LARGE: &str = "a shape stored beside the step is too large to compare";
+const ONLY_ASSUMED: &str = "a shape stored beside the step is only assumed to be the one there";
+
 /// The state whose change last wrote the bodies `evaluation` holds. Two states share it only when
 /// every state between them records an empty difference. A change to any body, a name or a
 /// placement ends the search, because the difference doesn't say which body it belongs to.
@@ -3911,6 +3970,79 @@ fn sample_input(state: &StoredState) -> Option<Value> {
     } else {
         Vec::new()
     };
+    sample_records(records, entity_names)
+}
+
+/// The records of the bodies `wanted` of `records` that sampling reads, with everything they are
+/// made of. `None` when they have too many faces or edges, or when one of their edges also bounds
+/// a face of another body: the faces beside it would not all be there.
+fn only_bodies(records: &Topology, wanted: &BTreeSet<&str>) -> Option<Topology> {
+    fn kept<T: Clone>(rows: &[T], keeps: impl Fn(&T) -> bool) -> Vec<T> {
+        rows.iter().filter(|row| keeps(row)).cloned().collect()
+    }
+    fn ids<'a, T>(rows: &'a [T], id: impl Fn(&'a T) -> &'a str) -> BTreeSet<&'a str> {
+        rows.iter().map(id).collect()
+    }
+    let bodies = kept(&records.bodies, |row| wanted.contains(row.id.as_str()));
+    let held = ids(&bodies, |row| row.id.as_str());
+    let regions = kept(&records.regions, |row| held.contains(row.body.as_str()));
+    let held = ids(&regions, |row| row.id.as_str());
+    let shells = kept(&records.shells, |row| held.contains(row.region.as_str()));
+    let held = ids(&shells, |row| row.id.as_str());
+    let faces = kept(&records.faces, |row| held.contains(row.shell.as_str()));
+    if faces.len() > SAMPLED_EDGES {
+        return None;
+    }
+    let held = ids(&faces, |row| row.id.as_str());
+    let loops = kept(&records.loops, |row| held.contains(row.face.as_str()));
+    let held = ids(&loops, |row| row.id.as_str());
+    let coedges = kept(&records.coedges, |row| {
+        held.contains(row.owner_loop.as_str())
+    });
+    let held = ids(&coedges, |row| row.edge.as_str());
+    let shared = records
+        .coedges
+        .iter()
+        .filter(|row| held.contains(row.edge.as_str()));
+    if held.len() > SAMPLED_EDGES || shared.count() != coedges.len() {
+        return None;
+    }
+    let edges = kept(&records.edges, |row| held.contains(row.id.as_str()));
+    let held: BTreeSet<&str> = edges
+        .iter()
+        .flat_map(|row| [row.start(), row.end()])
+        .flatten()
+        .map(|id| id.as_str())
+        .collect();
+    let vertices = kept(&records.vertices, |row| held.contains(row.id.as_str()));
+    let held = ids(&vertices, |row| row.point.as_str());
+    let points = kept(&records.points, |row| held.contains(row.id.as_str()));
+    let held: BTreeSet<&str> = edges
+        .iter()
+        .filter_map(|row| row.curve())
+        .map(|id| id.as_str())
+        .collect();
+    let curves = kept(&records.curves, |row| held.contains(row.id.as_str()));
+    let held = ids(&faces, |row| row.surface.as_str());
+    let surfaces = kept(&records.surfaces, |row| held.contains(row.id.as_str()));
+    Some(Topology {
+        bodies,
+        regions,
+        shells,
+        faces,
+        loops,
+        coedges,
+        edges,
+        vertices,
+        points,
+        curves,
+        surfaces,
+        ..Topology::default()
+    })
+}
+
+/// [`sample_input`] of `records`, whose entities have the names `entity_names`.
+fn sample_records(records: &Topology, entity_names: Vec<Value>) -> Option<Value> {
     // One record at a time becomes JSON, and only the fields read here are kept: the JSON of
     // a whole state is many times its records.
     let faces = by_id(&records.faces, |mut row| {

@@ -1,6 +1,8 @@
 //! Extrudes that pick an unnamed part of a sketch, on synthetic boxes built in code.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use std::collections::BTreeSet;
+
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
@@ -305,4 +307,53 @@ fn a_body_the_reader_only_assumed_picks_no_region() {
     );
     let said = regions_with(&ir, report).unwrap_err();
     assert!(said.contains(TODAY), "{said}");
+}
+
+#[test]
+fn the_bodies_a_step_changed_are_read_where_the_whole_model_is_too_large() {
+    use crate::design_history::states::StateIndex;
+    let at = |n: u32, high: f64| {
+        let x = 20. * f64::from(n);
+        block(&format!("b{n}"), [x, 0., 0.], [x + 10., 10., high])
+    };
+    let before: Vec<Value> = (0..170).map(|n| at(n, 10.)).collect();
+    // One body grows, one is used up, and one is made.
+    let mut after = before.clone();
+    after[3] = at(3, 12.);
+    after[5] = at(200, 10.);
+    let around = |after: &[Value]| {
+        let ir = design_only(
+            vec![
+                feature(1, "Base", extrude(2, Some(blind(5.)), new_body())),
+                feature(2, "Cut", unnamed(extrude(1, Some(blind(5.)), cut()))),
+            ],
+            vec![square_sketch(2, 1), rectangles(2, &[[0., 0., 10., 10.]])],
+            None,
+        );
+        let states = [state(1, 1, &before), state(2, 2, after)];
+        let ir = stored(&ir, states.into_iter());
+        let index = StateIndex::new(&ir);
+        let whole = index.shapes_around(&feature_id(2)).unwrap_err();
+        index
+            .changed_shapes_around(&feature_id(2))
+            .map_err(|why| (why, whole))
+    };
+    let owners = |shape: &Value| -> BTreeSet<String> {
+        let rows = shape["face_owners"].as_array().unwrap();
+        assert_eq!(rows.len(), shape["faces"].as_array().unwrap().len());
+        rows.iter()
+            .map(|row| row["body"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let named =
+        |all: &[u32]| BTreeSet::from_iter(all.iter().map(|n| format!("synthetic:b{n}:body#0")));
+    let (old, new) = around(&after).unwrap();
+    assert_eq!(owners(&old), named(&[3, 5]));
+    assert_eq!(owners(&new), named(&[3, 200]));
+    // Nothing is left out unseen: an edge shared with an unchanged body refuses the comparison.
+    after[3]["coedges"][0]["edge"] = after[4]["coedges"][0]["edge"].clone();
+    let (why, whole) = around(&after).unwrap_err();
+    // The reason still says which of the two shapes is not there as a whole.
+    assert_eq!(why, whole);
+    assert!(why.contains("right before the step"), "{why}");
 }

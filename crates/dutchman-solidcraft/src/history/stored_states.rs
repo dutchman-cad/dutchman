@@ -294,6 +294,108 @@ mod tests {
             .all(|why| why.contains("another face")));
     }
 
+    #[test]
+    fn a_large_model_settles_the_moved_face_of_the_body_it_changed() {
+        let mut model = design();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let cube = wire["design"]["evaluations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "test:design:evaluation#2")
+            .unwrap()["content"]["delta"]["records"]
+            .clone();
+        assert_eq!(cube["faces"].as_array().unwrap().len(), 6);
+        // More faces than are read of a model, all of them on cubes the step leaves as they are.
+        let mut first = cube.clone();
+        for n in 0..340 {
+            let copy = cube
+                .to_string()
+                .replace("synthetic:cube:", &format!("synthetic:other{n}:"));
+            let copy: Value = serde_json::from_str(&copy).unwrap();
+            for (arena, rows) in first.as_object_mut().unwrap() {
+                let more = copy[arena].as_array().unwrap().clone();
+                rows.as_array_mut().unwrap().extend(more);
+            }
+        }
+        // The step raises the top of the first cube by 2 mm.
+        let mut second = first.clone();
+        for (arena, key) in [
+            ("points", "position"),
+            ("surfaces", "origin"),
+            ("curves", "origin"),
+        ] {
+            let count = cube[arena].as_array().unwrap().len();
+            for row in &mut second[arena].as_array_mut().unwrap()[..count] {
+                raise(row, key);
+            }
+        }
+        let state = |n: usize, records: &Value| {
+            json!({"id": format!("test:design:evaluation#{n}"), "scope": SCOPE,
+                "status": "current", "of": {"kind": "state", "value": {"kind": "after",
+                    "value": {"kind": "feature", "value": feature_id(n)}}},
+                "content": {"base": {"kind": "empty"}, "delta": {"records": records,
+                    "removed": [], "names": [], "owners": {}, "members": {},
+                    "instance_bodies": [], "poses": []}}})
+        };
+        wire["design"]["evaluations"] = json!([state(1, &first), state(2, &second)]);
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+
+        let arenas = json!({});
+        let mut ctx = super::super::Context::testing(&arenas);
+        ctx.set_source(&model);
+        assert!(ctx.states().unwrap().shapes_around(&feature_id(2)).is_err());
+        let checked = |kind: &str, key: &str, stated: &str| -> Vec<Result<(), String>> {
+            let faces = cube["faces"].as_array().unwrap().iter();
+            faces
+                .map(|face| {
+                    let step = json!({"id": feature_id(2), "definition": {"kind": "operation",
+                        "value": {"kind": kind, "value": {"op": "new_body",
+                            "extent": {"kind": "one_sided", "side": {
+                                "termination": {"kind": "blind", "length": 2.0}}},
+                            key: {"kind": stated,
+                                "value": {"state": "input", "faces": [face["id"]]}}}}}});
+                    super::super::face_profile::settled::check(&step, &ctx)
+                })
+                .collect()
+        };
+        for kind in ["move_face", "delete_face"] {
+            let found = checked(kind, "faces", "historical");
+            assert_eq!(
+                found.iter().filter(|found| found.is_ok()).count(),
+                1,
+                "{found:?}"
+            );
+        }
+        // An extrude can start from a cube it leaves as it is, so it needs all of them.
+        let found = checked("extrude", "profile", "historical_faces");
+        assert!(
+            found
+                .iter()
+                .all(|found| found.as_ref().is_err_and(|why| why.contains("whole shape"))),
+            "{found:?}"
+        );
+    }
+
+    /// Moves every point stored under `key` in `value` from 10 mm to 12 mm along Z.
+    fn raise(value: &mut Value, key: &str) {
+        match value {
+            Value::Object(fields) => {
+                for (name, child) in fields {
+                    if name != key {
+                        raise(child, key);
+                    } else if let Some(z) = child.get_mut("z") {
+                        if z.as_f64() == Some(10.0) {
+                            *z = json!(12.0);
+                        }
+                    }
+                }
+            }
+            Value::Array(rows) => rows.iter_mut().for_each(|row| raise(row, key)),
+            _ => {}
+        }
+    }
+
     /// The stored states taken for a history of [`design`]: an extrude, a fillet and a chamfer.
     /// `imported`: the first step is written as the body the design ends with.
     fn measured_design(imported: bool, losses: &[(&str, &str)]) -> BTreeMap<usize, StoredStep> {

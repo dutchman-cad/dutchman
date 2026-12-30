@@ -5016,6 +5016,43 @@ fn the_shapes_around_a_step_are_only_the_whole_ones_right_beside_it() {
 }
 
 #[test]
+fn shapes_too_large_to_compare_are_refused_before_anything_copies_them() {
+    let ir = history(|earlier, _| {
+        let mut grown = earlier.clone();
+        add(&mut grown, &named_body(earlier, "grown"));
+        vec![state(1, 1, earlier), state(2, 2, &grown)]
+    });
+    let mut index = super::StateIndex::new(&ir);
+    let small = index.resolve(&ir.design.evaluations[0]).unwrap();
+    let small = super::record_count(small.state.records());
+    // The reader assumed something: that is asked only of states that are small enough.
+    let mut report = crate::Report::default();
+    report.push_coded(
+        crate::Severity::Degraded,
+        "history",
+        "f3d/history.state-body-inherited",
+        "bodies in a wording that is not known".to_owned(),
+    );
+    index.doubt(super::Doubts::read(report.losses(), &ir));
+    // Every record counts, not only the faces. A state before the step that is too large leaves
+    // the one after it unread.
+    for (room, composed) in [(small, 2), (small - 1, 1)] {
+        index.release_states();
+        index.compare_room = room;
+        work();
+        let whole = index.shapes_around(&feature_id(2)).unwrap_err();
+        assert!(whole.contains("too large"), "{whole}");
+        assert_eq!(index.changed_shapes_around(&feature_id(2)), Err(whole));
+        let done = work();
+        assert_eq!(done.composed.len(), composed);
+        assert!(done.sampled.is_empty());
+    }
+    index.compare_room = super::COMPARED_RECORDS;
+    let assumed = index.changed_shapes_around(&feature_id(2)).unwrap_err();
+    assert!(assumed.contains("only assumed"), "{assumed}");
+}
+
+#[test]
 fn a_round_face_of_an_input_state_states_the_way_it_runs_its_edges() {
     let ir = history(|earlier, nothing| {
         let mut before = earlier.clone();

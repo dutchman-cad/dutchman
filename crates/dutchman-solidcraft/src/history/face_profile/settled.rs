@@ -46,10 +46,15 @@ pub(in super::super) fn check(feature: &Value, ctx: &Context) -> Result<(), Stri
         .get("id")
         .and_then(Value::as_str)
         .ok_or("the step has no identity")?;
-    let (before, after) = ctx
+    let states = ctx
         .states()
-        .ok_or("the file stores no shapes around the step")?
-        .shapes_around(id)?;
+        .ok_or("the file stores no shapes around the step")?;
+    // An extrude can take a face of a body it leaves as it was, so it needs every body.
+    let (before, after) = if kind == "extrude" {
+        states.shapes_around(id)?
+    } else {
+        states.changed_shapes_around(id)?
+    };
     judge(kind, definition, &picked, &before, &after)
 }
 
