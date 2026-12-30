@@ -54,7 +54,7 @@ volume. When the file stores none there, the bodies after a later step count, or
 body. These prove the steps up to there together, not each one: a wrong step whose effect a later
 one removes again is not noticed. Without a match, or without SolidCraft to compare with, the
 history stops at the step and says what was assumed. A design with more than eight such steps
-compares neighbours together first, and tells them apart when that fails. All these comparisons of
+compares neighbors together first, and tells them apart when that fails. All these comparisons of
 one part share the time limit of one, and nothing else uses it up; when it runs out, the history
 stops at the first step not confirmed yet. A reading that cadmpeg always gave stays as it was, also where it now says that it
 is assumed. A thread is kept as stated, because its position doesn't show in the body.
