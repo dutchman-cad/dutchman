@@ -42,6 +42,15 @@ pub(super) fn body_free_marker(operation: &Value) -> Option<&'static str> {
     }
 }
 
+/// Why a pasted component that changes the bodies stops the history.
+pub(crate) const PASTE_CHANGES_BODIES: &str =
+    "a pasted component that changes the design's bodies is not supported yet";
+
+/// Whether this is Fusion's Copy/Paste of a component.
+pub(super) fn pastes_a_component(operation: &Value) -> bool {
+    kind(operation) == Some("native") && text(payload(operation), "kind") == Some("f3d:CopyPaste")
+}
+
 pub(super) fn project(
     operation: &Value,
     feature: &str,
@@ -78,6 +87,7 @@ fn name_step(step: Option<&str>, reason: String) -> String {
         Some("delete_faces") => "face deletion",
         Some("replace_faces") => "face replacement",
         Some("transform_bodies") => "body move",
+        Some("extract") => "body copy",
         Some("split") => "split",
         Some("combine") => "combine",
         _ => return reason,
@@ -229,7 +239,7 @@ fn project_operation(
                 super::hole::project(operation, feature, plan, sketches, binder)
             }
         }
-        Some("thread") => super::hole::thread(payload(operation), feature),
+        Some("thread") => super::hole::thread(payload(operation), binder),
         Some("pattern") => {
             super::pattern::project(payload(operation), feature, plan, sketches, binder)
         }
@@ -246,6 +256,12 @@ fn project_operation(
             super::sheet::project(payload(operation), feature, plan, sketches, binder)
         }
         Some("stored") => {
+            if super::body::pasted::is_cut(operation) {
+                return Err(super::body::pasted::cut_refusal(operation, feature, plan));
+            }
+            if let Some(reason) = plan.cuts.get(feature) {
+                return Err(reason.clone());
+            }
             let value = payload(operation);
             refuse_stated(
                 value,
@@ -286,10 +302,13 @@ fn project_operation(
                 }
                 None => json!({"kind":"unresolved"}),
             };
-            Ok((
-                json!({"kind":"base_feature","value":{"bodies":bodies}}),
-                Vec::new(),
-            ))
+            let mut held = json!({"bodies":bodies});
+            if let (Some(why), Some(fields)) =
+                (super::body::pasted::note(operation), held.as_object_mut())
+            {
+                fields.insert("unsourced".into(), json!(why));
+            }
+            Ok((json!({"kind":"base_feature","value":held}), Vec::new()))
         }
         Some("primitive") => {
             let value = payload(operation);
@@ -305,6 +324,13 @@ fn project_operation(
             "move_faces" | "delete_faces" | "replace_faces" | "transform_bodies" | "split"
             | "combine" | "delete_bodies",
         ) => super::body::project(operation, feature, plan, sketches, binder),
+        Some("reverse_bodies") => {
+            Err("reversing the faces of surface bodies is not supported yet".into())
+        }
+        // Other sources state a refinement or a linked part as a copy too.
+        Some("extract") if super::body::pasted::is_copy(feature, operation) => {
+            super::body::project(operation, feature, plan, sketches, binder)
+        }
         Some("unresolved") if text(payload(operation), "family") == Some("thread") => Err("threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces, and whether it is cosmetic or modeled are unknown".into()),
         Some("unresolved") => Err(super::json::kind_reason(
             "the source states only its family",
@@ -1370,6 +1396,14 @@ pub(super) const OTHER_COMPONENTS: &str =
 /// Whether all steps that can build a body belong to one component. A sketch or datum
 /// of another component builds none, so it does not hide whose the saved bodies are.
 pub(super) fn one_component_builds(plan: &Plan) -> bool {
+    // A mirrored copy has bodies in a component of its own, whichever component lists the step.
+    if plan
+        .owners
+        .keys()
+        .any(|id| step_operation(id, plan).is_some_and(super::mirrored::brings_bodies))
+    {
+        return false;
+    }
     let mut builders = plan.owners.iter().filter(|(id, _)| {
         !plan.constructions.contains(*id)
             && !matches!(
@@ -2476,6 +2510,22 @@ fn open_profile_side(operation: &Value) -> Result<Option<&str>, String> {
     Ok(side)
 }
 
+/// A profile selected by a rule, with the picks the source says the rule came to in its place.
+/// `None` for any other profile, and for a rule that also removes or extends picks.
+fn listed_rule(selection: &Value) -> Option<Value> {
+    let picks = selection.get("picks")?;
+    if kind(picks) != Some("rule") {
+        return None;
+    }
+    let listed = super::extent::listed_picks(picks).ok()??;
+    let mut selection = selection.clone();
+    selection
+        .as_object_mut()
+        .filter(|_| !listed.is_empty())?
+        .insert("picks".into(), json!({"kind": "named", "value": listed}));
+    Some(selection)
+}
+
 pub(super) fn extrude(
     operation: &Value,
     feature: &str,
@@ -2498,6 +2548,12 @@ pub(super) fn extrude(
         ) {
             fields.insert("profile".into(), whole);
         }
+    }
+    if let (Some(listed), Some(fields)) = (
+        operation.get("profile").and_then(listed_rule),
+        operation.as_object_mut(),
+    ) {
+        fields.insert("profile".into(), listed);
     }
     let operation = &operation;
     if let Some(mode) = operation.get("mode").filter(|v| !v.is_null()) {
@@ -3102,8 +3158,8 @@ pub(super) fn input_axis_producer(feature: &str, plan: &Plan, states: &[Value]) 
         .iter()
         .filter(|edge| text(edge, "curve_kind") == Some("line"))
         .filter(|edge| {
-            edge.get("start").and_then(&on_axis) == Some(true)
-                && edge.get("end").and_then(&on_axis) == Some(true)
+            edge.get("start").and_then(on_axis) == Some(true)
+                && edge.get("end").and_then(on_axis) == Some(true)
         })
         .collect();
     let [edge] = matches.as_slice() else {
@@ -6620,6 +6676,36 @@ mod face_extent_tests {
             "span":span,"output":output});
         let (row, _) = extrude(&operation, &feature_id(2), &plan, &sketches, &binder).unwrap();
         assert_eq!(row["value"]["profile"]["value"]["kind"], "historical");
+        // The picks a rule came to say the same, unless it also removes some or goes past them.
+        // They carry no name of their own.
+        let mut listed = faces["picks"]["value"].clone();
+        listed[0].as_object_mut().unwrap().remove("native");
+        let listed = &listed;
+        let mut by_name = operation.clone();
+        by_name["profile"]["picks"]["value"] = listed.clone();
+        let (row, _) = extrude(&by_name, &feature_id(2), &plan, &sketches, &binder).unwrap();
+        assert_eq!(row["value"]["profile"]["value"]["kind"], "historical");
+        let term = json!({"rule":{"kind":"native","value":"f3d:operand_group"},
+            "seeds":[{"target":{"kind":"native","value":{}}}]});
+        let mut tangent = term.clone();
+        tangent["propagation"] = json!({"kind":"tangent"});
+        for (terms, excluded, resolved, same) in [
+            (&term, json!([]), listed, true),
+            (&term, listed.clone(), listed, false),
+            (&tangent, json!([]), listed, false),
+            (&term, json!([]), &json!([]), false),
+            (&term, json!([]), &Value::Null, false),
+        ] {
+            let mut by_rule = operation.clone();
+            by_rule["profile"]["picks"] = json!({"kind":"rule","value":{
+                "terms":[terms],"excluded":excluded,"resolved":resolved}});
+            let found = extrude(&by_rule, &feature_id(2), &plan, &sketches, &binder);
+            if same {
+                assert_eq!(found.unwrap().0, row);
+            } else {
+                assert!(found.unwrap_err().contains("not a named pick"));
+            }
+        }
         operation.as_object_mut().unwrap().remove("direction");
         assert!(
             extrude(&operation, &feature_id(2), &plan, &sketches, &binder)
@@ -6708,7 +6794,8 @@ mod sheet_output_tests {
 
     #[test]
     fn a_surface_that_names_every_input_body_keeps_its_target_list_and_is_refused() {
-        let empty = json!({});
+        let empty = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
         let mut plan = super::Plan::new(&empty).unwrap();
         plan.input_topologies
             .push(json!({"input_of":"consumer","bodies":["body-a"]}));

@@ -385,6 +385,12 @@ fn end(
             if let (Some(offset), Some(fields)) = (number(stop, "offset"), out.as_object_mut()) {
                 fields.insert("offset".into(), source.dimension(offset, "mm", None));
             }
+            if let (Some(far), Some(fields)) = (
+                stop.get("far").and_then(Value::as_bool),
+                out.as_object_mut(),
+            ) {
+                fields.insert("far".into(), json!(far));
+            }
             out
         }
         _ => return Err("where it ends is not known".to_owned()),

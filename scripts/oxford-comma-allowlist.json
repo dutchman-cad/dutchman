@@ -1,5 +1,10 @@
 [
   {
+    "path": "crates/dutchman-solidcraft/src/history/assumed/tests.rs",
+    "text": ", corner and ",
+    "reason": "cadmpeg's own text, word for word"
+  },
+  {
     "path": "crates/dutchman/src/present.rs",
     "text": ", 76 kept and ",
     "reason": "not a list: 'N features rebuilt, M kept and re-applied' pairs two counts; the second clause is one item"
@@ -120,11 +125,6 @@
     "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
   },
   {
-    "path": "docs/freecad.md",
-    "text": ", linear and ",
-    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
-  },
-  {
     "path": "docs/fusion.md",
     "text": ", unfold and ",
     "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
@@ -237,11 +237,6 @@
   {
     "path": "docs/sldprt.md",
     "text": ", out-of-plane or ",
-    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
-  },
-  {
-    "path": "docs/solidworks-macro-validation.md",
-    "text": ", surface and ",
     "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
   },
   {
