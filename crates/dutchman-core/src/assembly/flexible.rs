@@ -161,6 +161,9 @@ pub(super) struct Uses {
     /// The shapes met so far, and how many uses got a part of their own.
     shapes: Vec<String>,
     built: usize,
+    /// The part made for each component, by its id in the file and its placement: the copies of
+    /// a sub-assembly that holds it share it.
+    made: Vec<(String, Placement3x4, (usize, std::rc::Rc<Model>))>,
 }
 
 impl Uses {
@@ -180,6 +183,7 @@ impl Uses {
             records,
             shapes: Vec::new(),
             built: 0,
+            made: Vec::new(),
         }
     }
 
@@ -192,14 +196,25 @@ impl Uses {
         part: (usize, std::rc::Rc<Model>),
         first_key: usize,
     ) -> (usize, std::rc::Rc<Model>) {
-        let Some((id, record)) = text(row, "id").and_then(|id| self.records.get_key_value(id))
-        else {
+        // The file states this once for a component of a sub-assembly, however often the
+        // sub-assembly is placed.
+        let Some((id, record)) = text(row, "id").and_then(|id| {
+            let id = super::products::source_occurrence_id(id);
+            self.records.get_key_value(id.as_ref())
+        }) else {
             return part;
         };
-        let Some((design, ir)) = super::transform(row)
-            .ok()
-            .and_then(|at| flexed(record, &at, &part.1))
-        else {
+        let Ok(at) = super::transform(row) else {
+            return part;
+        };
+        let known = self
+            .made
+            .iter()
+            .find(|(other, place, _)| other == id && *place == at);
+        if let Some((_, _, own)) = known {
+            return own.clone();
+        }
+        let Some((design, ir)) = flexed(record, &at, &part.1) else {
             return part;
         };
         let shape = format!("{:?}: {}: {design}", part.1.source_file, part.1.name);
@@ -223,7 +238,9 @@ impl Uses {
             .insert(format!("{FLEXED}{key}"), Arc::new(ir));
         let key = first_key + self.built;
         self.built += 1;
-        (key, std::rc::Rc::new(own))
+        let own = (key, std::rc::Rc::new(own));
+        self.made.push((id.clone(), at, own.clone()));
+        own
     }
 }
 

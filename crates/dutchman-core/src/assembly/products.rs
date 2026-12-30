@@ -829,6 +829,11 @@ mod tests {
             assert_eq!(outer[0][3], 10.);
             assert_eq!(selected[0][3], x);
         }
+        // Without the group on its path, the leaf could be the one in either.
+        let operand = json!({"container":{"kind":"occurrence", "occurrence":"a", "occurrence_path":["leaf"]},
+            "object":"a", "subelements":[]});
+        let unsaid = side_path(&operand, &skeleton.paths, &worlds, &BTreeMap::new());
+        assert!(unsaid.unwrap_err().contains("which placement"));
     }
 
     /// A record of an archive member is named `f3d:<key>@<scope>` now and was named

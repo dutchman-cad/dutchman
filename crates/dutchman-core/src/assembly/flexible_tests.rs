@@ -137,6 +137,35 @@ fn uses_with_different_edges_are_two_components_and_with_the_same_edge_one() {
 }
 
 #[test]
+fn a_bent_part_of_a_sub_assembly_is_bent_in_every_copy_of_it() {
+    let record = record(2, [55.0, 4.0, 12.0], "Edge");
+    let id = record["occurrence"].as_str().unwrap().to_owned();
+    let mut uses = Uses {
+        file: "Top.sldasm".to_owned(),
+        records: BTreeMap::from([(id.clone(), record)]),
+        shapes: Vec::new(),
+        built: 0,
+        made: Vec::new(),
+    };
+    let straight = std::rc::Rc::new(part());
+    let mut of = |id: &str| {
+        let mut row = occurrence(2, "Pin.sldprt", json!({"kind": "root"}));
+        row["id"] = json!(id);
+        row["transform"] = json!([[0, -1, 0, 60], [1, 0, 0, 0], [0, 0, 1, 0]]);
+        uses.part(&row, (0, straight.clone()), 1)
+    };
+    let first = of(&id);
+    // The second copy of the sub-assembly holds the part under an id of its own.
+    let second = of(&format!("{}:copy", json!([id, 2])));
+    assert!(flexible_use(&first.1).is_some());
+    assert!(flexible_use(&second.1).is_some());
+    // The copies stay one component.
+    assert_eq!(first.0, second.0);
+    let other = of("synthetic:assembly:occurrence#7");
+    assert_eq!(other.0, 0);
+}
+
+#[test]
 fn a_use_that_follows_something_else_keeps_the_part_of_the_file() {
     let bent = placed(vec![record(2, [55.0, 4.0, 12.0], "Face")]);
     assert_eq!(bent.parts.len(), 1);

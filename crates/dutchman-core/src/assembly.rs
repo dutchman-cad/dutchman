@@ -1889,7 +1889,7 @@ fn local_components_in_document(
     let aliases = native_joint_aliases(&document);
     let (frame_paths, frame_worlds) = with_joint_aliases(&aliases, &tree.paths, &worlds);
     let mut source_joints = arena("assembly_joints").to_vec();
-    freecad_ground_rows(model, &mut source_joints);
+    freecad_ground_rows(model, &tree.paths, &mut source_joints);
     if onshape {
         source_joints.clear();
     }
@@ -2558,6 +2558,7 @@ fn joint_container_frames(
     for joint in &mut normalized {
         let mut unresolved = false;
         let mut unplaced = false;
+        let mut unsaid = false;
         let mut around = false;
         if let Some(connectors) = joint
             .pointer_mut("/operands/value/connectors")
@@ -2582,6 +2583,7 @@ fn joint_container_frames(
                 let frame = connector.get("frame").and_then(matrix);
                 let side = side_path(operand, paths, worlds, inserted);
                 unplaced |= side.as_ref().is_err_and(|reason| reason == NOT_PLACED);
+                unsaid |= side.as_ref().is_err_and(|reason| reason == NOT_SAID);
                 let Some((frame, (located, container, leaf))) = frame.zip(side.ok()) else {
                     unresolved = true;
                     continue;
@@ -2632,6 +2634,8 @@ fn joint_container_frames(
         }
         let reason = if unplaced {
             NOT_PLACED
+        } else if unsaid {
+            NOT_SAID
         } else if unresolved {
             "a nested joint frame is not supported yet: its source occurrence is not projected; kept the source placements"
         } else {
@@ -4212,7 +4216,7 @@ fn joints(
 
 /// CADIR v11's FreeCAD reader states grounding on an occurrence's base design state,
 /// rather than in the model joint arena. Feed it through the existing rigid-ground mapper.
-fn freecad_ground_rows(model: &Model, rows: &mut Vec<Value>) {
+fn freecad_ground_rows(model: &Model, paths: &BTreeMap<&str, Located>, rows: &mut Vec<Value>) {
     let grounded: BTreeSet<&str> = model
         .ir
         .design
@@ -4223,24 +4227,38 @@ fn freecad_ground_rows(model: &Model, rows: &mut Vec<Value>) {
         .map(|(id, _)| id.as_str())
         .collect();
     for id in grounded {
+        let uses = products::Uses::of(id);
         if rows.iter().any(|row| {
             row.pointer("/operands/kind").and_then(Value::as_str) == Some("grounded")
                 && row
                     .pointer("/operands/value/connector/operand/container/occurrence")
                     .and_then(Value::as_str)
-                    == Some(id)
+                    .is_some_and(|occurrence| uses.include(occurrence))
         }) {
             continue;
         }
-        rows.push(serde_json::json!({
-            "id": format!("{id}:ground"), "suppressed": false,
-            "operands": {"kind":"grounded", "value": {
-                "connector": {"frame": IDENTITY, "operand": {
-                    "container": {"kind":"occurrence", "occurrence":id},
-                    "subelements": []
-                }}, "offset_frame": IDENTITY
-            }}
-        }));
+        // Copies that share their parts are one component, which one row stands for. A part that
+        // isn't placed keeps its row, which says so.
+        let mut placed: BTreeMap<&[usize], &str> = BTreeMap::new();
+        for (occurrence, located) in paths.iter().filter(|(other, _)| uses.include(other)) {
+            placed.entry(&located.path).or_insert(*occurrence);
+        }
+        let placed: Vec<&str> = if placed.is_empty() {
+            vec![id]
+        } else {
+            placed.into_values().collect()
+        };
+        for occurrence in placed {
+            rows.push(serde_json::json!({
+                "id": format!("{id}:ground"), "suppressed": false,
+                "operands": {"kind":"grounded", "value": {
+                    "connector": {"frame": IDENTITY, "operand": {
+                        "container": {"kind":"occurrence", "occurrence":occurrence},
+                        "subelements": []
+                    }}, "offset_frame": IDENTITY
+                }}
+            }));
+        }
     }
 }
 
@@ -4572,6 +4590,8 @@ fn side_path(
             let object = operand.get("object").and_then(Value::as_str).unwrap_or("");
             let prefix = id.strip_suffix(object).filter(|_| !object.is_empty());
             let mut named = id;
+            // Whether the last key names an occurrence that several copies below `named` hold.
+            let mut unsaid = false;
             for key in listed(container.get("occurrence_path"))
                 .iter()
                 .chain(listed(operand.get("subelements")))
@@ -4598,18 +4618,21 @@ fn side_path(
                     .filter(|(_, located)| within(located))
                     .map(|(id, _)| *id);
                 // A component placed again holds its parts under ids made up from their own.
-                let used = || {
-                    let uses = products::Uses::of(key);
-                    let mut found = paths
-                        .iter()
-                        .filter(|(id, located)| within(located) && uses.include(id));
-                    match (found.next(), found.next()) {
-                        (Some((id, _)), None) => Some(*id),
-                        _ => None,
+                // The first copy keeps the ids of the file, so it's no better match than another.
+                let uses = products::Uses::of(key);
+                let mut copies = paths
+                    .iter()
+                    .filter(|(id, located)| within(located) && uses.include(id));
+                let used = match (copies.next(), copies.next()) {
+                    (Some(_), Some(_)) => {
+                        unsaid = true;
+                        continue;
                     }
+                    (Some((id, _)), None) => Some(*id),
+                    _ => None,
                 };
                 let nested = exact
-                    .or_else(used)
+                    .or(used)
                     .or_else(|| match (found.next(), found.next()) {
                         (Some((nested, _)), None) => Some(*nested),
                         (None, None) => prefixed,
@@ -4617,7 +4640,11 @@ fn side_path(
                     });
                 if let Some(nested) = nested {
                     named = nested;
+                    unsaid = false;
                 }
+            }
+            if unsaid {
+                return Err(NOT_SAID.to_owned());
             }
             let located = paths.get(named).ok_or(NOT_PLACED)?;
             let world = |id: &str| worlds.get(id).copied().unwrap_or(IDENTITY);

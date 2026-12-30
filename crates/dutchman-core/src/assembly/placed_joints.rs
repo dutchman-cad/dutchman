@@ -1,6 +1,7 @@
 //! A component's own joint, or an inserted design's, is stated once, with the ids of the
 //! occurrences in one placement of that component or design. A row that states its `owner` is
-//! written here in every placement of it, each with the occurrences of that placement.
+//! written here in every placement of it, each with the occurrences of that placement. A row
+//! without one is too, when its parts are in a component whose placements differ.
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
@@ -31,7 +32,19 @@ pub(super) fn per_placement(document: &mut Value) {
         return;
     };
     let mut out = Vec::with_capacity(rows.len());
-    for row in std::mem::take(rows) {
+    for mut row in std::mem::take(rows) {
+        match tree.unstated_owner(&row) {
+            Unstated::None => {}
+            Unstated::Owner(owner) => {
+                if let Some(fields) = row.as_object_mut() {
+                    fields.insert("owner".to_owned(), json!(owner));
+                }
+            }
+            Unstated::NotSaid => {
+                out.push(left_out(&row, super::NOT_SAID));
+                continue;
+            }
+        }
         let placements = row
             .get("operands")
             .and(row.get("owner"))
@@ -246,8 +259,21 @@ pub(super) fn line_end<'a, T>(
     })
 }
 
+/// What a row without an `owner` leaves open about the copies its parts are in.
+enum Unstated {
+    /// Nothing: each part it names is placed once, or every copy holds the same.
+    None,
+    /// The copies of this component differ, and it holds every part the row names.
+    Owner(String),
+    /// The parts aren't all in one component, so nothing says which copy is meant.
+    NotSaid,
+}
+
 struct Node {
     parent: Option<String>,
+    definition: Option<String>,
+    /// What the row states besides its own id and what holds it.
+    state: Value,
     /// The root component placement of a design, which no path names.
     root: bool,
 }
@@ -258,6 +284,8 @@ struct Tree {
     children: BTreeMap<Option<String>, Vec<String>>,
     /// The occurrences that place each definition, in document order.
     placements: BTreeMap<String, Vec<String>>,
+    /// The placed occurrences that are each occurrence of the source.
+    uses: BTreeMap<String, Vec<String>>,
 }
 
 /// The id the source gives the occurrence `id`, the same in every copy.
@@ -271,6 +299,7 @@ impl Tree {
             nodes: BTreeMap::new(),
             children: BTreeMap::new(),
             placements: BTreeMap::new(),
+            uses: BTreeMap::new(),
         };
         let rows = document
             .pointer("/model/occurrences")
@@ -287,16 +316,84 @@ impl Tree {
                 .entry(parent.clone())
                 .or_default()
                 .push(id.to_owned());
-            if let Some(definition) = row.pointer("/prototype/definition").and_then(Value::as_str) {
+            let definition = row
+                .pointer("/prototype/definition")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if let Some(definition) = definition.clone() {
                 tree.placements
-                    .entry(definition.to_owned())
+                    .entry(definition)
                     .or_default()
                     .push(id.to_owned());
             }
+            tree.uses.entry(source(id)).or_default().push(id.to_owned());
+            let mut state = row.clone();
+            if let Some(fields) = state.as_object_mut() {
+                fields.retain(|key, _| !matches!(key.as_str(), "id" | "parent" | "ordinal"));
+            }
             let root = row.get("file_root_component").and_then(Value::as_bool) == Some(true);
-            tree.nodes.insert(id.to_owned(), Node { parent, root });
+            let node = Node {
+                parent,
+                definition,
+                state,
+                root,
+            };
+            tree.nodes.insert(id.to_owned(), node);
         }
         tree
+    }
+
+    /// The component that holds the occurrence `id`.
+    fn component_around(&self, id: &str) -> Option<&str> {
+        let parent = self.nodes.get(id)?.parent.as_deref()?;
+        self.nodes.get(parent)?.definition.as_deref()
+    }
+
+    /// Which component `row` belongs to where it names a part by an id that several copies of a
+    /// component share, and doesn't state the component.
+    fn unstated_owner(&self, row: &Value) -> Unstated {
+        if row.get("owner").is_some_and(Value::is_string) {
+            return Unstated::None;
+        }
+        let named: Vec<Option<&Vec<String>>> = ["connector", "connectors/0", "connectors/1"]
+            .iter()
+            .filter_map(|side| row.pointer(&format!("/operands/value/{side}/operand/container")))
+            .map(|container| self.uses.get(container.get("occurrence")?.as_str()?))
+            .collect();
+        let Some(several) = named.iter().flatten().find(|uses| uses.len() > 1) else {
+            return Unstated::None;
+        };
+        let around = |uses: &Vec<String>| uses.first().and_then(|id| self.component_around(id));
+        let Some(owner) = around(several) else {
+            return Unstated::NotSaid;
+        };
+        if !named
+            .iter()
+            .all(|uses| uses.is_some_and(|uses| around(uses) == Some(owner)))
+        {
+            return Unstated::NotSaid;
+        }
+        let mut copies = self.placements.get(owner).into_iter().flatten();
+        let first = copies.next();
+        // Copies that hold the same are written as one component, with one joint.
+        if first.is_some_and(|first| copies.all(|copy| self.alike(first, copy, 0))) {
+            return Unstated::None;
+        }
+        Unstated::Owner(owner.to_owned())
+    }
+
+    /// Whether two placements of a component hold the same, all the way down.
+    fn alike(&self, a: &str, b: &str, depth: usize) -> bool {
+        let children = |id: &str| -> Vec<&str> { self.held(Some(id)).collect() };
+        let (first, second) = (children(a), children(b));
+        depth <= super::MAX_DEPTH
+            && first.len() == second.len()
+            && first.iter().zip(&second).all(|(a, b)| {
+                source(a) == source(b)
+                    && self.nodes.get(*a).map(|node| &node.state)
+                        == self.nodes.get(*b).map(|node| &node.state)
+                    && self.alike(a, b, depth + 1)
+            })
     }
 
     /// The occurrence that holds the design's contents: for a root component, what holds that.
@@ -433,5 +530,80 @@ impl Tree {
             }
         }
         Some(copy)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+
+    const SECOND_ARM: &str = r#"["arm",2]:two"#;
+    const SECOND_PIN: &str = r#"["pin",2]:two"#;
+
+    /// A clamp that holds an arm and a pin, placed twice beside a desk, with `pin` as the height
+    /// of the second clamp's pin, and `joint`, which doesn't say what component states it.
+    fn clamps(pin: f64, joint: Value) -> Vec<Value> {
+        let row = |id: &str, definition: &str, parent: Option<&str>, z: f64| {
+            json!({"id": id, "prototype": {"kind": "local", "definition": definition},
+                "parent": parent.map_or_else(|| json!({"kind": "root"}),
+                    |id| json!({"kind": "occurrence", "occurrence": id})),
+                "transform": [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., z]]})
+        };
+        let mut document = json!({"model": {"occurrences": [
+            row("desk", "block", None, 0.0),
+            row("one", "clamp", None, 0.0),
+            row("arm", "block", Some("one"), 0.0),
+            row("pin", "block", Some("one"), 5.0),
+            row("two", "clamp", None, 50.0),
+            row(SECOND_ARM, "block", Some("two"), 0.0),
+            row(SECOND_PIN, "block", Some("two"), pin),
+        ], "assembly_joints": [joint]}});
+        per_placement(&mut document);
+        document["model"]["assembly_joints"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn pair(first: &str, second: &str) -> Value {
+        let side = |id: &str| {
+            json!({"operand": {"container": {"kind": "occurrence", "occurrence": id,
+                "occurrence_path": []}, "subelements": []}, "frame": IDENTITY})
+        };
+        json!({"id": "joint", "operands": {"kind": "pair",
+            "value": {"kind": {"kind": "fixed"}, "connectors": [side(first), side(second)]}}})
+    }
+
+    fn ends(row: &Value) -> [&str; 2] {
+        [0, 1].map(|index| {
+            row.pointer(&format!(
+                "/operands/value/connectors/{index}/operand/container/occurrence"
+            ))
+            .and_then(Value::as_str)
+            .unwrap()
+        })
+    }
+
+    #[test]
+    fn a_joint_inside_a_component_is_written_in_each_copy_that_differs() {
+        let rows = clamps(8.0, pair("arm", "pin"));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(ends(&rows[0]), ["arm", "pin"]);
+        assert_eq!(ends(&rows[1]), [SECOND_ARM, SECOND_PIN]);
+        // Equal copies are one component with one joint, as it was stated.
+        assert_eq!(clamps(5.0, pair("arm", "pin")), [pair("arm", "pin")]);
+    }
+
+    #[test]
+    fn a_joint_that_does_not_say_which_copy_it_joins_is_left_out() {
+        for pin in [5.0, 8.0] {
+            let rows = clamps(pin, pair("desk", "pin"));
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["frame_projection_error"], super::super::NOT_SAID);
+        }
+        // One that names the copy keeps what it states.
+        let joint = pair("desk", SECOND_PIN);
+        assert_eq!(clamps(8.0, joint.clone()), [joint]);
     }
 }
