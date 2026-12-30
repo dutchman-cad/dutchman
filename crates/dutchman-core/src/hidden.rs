@@ -35,6 +35,42 @@ const BREP: [&str; 15] = [
     "tessellations",
 ];
 
+/// Shows the Fusion bodies that only the display flag of their presentation record hides.
+///
+/// cadmpeg hides a body when its browser node or that flag does. Fusion's own STEP export leaves
+/// out what the browser hides and holds the bodies with the flag alone, so they are parts of the
+/// design that a person expects to see.
+pub(crate) fn by_browser_node(model: &mut Model, report: &mut Report) {
+    let shown: BTreeSet<String> = model
+        .ir
+        .native
+        .namespace("f3d")
+        .and_then(|native| native.arenas().get("body_visibilities"))
+        .into_iter()
+        .flatten()
+        .filter(|record| record.field("visible").and_then(|value| value.as_bool()) == Some(true))
+        .filter(|record| {
+            record
+                .field("display")
+                .and_then(|display| display.get("shown")?.as_bool())
+                == Some(false)
+        })
+        .filter_map(|record| Some(record.field("body")?.as_str()?.to_owned()))
+        .collect();
+    let mut count = 0_usize;
+    for body in &mut model.ir.geometry.bodies {
+        if body.visible == Some(false) && shown.contains(body.id.as_str()) {
+            body.visible = Some(true);
+            count = count.saturating_add(1);
+        }
+    }
+    if count > 0 {
+        report.push(Severity::Info, "bodies", format!(
+            "{count} Fusion bodies that the browser shows were kept visible, although their own display setting hides them"
+        ));
+    }
+}
+
 /// Fusion keeps consumed tools and removed bodies outside every component's body list.
 /// User-hidden component members remain available, even when their visibility cannot be
 /// represented separately by a writer's single geometry import.
@@ -839,6 +875,48 @@ pub(crate) mod tests {
         assert_eq!(crate::ir_wire::to_value(&kept.ir).unwrap(), expected);
         assert_eq!(kept.source_step.as_deref(), Some("stored source"));
         assert!(report.losses().is_empty());
+    }
+
+    #[test]
+    fn only_the_browser_hides_a_fusion_body() {
+        // The tool body is hidden; its record says what hides it.
+        for (record, expected) in [
+            (
+                json!({"visible": true, "display": {"shown": false}}),
+                Some(true),
+            ),
+            (
+                json!({"visible": false, "display": {"shown": false}}),
+                Some(false),
+            ),
+            (
+                json!({"visible": false, "display": {"shown": true}}),
+                Some(false),
+            ),
+            (json!({"visible": false}), Some(false)),
+        ] {
+            let mut model = fusion_cut();
+            let tool = model.ir.geometry.bodies[1].id.as_str().to_owned();
+            let mut fields = record.as_object().unwrap().clone();
+            fields.insert("body".to_owned(), json!(tool));
+            model
+                .ir
+                .native
+                .namespace_mut(cadmpeg_ir::codec_id!("f3d"))
+                .arenas_mut()
+                .insert(
+                    cadmpeg_core::text::NonBlankString::new("body_visibilities").unwrap(),
+                    vec![cadmpeg_ir::native::NativeRecord::new(
+                        cadmpeg_ir::ids::Identity::new("f3d:design:body-visibility#1").unwrap(),
+                        fields,
+                    )
+                    .unwrap()],
+                );
+            let mut report = Report::default();
+            by_browser_node(&mut model, &mut report);
+            assert_eq!(model.ir.geometry.bodies[1].visible, expected, "{record}");
+            assert_eq!(report.losses().len(), usize::from(expected == Some(true)));
+        }
     }
 
     #[test]

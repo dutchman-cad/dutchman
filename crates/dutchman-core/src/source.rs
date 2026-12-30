@@ -116,6 +116,9 @@ pub(crate) fn finish_decoded(
     if matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly) {
         assembly::release_solidworks_display(&mut model, report);
     }
+    if matches!(format, Format::FusionArchive | Format::FusionMultiDocument) {
+        hidden::by_browser_node(&mut model, report);
+    }
     names::saw_model(&model, report);
     if include_hidden {
         return Ok(model);
