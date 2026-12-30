@@ -1062,8 +1062,8 @@ fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Re
     }
 }
 
-/// Whether the hole picks bodies before it that the source doesn't state.
-fn unread_input(targets: &Value) -> bool {
+/// Whether a feature picks bodies before it that the source doesn't state.
+pub(super) fn unread_input(targets: &Value) -> bool {
     kind(targets) == Some("selected")
         && targets.get("at").and_then(kind) == Some("input")
         && targets.get("picks").and_then(kind) == Some("unread")

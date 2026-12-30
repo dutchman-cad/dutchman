@@ -706,24 +706,42 @@ impl<'a> StateIndex<'a> {
             return None;
         }
         let place = self.outputs.places.get(feature)?;
-        let (_, before, input) = bodies(self, place.scope, &place.before)?;
-        let (_, after, output) = bodies(self, place.scope, &place.after)?;
-        if before.is_empty() || !before.keys().eq(after.keys()) {
+        joined(
+            &bodies(self, place.scope, &place.before)?,
+            &bodies(self, place.scope, &place.after)?,
+        )
+    }
+
+    /// The stored state that `feature` starts from: the one at its own position, else the one after
+    /// the nearest earlier feature that is not a sketch or a datum.
+    fn bodies_before(&self, feature: &str) -> Option<StateBodies> {
+        let place = self.outputs.places.get(feature)?;
+        bodies(self, place.scope, &place.before).or_else(|| {
+            let earlier = self
+                .outputs
+                .places
+                .get(place.input_after.as_ref()?.as_str())?;
+            bodies(self, earlier.scope, &earlier.after)
+        })
+    }
+
+    /// The records of the stored state that `feature` starts from.
+    pub fn records_before(&self, feature: &str) -> Option<Rc<Topology>> {
+        self.records(&self.bodies_before(feature)?.0)
+    }
+
+    /// The one body of the part that `feature` joins, witnessed like [`Self::unique_join`].
+    pub(super) fn only_body_joined(&self, feature: &str) -> Option<String> {
+        if self.outputs.bodyless.contains(feature) {
             return None;
         }
-        let mut target = None;
-        for id in before.keys() {
-            let old = input.faces(id);
-            let new = output.faces(id);
-            if old == new {
-                continue;
-            }
-            if target.is_some() || old.is_disjoint(&new) || new.difference(&old).next().is_none() {
-                return None;
-            }
-            target = Some(id.clone());
+        let place = self.outputs.places.get(feature)?;
+        let before = self.bodies_before(feature)?;
+        let after = bodies(self, place.scope, &place.after)?;
+        if before.1.len() != 1 {
+            return None;
         }
-        target
+        joined(&before, &after)
     }
 
     /// Exact equality of two uniquely stored, current states, including topology,
@@ -869,6 +887,27 @@ fn bodies(index: &StateIndex<'_>, scope: &DesignScope, position: &Position) -> O
         })
         .clone();
     Some((evaluation.id.as_str().to_owned(), named, state))
+}
+
+/// The one body that gains faces from `before` to `after` and keeps an earlier face, where every
+/// other body keeps its faces.
+fn joined((_, before, input): &StateBodies, (_, after, output): &StateBodies) -> Option<String> {
+    if before.is_empty() || !before.keys().eq(after.keys()) {
+        return None;
+    }
+    let mut target = None;
+    for id in before.keys() {
+        let old = input.faces(id);
+        let new = output.faces(id);
+        if old == new {
+            continue;
+        }
+        if target.is_some() || old.is_disjoint(&new) || new.difference(&old).next().is_none() {
+            return None;
+        }
+        target = Some(id.clone());
+    }
+    target
 }
 
 /// The ids of the faces of `body` in `topology`.

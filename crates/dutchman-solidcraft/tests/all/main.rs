@@ -12,6 +12,7 @@ mod onshape;
 mod openscad;
 mod parts_package;
 mod preflight;
+mod rib;
 mod robustness;
 mod stored_states;
 #[path = "../../../dutchman/tests/support/phase.rs"]
