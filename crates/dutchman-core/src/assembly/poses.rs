@@ -817,6 +817,91 @@ fn settle(
     Ok(world)
 }
 
+/// The placed rows of each source occurrence that is placed more than once, each with the
+/// records its place in the design is made of, outermost first. A design that is inserted twice
+/// holds one occurrence for both copies, so only this chain tells them apart. A row with an
+/// occurrence around it that has no known record has no chain.
+fn copies(document: &Value) -> BTreeMap<String, Vec<(&str, Option<Vec<u64>>)>> {
+    let arena = |name: &str| {
+        document
+            .pointer(name)
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+    };
+    let by_id: BTreeMap<&str, &Value> = arena("/model/occurrences")
+        .iter()
+        .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
+        .collect();
+    let mut placed = BTreeMap::<String, Vec<&str>>::new();
+    for id in by_id.keys() {
+        placed
+            .entry(products::source_occurrence_id(id).into_owned())
+            .or_default()
+            .push(*id);
+    }
+    placed.retain(|_, ids| ids.len() > 1);
+    if placed.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut records = BTreeMap::<&str, u64>::new();
+    records.extend(
+        arena("/native/f3d/design_component_occurrences")
+            .iter()
+            .filter_map(|row| Some((row.get("id")?.as_str()?, row.get("record_index")?.as_u64()?))),
+    );
+    records.extend(
+        arena("/native/f3d/xref_references")
+            .iter()
+            .filter_map(|row| {
+                let record = row.pointer("/placement_source/carrier_record_index")?;
+                Some((row.get("id")?.as_str()?, record.as_u64()?))
+            }),
+    );
+    let chain = |id: &str| {
+        let mut found = Vec::new();
+        let mut at = Some(id);
+        for _ in 0..=MAX_DEPTH {
+            let Some(id) = at else {
+                found.reverse();
+                return Some(found);
+            };
+            let row = by_id.get(id)?;
+            if let Some(native) = row.get("native_ref").and_then(Value::as_str) {
+                found.push(*records.get(native)?);
+            }
+            at = row.pointer("/parent/occurrence").and_then(Value::as_str);
+        }
+        None
+    };
+    placed
+        .into_iter()
+        .map(|(source, ids)| (source, ids.into_iter().map(|id| (id, chain(id))).collect()))
+        .collect()
+}
+
+/// The placed row a displayed pose is of. `path` names a component and an occurrence record for
+/// each level; the occurrence records are the chain of exactly one copy, or the pose is of none.
+fn displayed_copy<'a>(
+    copies: &[(&'a str, Option<Vec<u64>>)],
+    path: Option<&Value>,
+) -> Option<&'a str> {
+    let path: Vec<u64> = path?
+        .as_array()?
+        .iter()
+        .map(Value::as_u64)
+        .collect::<Option<_>>()?;
+    if !path.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut found = copies.iter().filter(|(_, chain)| {
+        chain
+            .as_ref()
+            .is_some_and(|chain| path.iter().skip(1).step_by(2).eq(chain))
+    });
+    let (id, _) = found.next()?;
+    found.next().is_none().then_some(*id)
+}
+
 /// Only explicit decoder bindings establish a displayed pose. Older pins omit this arena.
 pub(super) fn displayed_poses(document: &Value) -> Result<BTreeMap<&str, Placement3x4>, String> {
     let rows = document
@@ -826,6 +911,11 @@ pub(super) fn displayed_poses(document: &Value) -> Result<BTreeMap<&str, Placeme
     if rows.len() > MAX_PLACEMENTS {
         return Err(format!("it has over {MAX_PLACEMENTS} displayed poses"));
     }
+    let copies = if rows.is_empty() {
+        BTreeMap::new()
+    } else {
+        copies(document)
+    };
     let mut selected = BTreeMap::<&str, Option<Placement3x4>>::new();
     for row in rows {
         if row.pointer("/binding/state").and_then(Value::as_str) != Some("bound") {
@@ -833,6 +923,14 @@ pub(super) fn displayed_poses(document: &Value) -> Result<BTreeMap<&str, Placeme
         }
         let Some(id) = row.pointer("/binding/occurrence").and_then(Value::as_str) else {
             continue;
+        };
+        // The binding names the occurrence in the inserted design, which all copies share.
+        let id = match copies.get(id) {
+            Some(copies) => match displayed_copy(copies, row.get("path")) {
+                Some(copy) => copy,
+                None => continue,
+            },
+            None => id,
         };
         let Some(matrix) = row.get("transform") else {
             continue;
@@ -2109,6 +2207,56 @@ mod tests {
             [1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, 0.0],
             [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
             "binding": {"state": "bound", "occurrence": id}})
+    }
+
+    #[test]
+    fn a_displayed_pose_moves_the_copy_its_path_names() {
+        // One design inserted twice, 26 mm apart; it was last shown with the second copy at 12.
+        let shown = |path: Value| {
+            let mut document = json!({"model": {"occurrences": [
+                occurrence("first", None, "x:first", 0.0),
+                occurrence("second", None, "x:second", 26.0),
+                occurrence("part", Some("first"), "local", 2.0),
+                occurrence("[\"part\",3]:part", Some("second"), "local", 2.0)
+            ]}, "native": {"f3d": {
+                "xref_references": [
+                    {"id": "x:first", "placement_source": {"carrier_record_index": 173}},
+                    {"id": "x:second", "placement_source": {"carrier_record_index": 288}}],
+                "design_component_occurrences": [{"id": "local", "record_index": 40}],
+                "display_poses": [displayed("part", 14.0)]
+            }}});
+            document["native"]["f3d"]["display_poses"][0]["path"] = path;
+            select(
+                &empty_model(),
+                &mut document,
+                crate::PartPositions::LastShown,
+                &mut Report::default(),
+            )
+            .unwrap();
+            let rows: Vec<_> = document["model"]["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .collect();
+            let worlds = world_placements(&rows).unwrap();
+            [
+                worlds["first"][0][3],
+                worlds["part"][0][3],
+                worlds["second"][0][3],
+                worlds["[\"part\",3]:part"][0][3],
+            ]
+        };
+        assert_eq!(shown(json!([3, 288, 3, 40])), [0.0, 2.0, 12.0, 14.0]);
+        assert_eq!(shown(json!([3, 173, 3, 40])), [12.0, 14.0, 26.0, 28.0]);
+        // A path that names no copy, or none at all, moves nothing.
+        for path in [
+            json!([3, 5, 3, 40]),
+            json!([3, 40]),
+            json!([3, 288, 3]),
+            json!(null),
+        ] {
+            assert_eq!(shown(path), [0.0, 2.0, 26.0, 28.0]);
+        }
     }
 
     #[test]
