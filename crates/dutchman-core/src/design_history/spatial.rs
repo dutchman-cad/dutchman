@@ -1,7 +1,7 @@
 //! Spatial sketch rows, retaining solved host coordinates and ordered Include selections.
 use super::json::{bounded_label, kind, payload, text, vector, xyz};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Vec<Value>), String> {
     let matches: Vec<_> = super::json::rows(design, "spatial_sketches")
@@ -58,9 +58,15 @@ pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Ve
         })
         .filter_map(|row| text(row, "id"))
         .collect();
-    let constraints = super::json::rows(design, "spatial_sketch_constraints")
+    let relations: Vec<_> = super::json::rows(design, "spatial_sketch_constraints")
         .filter(|r| text(r, "sketch") == Some(id))
+        .collect();
+    let ends = Ends::of(&rows, relations.len());
+    let constraints = relations
+        .into_iter()
         .map(|r| {
+            let length = ends.line_length(r);
+            let r = length.as_ref().unwrap_or(r);
             if fusion {
                 constraint_row(r, id, &ids).or_else(|_| uncarried(r, id))
             } else {
@@ -108,6 +114,75 @@ pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Ve
     }
     Ok((row, rows, constraints))
 }
+/// How far (mm) a stated point may lie from the end of its line: the length tolerance that Fusion
+/// files state, 1e-6 cm.
+const END_TOLERANCE: f64 = 1e-5;
+/// The most comparisons of a dimension with a line in one sketch.
+const MAX_END_COMPARISONS: usize = 10_000_000;
+
+/// The solved points and line ends of one sketch.
+struct Ends<'a> {
+    points: BTreeMap<&'a str, [f64; 3]>,
+    lines: Vec<(&'a str, [[f64; 3]; 2])>,
+}
+
+impl<'a> Ends<'a> {
+    fn of(rows: &'a [Value], relations: usize) -> Self {
+        let geometries = || {
+            rows.iter()
+                .filter_map(|r| Some((text(r, "id")?, r.get("geometry")?)))
+        };
+        let at = |geometry: &Value, key: &str| geometry.get(key).and_then(vector);
+        let mut lines: Vec<_> = geometries()
+            .filter(|(_, geometry)| kind(geometry) == Some("line"))
+            .filter_map(|(id, geometry)| Some((id, [at(geometry, "start")?, at(geometry, "end")?])))
+            .collect();
+        if lines.len().saturating_mul(relations) > MAX_END_COMPARISONS {
+            lines.clear();
+        }
+        Self {
+            points: geometries()
+                .filter(|(_, geometry)| kind(geometry) == Some("point"))
+                .filter_map(|(id, geometry)| Some((id, at(geometry, "position")?)))
+                .collect(),
+            lines,
+        }
+    }
+
+    /// A line's length can be stated as the straight distance between the points at its two
+    /// ends. That relation as the line's length, when exactly one line runs between the points.
+    fn line_length(&self, row: &Value) -> Option<Value> {
+        let relation = row.get("relation")?;
+        let body = payload(relation);
+        if kind(relation) != Some("distance")
+            || body.get("along").and_then(kind) != Some("aligned")
+            || body.get("doubled").and_then(Value::as_bool) == Some(true)
+        {
+            return None;
+        }
+        let point = |key: &str| {
+            let operand = body.get(key).filter(|v| kind(v) == Some("entity"))?;
+            self.points.get(payload(operand).as_str()?).copied()
+        };
+        let (a, b) = (point("a")?, point("b")?);
+        let near =
+            |p: [f64; 3], q: [f64; 3]| p.iter().zip(q).all(|(p, q)| (p - q).abs() <= END_TOLERANCE);
+        let mut found = self.lines.iter().filter(|(_, [start, end])| {
+            (near(a, *start) && near(b, *end)) || (near(a, *end) && near(b, *start))
+        });
+        let (line, _) = found.next()?;
+        if found.next().is_some() {
+            return None;
+        }
+        let mut length = row.clone();
+        length.as_object_mut()?.insert(
+            "relation".into(),
+            json!({"kind":"length","value":{"of":[line],"value":body.get("value")?}}),
+        );
+        Some(length)
+    }
+}
+
 // A conservative reference inventory: strings outside picks may count an entity
 // as selected, but can never incorrectly establish that it is unused.
 fn collect_references<'a>(
