@@ -1309,6 +1309,20 @@ pub(super) fn hold_points(records: &cadmpeg_ir::document::Topology, points: &[V3
     })
 }
 
+/// The face `id` of the one earlier body that has it, where nothing moves that body: the face's
+/// geometry is in model space as it stands.
+pub(super) fn unmoved<'a>(ctx: &Context<'a>, id: &str) -> Option<&'a Value> {
+    let mut found = ctx.named_bodies.iter().filter_map(|(body, _)| {
+        let body = ctx.row("bodies", body)?;
+        let face = faces(ctx, body)
+            .into_iter()
+            .find(|face| face.get("id").and_then(Value::as_str) == Some(id))?;
+        Some((body, face))
+    });
+    let (body, face) = found.next()?;
+    (found.next().is_none() && body.get("transform").is_none_or(Value::is_null)).then_some(face)
+}
+
 /// The faces of `body`.
 fn faces<'a>(ctx: &Context<'a>, body: &Value) -> Vec<&'a Value> {
     let Some(body) = body.get("id").and_then(Value::as_str) else {

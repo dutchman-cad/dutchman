@@ -1,5 +1,10 @@
 [
   {
+    "path": "crates/dutchman-solidcraft/src/history/assumed/tests.rs",
+    "text": ", corner and ",
+    "reason": "cadmpeg's own text, word for word"
+  },
+  {
     "path": "crates/dutchman/src/present.rs",
     "text": ", 76 kept and ",
     "reason": "not a list: 'N features rebuilt, M kept and re-applied' pairs two counts; the second clause is one item"

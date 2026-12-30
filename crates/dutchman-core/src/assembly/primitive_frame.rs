@@ -5,6 +5,7 @@
 //! lies where the stated frame puts it, the frame is in the same coordinates, wherever and however
 //! often the body's component is placed. Nothing else about the step is taken as evidence.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::design::feature::Feature;
@@ -85,47 +86,147 @@ pub(super) fn surfaces(
     records: &Topology,
     most: usize,
 ) -> Option<Vec<(String, Value)>> {
-    let row = records.bodies.iter().find(|row| row.id.as_str() == body)?;
-    if let Some(transform) = &row.transform {
-        if serde_json::to_value(transform).ok()? != serde_json::to_value(IDENTITY).ok()? {
-            return None;
+    let found = Shape::of(records).surfaces(body, most)?;
+    Some(
+        found
+            .into_iter()
+            .map(|(_, kind, surface)| (kind, surface))
+            .collect(),
+    )
+}
+
+/// The records of one state, indexed once for all of its bodies.
+pub(crate) struct Shape<'a> {
+    records: &'a Topology,
+    /// The faces of each body.
+    faces: BTreeMap<&'a str, Vec<&'a cadmpeg_ir::topology::Face>>,
+    carriers: BTreeMap<&'a str, &'a cadmpeg_ir::geometry::Surface>,
+    /// The ends of the edges around each face, built when first asked for.
+    corners: OnceCell<BTreeMap<&'a str, Vec<Vector>>>,
+}
+
+impl<'a> Shape<'a> {
+    pub(crate) fn of(records: &'a Topology) -> Self {
+        let regions: BTreeMap<&str, &'a str> = records
+            .regions
+            .iter()
+            .map(|region| (region.id.as_str(), region.body.as_str()))
+            .collect();
+        let shells: BTreeMap<&str, &'a str> = records
+            .shells
+            .iter()
+            .filter_map(|shell| Some((shell.id.as_str(), *regions.get(shell.region.as_str())?)))
+            .collect();
+        let mut faces: BTreeMap<&'a str, Vec<&'a cadmpeg_ir::topology::Face>> = BTreeMap::new();
+        for face in &records.faces {
+            if let Some(body) = shells.get(face.shell.as_str()) {
+                faces.entry(*body).or_default().push(face);
+            }
+        }
+        Self {
+            records,
+            faces,
+            carriers: records
+                .surfaces
+                .iter()
+                .map(|surface| (surface.id.as_str(), surface))
+                .collect(),
+            corners: OnceCell::new(),
         }
     }
-    let regions: BTreeSet<&str> = records
-        .regions
-        .iter()
-        .filter(|region| region.body.as_str() == body)
-        .map(|region| region.id.as_str())
-        .collect();
-    let shells: BTreeSet<&str> = records
-        .shells
-        .iter()
-        .filter(|shell| regions.contains(shell.region.as_str()))
-        .map(|shell| shell.id.as_str())
-        .collect();
-    let carriers: BTreeMap<&str, &cadmpeg_ir::geometry::Surface> = records
-        .surfaces
-        .iter()
-        .map(|surface| (surface.id.as_str(), surface))
-        .collect();
-    let mut found = Vec::new();
-    for face in records
-        .faces
-        .iter()
-        .filter(|face| shells.contains(face.shell.as_str()))
-    {
-        if found.len() >= most {
-            return None;
-        }
-        let surface = carriers.get(face.surface.as_str())?;
-        let geometry = serde_json::to_value(&surface.geometry).ok()?;
-        if geometry.get("kind").and_then(Value::as_str) != Some("solved") {
-            return None;
-        }
-        let solved = geometry.get("value")?;
-        found.push((solved.get("kind")?.as_str()?.to_owned(), solved.clone()));
+
+    /// The bodies with a face that is not among those of `before`.
+    pub(crate) fn changed(&self, before: &BTreeSet<String>) -> Vec<&'a str> {
+        self.faces
+            .iter()
+            .filter(|(_, faces)| faces.iter().any(|face| !before.contains(face.id.as_str())))
+            .map(|(body, _)| *body)
+            .collect()
     }
-    (!found.is_empty()).then_some(found)
+
+    /// [`surfaces`] of one body of the state, each after the id of its face.
+    pub(super) fn surfaces(
+        &self,
+        body: &str,
+        most: usize,
+    ) -> Option<Vec<(&'a str, String, Value)>> {
+        let row = self
+            .records
+            .bodies
+            .iter()
+            .find(|row| row.id.as_str() == body)?;
+        if let Some(transform) = &row.transform {
+            if serde_json::to_value(transform).ok()? != serde_json::to_value(IDENTITY).ok()? {
+                return None;
+            }
+        }
+        let faces = self.faces.get(body)?;
+        if faces.len() > most {
+            return None;
+        }
+        let mut found = Vec::new();
+        for face in faces {
+            let surface = self.carriers.get(face.surface.as_str())?;
+            let geometry = serde_json::to_value(&surface.geometry).ok()?;
+            if geometry.get("kind").and_then(Value::as_str) != Some("solved") {
+                return None;
+            }
+            let solved = geometry.get("value")?;
+            found.push((
+                face.id.as_str(),
+                solved.get("kind")?.as_str()?.to_owned(),
+                solved.clone(),
+            ));
+        }
+        Some(found)
+    }
+
+    /// The ends of the edges around the face `face`.
+    pub(super) fn corners(&self, face: &str) -> Vec<Vector> {
+        let corners = self.corners.get_or_init(|| self.all_corners());
+        corners.get(face).cloned().unwrap_or_default()
+    }
+
+    fn all_corners(&self) -> BTreeMap<&'a str, Vec<Vector>> {
+        let records = self.records;
+        let points: BTreeMap<&str, Vector> = records
+            .points
+            .iter()
+            .map(|point| {
+                let at = point.position().get();
+                (point.id.as_str(), [at.x, at.y, at.z])
+            })
+            .collect();
+        let vertices: BTreeMap<&str, Vector> = records
+            .vertices
+            .iter()
+            .filter_map(|vertex| Some((vertex.id.as_str(), *points.get(vertex.point.as_str())?)))
+            .collect();
+        let ends: BTreeMap<&str, Vec<Vector>> = records
+            .edges
+            .iter()
+            .map(|edge| {
+                let ends = [edge.start(), edge.end()].into_iter().flatten();
+                let ends = ends.filter_map(|vertex| vertices.get(vertex.as_str()).copied());
+                (edge.id.as_str(), ends.collect())
+            })
+            .collect();
+        let loops: BTreeMap<&str, &'a str> = records
+            .loops
+            .iter()
+            .map(|row| (row.id.as_str(), row.face.as_str()))
+            .collect();
+        let mut corners: BTreeMap<&'a str, Vec<Vector>> = BTreeMap::new();
+        for coedge in &records.coedges {
+            if let (Some(face), Some(ends)) = (
+                loops.get(coedge.owner_loop.as_str()),
+                ends.get(coedge.edge.as_str()),
+            ) {
+                corners.entry(*face).or_default().extend(ends);
+            }
+        }
+        corners
+    }
 }
 
 /// A whole cylinder or cone: one side about the frame's z axis, a base on its xy plane, and any
