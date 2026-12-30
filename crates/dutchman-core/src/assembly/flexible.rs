@@ -464,7 +464,7 @@ fn crossing(line: [[f64; 2]; 2], edge: [[f64; 2]; 2]) -> Option<[f64; 2]> {
     let direction = |[[a, b], [c, d]]: [[f64; 2]; 2]| {
         let (x, y) = (c - a, d - b);
         let length = x.hypot(y);
-        (length > SAME_MM).then(|| [x / length, y / length])
+        (length > SAME_MM).then_some([x / length, y / length])
     };
     let ([x, y], [edge_x, edge_y]) = (direction(line)?, direction(edge)?);
     let across = x * edge_y - y * edge_x;
