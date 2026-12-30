@@ -424,4 +424,19 @@ mod tests {
         release(&definition("join", false, "o", &["x"]), &mut ctx).unwrap();
         assert_eq!(ctx.body_groups.len(), 1);
     }
+
+    #[test]
+    fn a_combine_that_is_taken_back_leaves_the_bodies_as_they_were() {
+        let model = model(definition("join", false, "o", &["a", "b", "c"]));
+        let (mut ctx, _) = made(&model);
+        let (named, generated) = (ctx.named_bodies.clone(), ctx.generated_bodies.clone());
+        let known = crate::history::KnownBodies::of(&ctx);
+        combine(&model, &mut ctx).unwrap();
+        // It uses the group up, and the names of its tools with it.
+        assert!(ctx.body_groups.is_empty());
+        known.restore(&mut ctx);
+        assert_eq!(ctx.body_groups.len(), 1);
+        assert_eq!(ctx.named_bodies, named);
+        assert_eq!(ctx.generated_bodies, generated);
+    }
 }
