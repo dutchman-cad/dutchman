@@ -117,11 +117,12 @@ fn draws(feature: &Feature) -> bool {
     )
 }
 
-/// Whether the step only places components.
+/// Whether the step only places components. A mirrored copy brings bodies of its own and takes
+/// none from the original.
 fn places(row: &Value) -> bool {
     let text = |path: &str| row.pointer(path).and_then(Value::as_str);
     match text("/operation/kind") {
-        Some("place" | "place_set" | "joint" | "rigid_group") => true,
+        Some("place" | "place_set" | "joint" | "rigid_group" | "mirror_components") => true,
         Some("unresolved") => matches!(text("/operation/value/family"), Some("place" | "joint")),
         Some("native") => {
             text("/operation/value/kind").is_some_and(crate::is_native_occurrence_item)
@@ -648,7 +649,7 @@ impl Consumed {
 mod tests {
     use serde_json::json;
 
-    use super::leaves_open;
+    use super::{leaves_open, places};
 
     #[test]
     fn an_unresolved_face_or_edge_pick_leaves_its_body_open() {
@@ -660,5 +661,16 @@ mod tests {
             json!({"kind":"unresolved","reason":"not_found"})
         )));
         assert!(!leaves_open(&row(json!({"kind":"alias"}))));
+    }
+
+    #[test]
+    fn a_component_mirror_uses_no_body_even_with_an_unread_plane() {
+        let row = |kind: &str| {
+            json!({"operation":{"kind":kind,"value":{"plane":{"inputs":[
+                {"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}}}]}}]}}}})
+        };
+        assert!(leaves_open(&row("mirror_components")));
+        assert!(places(&row("mirror_components")));
+        assert!(!places(&row("pattern")));
     }
 }

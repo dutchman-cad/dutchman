@@ -42,6 +42,15 @@ pub(super) fn body_free_marker(operation: &Value) -> Option<&'static str> {
     }
 }
 
+/// Why a pasted component that changes the bodies stops the history.
+pub(crate) const PASTE_CHANGES_BODIES: &str =
+    "a pasted component that changes the design's bodies is not supported yet";
+
+/// Whether this is Fusion's Copy/Paste of a component.
+pub(super) fn pastes_a_component(operation: &Value) -> bool {
+    kind(operation) == Some("native") && text(payload(operation), "kind") == Some("f3d:CopyPaste")
+}
+
 pub(super) fn project(
     operation: &Value,
     feature: &str,
@@ -78,6 +87,7 @@ fn name_step(step: Option<&str>, reason: String) -> String {
         Some("delete_faces") => "face deletion",
         Some("replace_faces") => "face replacement",
         Some("transform_bodies") => "body move",
+        Some("extract") => "body copy",
         Some("split") => "split",
         Some("combine") => "combine",
         _ => return reason,
@@ -229,7 +239,7 @@ fn project_operation(
                 super::hole::project(operation, feature, plan, sketches, binder)
             }
         }
-        Some("thread") => super::hole::thread(payload(operation), feature),
+        Some("thread") => super::hole::thread(payload(operation), binder),
         Some("pattern") => {
             super::pattern::project(payload(operation), feature, plan, sketches, binder)
         }
@@ -246,6 +256,12 @@ fn project_operation(
             super::sheet::project(payload(operation), feature, plan, sketches, binder)
         }
         Some("stored") => {
+            if super::body::pasted::is_cut(operation) {
+                return Err(super::body::pasted::cut_refusal(operation, feature, plan));
+            }
+            if let Some(reason) = plan.cuts.get(feature) {
+                return Err(reason.clone());
+            }
             let value = payload(operation);
             refuse_stated(
                 value,
@@ -286,10 +302,13 @@ fn project_operation(
                 }
                 None => json!({"kind":"unresolved"}),
             };
-            Ok((
-                json!({"kind":"base_feature","value":{"bodies":bodies}}),
-                Vec::new(),
-            ))
+            let mut held = json!({"bodies":bodies});
+            if let (Some(why), Some(fields)) =
+                (super::body::pasted::note(operation), held.as_object_mut())
+            {
+                fields.insert("unsourced".into(), json!(why));
+            }
+            Ok((json!({"kind":"base_feature","value":held}), Vec::new()))
         }
         Some("primitive") => {
             let value = payload(operation);
@@ -307,6 +326,10 @@ fn project_operation(
         ) => super::body::project(operation, feature, plan, sketches, binder),
         Some("reverse_bodies") => {
             Err("reversing the faces of surface bodies is not supported yet".into())
+        }
+        // Other sources state a refinement or a linked part as a copy too.
+        Some("extract") if super::body::pasted::is_copy(feature, operation) => {
+            super::body::project(operation, feature, plan, sketches, binder)
         }
         Some("unresolved") if text(payload(operation), "family") == Some("thread") => Err("threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces, and whether it is cosmetic or modeled are unknown".into()),
         Some("unresolved") => Err(super::json::kind_reason(
@@ -1373,6 +1396,14 @@ pub(super) const OTHER_COMPONENTS: &str =
 /// Whether all steps that can build a body belong to one component. A sketch or datum
 /// of another component builds none, so it does not hide whose the saved bodies are.
 pub(super) fn one_component_builds(plan: &Plan) -> bool {
+    // A mirrored copy has bodies in a component of its own, whichever component lists the step.
+    if plan
+        .owners
+        .keys()
+        .any(|id| step_operation(id, plan).is_some_and(super::mirrored::brings_bodies))
+    {
+        return false;
+    }
     let mut builders = plan.owners.iter().filter(|(id, _)| {
         !plan.constructions.contains(*id)
             && !matches!(

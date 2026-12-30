@@ -227,6 +227,8 @@ pub(crate) struct History {
     /// What was reported about the frozen steps, as (source row, subject, detail), so it can be
     /// taken back when such a step is not written after all. Kept in [`Mapping::references`].
     pub(crate) frozen_losses: Vec<(usize, String, String)>,
+    /// The same of the pastes that hold their copies as the source stores them.
+    pub(crate) paste_notes: Vec<(usize, String, String)>,
     /// The row of the last source feature that builds the geometry the source ends with, whose
     /// result is therefore the source's final shape. `None` when no feature is known to be it.
     pub(crate) last_builder: Option<usize>,
@@ -1585,6 +1587,56 @@ impl History {
         self.replace_body_names(|name| if name == old { new } else { name }.to_owned());
     }
 
+    /// Adds its sheet rules to the `written` ones of a design. The parts of a design share rules by
+    /// name: a rule that another part wrote alike is that one, and a rule whose name stands for
+    /// other settings there gets a number after its name, which its features follow.
+    pub(crate) fn share_sheet_rules(&mut self, written: &mut Vec<Value>) {
+        let mut own: BTreeSet<String> = self
+            .sheet_rules
+            .iter()
+            .filter_map(|rule| rule.get("name").and_then(Value::as_str))
+            .map(str::to_owned)
+            .collect();
+        let mut renamed = BTreeMap::new();
+        for mut rule in self.sheet_rules.drain(..) {
+            let Some(name) = rule.get("name").and_then(Value::as_str).map(str::to_owned) else {
+                continue;
+            };
+            let mut new = name.clone();
+            let mut n = 1;
+            let known = loop {
+                if let Some(fields) = rule.as_object_mut() {
+                    fields.insert("name".to_owned(), Value::String(new.clone()));
+                }
+                let known = written
+                    .iter()
+                    .find(|known| known.get("name") == rule.get("name"));
+                // Another rule of this part can have the number already.
+                if (n == 1 || !own.contains(&new)) && known.is_none_or(|known| *known == rule) {
+                    break known.is_some();
+                }
+                n += 1;
+                new = format!("{name} ({n})");
+            };
+            if !known {
+                written.push(rule);
+            }
+            if new != name {
+                own.insert(new.clone());
+                renamed.insert(name, new);
+            }
+        }
+        for feature in &mut self.features {
+            let new = feature
+                .get("rule")
+                .and_then(Value::as_str)
+                .and_then(|name| renamed.get(name));
+            if let (Some(new), Some(fields)) = (new.cloned(), feature.as_object_mut()) {
+                fields.insert("rule".to_owned(), Value::String(new));
+            }
+        }
+    }
+
     /// Keeps CADIR's component disambiguation and STEP's numbered default names
     /// in separate allocation sets, updating features and looks together. Returns whether
     /// automatic cleanup names need another replay after renaming.
@@ -1875,6 +1927,8 @@ pub(crate) struct Context<'a> {
     reapplied: BTreeSet<String>,
     /// Set by a base feature being mapped with its body as the design ends.
     final_body: bool,
+    /// Set by a paste being mapped with its copies as the source stores them: why it holds them.
+    unsourced: Option<String>,
     /// Set by the feature being mapped: a selection the source does not record was inferred.
     inferred: Option<dutchman_core::Inferred>,
     /// The selection's label when it was chosen by measuring every candidate.
@@ -2023,6 +2077,7 @@ impl<'a> Context<'a> {
             curved_end: false,
             reapplied: BTreeSet::new(),
             final_body: false,
+            unsourced: None,
             inferred: None,
             stated: BTreeMap::new(),
             measured: None,
@@ -2374,7 +2429,8 @@ pub(crate) struct Mapping {
 }
 
 impl Mapping {
-    /// Takes out of `report` what was said about sketches that are not written after all.
+    /// Takes out of `report` what was said about sketches, frozen steps and pastes that are not
+    /// written after all.
     pub(crate) fn withdraw_notes(&mut self, report: &mut Report) {
         // A history can also be given up after its sketches were chosen. Then none is written,
         // unless they are kept for reference.
@@ -2392,6 +2448,23 @@ impl Mapping {
             }
             if outcome.status == FeatureStatus::Frozen {
                 self.references.frozen_losses.push((row, subject, detail));
+            } else {
+                self.withdrawn.push((subject, detail));
+            }
+        }
+        let written: BTreeSet<u64> = self
+            .result
+            .iter()
+            .flat_map(|history| &history.features)
+            .filter_map(|feature| feature.get("id")?.as_u64())
+            .collect();
+        for (row, subject, detail) in std::mem::take(&mut self.references.paste_notes) {
+            let kept = self.features.get(row).is_some_and(|outcome| {
+                outcome.status == FeatureStatus::Mapped
+                    && outcome.output.ids.iter().any(|id| written.contains(id))
+            });
+            if kept {
+                self.references.paste_notes.push((row, subject, detail));
             } else {
                 self.withdrawn.push((subject, detail));
             }
@@ -3536,7 +3609,7 @@ fn map_into(
             Some(format!("{reason}: {why}"))
         });
         let judged = operation_kind(feature) == Some("extrude");
-        let split = several_sketches::one_sweep_per_chain(feature, &ctx);
+        let split = several_sketches::one_sweep_per_part(feature, &ctx);
         let feature = split.as_ref().unwrap_or(feature);
         let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
@@ -3777,6 +3850,10 @@ fn map_into(
             frozen = Some(reason);
             Ok(Mapped::Feature(imported))
         });
+        let unsourced = ctx
+            .unsourced
+            .take()
+            .filter(|_| blocked.is_none() && frozen.is_none() && !imported_body);
         // Set for a flat sheet whose unstated side the saved body's faces show.
         let mut side_read = false;
         match mapped {
@@ -4007,6 +4084,16 @@ fn map_into(
                 let note = axial_note.then(|| "Axial cylinder end written as a blind distance from its matching stored result cap; input carrier and source result require replay verification".to_owned());
                 if let Some(note) = &note {
                     report.push(Severity::Info, describe(feature), note);
+                }
+                if let Some(why) = unsourced {
+                    let (subject, detail) = (describe(feature), base::unsourced_note(&why));
+                    report.push_coded(
+                        Severity::Info,
+                        subject.clone(),
+                        base::PASTE_STORED,
+                        detail.clone(),
+                    );
+                    references.paste_notes.push((out.len(), subject, detail));
                 }
                 let mut kept = match frozen.take() {
                     Some(reason) => outcome(FeatureStatus::Frozen, Some(reason)),
@@ -7362,7 +7449,7 @@ fn map_feature(
             // nothing says whether it is a cosmetic annotation or a modeled groove.
             Err("threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces, and whether it is cosmetic or modeled are unknown".to_owned())
         }
-        Some("cosmetic_thread") => thread::map(feature, definition, ctx, report).map(Mapped::Feature),
+        Some("cosmetic_thread") => thread::map(feature, definition, ctx, report, preceding).map(Mapped::Feature),
         Some("pattern")
             if definition.pointer("/pattern/kind").and_then(Value::as_str) == Some("mirror")
                 && definition
@@ -7388,7 +7475,16 @@ fn map_feature(
             blend::map(feature, definition, ctx, report).map(Mapped::Feature)
         }
         Some("move_face") => move_face::map(feature, definition, ctx, preceding).map(Mapped::Feature),
-        Some("move_body") => move_body::map(feature, definition, ctx, preceding).map(Mapped::Feature),
+        Some("move_body") => {
+            if let Some(stored) = move_body::stored_copy(feature, definition, ctx, preceding) {
+                // Where that can't be read either, the step stops for the reason of the copy.
+                if let Ok(Some(mapped)) = base::map_step(feature, &stored, ctx, report) {
+                    ctx.unsourced = Some("the source body is available only as the design ends".to_owned());
+                    return Ok(Mapped::Feature(mapped));
+                }
+            }
+            move_body::map(feature, definition, ctx, preceding).map(Mapped::Feature)
+        }
         Some("delete_face") => delete_face::map(feature, definition, ctx).map(Mapped::Feature),
         Some("hole") if definition.get("both_sides").is_some() => {
             hole_sides::map(feature, definition, ctx, report).map(Mapped::Feature)
@@ -7425,8 +7521,14 @@ fn map_feature(
         }
         Some("stored_geometry") => base::stored(feature, ctx, report).map(Mapped::Feature),
         Some("base_feature") if base::holds_none(definition) => Ok(Mapped::Nothing),
-        Some("base_feature") => base::map_step(feature, definition, ctx, report)
-            .map(|mapped| mapped.map_or(Mapped::Nothing, Mapped::Feature)),
+        Some("base_feature") => {
+            let Some(mapped) = base::map_step(feature, definition, ctx, report)? else {
+                return Ok(Mapped::Nothing);
+            };
+            let why = definition.get("unsourced").and_then(Value::as_str);
+            ctx.unsourced = why.map(str::to_owned);
+            Ok(Mapped::Feature(mapped))
+        }
         Some("insert_bodies") => base::insert(feature, definition, ctx).map(Mapped::Feature),
         Some("native") if definition.get("projection_reason").and_then(Value::as_str).is_some() => {
             // Name unsupported typed thin operands even when solid-profile
@@ -8748,6 +8850,41 @@ mod tests {
     }
 
     #[test]
+    fn parts_share_a_sheet_rule_only_with_the_same_settings() {
+        let part = |gap: &str| History {
+            sheet_rules: vec![json!({"name":"Sheet 2 mm", "thickness":"2 mm", "gap":gap})],
+            features: vec![
+                json!({"id":1, "type":"sheet_base", "rule":"Sheet 2 mm"}),
+                json!({"id":2, "type":"sheet_flange"}),
+            ],
+            ..History::default()
+        };
+        let mut written = Vec::new();
+        for (gap, name, rules) in [
+            ("1 mm", "Sheet 2 mm", 1),
+            ("3 mm", "Sheet 2 mm (2)", 2),
+            ("1 mm", "Sheet 2 mm", 2),
+            ("3 mm", "Sheet 2 mm (2)", 2),
+            ("4 mm", "Sheet 2 mm (3)", 3),
+        ] {
+            let mut history = part(gap);
+            history.share_sheet_rules(&mut written);
+            assert_eq!(history.features[0]["rule"], name);
+            assert!(history.features[1].get("rule").is_none());
+            assert_eq!(written.len(), rules);
+            let rule = written.iter().find(|rule| rule["name"] == name).unwrap();
+            assert_eq!(rule["gap"], gap);
+        }
+        // A number that another rule of the part has already is left to it.
+        let mut history = part("5 mm");
+        let taken = json!({"name":"Sheet 2 mm (4)", "thickness":"2 mm", "gap":"6 mm"});
+        history.sheet_rules.push(taken.clone());
+        history.share_sheet_rules(&mut written);
+        assert_eq!(history.features[0]["rule"], "Sheet 2 mm (5)");
+        assert!(written.contains(&taken));
+    }
+
+    #[test]
     fn a_sheet_rules_thickness_parameter_follows_assembly_renaming() {
         let mut history = History {
             params: vec![json!({"name":"gauge", "expr":"2 mm", "unit":"mm"})],
@@ -9442,6 +9579,23 @@ mod tests {
                 Ok(Mapped::Nothing)
             ));
         }
+    }
+
+    #[test]
+    fn a_paste_whose_stored_copy_is_not_read_stops_for_the_reason_of_the_copy() {
+        let model = json!({"features": []});
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies.push(("body".into(), "Block".into()));
+        let value = json!({"bodies": {"kind": "bodies", "value": ["body"]}, "copies": 1,
+            "translation": {"x": 0.0, "y": 0.0, "z": 0.0}, "stored": ["copy"]});
+        let paste = op_row("p", 2, "Paste 1", "move_body", value, json!(["copy"]));
+        let mut report = Report::default();
+        // The context has no source geometry to read the copy from.
+        let mut preceding =
+            vec![json!({"type": "import", "_bodies": ["body"], "body_names": ["Block"]})];
+        let why = map_feature(&paste, &mut ctx, &mut report, &mut preceding).err();
+        assert!(why.is_some_and(|why| why.contains("pre-move body")));
+        assert!(ctx.unsourced.is_none() && report.losses().is_empty());
     }
 
     #[test]
@@ -11168,6 +11322,72 @@ mod original_root_names {
 #[cfg(test)]
 mod withdrawn_notes {
     use super::*;
+
+    #[test]
+    fn a_paste_that_is_not_written_after_all_takes_its_note_back() {
+        let paste = |status| FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
+            output: dutchman_core::FeatureOutput {
+                ids: vec![5],
+                ..Default::default()
+            },
+            name: Some("Paste 1".to_owned()),
+            kind: "base_feature".to_owned(),
+            status,
+            reason: None,
+            ordinal: Some(0),
+            variant: None,
+            profile_unverified: false,
+            body_unchecked: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+            stated: None,
+        };
+        let history = |ids: &[u64]| {
+            Ok(History {
+                features: ids.iter().map(|id| serde_json::json!({"id": id})).collect(),
+                ..History::default()
+            })
+        };
+        for (result, status, stays) in [
+            (history(&[4, 5]), FeatureStatus::Mapped, true),
+            // The history is given up, or cut back to a step before the paste.
+            (
+                Err("the replay failed".to_owned()),
+                FeatureStatus::Mapped,
+                false,
+            ),
+            (history(&[4]), FeatureStatus::Mapped, false),
+            (history(&[4, 5]), FeatureStatus::Blocked, false),
+        ] {
+            let note = (
+                "feature \"Paste 1\"".to_owned(),
+                base::unsourced_note("why"),
+            );
+            let mut mapping = Mapping {
+                notes: Report::default(),
+                result,
+                features: vec![paste(status)],
+                references: History {
+                    paste_notes: vec![(0, note.0.clone(), note.1.clone())],
+                    ..History::default()
+                },
+                keep_sketches: false,
+                withdrawn: Vec::new(),
+            };
+            let mut report = Report::default();
+            report.push_coded(Severity::Info, note.0, base::PASTE_STORED, note.1);
+            // It is asked again when the history is cut back later.
+            for _ in 0..2 {
+                mapping.withdraw_notes(&mut report);
+                assert_eq!(report.losses().len(), usize::from(stays));
+            }
+        }
+    }
 
     #[test]
     fn a_history_given_up_late_takes_the_note_on_kept_curves_back() {
