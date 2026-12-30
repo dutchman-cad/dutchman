@@ -2167,7 +2167,7 @@ impl<'a> StateIndex<'a> {
     /// assumed it or a later step may have given the body to it. Where a state says nothing of
     /// the owner, CADIR gives the definition that lists the body, or else the scope's own, so
     /// every body of a state has one. In a design of one component there is no other.
-    fn owner_in(&self, feature: &str, state: &ResolvedState, body: &str) -> Option<String> {
+    fn owner_around(&self, feature: &str, state: &ResolvedState, body: &str) -> Option<String> {
         if self.ir.model.product_definitions.len() > 1
             && (self.doubts.owner_assumed(feature, body) || self.given_later(feature, body))
         {
@@ -2257,7 +2257,7 @@ impl<'a> StateIndex<'a> {
                 .collect();
             if ids.into_iter().any(|id| {
                 of_instances.contains(id.as_str())
-                    || self.owner_in(feature, &state, id).as_deref() != Some(scope)
+                    || self.owner_around(feature, &state, id).as_deref() != Some(scope)
             }) {
                 return Err(ELSEWHERE.into());
             }

@@ -11,7 +11,6 @@ mod export;
 mod foreign;
 mod freecad;
 mod history_slice;
-pub(crate) use history_slice::is_slice;
 mod linked_copy;
 mod part_list;
 mod pastes;
