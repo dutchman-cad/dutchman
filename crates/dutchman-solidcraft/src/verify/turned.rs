@@ -6,12 +6,15 @@
 //! but whole turns, and a turn more or less must change the area by far more than is allowed.
 use super::*;
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
 /// How many times the allowance another turn has to change the area by.
 const CLEAR: f64 = 10.0;
 /// The pieces each section curve is measured in.
 const PIECES: u32 = 256;
+/// How far, in millimeters, the end of a path may be from the plane of the section it starts at.
+const ON_PLANE: f64 = 1e-6;
 /// The most corners of an end face to look at.
 const MAX_CORNERS: usize = 64;
 /// The keys of a written sweep that turns its section and does nothing else to it.
@@ -70,23 +73,24 @@ enum Curve {
     Arc(P2, f64, f64, f64),
 }
 
-/// A section that turns along a straight path at right angles to it.
+/// A section that turns along a straight path at right angles to it, from `origin`, where the
+/// section is drawn, to the far end, where it has turned by the whole angle.
 #[derive(Clone, Debug)]
 struct Straight {
     origin: P3,
     axis: P3,
     length: f64,
-    section: Vec<Curve>,
+    /// The section's curves, by their names in its sketch.
+    section: Vec<(String, Curve)>,
 }
 
 impl Straight {
-    /// The area that the section sweeps while it turns by `angle` radians.
-    fn side(&self, angle: f64) -> f64 {
+    /// The areas that the pieces of a section curve sweep while they turn by `angle` radians.
+    fn pieces(&self, curve: &Curve, angle: f64) -> Vec<f64> {
         let pace = angle / self.length;
         let piece = 1.0 / f64::from(PIECES);
-        let mut sum = 0.0;
-        for curve in &self.section {
-            for at in 0..PIECES {
+        (0..PIECES)
+            .map(|at| {
                 let t = (f64::from(at) + 0.5) * piece;
                 let (point, along) = match *curve {
                     Curve::Line(a, b) => {
@@ -105,10 +109,43 @@ impl Straight {
                 // by a right angle. What it sweeps with the curve's step `d` is their cross
                 // product, whose length is the root of |d|² + (pace q·d)².
                 let turned = pace * (point[0] * along[0] + point[1] * along[1]);
-                sum += (along[0].powi(2) + along[1].powi(2) + turned.powi(2)).sqrt() * piece;
+                (along[0].powi(2) + along[1].powi(2) + turned.powi(2)).sqrt() * piece * self.length
+            })
+            .collect()
+    }
+
+    /// The least that turning by `other` instead of `angle` changes the area of the faces that
+    /// are left of a sweep, which `left` gives by section curve. Later steps may have cut away or
+    /// covered any part of a curve's face. What is left may then be the part that changes least,
+    /// such as the one nearest to the path, so that part is taken. `None` when a face is not that
+    /// of a section curve.
+    fn change(&self, left: &BTreeMap<String, f64>, angle: f64, other: f64) -> Option<f64> {
+        let mut sum = 0.0;
+        for (name, left) in left {
+            let (_, curve) = self.section.iter().find(|(id, _)| id == name)?;
+            let mut pieces: Vec<(f64, f64)> = self
+                .pieces(curve, angle)
+                .into_iter()
+                .zip(self.pieces(curve, other))
+                .map(|(area, other)| ((other / area - 1.0).abs(), area))
+                .collect();
+            pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut left = *left;
+            for (share, area) in pieces {
+                let taken = area.min(left);
+                sum += share * taken;
+                left -= taken;
             }
         }
-        sum * self.length
+        Some(sum)
+    }
+
+    /// Whether an end face lies at the far end of the path, or at the start of it.
+    fn holds(&self, face: &Side, far: bool, allowed: f64) -> bool {
+        let at = if far { self.length } else { 0.0 };
+        face.centroid.is_some_and(|center| {
+            (dot(minus(center, self.origin), self.axis) - at).abs() <= allowed
+        })
     }
 
     fn off_axis(&self, point: P3) -> f64 {
@@ -209,9 +246,16 @@ fn straight(document: &Value, sweep: &Value) -> Option<Straight> {
     if !(length > 0.0 && length.is_finite() && square) {
         return None;
     }
-    // Where the path passes the section's plane.
-    let offset = dot(minus(from, center), normal);
-    let start = minus(from, normal.map(|value| value * offset));
+    // The section turns from its own plane on, so the path starts there, at whichever of its ends
+    // that is, and the twist is complete at the other one.
+    let off = |end: P3| dot(minus(end, center), normal).abs();
+    let (start, axis) = if off(from) <= ON_PLANE {
+        (from, axis)
+    } else if off(to) <= ON_PLANE {
+        (to, axis.map(|value| -value))
+    } else {
+        return None;
+    };
     let foot = [dot(minus(start, center), x), dot(minus(start, center), y)];
     let about = |[a, b]: P2| [a - foot[0], b - foot[1]];
     let profiles = sweep.get("profiles")?;
@@ -222,33 +266,30 @@ fn straight(document: &Value, sweep: &Value) -> Option<Straight> {
         .iter()
         .flat_map(|ring| ring.as_array().into_iter().flatten())
         .map(|name| {
-            let row = curve(drawn, name.as_str()?)?;
+            let name = name.as_str()?;
+            let row = curve(drawn, name)?;
             let at = |key: &str| place(drawn, row, key).map(about);
-            match text(row, "type")? {
-                "line" => Some(Curve::Line(at("a")?, at("b")?)),
+            let curve = match text(row, "type")? {
+                "line" => Curve::Line(at("a")?, at("b")?),
                 "circle" => {
                     let radius = row.get("r")?.as_f64()?;
-                    Some(Curve::Arc(at("c")?, radius, 0.0, TAU))
+                    Curve::Arc(at("c")?, radius, 0.0, TAU)
                 }
                 "arc" => {
                     let (center, a, b) = (at("c")?, at("a")?, at("b")?);
                     let out = |to: P2| [to[0] - center[0], to[1] - center[1]];
                     let angle = |to: P2| out(to)[1].atan2(out(to)[0]);
                     let sweep = (angle(b) - angle(a)).rem_euclid(TAU);
-                    Some(Curve::Arc(
-                        center,
-                        out(a)[0].hypot(out(a)[1]),
-                        angle(a),
-                        sweep,
-                    ))
+                    Curve::Arc(center, out(a)[0].hypot(out(a)[1]), angle(a), sweep)
                 }
-                _ => None,
-            }
+                _ => return None,
+            };
+            Some((name.to_owned(), curve))
         })
-        .collect::<Option<Vec<Curve>>>()
+        .collect::<Option<Vec<(String, Curve)>>>()
         .filter(|section| !section.is_empty())?;
     Some(Straight {
-        origin: from,
+        origin: start,
         axis,
         length,
         section,
@@ -317,7 +358,7 @@ const NOT_LISTED: &str = "SolidCraft did not list the faces of its ends";
 /// The faces and edges of each of `names` in `design`.
 fn shown(
     cli: &(impl SolidCraftEvaluator + ?Sized),
-    allowance: Allowance,
+    timeout: Duration,
     design: &[u8],
     names: &[String],
 ) -> Result<Vec<Shown>, &'static str> {
@@ -328,11 +369,8 @@ fn shown(
                 .map(|command| json!({"command": command, "params": {"body": name}}))
         })
         .collect();
-    let left = allowance
-        .left()
-        .ok_or("the check ran out of time for its ends")?;
     let results = cli
-        .run(design, &script, left, "twisted-ends")
+        .run(design, &script, timeout, "twisted-ends")
         .map_err(|_| NOT_LISTED)?;
     if results.len() != script.len() {
         return Err(NOT_LISTED);
@@ -468,7 +506,7 @@ fn others(angle: f64, turn: f64) -> Vec<f64> {
 /// The area of the body `name` with the sweep `id` turned by `angle` instead.
 fn rebuilt_area(
     cli: &(impl SolidCraftEvaluator + ?Sized),
-    allowance: Allowance,
+    timeout: Duration,
     history: &[u8],
     id: u64,
     angle: f64,
@@ -482,8 +520,7 @@ fn rebuilt_area(
         .find(|row| row.get("id").and_then(Value::as_u64) == Some(id))?;
     *row.get_mut("twist")? = json!(format!("{} deg", angle.to_degrees()));
     let design = crate::saved::with_document(history, &document).ok()?;
-    let Ok(Evaluation::Done(eval)) = evaluate(cli, allowance.left()?, "other-twist", &design)
-    else {
+    let Ok(Evaluation::Done(eval)) = evaluate(cli, timeout, "other-twist", &design) else {
         return None;
     };
     if !eval.errors.is_empty() {
@@ -495,21 +532,34 @@ fn rebuilt_area(
     eval.bodies.get(at)?.area
 }
 
+/// What [`proven`] compared: by the place of each written body, whether both ends of its twisted
+/// sweeps, or only the far one.
+pub(super) type Ends = BTreeMap<usize, bool>;
+
 /// Whether the angle of every twisted sweep in the bodies whose areas differ by more than usual
 /// is certain, so that their areas may be compared as those of fitted surfaces; or why not.
+///
+/// Each question to SolidCraft gets the whole `timeout`: every one of them builds the sweep anew,
+/// which takes long on a slow computer, and there are few of them.
+///
+/// `read`: whether the section and the path are sketches as the source has them. Only then may the
+/// start of a sweep be merged into its body: the sketch places the start, which has not turned yet.
 pub(super) fn proven(
     cli: &(impl SolidCraftEvaluator + ?Sized),
-    allowance: Allowance,
+    timeout: Duration,
     (history, original): (&[u8], &[u8]),
+    read: bool,
     source: &Eval,
     written: &Eval,
-) -> Result<(), &'static str> {
+) -> Result<Ends, &'static str> {
     const UNNAMED: &str = "its body has no name of its own";
     let sweeps = crate::saved::document(history)
         .ok()
         .and_then(|document| sweeps(&document))
         .ok_or("the angle of its twisted sweep could not be read")?;
     let mut pairs = Vec::new();
+    let mut ends = Ends::new();
+    let mut places = Vec::new();
     for (got_at, want_at) in pair_bodies(&written.bodies, &source.bodies) {
         let (Some(got), Some(want)) = (written.bodies.get(got_at), source.bodies.get(want_at))
         else {
@@ -524,11 +574,13 @@ pub(super) fn proven(
         let name = surfaces::own_name(written, &json!(got_at)).ok_or(UNNAMED)?;
         let stored = surfaces::own_name(source, &json!(want_at)).ok_or(UNNAMED)?;
         pairs.push((name, stored, b, centroid_allowed(got, want)));
+        ends.insert(got_at, true);
+        places.push(got_at);
     }
     let names: Vec<String> = pairs.iter().map(|(name, ..)| name.clone()).collect();
     let stored: Vec<String> = pairs.iter().map(|(_, name, ..)| name.clone()).collect();
-    let wanted = shown(cli, allowance, original, &stored)?;
-    let built = shown(cli, allowance, history, &names)?;
+    let wanted = shown(cli, timeout, original, &stored)?;
+    let built = shown(cli, timeout, history, &names)?;
     let mut held = vec![false; pairs.len()];
     for sweep in &sweeps {
         let face_of = |face: &Side, what: &str| {
@@ -536,32 +588,75 @@ pub(super) fn proven(
                 .strip_prefix(&format!("F{}:{what}", sweep.id))
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
         };
+        let path = sweep.straight.as_ref();
         let mut points = Vec::new();
         let mut facing = None;
         let mut limit = f64::INFINITY;
-        // The bodies the sweep shows in: name, the original's area, and that of the sweep.
+        // The bodies the sweep shows in: name, the original's area, and that of the sweep's faces
+        // by the section curve they belong to.
         let mut shows = Vec::new();
-        for ((((name, _, area, allowed), wanted), built), held) in
-            pairs.iter().zip(&wanted).zip(&built).zip(&mut held)
+        for (((((name, _, area, allowed), wanted), built), held), place) in pairs
+            .iter()
+            .zip(&wanted)
+            .zip(&built)
+            .zip(&mut held)
+            .zip(&places)
         {
             let faces = || built.faces.iter();
-            let side: f64 = faces()
-                .filter(|face| face_of(face, "side"))
-                .map(|face| face.area)
-                .sum();
-            if side <= 0.0 {
+            let mut left = BTreeMap::new();
+            for face in faces().filter(|face| face_of(face, "side")) {
+                let whole = format!("F{}:side", sweep.id);
+                let curve = face.name.strip_prefix(&whole).unwrap_or_default();
+                *left
+                    .entry(curve.trim_start_matches(':').to_owned())
+                    .or_insert(0.0) += face.area;
+            }
+            if left.is_empty() {
                 continue;
             }
             *held = true;
-            // The section starts as it is drawn. Only the far end shows how far it turned.
-            if !faces().any(|face| face_of(face, "end")) {
+            // Every curve that is left has to reach the end, or another step took it away there.
+            let free = |what: &str| {
+                left.keys().all(|curve| {
+                    let side = match curve.as_str() {
+                        "" => format!("F{}:side", sweep.id),
+                        curve => format!("F{}:side:{curve}", sweep.id),
+                    };
+                    built.edges.iter().any(|edge| {
+                        edge.name.split('|').any(|name| name == side)
+                            && edge.name.split('|').any(|name| {
+                                faces().any(|face| face.name == name && face_of(face, what))
+                            })
+                    })
+                })
+            };
+            if !free("end") {
                 return Err("the far end of its twisted sweep has no face to compare");
             }
-            if !faces()
-                .filter(|face| face_of(face, "start") || face_of(face, "end"))
-                .all(|face| in_place(face, built, wanted, *allowed))
-            {
-                return Err("an end face of its twisted sweep is not where the original has one");
+            let both = free("start");
+            if !both {
+                // Without a path to go by, only SolidCraft's name says which end is the far one.
+                if path.is_none() || !read {
+                    return Err(
+                        "the start of its twisted sweep is merged, and no sketch of the source \
+                         says where it is",
+                    );
+                }
+                ends.insert(*place, false);
+            }
+            for (what, far) in [("start", false), ("end", true)] {
+                for face in faces().filter(|face| face_of(face, what)) {
+                    if path.is_some_and(|path| !path.holds(face, far, *allowed)) {
+                        return Err(
+                            "an end face of its twisted sweep is not at that end of its path",
+                        );
+                    }
+                    if !in_place(face, built, wanted, *allowed) {
+                        return Err(
+                            "an end face of its twisted sweep is not where the original has one",
+                        );
+                    }
+                }
             }
             for face in faces().filter(|face| face_of(face, "end")) {
                 facing = face.normal;
@@ -569,20 +664,16 @@ pub(super) fn proven(
                 points.extend(built.corners(&face.name, *allowed));
             }
             limit = limit.min(*allowed);
-            shows.push((name, *area, side));
+            shows.push((name, *area, left));
         }
         let Some(facing) = facing else { continue };
-        let path = sweep.straight.as_ref();
         let turn = repeats(&points, facing, path, limit);
         for other in others(sweep.angle, turn) {
-            for (name, area, side) in &shows {
-                let change = match path {
-                    // Other steps may have cut away or covered a part of the sweep.
-                    Some(path) => {
-                        let whole = path.side(sweep.angle);
-                        (path.side(other) - whole).abs() * (side / whole).min(1.0)
-                    }
-                    None => rebuilt_area(cli, allowance, history, sweep.id, other, name)
+            for (name, area, left) in &shows {
+                let calculated = path.and_then(|path| path.change(left, sweep.angle, other));
+                let change = match calculated {
+                    Some(change) => change,
+                    None => rebuilt_area(cli, timeout, history, sweep.id, other, name)
                         .map(|other| (other - area).abs())
                         .ok_or("its twisted sweep could not be built with another turn")?,
                 };
@@ -596,7 +687,7 @@ pub(super) fn proven(
     if held.contains(&false) {
         return Err("a body differs in area without a face of a twisted sweep");
     }
-    Ok(())
+    Ok(ends)
 }
 
 #[cfg(test)]

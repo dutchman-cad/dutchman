@@ -817,6 +817,7 @@ mod history_tests {
             split_names: Vec::new(),
             group_names: Vec::new(),
             sketch_sources: Default::default(),
+            moved_sketches: Default::default(),
             frames: Default::default(),
             default_bodies: Default::default(),
             stored_bodies: Default::default(),

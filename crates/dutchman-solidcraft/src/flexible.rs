@@ -296,6 +296,7 @@ fn opened_sketch<'h>(
 ) -> Option<(&'h mut Value, [[f64; 3]; 3])> {
     let id = written_sketch(history, sketch)?;
     let frame = *history.frames.get(&id)?;
+    history.moved_sketches.insert(id);
     let sketch = history
         .features
         .iter_mut()

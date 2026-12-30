@@ -16,20 +16,32 @@ fn skipped(reason: &str) -> Value {
 const SPLIT_LINE_NOTE: &str =
     "The position of the split line on the face is not compared; no measurement shows it.";
 
-/// Why the area of a twisted sweep may differ by more than two exact measurements do.
-const FITTED_AREA_NOTE: &str =
-    "The area was compared at 0.01%, not 0.001%: the design has a sweep that turns its section, and \
-     the source stores its surface as a fitted one, whose area is a little off. The end faces of the \
-     sweep are where the original has them, and a turn more or less would change the area by at \
-     least ten times that limit.";
+/// Why the area of a twisted sweep may differ by more than two exact measurements do, and what
+/// showed that its angle is right: `both` ends of it, or only the far one.
+fn fitted_area_note(both: bool) -> String {
+    let ends = if both {
+        "Both end faces of the sweep are where the original has them"
+    } else {
+        "The far end face of the sweep is where the original has it (its start lies inside the \
+         body, so no face shows it)"
+    };
+    format!(
+        "The area was compared at 0.01%, not 0.001%: the design has a sweep that turns its \
+         section, and the source stores its surface as a fitted one, whose area is a little off. \
+         {ends}, and a turn more or less would change the area by at least ten times that limit."
+    )
+}
 
 /// Passes an area that differs by no more than a fitted surface's does, for a history with a
 /// twisted sweep, where the volume, the center of mass, and the box of the body all agree.
-pub(super) fn keep_fitted_areas(evidence: &mut Value) {
+/// `ends` are the written bodies whose sweeps are proven.
+pub(super) fn keep_fitted_areas(evidence: &mut Value, ends: &turned::Ends) {
     let Some(bodies) = evidence.get_mut("bodies").and_then(Value::as_array_mut) else {
         return;
     };
     let found = bodies.iter_mut().filter_map(|body| {
+        let written = usize::try_from(body.get("written_index")?.as_u64()?).ok()?;
+        let both = *ends.get(&written)?;
         let checks = body.get_mut("checks")?.as_object_mut()?;
         let status = |name: &str| checks.get(name)?.get("status")?.as_str();
         let agree = ["volume", "centroid", "bounding_box"]
@@ -42,12 +54,12 @@ pub(super) fn keep_fitted_areas(evidence: &mut Value) {
         let number = |name: &str| area.get(name).and_then(Value::as_f64);
         let allowed = crate::tolerances::FITTED_AREA_RELATIVE
             * number("source")?.abs().max(number("written")?.abs());
-        within(number("difference")?, allowed).then_some((area, allowed))
+        within(number("difference")?, allowed).then_some((area, allowed, both))
     });
-    for (area, allowed) in found {
+    for (area, allowed, both) in found {
         area.insert("status".to_owned(), json!("pass"));
         area.insert("tolerance".to_owned(), json!(allowed));
-        area.insert("note".to_owned(), json!(FITTED_AREA_NOTE));
+        area.insert("note".to_owned(), json!(fitted_area_note(both)));
     }
 }
 
@@ -667,12 +679,12 @@ mod tests {
     #[test]
     fn a_fitted_area_passes_only_beside_measures_that_agree() {
         let read = |status: &str, written: f64| {
-            let mut evidence = json!({"bodies": [{"checks": {
+            let mut evidence = json!({"bodies": [{"written_index": 0, "checks": {
                 "volume": {"status": "pass"}, "centroid": {"status": status},
                 "bounding_box": {"status": "pass"},
                 "surface_area": measured(json!(600.0), json!(written), (written - 600.0).abs(), 6e-3),
             }}]});
-            keep_fitted_areas(&mut evidence);
+            keep_fitted_areas(&mut evidence, &[(0, true)].into());
             let area = &evidence["bodies"][0]["checks"]["surface_area"];
             assert_eq!(area.get("note").is_some(), area["status"] == "pass");
             area["status"] == "pass"

@@ -4370,7 +4370,9 @@ impl SolidCraftWriter {
             surfaced: 0,
             uncounted: false,
             twisted: if opposite.is_some() {
-                verify::Twisted::Proven
+                verify::Twisted::Proven {
+                    read: history.twists_read_sketches(),
+                }
             } else {
                 verify::Twisted::No
             },

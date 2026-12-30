@@ -1808,28 +1808,29 @@ fn compare_measurements(
         Ok(pair) => pair,
         Err(outcome) => return outcome,
     };
-    let allowance = Allowance::new(timeout);
     let mut outcome = if complete {
         match_complete_bodies(&replayed.bodies, &expected.bodies)
     } else {
         match_bodies(&replayed.bodies, &expected.bodies)
     };
     let fits = || match_bodies_by(&replayed.bodies, &expected.bodies, fitted_area_allowed);
-    let mut fitted = false;
+    let mut fitted = None;
     if bodies.twisted != Twisted::No
         && !complete
         && matches!(outcome, Outcome::Differs(_))
         && fits() == Outcome::Matches
     {
-        let proven = if bodies.twisted == Twisted::Compared {
-            Ok(())
-        } else {
-            let _checking = listing();
-            turned::proven(cli, allowance, (history, original), &expected, &replayed)
+        let proven = match bodies.twisted {
+            Twisted::Proven { read } => {
+                let _checking = listing();
+                let designs = (history, original);
+                turned::proven(cli, timeout, designs, read, &expected, &replayed)
+            }
+            Twisted::No | Twisted::Compared => Ok(turned::Ends::new()),
         };
         match (proven, &mut outcome) {
-            (Ok(()), _) => {
-                fitted = true;
+            (Ok(ends), _) => {
+                fitted = Some(ends);
                 outcome = Outcome::Matches;
             }
             (Err(reason), Outcome::Differs(why)) => {
@@ -1843,8 +1844,8 @@ fn compare_measurements(
     if let Some(evidence) = evidence.as_deref_mut() {
         *evidence = evidence::measurements(&expected, &replayed);
         evidence::keep_split_faces(evidence, || crate::saved::splits_faces(history));
-        if fitted {
-            evidence::keep_fitted_areas(evidence);
+        if let Some(ends) = &fitted {
+            evidence::keep_fitted_areas(evidence, ends);
         }
     }
     let unsound = volume_problems(&expected.volumes(), bodies);
@@ -1862,6 +1863,7 @@ fn compare_measurements(
     match evidence {
         Some(evidence) if outcome == Outcome::Matches => {
             let designs = (history, original);
+            let allowance = Allowance::new(timeout);
             let _checking = listing();
             match surfaces::check(cli, allowance, designs, &expected, &replayed, evidence) {
                 Some(why) => Outcome::Differs(format!("\"{part}\": {why}")),
@@ -3271,8 +3273,9 @@ pub(crate) enum Twisted {
     /// Without that allowance: no such sweep.
     #[default]
     No,
-    /// With it, once the angle of the sweep is proven ([`turned`]).
-    Proven,
+    /// With it, once the angle of the sweep is proven ([`turned`]). `read`: whether its section
+    /// and its path are sketches as the source has them.
+    Proven { read: bool },
     /// With it as it is, to see whether another history could pass for the original.
     Compared,
 }

@@ -142,6 +142,8 @@ pub(crate) struct History {
     pub(crate) consumed: BTreeMap<usize, Vec<Edit>>,
     /// Native sketch identities for emitted sketches, including independent references.
     pub(crate) sketch_sources: BTreeMap<u64, String>,
+    /// The sketches whose curves were moved to other places than the source has them in.
+    pub(crate) moved_sketches: BTreeSet<u64>,
     /// Each mapped sketch's frame in model space (origin, x axis, y axis), by the id of its
     /// feature.
     pub(crate) frames: BTreeMap<u64, [[f64; 3]; 3]>,
@@ -1238,6 +1240,30 @@ impl History {
         self.assumed.insert(id, sweep::ASSUMED_SENSE);
     }
 
+    /// Whether the section and the path of every sweep whose sense of turning is assumed are
+    /// sketches as the source has them: not drawn for the sweep, moved, or changed by a later step.
+    pub(crate) fn twists_read_sketches(&self) -> bool {
+        let read = |sweep: &Value, key: &str| {
+            sweep.get(key).and_then(Value::as_u64).is_some_and(|id| {
+                self.sketch_sources.contains_key(&id)
+                    && !self.moved_sketches.contains(&id)
+                    && !self.consumed.values().flatten().any(|edit| {
+                        edit.feature == id && matches!(edit.key.as_str(), "sketch" | "plane")
+                    })
+            })
+        };
+        self.features
+            .iter()
+            .filter(|feature| {
+                feature
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .and_then(|id| self.assumed.get(&id))
+                    == Some(&sweep::ASSUMED_SENSE)
+            })
+            .all(|sweep| read(sweep, "sketch") && read(sweep, "path_sketch"))
+    }
+
     /// This history with every twist whose sense is assumed turned the other way, or `None`
     /// when it has none.
     pub(crate) fn opposite_twists(&self) -> Option<Self> {
@@ -1580,6 +1606,10 @@ impl History {
                 .and_then(Value::as_str)
                 .is_none_or(|name| !shared.contains_key(name))
         });
+        self.moved_sketches = std::mem::take(&mut self.moved_sketches)
+            .into_iter()
+            .filter_map(|id| id.checked_add(offset))
+            .collect();
         self.sketch_sources = std::mem::take(&mut self.sketch_sources)
             .into_iter()
             .filter_map(|(id, source)| Some((id.checked_add(offset)?, source)))
