@@ -5185,6 +5185,31 @@ fn the_pieces_of_a_body_are_what_the_next_state_adds() {
 }
 
 #[test]
+fn the_bodies_a_step_adds_are_those_the_state_before_it_lacks() {
+    let ir = history(|earlier, _| {
+        let left = placed_copy(earlier, "left", -20.0);
+        let right = placed_copy(earlier, "right", 20.0);
+        let both = joined(&joined(earlier, &right), &left);
+        vec![state(1, 1, earlier), state(2, 2, &both)]
+    });
+    let index = super::StateIndex::new(&ir);
+    let added = |step| index.proven_new_bodies(&feature_id(step));
+    assert_eq!(added(1).unwrap(), ["synthetic:earlier:body#0"]);
+    assert_eq!(
+        added(2).unwrap(),
+        ["synthetic:left:body#0", "synthetic:right:body#0"]
+    );
+    assert!(index.sole_new_body(&feature_id(1)).is_some());
+    assert!(index.sole_new_body(&feature_id(2)).is_none());
+    // Without a state after the step nothing says what it added.
+    let ir = history(|earlier, _| vec![state(1, 1, earlier)]);
+    assert_eq!(
+        super::StateIndex::new(&ir).proven_new_bodies(&feature_id(2)),
+        None
+    );
+}
+
+#[test]
 fn a_move_with_an_unresolved_end_point_names_it() {
     let open = json!({"inputs":[],"after":[],"resolved_in":{}});
     let (row, messages) = moved_after(vec![], &native_cube(), &open, |records| {

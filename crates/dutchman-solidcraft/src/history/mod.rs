@@ -12,6 +12,7 @@ pub(crate) mod automatic;
 pub(crate) mod base;
 mod blend;
 mod blocks;
+mod body_groups;
 mod cap;
 #[cfg(test)]
 mod captured_profile_tests;
@@ -40,6 +41,7 @@ mod late_join;
 mod live;
 pub(crate) use live::{drop_names, names_time, settle, NAMES};
 mod loft;
+pub(crate) mod made_together;
 mod modify;
 mod move_body;
 mod move_face;
@@ -1887,6 +1889,11 @@ pub(crate) struct Context<'a> {
     /// named body is not necessarily the only body, so a single-body input state cannot be
     /// taken for it.
     unnamed_bodies: bool,
+    /// Bodies steps made together that a later Combine takes all at once.
+    body_groups: Vec<body_groups::Group>,
+    /// Why SolidCraft did not show which body is which, by the CADIR id of the step that made
+    /// them together.
+    untold: BTreeMap<String, String>,
     /// Mirrors whose copy goes without a name only because the target is too old to give it one.
     unnamed_mirror_copies: Vec<String>,
     /// The source names of split bodies whose extrude could only number them.
@@ -2076,6 +2083,8 @@ impl<'a> Context<'a> {
             removed_bodies: std::collections::BTreeSet::new(),
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
+            body_groups: Vec::new(),
+            untold: BTreeMap::new(),
             unnamed_mirror_copies: Vec::new(),
             split_names: Vec::new(),
             generated_bodies: Vec::new(),
@@ -2188,7 +2197,13 @@ impl<'a> Context<'a> {
             .iter()
             .map(|(_, known)| known)
             .chain(self.generated_bodies.iter().map(|(_, known)| known))
+            .chain(self.body_groups.iter().flat_map(body_groups::Group::names))
             .any(|known| known == name)
+    }
+
+    /// Whether an earlier feature made a body that no name is bound to.
+    fn unnamed(&self) -> bool {
+        self.unnamed_bodies || !self.body_groups.is_empty()
     }
 
     /// A feature's output in current geometry, or its own uniquely bound history state.
@@ -3252,6 +3267,7 @@ fn map_into(
     let projection = model.ir.take_history();
     projection.tell(report);
     let stated = projection.stated().clone();
+    check.start_history();
     if crate::design_only_history(model) {
         return Err(DESIGN_ONLY_UNMAPPED.to_owned());
     }
@@ -3626,6 +3642,7 @@ fn map_into(
         let builds = ctx.builds;
         let named_bodies = ctx.named_bodies.len();
         let unnamed_bodies = ctx.unnamed_bodies;
+        let body_groups = ctx.body_groups.len();
         let before = history.features.len();
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
@@ -3663,6 +3680,7 @@ fn map_into(
                     ctx.builds = builds;
                     ctx.named_bodies.truncate(named_bodies);
                     ctx.unnamed_bodies = unnamed_bodies;
+                    ctx.body_groups.truncate(body_groups);
                     ctx.extra.clear();
                     ctx.blends.truncate(blends);
                     ctx.terminal_faces.truncate(terminal_faces);
@@ -3685,6 +3703,7 @@ fn map_into(
             ctx.builds = builds;
             ctx.named_bodies.truncate(named_bodies);
             ctx.unnamed_bodies = unnamed_bodies;
+            ctx.body_groups.truncate(body_groups);
             ctx.extra.clear();
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
@@ -3742,6 +3761,7 @@ fn map_into(
             ctx.builds = builds;
             ctx.named_bodies.truncate(named_bodies);
             ctx.unnamed_bodies = unnamed_bodies;
+            ctx.body_groups.truncate(body_groups);
             ctx.extra.clear();
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
@@ -3804,6 +3824,7 @@ fn map_into(
             ctx.builds = builds;
             ctx.named_bodies.truncate(named_bodies);
             ctx.unnamed_bodies = unnamed_bodies;
+            ctx.body_groups.truncate(body_groups);
             ctx.extra.clear();
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
@@ -4193,6 +4214,18 @@ fn map_into(
                         .unwrap_or(main);
                     pending.outcome = out.len().saturating_sub(1);
                     pending.subject = describe(feature);
+                }
+                // A step that waits for a proof of its own may still change its solids.
+                if ctx.blends.len() == blends && out.last().is_some_and(as_mapped) {
+                    made_together::tell_apart(
+                        feature,
+                        before,
+                        unnamed_bodies,
+                        &mut ctx,
+                        &mut history,
+                        &params,
+                        check,
+                    );
                 }
             }
             // A Split Face only partitions faces; the body's shape is unchanged. When its
@@ -4882,6 +4915,11 @@ fn replay_for(
         return replay(history, steps, false);
     }
     replayed
+}
+
+/// Whether a step was written as its own feature, not as the shape the source stores after it.
+fn as_mapped(outcome: &FeatureOutcome) -> bool {
+    outcome.status == FeatureStatus::Mapped
 }
 
 /// Whether `mapped` is kept only if its result matches the source's.

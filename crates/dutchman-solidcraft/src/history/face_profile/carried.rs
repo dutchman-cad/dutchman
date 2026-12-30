@@ -14,7 +14,8 @@
 //! point and the profile sketch.
 //!
 //! A step whose faces an input state does resolve may still not know what their body is called
-//! here. [`queue_owner`] finds that body the same way, by the faces' complete boundaries.
+//! here. [`queue_owner`] finds that body the same way, by the faces' complete boundaries. So does
+//! [`stored_body`] for one of several bodies a step made together.
 
 use super::super::blend::Carrier;
 use super::*;
@@ -353,6 +354,96 @@ pub(crate) fn find(proof: &Proof, carried: &Carried, replay: &Replay) -> Result<
     })
 }
 
+/// Most flat faces of one stored body that are looked for.
+const BODY_FACES: usize = 8;
+
+/// The name of the rebuilt body that the body `id` of the stored `state` is: the only one with
+/// each of its flat faces whose whole boundary can be read. `None` when there is no such face,
+/// one of them is not rebuilt, or another body has them all too.
+pub(in super::super) fn stored_body<'r>(
+    state: &Value,
+    id: &str,
+    replay: &'r Replay,
+) -> Option<&'r String> {
+    if replay.faces.len() != replay.bodies.len() {
+        return None;
+    }
+    let faces = flat_faces(state, id, BODY_FACES);
+    let mut candidates: Option<std::collections::BTreeSet<usize>> = None;
+    for proof in faces {
+        let normal = unit(cross(proof.x, proof.y))?;
+        let (found, _) = found_faces(&proof, proof.faces.first()?, normal, replay).ok()?;
+        // Bodies that touch can have the same face, so one face may leave several.
+        let with: std::collections::BTreeSet<usize> =
+            found.iter().map(|(_, (body, _))| *body).collect();
+        candidates = Some(match candidates {
+            Some(known) => known.intersection(&with).copied().collect(),
+            None => with,
+        });
+    }
+    let mut candidates = candidates?.into_iter();
+    let (Some(body), None) = (candidates.next(), candidates.next()) else {
+        return None;
+    };
+    replay.bodies.get(body).map(|(name, _)| name)
+}
+
+/// Whether [`stored_body`] has a face to find the body `id` of the stored `state` by.
+pub(in super::super) fn can_be_found(state: &Value, id: &str) -> bool {
+    !flat_faces(state, id, 1).is_empty()
+}
+
+/// The first flat faces of the body `id` of the stored `state` whose whole boundary can be read,
+/// `most` at most.
+fn flat_faces(state: &Value, id: &str, most: usize) -> Vec<Proof> {
+    let rows = |key: &str| {
+        state
+            .get(key)
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+    };
+    let edges = rows("edge_geometry");
+    let flat: std::collections::BTreeSet<&str> = rows("face_geometry")
+        .iter()
+        .filter(|row| row.pointer("/surface/kind").and_then(Value::as_str) == Some("plane"))
+        .filter_map(|row| row.get("face")?.as_str())
+        .collect();
+    rows("face_owners")
+        .iter()
+        .filter(|row| row.get("body").and_then(Value::as_str) == Some(id))
+        .filter_map(|row| row.get("face")?.as_str())
+        .filter(|face| flat.contains(face))
+        .filter_map(|face| whole_face(face, edges))
+        .take(most)
+        .collect()
+}
+
+/// The stored flat face `id` with its whole boundary, or `None` when an edge of it can't be read.
+fn whole_face(id: &str, edges: &[Value]) -> Option<Proof> {
+    let edges = edges
+        .iter()
+        .filter(|row| {
+            row.get("faces")
+                .and_then(Value::as_array)
+                .is_some_and(|faces| faces.iter().any(|face| face.as_str() == Some(id)))
+        })
+        .take(EDGES)
+        .map(edge)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    stored_proof(Boundary {
+        // The caller looks for the body itself, so no body decides between two equal faces.
+        source_id: Some(super::SourceFace {
+            id: id.to_owned(),
+            body: None,
+        }),
+        edges,
+        area: 0.0,
+    })
+    .ok()
+    .filter(|proof| !proof.cylindrical_terminal)
+}
+
 /// The index of the one rebuilt body that has every face of `stored`. A face that two bodies
 /// share names one only where the source's own body for it has a name here, and faces found on
 /// different bodies name none.
@@ -520,4 +611,4 @@ fn whole_boundary(
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::history) mod tests;

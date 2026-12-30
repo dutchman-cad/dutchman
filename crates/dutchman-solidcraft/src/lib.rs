@@ -1466,6 +1466,7 @@ impl SolidCraftWriter {
             rejected: None,
             choices: Default::default(),
             clock: Default::default(),
+            rebuilds: Default::default(),
             readings: Default::default(),
         };
         Ok(measuring.extent_fit(
@@ -3700,6 +3701,7 @@ impl SolidCraftWriter {
             rejected: None,
             choices: Default::default(),
             clock: Default::default(),
+            rebuilds: Default::default(),
             readings: ReadingTime::new(self.timeout),
         };
         let Some((mut built, mut rejected)) =
@@ -4079,6 +4081,8 @@ pub(crate) struct Measuring<'a, 'p> {
     choices: std::collections::BTreeMap<String, history::infer::whole_sketch::Choice>,
     /// The time that measuring them has left.
     clock: history::infer::whole_sketch::Clock,
+    /// The replays that told apart the bodies one step made together.
+    rebuilds: history::made_together::Rebuilds,
     /// The time left for confirming steps read on an assumption, in every pass over the part.
     readings: ReadingTime,
 }
@@ -4157,6 +4161,48 @@ impl history::infer::Host for Measuring<'_, '_> {
             (verify::Outcome::Differs(why), _) => Fit::Differs(why),
             _ => Fit::Unknown,
         }
+    }
+
+    fn start_history(&mut self) {
+        self.rebuilds.start();
+    }
+
+    fn rebuilt(&mut self, prefix: &history::History, after: u64) -> Result<verify::Replay, String> {
+        let writer = self.writer;
+        if matches!(writer.verification, Verification::Off) {
+            return Err(history::made_together::CHECKS_OFF.to_owned());
+        }
+        let not_run = |why: String| format!("no SolidCraft replay ran to show it: {why}");
+        if let Some(why) = writer.memory_refusal() {
+            return Err(not_run(why));
+        }
+        let cli = writer
+            .selected_evaluator(&writer.verification)
+            .map_err(|why| not_run(why.to_string()))?;
+        let (model, step, progress) = (self.model, self.step, self.progress);
+        self.rebuilds.of(prefix, |work, time| {
+            let _measuring = progress.map(|p| p.measuring());
+            let started = dutchman_core::time::Instant::now();
+            // Imported steps are still without their shapes while the timeline is mapped.
+            let mut prefix = prefix.clone();
+            history::base::restate(&mut prefix, model).ok()?;
+            let design = writer
+                .history_design(model, &prefix, step, Live::History, false)
+                .ok()?;
+            let until = evaluator::Until {
+                evaluator: cli.as_ref(),
+                started,
+                time,
+            };
+            let counted = evaluator::Counted {
+                evaluator: &until,
+                work,
+            };
+            verify::replay_edges(&counted, writer.timeout, &design, &[after], true, true)
+                .ok()?
+                .pop()?
+                .ok()
+        })
     }
 
     fn same_solids(&mut self, one: &history::History, other: &history::History) -> Option<bool> {

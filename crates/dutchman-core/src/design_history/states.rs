@@ -1365,15 +1365,31 @@ impl<'a> StateIndex<'a> {
     /// The one body `feature` added to the model, final or not, with the records of the state
     /// right after it. `None` when it added several or none, or when no state says.
     pub fn sole_new_body(&self, feature: &str) -> Option<(String, Rc<Topology>)> {
-        let place = self.outputs.places.get(feature)?;
-        let before = self.held_before(place)?;
-        let (evaluation, after, _) = bodies(self, place.scope, &place.after)?;
-        let mut new = after.into_keys().filter(|id| !before.contains(id));
-        let body = new.next()?;
-        if new.next().is_some() {
+        let (evaluation, mut new) = self.added(feature)?;
+        let body = new.pop()?;
+        if !new.is_empty() {
             return None;
         }
         Some((body, self.records(&evaluation)?))
+    }
+
+    /// The ids of the bodies `feature` added to the model, final or not, in the order of their
+    /// ids. `None` when no state says, or when the states around it rest on an assumed body.
+    pub fn proven_new_bodies(&self, feature: &str) -> Option<Vec<String>> {
+        if self.rests_on_assumed(feature) {
+            return None;
+        }
+        self.added(feature).map(|(_, new)| new)
+    }
+
+    /// The state right after `feature`, and the bodies it holds that the model did not hold
+    /// before.
+    fn added(&self, feature: &str) -> Option<(String, Vec<String>)> {
+        let place = self.outputs.places.get(feature)?;
+        let before = self.held_before(place)?;
+        let (evaluation, after, _) = bodies(self, place.scope, &place.after)?;
+        let new = after.into_keys().filter(|id| !before.contains(id));
+        Some((evaluation, new.collect()))
     }
 
     /// Whether each body of `ids` stood right after `feature` exactly as the final geometry holds

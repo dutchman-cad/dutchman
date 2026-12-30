@@ -71,6 +71,7 @@ impl SolidCraftWriter {
                 choices: Default::default(),
                 clock: Default::default(),
                 readings: Default::default(),
+                rebuilds: Default::default(),
             },
             progress,
             source_losses,
