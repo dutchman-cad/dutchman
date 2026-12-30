@@ -7886,6 +7886,45 @@ mod tests {
     }
 
     #[test]
+    fn a_part_grounded_in_a_component_is_grounded_in_each_copy_that_is_built() {
+        let (mut model, _) = nested_wire(false, None);
+        let pin = "fcstd:model:occurrence#pin";
+        let again = format!("{}:pin", json!([pin, 3]));
+        let scope = json!({"definition": "fcstd:model:product#clamp", "roots": [],
+            "active_arrangements": [], "current": [], "unproduced": [], "occurrences":
+                {pin: {"arrangements": [], "grounded": true, "parameters": {}}}});
+        model
+            .ir
+            .design
+            .scopes
+            .push(serde_json::from_value(scope).unwrap());
+        // Which parts the rows hold when the second copy is written through `path`.
+        let grounded = |path: Vec<usize>, shared: Option<usize>| {
+            let located = |path: Vec<usize>, own: Vec<usize>| Located { path, own, shared };
+            let paths = BTreeMap::from([
+                (pin, located(vec![0, 0], vec![0, 0])),
+                (again.as_str(), located(path, vec![1, 0])),
+            ]);
+            let mut rows = Vec::new();
+            freecad_ground_rows(&model, &paths, &mut rows);
+            let mut held: Vec<String> = rows
+                .iter()
+                .map(|row| {
+                    row["operands"]["value"]["connector"]["operand"]["container"]["occurrence"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect();
+            held.sort();
+            held
+        };
+        assert_eq!(grounded(vec![1, 0], None), [again.clone(), pin.to_owned()]);
+        // Equal copies are one component, which one row stands for.
+        assert_eq!(grounded(vec![0, 0], Some(1)).len(), 1);
+    }
+
+    #[test]
     fn native_occurrence_order_survives_uuid_order_and_preserves_names() {
         let mut document = json!({"model":{"product_definitions":[{"id":"part","occurrences":[]}],"occurrences":[
             {"id":"uuid-a","native_ref":"f3d:member@native#two","parent":{"kind":"root"},"prototype":{"kind":"local","definition":"part"}},

@@ -1,7 +1,8 @@
 //! A component's own joint, or an inserted design's, is stated once, with the ids of the
 //! occurrences in one placement of that component or design. A row that states its `owner` is
 //! written here in every placement of it, each with the occurrences of that placement. A row
-//! without one is too, when its parts are in a component whose placements differ.
+//! without one is too, unless every placement of the component that holds its parts is written as
+//! the same component.
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
@@ -261,9 +262,9 @@ pub(super) fn line_end<'a, T>(
 
 /// What a row without an `owner` leaves open about the copies its parts are in.
 enum Unstated {
-    /// Nothing: each part it names is placed once, or every copy holds the same.
+    /// Nothing: each part it names is placed once, or every copy is written as one component.
     None,
-    /// The copies of this component differ, and it holds every part the row names.
+    /// This component is written more than once, and it holds every part the row names.
     Owner(String),
     /// The parts aren't all in one component, so nothing says which copy is meant.
     NotSaid,
@@ -375,11 +376,21 @@ impl Tree {
         }
         let mut copies = self.placements.get(owner).into_iter().flatten();
         let first = copies.next();
-        // Copies that hold the same are written as one component, with one joint.
-        if first.is_some_and(|first| copies.all(|copy| self.alike(first, copy, 0))) {
+        if first.is_some_and(|first| copies.all(|copy| self.written_as_one(first, copy))) {
             return Unstated::None;
         }
         Unstated::Owner(owner.to_owned())
+    }
+
+    /// Whether two placements of a component are written as one component, with one joint: they
+    /// hold the same, side by side. Below different holders each is built again, and so is each
+    /// insertion of another design.
+    fn written_as_one(&self, a: &str, b: &str) -> bool {
+        let (Some(first), Some(second)) = (self.nodes.get(a), self.nodes.get(b)) else {
+            return false;
+        };
+        let local = |node: &Node| super::scope(&node.state) == Some("local");
+        first.parent == second.parent && local(first) && local(second) && self.alike(a, b, 0)
     }
 
     /// Whether two placements of a component hold the same, all the way down.
@@ -593,6 +604,46 @@ mod tests {
         assert_eq!(ends(&rows[1]), [SECOND_ARM, SECOND_PIN]);
         // Equal copies are one component with one joint, as it was stated.
         assert_eq!(clamps(5.0, pair("arm", "pin")), [pair("arm", "pin")]);
+    }
+
+    #[test]
+    fn a_joint_is_written_in_equal_copies_that_are_built_separately() {
+        // The clamps hold the same, but one is in the left frame and one in the right frame, or
+        // they are insertions of another design. Neither shares its parts with the other.
+        let row = |id: &str, kind: &str, definition: &str, parent: Option<&str>| {
+            json!({"id": id, "prototype": {"kind": kind, "definition": definition},
+                "parent": parent.map_or_else(|| json!({"kind": "root"}),
+                    |id| json!({"kind": "occurrence", "occurrence": id})),
+                "transform": IDENTITY})
+        };
+        let clamps = |kind: &str, holders: [Option<&str>; 2]| {
+            let mut document = json!({"model": {"occurrences": [
+                row("left", "local", "frame", None),
+                row("one", kind, "clamp", holders[0]),
+                row("arm", "local", "block", Some("one")),
+                row("pin", "local", "block", Some("one")),
+                row("right", "local", "rack", None),
+                row("two", kind, "clamp", holders[1]),
+                row(SECOND_ARM, "local", "block", Some("two")),
+                row(SECOND_PIN, "local", "block", Some("two")),
+            ], "assembly_joints": [pair("arm", "pin")]}});
+            per_placement(&mut document);
+            document["model"]["assembly_joints"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+        for (kind, holders) in [
+            ("local", [Some("left"), Some("right")]),
+            ("external", [None, None]),
+        ] {
+            let rows = clamps(kind, holders);
+            assert_eq!(rows.len(), 2, "{kind}");
+            assert_eq!(ends(&rows[0]), ["arm", "pin"]);
+            assert_eq!(ends(&rows[1]), [SECOND_ARM, SECOND_PIN]);
+        }
+        // Side by side, they are one component.
+        assert_eq!(clamps("local", [None, None]), [pair("arm", "pin")]);
     }
 
     #[test]

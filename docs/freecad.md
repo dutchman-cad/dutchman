@@ -37,7 +37,9 @@ walks that structure for component catalogs and linked-part selection, including
 shared definitions inserted more than once. The document root remains separate
 from its placed parts. Hidden-body filtering checks each insertion: a shown
 instance keeps shared geometry even when another instance is under a hidden
-container. A part grounded inside a definition whose copies differ is grounded in every copy.
+container. What a definition states of the parts inside it, such as a grounded part
+or a joint between two of them, is written in each copy that becomes a component of
+its own.
 
 - **Geometry**, written as a SolidCraft import and checked in SolidCraft like any other.
   Only the bodies FreeCAD shows convert: a body cadmpeg marks hidden (`visible: false`, as it
