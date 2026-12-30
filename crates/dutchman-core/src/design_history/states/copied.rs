@@ -16,6 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::document::Topology;
+use cadmpeg_ir::geometry::SolvedCurveGeometry;
 use cadmpeg_ir::topology::{BodyKind, FaceLoops, Sense};
 use serde_json::Value;
 
@@ -34,6 +35,8 @@ const CORNERS: usize = 10_000;
 /// How many points of a round edge stand for it in the space of a copy. They lie on the edge, so
 /// that space is never larger than what the copy reaches.
 const ROUND: u32 = 32;
+/// Most points of round edges one face may have.
+const RIM: usize = 330_000;
 /// How far apart, in millimeters, two corners may be stored and still be one. The points where
 /// curved faces meet are only as good as the curves the source keeps for them.
 const CORNER: f64 = 1e-4;
@@ -264,9 +267,16 @@ fn patches(
         .iter()
         .filter_map(|vertex| Some((vertex.id.as_str(), *points.get(vertex.point.as_str())?)))
         .collect();
-    let curves: BTreeMap<&str, _> = records
+    // Only circles: another curve can hold any number of points, and none of them is used.
+    let circles: BTreeMap<&str, _> = records
         .curves
         .iter()
+        .filter(|curve| {
+            matches!(
+                curve.geometry.solved(),
+                Some(SolvedCurveGeometry::Circle(_))
+            )
+        })
         .map(|curve| (curve.id.as_str(), &curve.geometry))
         .collect();
     type Points = Vec<[f64; 3]>;
@@ -289,8 +299,11 @@ fn patches(
                 }
                 let edge = serde_json::to_value(edge).ok()?;
                 let curve = edge.pointer("/carrier/curve").and_then(Value::as_str);
-                if let Some(curve) = curve.and_then(|id| curves.get(id)) {
+                if let Some(curve) = curve.and_then(|id| circles.get(id)) {
                     rim.extend(round(&serde_json::to_value(curve).ok()?, &edge));
+                }
+                if found.len() > CORNERS || rim.len() > RIM {
+                    return None;
                 }
             }
         }

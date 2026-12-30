@@ -215,7 +215,8 @@ pub(crate) fn replay(
 /// too little could match a short state.
 ///
 /// With `every_face` the number of faces has to be known on both sides too. Without it, a step that
-/// repeats others could cut a little more than the source's, too small a volume to see.
+/// repeats others could cut an extra hole too small to see in the volume. A hole that only gets a
+/// little deeper keeps the number: only the volume shows that, as closely as it is compared.
 pub(crate) fn shows(
     cli: &(impl SolidCraftEvaluator + ?Sized),
     timeout: Duration,

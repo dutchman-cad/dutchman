@@ -240,6 +240,14 @@ pub(crate) fn literal_bool(dimension: &Value) -> Option<bool> {
 /// The stable report subject of this projection.
 const SUBJECT: &str = "design history";
 
+/// How many steps back a pattern's stored states are surely still kept: the fewest states that
+/// are, less the ones on the two sides of the pattern.
+const STEPS_AT_HAND: usize = 2;
+
+/// How many more times the patterns of faces may go through the whole timeline together, to read
+/// steps further back.
+const WALKS_BACK: usize = 16;
+
 /// Whether an Onshape reader diagnostic says only that the reader didn't replay a step's
 /// stored geometry. Sheet-metal controls are read all the same, and rebuilt geometry is
 /// checked here, so it refuses no step.
@@ -1172,12 +1180,24 @@ impl<'a> Plan<'a> {
         let wanted: BTreeSet<&str> = picks.values().flatten().map(String::as_str).collect();
         let mut makers: BTreeMap<String, usize> = BTreeMap::new();
         let mut found = BTreeMap::new();
+        let mut changes = BTreeMap::new();
+        // What the patterns may read again, in steps of the timeline.
+        let mut back = self.order.members.len().saturating_mul(WALKS_BACK);
         for (at, id) in self.order.members.iter().enumerate() {
             if found.len() == picks.len() {
                 break;
             }
             if let Some(faces) = picks.get(id.as_str()) {
-                let steps = self.steps_behind(id, faces, &makers, index);
+                let first = faces.iter().filter_map(|face| makers.get(face)).min();
+                // The states a few steps back are still at hand. For one further back, all the
+                // steps up to the pattern may have to be put together again.
+                let far = first.is_some_and(|first| at.saturating_sub(*first) > STEPS_AT_HAND);
+                let left = back.checked_sub(if far { at } else { 0 });
+                back = left.unwrap_or(back);
+                let steps = match left {
+                    Some(_) => self.steps_behind(id, faces, &makers, &mut changes, index),
+                    None => Err(pattern::TOO_FAR),
+                };
                 found.insert(id.clone(), steps);
             }
             let new = index.new_faces(id).unwrap_or_default().into_iter();
@@ -1209,6 +1229,7 @@ impl<'a> Plan<'a> {
         id: &str,
         picked: &BTreeSet<String>,
         makers: &BTreeMap<String, usize>,
+        changes: &mut BTreeMap<usize, Option<BTreeSet<String>>>,
         index: &states::StateIndex<'_>,
     ) -> Result<states::copied::Copied, &'static str> {
         use states::copied::{Copied, NO_SHAPES};
@@ -1220,8 +1241,8 @@ impl<'a> Plan<'a> {
         }
         // Each step, and the faces that are new with it.
         let mut found: Vec<(String, BTreeSet<String>)> = Vec::new();
-        for (maker, faces) in by_step {
-            let maker = self.order.members.get(maker).ok_or(NO_SHAPES)?;
+        for (at, faces) in by_step {
+            let maker = self.order.members.get(at).ok_or(NO_SHAPES)?;
             let whole = self
                 .features
                 .get(maker)
@@ -1230,13 +1251,13 @@ impl<'a> Plan<'a> {
             if !whole {
                 return Err(pattern::NOT_CUT);
             }
-            let change = index.changed_faces(maker).ok_or(NO_SHAPES)?;
-            let own: BTreeSet<String> = change
-                .added
-                .into_iter()
-                .filter(|(_, (_, recut))| !recut)
-                .map(|(face, _)| face)
-                .collect();
+            // Several patterns can repeat one step.
+            let own = changes.entry(at).or_insert_with(|| {
+                let added = index.changed_faces(maker)?.added.into_iter();
+                let own = added.filter(|(_, (_, recut))| !recut);
+                Some(own.map(|(face, _)| face).collect())
+            });
+            let own = own.clone().ok_or(NO_SHAPES)?;
             if faces.into_iter().any(|face| !own.contains(face)) {
                 return Err(pattern::ONLY_TRIMMED);
             }

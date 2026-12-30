@@ -4733,7 +4733,10 @@ fn a_boss_that_a_step_outside_the_pattern_changed_is_not_repeated() {
             let (seeds, assumed) = pattern_after_two_steps([op, "cut"], held, &[2], reshaped);
             assert_eq!(seeds[0]["kind"], "faces", "{what} {op}");
             let reason = seeds[0]["reason"].as_str().unwrap();
-            assert!(reason.contains("a step outside the pattern"), "{reason}");
+            assert!(
+                reason.contains("changed or removed before the pattern"),
+                "{reason}"
+            );
             assert_eq!(assumed, Value::Null);
         }
     }

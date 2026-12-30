@@ -27,7 +27,7 @@ const COUNT_TOLERANCE: f64 = 1e-9;
 const SAME_LINE: f64 = 1.0 - 1e-9;
 
 /// Why a pattern of faces repeats no features, beside what [`super::states::copied`] finds.
-const UNREAD_FACES: &str = "cadmpeg does not resolve all of its picked faces";
+const UNREAD_FACES: &str = "its picked faces are not all read, or one of them is picked twice";
 const UNPLACED: &str = "its layout does not settle where each copy is";
 const SKIPS: &str = "it leaves out some of its places, which are not compared yet";
 pub(super) const NOT_CUT: &str =
@@ -37,8 +37,10 @@ pub(super) const ONLY_TRIMMED: &str =
      have trimmed that one";
 pub(super) const UNKNOWN_MAKER: &str =
     "the stored shapes do not show which step made one of its picked faces";
+pub(super) const TOO_FAR: &str =
+    "it and other patterns of faces repeat steps from too far back in a long history";
 pub(super) const CHANGED_LATER: &str =
-    "a step outside the pattern changed or removed a face that the repeated steps made";
+    "a face that the repeated steps made was changed or removed before the pattern";
 
 const KEYS: &[&str] = &[
     "seeds",

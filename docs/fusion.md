@@ -722,7 +722,8 @@ shape has its copies too.
 Second, SolidCraft replays the history up to and including the pattern, since a repeated cut can
 do more at a copy's place than Fusion's copy did. Its bodies have to be the ones the design
 stores right after the pattern: as many, with the same boxes, volumes, centers of mass, and
-numbers of faces. The pattern is not kept when there is no SolidCraft to ask, when the replay
+numbers of faces. As in the finished check, a very small difference in volume passes. The
+pattern is not kept when there is no SolidCraft to ask, when the replay
 fails (also at an earlier step, such as a fillet whose edges are only found later), when a stored
 body or its number of faces is not known exactly, or after four such replays, together with those
 for a [split by an assumed face](#split-body-history), while one history is mapped.
@@ -732,6 +733,8 @@ shows the pattern as blocked.
 Any other pattern of faces, such as faces of a fillet or an imported body, or one with more
 than 4096 copied faces or 10000 corners on them, stops the history there and the original
 geometry is kept, or the stored body stands in for the step; the message says what is missing.
+In a long history with very many such patterns, those that repeat steps from far back stop too:
+reading the old shapes again would take too long.
 
 ### Split Body history
 
