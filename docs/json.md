@@ -1287,6 +1287,7 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `missing_geometry.parts[].own_bodies_unknown` | boolean | True when a SolidWorks part file does not say which of its bodies are the part's own, as an assembly places it or as it was saved, so all of them are there. | For each affected part. |
 | `missing_geometry.parts[].assembly_bodies` | integer | How many solids and surfaces a SolidWorks assembly with parts holds itself. They can be parts with a cut or hole made in the assembly, and the whole parts are there too. 0 for everything else. | For each affected part. |
 | `missing_geometry.parts[].removed_parts` | integer | How many parts that the timeline of a Fusion design removes can still be in the result. 0 for everything else. | For each affected part. |
+| `missing_geometry.parts[].configuration_not_found` | string or null | The configuration of the part that a SolidWorks assembly places, when its shape could not be read. The part then has the shape of the configuration it was saved in. `null` for everything else. | For each affected part. |
 | `missing_geometry.parts[].message` | string | What is missing from this part. | For each affected part. |
 | `missing_geometry.parts[].missing_bodies` | array of objects | Missing bodies that SolidCraft named; empty when it named none clearly. At most `bodies_missing`. | For each affected part. |
 | `missing_geometry.parts[].missing_bodies[]` | object | One missing body. | For each named body. |
@@ -3742,6 +3743,7 @@ cover the wrong side of its edge. `ok` is then `false`, `verification.status` is
 | `parts[].own_bodies_unknown` | `true` when a SolidWorks part has a body that its file does not state as one of the part's own, as an assembly places it or as it was saved. All of them are then there. The counts are then 0. |
 | `parts[].assembly_bodies` | How many solids and surfaces a SolidWorks assembly with parts holds itself. SolidWorks stores a part there when a cut or hole is made in the assembly. We can't tell which part it is yet, so the whole part is there too. `parts[].name` is the assembly. The counts are then 0. |
 | `parts[].removed_parts` | How many parts that the timeline of a Fusion design removes can still be in the result, because we can't tell which part a step removes, or whether it does. `parts[].name` is the inserted design, or empty for the design itself. The counts are then 0. |
+| `parts[].configuration_not_found` | The configuration of the part that a SolidWorks assembly places, when we couldn't read its shape. The part then has the shape of the configuration it was saved in, which can have another size. `null` for everything else. The counts are then 0. |
 | `parts[].edges_unread` | Edges whose curve we couldn't read, when SolidCraft didn't check the result. |
 | `parts[].solids`, `parts[].open_solids`, `parts[].solids_without_volume` | Solids in the source, how many open as open surfaces, and how many SolidCraft can't measure a volume for. |
 | `parts[].bodies`, `parts[].bodies_missing` | Bodies in the source, and how many the result lacks. |

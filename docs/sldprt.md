@@ -324,7 +324,9 @@ Different configurations of the same file become distinct components. Alternate 
 use their resolved geometry without editable history, with a plain report note: configuration
 feature states and parameter values are not supported yet by the history writer.
 When membership is unresolved, Dutchman places
-the available active configuration and reports a Degraded loss for each occurrence.
+the available active configuration and reports a Degraded loss for each occurrence. The report
+names the part under `missing_geometry` with the requested configuration in
+`configuration_not_found`, and the conversion returns exit code 3.
 The note names the requested configuration and, when its identity is known, the saved
 configuration used instead. Multiple active records cannot confirm a configuration.
 Suppressed components and mirrored placements follow cadmpeg's projection and loss notes:

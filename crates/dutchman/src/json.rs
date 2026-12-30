@@ -1080,6 +1080,7 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
                     "own_bodies_unknown": part.own_bodies_unknown,
                     "assembly_bodies": part.assembly_bodies,
                     "removed_parts": part.removed_parts,
+                    "configuration_not_found": part.configuration_not_found,
                     "checked": !part.unchecked,
                     "volume_differences": part.volumes.iter().map(|volume| json!({
                         "body": volume.body,
@@ -2655,6 +2656,7 @@ mod tests {
             own_bodies_unknown: true,
             assembly_bodies: 1,
             removed_parts: 1,
+            configuration_not_found: Some("Long".into()),
             held_in: Vec::new(),
             source_file: None,
             unprefixed: None,

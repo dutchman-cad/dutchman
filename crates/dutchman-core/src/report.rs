@@ -660,6 +660,9 @@ pub struct MissingGeometry {
     pub assembly_bodies: u64,
     /// This many parts that the timeline of a Fusion design removes can still be there.
     pub removed_parts: u64,
+    /// The assembly places this configuration of the part, and the shape is another
+    /// configuration's: the file's shape for this one could not be told.
+    pub configuration_not_found: Option<String>,
     /// With [`Self::missing_copies`] or [`Self::flexible_part`]: the component definitions
     /// (CADIR product definition ids) it belongs to. Empty when it is in none, and for what a linked file lacks.
     pub held_in: Vec<String>,
@@ -806,6 +809,7 @@ impl MissingGeometry {
             && !self.own_bodies_unknown
             && self.assembly_bodies == 0
             && self.removed_parts == 0
+            && self.configuration_not_found.is_none()
             && !self.first_feature_only
     }
 
@@ -824,6 +828,7 @@ impl MissingGeometry {
             && self.own_bodies_unknown == other.own_bodies_unknown
             && self.assembly_bodies == other.assembly_bodies
             && self.removed_parts == other.removed_parts
+            && self.configuration_not_found == other.configuration_not_found
             && (self.own_name(), self.faces, self.solids, self.bodies)
                 == (other.own_name(), other.faces, other.solids, other.bodies)
     }
@@ -901,6 +906,12 @@ impl MissingGeometry {
                     format!("{count} parts that were removed from {whose} can still be here")
                 }
             });
+        }
+        if let Some(configuration) = &self.configuration_not_found {
+            said.push(format!(
+                "the assembly places the configuration \"{configuration}\" of {name}, which could \
+                 not be read, so the part can have the wrong size or shape"
+            ));
         }
         if self.assembly_bodies > 0 {
             let whose = if self.name.trim().is_empty() {

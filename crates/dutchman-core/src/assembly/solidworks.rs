@@ -82,6 +82,12 @@ fn report_configuration_fallback(
         format!("occurrence \"{}\"", occurrence.unwrap_or("unnamed")),
         format!("configuration \"{requested}\" could not be selected; placed the file's available {available}; the requested body membership could not be resolved"),
     );
+    // Another configuration can have another size, so the design is not complete.
+    report.record_missing_geometry(crate::MissingGeometry {
+        name: model.name.clone(),
+        configuration_not_found: Some(requested.to_owned()),
+        ..Default::default()
+    });
 }
 
 /// Whether the assembly file itself lists no components: its component tree was read, and
@@ -1079,6 +1085,7 @@ pub(super) mod tests {
         let mut report = Report::default();
         report_configuration_fallback(&part, "Saved", Some("matching"), &mut report);
         assert!(report.losses().is_empty());
+        assert!(report.incomplete_message().is_none());
         for occurrence in ["first", "second"] {
             report_configuration_fallback(&part, "Alternate", Some(occurrence), &mut report);
         }
@@ -1088,6 +1095,12 @@ pub(super) mod tests {
             assert!(loss.detail.contains("configuration \"Alternate\""));
             assert!(loss.detail.contains("available configuration \"Saved\""));
         }
+        let said = report.incomplete_message().unwrap();
+        assert_eq!(
+            said.matches("the configuration \"Alternate\" of").count(),
+            1,
+            "{said}"
+        );
         let other = part.ir.design.scopes[0].clone();
         part.ir.design.scopes.push(other);
         report_configuration_fallback(&part, "Saved", None, &mut report);

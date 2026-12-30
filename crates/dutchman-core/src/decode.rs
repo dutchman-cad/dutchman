@@ -2862,9 +2862,52 @@ pub(crate) fn active_configuration(
         .find(|configuration| &configuration.id == id)
 }
 
-/// The state the design stores for a configuration, when it stores exactly one: its bodies and
-/// the records they reach. A configuration with no stored state, or with several, has no
-/// membership to read, and none is guessed.
+/// Whether the state of `evaluation` is the configuration's result: no later step of the same
+/// history can change it there. A design can also store the states between the steps.
+fn ends_history(
+    ir: &cadmpeg_ir::CadIr,
+    configuration: &cadmpeg_ir::design::ids::ConfigurationId,
+    evaluation: &cadmpeg_ir::design::evaluation::Evaluation,
+) -> bool {
+    use cadmpeg_ir::design::container::Container;
+    use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+    let Evaluated::State(position) = &evaluation.of else {
+        return false;
+    };
+    // `None` for the members of a container that has no order, or whose members are not stated.
+    let mut histories = ir.design.containers.iter().map(|container| {
+        let members = match container {
+            Container::Ordered { members, .. } => Some(members.as_slice()),
+            Container::Unordered { .. } | Container::Unstated { .. } => None,
+        };
+        (container.id(), members)
+    });
+    let later = match position {
+        Position::Start(start) => match histories.find(|(id, _)| *id == start) {
+            Some((_, Some(members))) => members,
+            Some((_, None)) => return false,
+            None => &[],
+        },
+        Position::After(step) => {
+            let Some(later) = histories.find_map(|(_, members)| {
+                let members = members?;
+                let at = members.iter().position(|member| member == step)?;
+                members.get(at + 1..)
+            }) else {
+                return false;
+            };
+            later
+        }
+    };
+    later.iter().all(|member| match member {
+        Member::Feature(id) => ir.is_stateless(id, Some(configuration)).unwrap_or(false),
+        Member::Container(_) => false,
+    })
+}
+
+/// The state the design stores for the end of a configuration's history, when it stores exactly
+/// one: its bodies and the records they reach. A configuration with no such state, or with
+/// several, has no membership to read, and none is guessed.
 fn stored_state(
     ir: &cadmpeg_ir::CadIr,
     configuration: &cadmpeg_ir::design::ids::ConfigurationId,
@@ -2872,7 +2915,7 @@ fn stored_state(
     let mut stored = ir.design.evaluations.iter().filter(|evaluation| {
         evaluation.configuration.as_ref() == Some(configuration)
             && evaluation.content.is_some()
-            && matches!(evaluation.of, cadmpeg_ir::design::refs::Evaluated::State(_))
+            && ends_history(ir, configuration, evaluation)
     });
     let evaluation = stored.next()?;
     if stored.next().is_some() {
@@ -7663,6 +7706,57 @@ mod configuration_tests {
         assert_eq!(
             retained.keys().map(String::as_str).collect::<Vec<_>>(),
             ["Short"]
+        );
+    }
+
+    /// `configured` with two steps, and with a state of "Tall" after each: the body `between`
+    /// after the first and `alternate` after the second.
+    fn configured_with_steps() -> cadmpeg_ir::CadIr {
+        use cadmpeg_ir::design::refs::Member;
+        let steps = ["first", "last"].map(|name| format!("test:design:feature#{name}"));
+        let mut wire = serde_json::to_value(configured()).unwrap();
+        wire["design"]["containers"] = serde_json::json!([{"kind": "ordered", "value": {
+            "id": "test:design:container#1", "kind": "timeline", "folders": [],
+            "members": steps.each_ref().map(|id| serde_json::json!({"kind": "feature", "value": id})),
+            "rollback": {"kind": "end"}}}]);
+        wire["design"]["features"] = steps
+            .each_ref()
+            .map(|id| {
+                serde_json::json!({"id": id, "name": id,
+                    "suppressed": {"kind": "literal", "value": false},
+                    "definition": {"operation": {"kind": "unresolved", "value": {"family": "extrude",
+                        "native_options": {}, "source_settings": {}}}}})
+            })
+            .to_vec()
+            .into();
+        let mut ir = crate::ir_wire::from_value(wire).unwrap();
+        let after =
+            |id: &str| Evaluated::State(Position::After(Member::Feature(id.try_into().unwrap())));
+        let mut between = stored(&ir, 1, "between");
+        between.id = EvaluationId::try_from("test:design:evaluation#between").unwrap();
+        between.of = after(&steps[0]);
+        ir.design.evaluations[0].of = after(&steps[1]);
+        ir.design.evaluations.push(between);
+        ir
+    }
+
+    #[test]
+    fn a_configuration_is_its_state_after_the_last_step_not_one_between_steps() {
+        let mut ir = configured_with_steps();
+        let retained = retain_configuration_geometry(&ir);
+        assert_eq!(
+            body_ids(&retained["Tall"]),
+            ["synthetic:model:body#alternate"]
+        );
+        // The state between the steps alone does not say what the configuration holds.
+        ir.design.evaluations.remove(0);
+        assert!(!retain_configuration_geometry(&ir).contains_key("Tall"));
+        // It does when the last step is switched off.
+        ir.design.features[1].suppressed =
+            Some(cadmpeg_ir::design::parameter::Dimension::Literal(true));
+        assert_eq!(
+            body_ids(&retain_configuration_geometry(&ir)["Tall"]),
+            ["synthetic:model:body#between"]
         );
     }
 
