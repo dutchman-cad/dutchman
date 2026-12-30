@@ -735,6 +735,7 @@ fn sizes_resolve_parameters_and_units_in_meters() {
         ("width".to_owned(), "2 in".to_owned()),
         ("half".to_owned(), "width / 2".to_owned()),
         ("loop".to_owned(), "loop".to_owned()),
+        ("signed".to_owned(), "-4 mm".to_owned()),
     ]);
     let mm = |value: &str| generate::quantity(value, &parameters, 0);
     assert_eq!(mm("5 mm").unwrap(), 5.0);
@@ -743,6 +744,7 @@ fn sizes_resolve_parameters_and_units_in_meters() {
     assert_eq!(mm("width").unwrap(), 50.8);
     assert_eq!(mm("-(width)").unwrap(), -50.8);
     assert_eq!(mm("half").unwrap(), 25.4);
+    assert_eq!(mm("abs(signed)").unwrap(), 4.0);
     assert!(mm("loop").unwrap_err().contains("not supported yet"));
     assert!(mm("1 mm / 0 mm").unwrap_err().contains("divides by zero"));
     assert!(mm("1 ft").unwrap_err().contains("not supported yet"));

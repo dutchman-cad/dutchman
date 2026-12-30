@@ -278,7 +278,11 @@ def quantity(value):
     # Quantities come from the mapper, never from source expressions. A parameter the mapper
     # names (a dimension driven by it) is its solved value: FreeCAD's quantity parser takes a
     # single quantity, not a name or an expression.
-    text = str(value).strip().strip('()').strip()
+    text = str(value).strip()
+    if text.startswith('abs(') and text.endswith(')'):
+        # The mapper takes the size of a parameter that holds a negative number.
+        return abs(quantity(text[4:-1]))
+    text = text.strip('()').strip()
     sign, name = (-1, text[1:].strip()) if text.startswith('-') else (1, text)
     if name in parameter_values:
         return sign * quantity(parameter_values[name])

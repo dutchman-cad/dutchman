@@ -1255,6 +1255,84 @@ fn a_parameter_bound_depth_projects_its_value_and_names_the_parameter() {
 }
 
 #[test]
+fn each_blind_side_names_the_parameter_that_sets_it() {
+    let amount = |dimension: Value| json!({"kind": "amount", "value": dimension});
+    let between = |start: Value, end: Value| json!({"kind": "between", "start": start, "end": end});
+    let negated = |n: u32| json!({"kind": "negated", "value": bound(n)["value"]});
+    let blind = |length: f64, parameter: Option<Value>| {
+        let mut termination = json!({"kind": "blind", "length": length});
+        if let Some(parameter) = parameter {
+            termination["length_parameter"] = parameter;
+        }
+        json!({"termination": termination})
+    };
+    let origin = || json!({"kind": "at_origin"});
+    let symmetric =
+        |measure: &str| json!({"kind": "symmetric", "measure": measure, "amount": bound(1)});
+    let cases = [
+        // The span ends with its first side and starts with its second.
+        (
+            between(amount(bound(2)), amount(bound(1))),
+            json!({"kind": "two_sided", "first": blind(7.0, Some(bound(1))),
+                   "second": blind(2.0, Some(bound(2)))}),
+        ),
+        (
+            between(amount(lit(json!(7.0))), amount(bound(1))),
+            json!({"kind": "two_sided", "first": blind(7.0, Some(bound(1))),
+                   "second": blind(7.0, None)}),
+        ),
+        (
+            between(amount(bound(2)), json!({"kind": "through_all"})),
+            json!({"kind": "two_sided", "first": {"termination": {"kind": "through_all"}},
+                   "second": blind(2.0, Some(bound(2)))}),
+        ),
+        // The parameter follows the sign the length is written with.
+        (
+            between(origin(), amount(negated(1))),
+            json!({"kind": "one_sided", "side": blind(7.0, Some(bound(1)))}),
+        ),
+        (
+            between(amount(bound(3)), origin()),
+            json!({"kind": "one_sided", "side": blind(4.0, Some(negated(3)))}),
+        ),
+        (
+            symmetric("total"),
+            json!({"kind": "symmetric", "side": blind(7.0, Some(bound(1)))}),
+        ),
+        (
+            symmetric("per_side"),
+            json!({"kind": "symmetric", "side": blind(14.0, None)}),
+        ),
+    ];
+    for (span, expected) in cases {
+        let mut ir = design_with_parameters(
+            vec![feature(
+                1,
+                "Block",
+                extrude(1, Some(span.clone()), new_body()),
+            )],
+            vec![square_sketch(1, 1)],
+            None,
+            vec![
+                length_parameter(1, "First", Some(7.0)),
+                length_parameter(2, "Second", Some(2.0)),
+                length_parameter(3, "Signed", Some(-4.0)),
+            ],
+        );
+        project(&mut ir, &mut Report::default()).unwrap();
+        assert_eq!(
+            operation(&rows(&ir)[1])["value"]["extent"],
+            expected,
+            "{span}"
+        );
+        // The names are part of the JSON view only: reading the view back gives the same design.
+        let view = crate::ir_wire::to_value(&ir).unwrap();
+        let read = crate::ir_wire::from_value(view.clone()).unwrap();
+        assert_eq!(crate::ir_wire::to_value(&read).unwrap(), view, "{span}");
+    }
+}
+
+#[test]
 fn a_parameter_without_a_resolved_value_declines_naming_it() {
     let mut ir = design_with_parameters(
         vec![feature(

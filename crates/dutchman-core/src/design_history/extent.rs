@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-use super::json::{at_input, kind, payload, state_input_after};
+use super::json::{at_input, kind, payload, state_input_after, text};
 use super::parameters::Binder;
 
 /// One end of a span.
@@ -39,8 +39,22 @@ fn total(span: &Value, binder: &Binder<'_>) -> Result<f64, String> {
     }
 }
 
-fn blind(length: f64) -> Value {
-    json!({"termination": {"kind": "blind", "length": length}})
+/// A blind side whose length is the amount of `limit`, or its opposite when `opposite`. A side
+/// that a parameter sets names that parameter in `length_parameter`, so the two sides of an
+/// extrusion can't be mistaken for each other.
+fn blind_side(length: f64, limit: &Value, opposite: bool, binder: &Binder<'_>) -> Value {
+    with_parameter(length, payload(limit), opposite, binder)
+}
+
+fn with_parameter(length: f64, dimension: &Value, opposite: bool, binder: &Binder<'_>) -> Value {
+    let mut termination = json!({"kind": "blind", "length": length});
+    if let (Some(parameter), Some(fields)) = (
+        binder.parameter(dimension, opposite),
+        termination.as_object_mut(),
+    ) {
+        fields.insert("length_parameter".to_owned(), parameter);
+    }
+    json!({"termination": termination})
 }
 
 fn through_all() -> Value {
@@ -50,41 +64,51 @@ fn through_all() -> Value {
 /// The extent of an extrusion, and whether it runs against the direction the design states.
 pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool), String> {
     if kind(span) == Some("symmetric") {
+        let total = total(span, binder)?;
+        // Only an amount that measures the whole span holds the total.
+        let measured = span
+            .get("amount")
+            .filter(|_| matches!(text(span, "measure"), Some("whole" | "total")))
+            .unwrap_or(&Value::Null);
         return Ok((
-            json!({"kind": "symmetric", "side": blind(total(span, binder)?)}),
+            json!({"kind": "symmetric", "side": with_parameter(total, measured, false, binder)}),
             false,
         ));
     }
     if kind(span) != Some("between") {
         return Err("its span is malformed".to_owned());
     }
-    let start = end(span.get("start").ok_or("the span has no start")?, binder)?;
-    let stop = end(span.get("end").ok_or("the span has no end")?, binder)?;
+    let start_limit = span.get("start").ok_or("the span has no start")?;
+    let stop_limit = span.get("end").ok_or("the span has no end")?;
+    let start = end(start_limit, binder)?;
+    let stop = end(stop_limit, binder)?;
+    let from = |length: f64, opposite: bool| blind_side(length, start_limit, opposite, binder);
+    let to = |length: f64, opposite: bool| blind_side(length, stop_limit, opposite, binder);
     if matches!(start, End::Amount(a) if a == 0.0) || matches!(stop, End::Amount(a) if a == 0.0) {
         return Err("an extent of zero length is not projected".to_owned());
     }
     let one =
         |side: Value, against: bool| Ok((json!({"kind": "one_sided", "side": side}), against));
     match (start, stop) {
-        (End::AtOrigin, End::Amount(length)) if length > 0.0 => one(blind(length), false),
-        (End::AtOrigin, End::Amount(length)) if length < 0.0 => one(blind(-length), true),
-        (End::Amount(length), End::AtOrigin) if length > 0.0 => one(blind(length), true),
-        (End::Amount(length), End::AtOrigin) if length < 0.0 => one(blind(-length), false),
+        (End::AtOrigin, End::Amount(length)) if length > 0.0 => one(to(length, false), false),
+        (End::AtOrigin, End::Amount(length)) if length < 0.0 => one(to(-length, true), true),
+        (End::Amount(length), End::AtOrigin) if length > 0.0 => one(from(length, false), true),
+        (End::Amount(length), End::AtOrigin) if length < 0.0 => one(from(-length, true), false),
         (End::AtOrigin, End::Next) => one(json!({"termination":{"kind":"through_next"}}), false),
         (End::Next, End::AtOrigin) => one(json!({"termination":{"kind":"through_next"}}), true),
         (End::AtOrigin, End::ThroughAll) => one(through_all(), false),
         (End::ThroughAll, End::AtOrigin) => one(through_all(), true),
         // The first side runs along the direction and the second against it.
         (End::Amount(against), End::Amount(along)) if along > 0.0 => Ok((
-            json!({"kind": "two_sided", "first": blind(along), "second": blind(against)}),
+            json!({"kind": "two_sided", "first": to(along, false), "second": from(against, false)}),
             false,
         )),
         (End::Amount(against), End::ThroughAll) => Ok((
-            json!({"kind": "two_sided", "first": through_all(), "second": blind(against)}),
+            json!({"kind": "two_sided", "first": through_all(), "second": from(against, false)}),
             false,
         )),
         (End::ThroughAll, End::Amount(along)) if along > 0.0 => Ok((
-            json!({"kind": "two_sided", "first": blind(along), "second": through_all()}),
+            json!({"kind": "two_sided", "first": to(along, false), "second": through_all()}),
             false,
         )),
         (End::ThroughAll, End::ThroughAll) => Ok((
@@ -389,7 +413,7 @@ pub(super) fn extrude_selected(
         }
         if kind(limit) != Some("to_geometry") {
             return match end(limit, binder)? {
-                End::Amount(n) if n > 0.0 => Ok(blind(n)),
+                End::Amount(n) if n > 0.0 => Ok(blind_side(n, limit, false, binder)),
                 End::ThroughAll => Ok(through_all()),
                 End::Next => Ok(json!({"termination":{"kind":"through_next"}})),
                 _ => Err("this object span end is not supported yet".into()),

@@ -42,7 +42,8 @@ require all remaining document fields to agree.
 Parameter-binding regressions build typed design parameters with resolved quantity
 caches and explicit expression-reference tokens. They check the consumer's projected
 extent, parameter ownership, retained expression and dependency identities, and
-`bound_parameter` source property. Source expression evaluation belongs to cadmpeg.
+`bound_parameter` source property. Extrusion regressions also check the `length_parameter` of
+each blind side, in both directions. Source expression evaluation belongs to cadmpeg.
 
 Onshape regression bundles distinguish final geometry exports from historical
 body-detail snapshots. A snapshot used as a feature-input witness does not replace
