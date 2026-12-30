@@ -4472,7 +4472,7 @@ fn only_copies(wire: &mut Value, copied: &[usize]) {
 
 #[test]
 fn a_pattern_of_every_face_a_cut_made_repeats_the_cut() {
-    let (row, report) = face_pattern_of([2, 4, 4], &[3, 2], &[], 0.0, |wire| {
+    let (row, report) = face_pattern_of([2, 4, 4], &[2, 3], &[], 0.0, |wire| {
         only_copies(wire, &[2, 3]);
     });
     assert_eq!(
