@@ -766,15 +766,18 @@ fn an_unchecked_split_over_one_of_two_posts_stays_suppressed() {
     }
 }
 
+/// The corners of a flat outline.
+type Outline = &'static [[f64; 2]];
+
 /// A 10 mm thick plate, and a cut whose place the reader only assumed.
 struct AssumedCut {
-    plate: &'static [[f64; 2]],
+    plate: Outline,
     /// Where the cut is written, and what it leaves of the plate.
-    written: (&'static [[f64; 2]], &'static [[f64; 2]]),
+    written: (Outline, Outline),
     /// What the design stores after the cut.
-    stored: &'static [[f64; 2]],
+    stored: Outline,
     /// A later cut over a larger area, and what it leaves of either.
-    later: Option<(&'static [[f64; 2]], &'static [[f64; 2]])>,
+    later: Option<(Outline, Outline)>,
 }
 
 const BAR: &[[f64; 2]] = &[[0.0, 0.0], [40.0, 0.0], [40.0, 10.0], [0.0, 10.0]];
@@ -954,7 +957,7 @@ impl AssumedCut {
 
 /// Answers as SolidCraft does for an [`AssumedCut`].
 #[derive(Debug)]
-struct Cuts(Vec<&'static [[f64; 2]]>);
+struct Cuts(Vec<Outline>);
 
 impl Cuts {
     fn of(cut: &AssumedCut) -> SolidCraftWriter {
