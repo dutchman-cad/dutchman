@@ -1253,25 +1253,41 @@ pub fn unplaced_message(report: &Value) -> Option<String> {
     }
 }
 
-/// How many parts may sit where they were first inserted, because a later position the file holds
-/// for them, or for a component around them, was not used.
-pub fn unconfirmed_positions_message(report: &Value) -> Option<String> {
-    let count = report
+/// The parts placed by the assumption `reason`: how many, and the first of them by name.
+pub(crate) fn assumed_parts(report: &Value, reason: &str) -> Option<(usize, String)> {
+    const SHOWN: usize = 3;
+    let parts: Vec<&str> = report
         .pointer("/part_positions/assumed")?
         .as_array()?
         .iter()
-        .filter(|part| part.get("reason").and_then(Value::as_str) == Some("later_pose_unused"))
-        .count();
-    match count {
-        0 => None,
-        1 => Some(
-            "The position of 1 part is unconfirmed. It may sit where it was first inserted, not where it was moved later."
-                .into(),
+        .filter(|part| part.get("reason").and_then(Value::as_str) == Some(reason))
+        .filter_map(|part| part.get("part").and_then(Value::as_str))
+        .collect();
+    let mut shown = parts
+        .iter()
+        .take(SHOWN)
+        .map(|name| (*name).to_owned())
+        .collect::<Vec<_>>();
+    let names = if parts.len() > SHOWN {
+        shown.push(format!("{} more", parts.len() - SHOWN));
+        dutchman_core::join_list(&shown, dutchman_core::Conjunction::And)
+    } else {
+        shown.join(", ")
+    };
+    (!parts.is_empty()).then_some((parts.len(), names))
+}
+
+/// The parts that may sit where they were first inserted, because a later position the file
+/// holds for them, or for a component around them, was not used.
+pub fn unconfirmed_positions_message(report: &Value) -> Option<String> {
+    Some(match assumed_parts(report, "later_pose_unused")? {
+        (1, name) => format!(
+            "The place of 1 part is not proven: {name}. It may sit where it was first inserted, not where it was moved later."
         ),
-        n => Some(format!(
-            "The positions of {n} parts are unconfirmed. They may sit where they were first inserted, not where they were moved later."
-        )),
-    }
+        (n, names) => format!(
+            "The places of {n} parts are not proven: {names}. They may sit where they were first inserted, not where they were moved later."
+        ),
+    })
 }
 
 /// The pattern copies left out because their pattern does not list them, in words.
@@ -1463,7 +1479,10 @@ const CAUSES_SHOWN: usize = 10;
 pub fn completeness_lines(report: &Value) -> Vec<String> {
     let Some(completeness) = report.get("completeness") else {
         // Linked components can be missing from a design whose own bodies make no assembly.
-        return missing_links_message(report).into_iter().collect();
+        return missing_links_message(report)
+            .into_iter()
+            .chain(unconfirmed_positions_message(report))
+            .collect();
     };
     let count = |key: &str| completeness.get(key).and_then(Value::as_u64).unwrap_or(0);
     let (placed, placements) = (count("placed"), count("placements"));
@@ -3638,7 +3657,7 @@ mod tests {
     }
 
     #[test]
-    fn unconfirmed_positions_are_counted_in_the_result() {
+    fn parts_whose_place_is_not_proven_are_named_in_the_result() {
         let mut report = json!({
             "completeness": {"placed": 3, "placements": 3, "placed_empty": 0, "left_out": []},
             "part_positions": {"assumed": [
@@ -3648,12 +3667,12 @@ mod tests {
         });
         assert_eq!(
             completeness_lines(&report)[1],
-            "The position of 1 part is unconfirmed. It may sit where it was first inserted, not where it was moved later."
+            "The place of 1 part is not proven: Door / Hinge. It may sit where it was first inserted, not where it was moved later."
         );
         report["part_positions"]["assumed"][1]["reason"] = json!("later_pose_unused");
         assert_eq!(
             completeness_lines(&report)[1],
-            "The positions of 2 parts are unconfirmed. They may sit where they were first inserted, not where they were moved later."
+            "The places of 2 parts are not proven: Door / Hinge, Post. They may sit where they were first inserted, not where they were moved later."
         );
         report["part_positions"]["assumed"] = json!([]);
         assert_eq!(completeness_lines(&report).len(), 1);

@@ -1068,34 +1068,14 @@ fn body_difference(message: &str) -> Option<String> {
 /// The parts at their design's origin because their placement could not be read. Among
 /// hundreds of losses a warning goes unseen, so this one stays in the sentence always shown.
 fn identity_note(report: &Value) -> Option<String> {
-    const SHOWN: usize = 3;
-    let parts: Vec<&str> = report
-        .pointer("/part_positions/assumed")?
-        .as_array()?
-        .iter()
-        .filter(|part| part.get("reason").and_then(Value::as_str) == Some("identity"))
-        .filter_map(|part| part.get("part").and_then(Value::as_str))
-        .collect();
-    let mut shown = parts
-        .iter()
-        .take(SHOWN)
-        .map(|name| (*name).to_owned())
-        .collect::<Vec<_>>();
-    let names = if parts.len() > SHOWN {
-        shown.push(format!("{} more", parts.len() - SHOWN));
-        dutchman_core::join_list(&shown, dutchman_core::Conjunction::And)
-    } else {
-        shown.join(", ")
-    };
-    match parts.len() {
-        0 => None,
-        1 => Some(format!(
-            "1 part may not be where the source has it, because its placement could not be read: {names}."
-        )),
-        n => Some(format!(
+    Some(match json::assumed_parts(report, "identity")? {
+        (1, name) => format!(
+            "1 part may not be where the source has it, because its placement could not be read: {name}."
+        ),
+        (n, names) => format!(
             "{n} parts may not be where the source has them, because their placement could not be read: {names}."
-        )),
-    }
+        ),
+    })
 }
 
 fn has_frozen_step(report: &Value) -> bool {

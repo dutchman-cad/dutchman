@@ -1687,8 +1687,9 @@ impl Report {
         self.note_placement_assumptions();
     }
 
-    /// Names the parts placed by an assumption. A part the decoder put at the origin is a
-    /// warning; a stored pose is usually right, so it stays a note.
+    /// Names the parts placed by an assumption. A part the decoder put at the origin, and one
+    /// with a later position that was not used, is a warning; a stored pose that nothing speaks
+    /// against is usually right, so it stays a note.
     fn note_placement_assumptions(&mut self) {
         const SHOWN: usize = 20;
         const ISSUE: &str = "https://github.com/dutchman-cad/dutchman/issues/512";
@@ -1714,11 +1715,19 @@ impl Report {
                 .collect::<Vec<_>>()
         };
         let identity = of(&|why| why == crate::PlacementAssumption::Identity);
-        let stored = of(&|why| why != crate::PlacementAssumption::Identity);
+        let unused = of(&|why| why == crate::PlacementAssumption::LaterPoseUnused);
+        let stored = of(&|why| why == crate::PlacementAssumption::OnlyStoredPose);
         if !identity.is_empty() {
             let parts: Vec<&str> = identity.iter().map(String::as_str).collect();
             self.push(Severity::Degraded, "part positions", format!(
                 "{} parts sit at their design's origin because their placement could not be read, so they may not be where the source has them: {}. See {ISSUE}",
+                parts.len(), names(&parts)
+            ));
+        }
+        if !unused.is_empty() {
+            let parts: Vec<&str> = unused.iter().map(String::as_str).collect();
+            self.push(Severity::Degraded, "part positions", format!(
+                "place not proven: the file holds a later position for {} parts, or for what holds them, that could not be used, so they may sit where they were first inserted: {}. See {ISSUE}",
                 parts.len(), names(&parts)
             ));
         }

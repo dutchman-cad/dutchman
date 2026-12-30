@@ -1334,7 +1334,7 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `output.format` | string | Output container format. | When output is written. |
 | `output.path` | string | Local output path. | When output is written. |
 | `part_positions` | object | Source occurrence placement accounting. | When placement accounting runs. |
-| `part_positions.assumed` | array of objects | Unconfirmed part positions, each with string part and reason (identity, later_pose_unused, or only_stored_pose). `later_pose_unused` also covers a part inside a component whose later position was not used; the result shows how many there are. | When placement accounting runs; may be empty. |
+| `part_positions.assumed` | array of objects | Unconfirmed part positions, each with string part and reason (identity, later_pose_unused, or only_stored_pose). `later_pose_unused` also covers a part inside a component whose later position was not used; its place is not proven, and the result and a `Degraded` note name such parts. | When placement accounting runs; may be empty. |
 | `part_positions.bound_displayed` | unsigned integer | bound displayed occurrence count; see placement rules above. | When placement accounting runs. |
 | `part_positions.current` | unsigned integer | current occurrence count; see placement rules above. | When placement accounting runs. |
 | `part_positions.derived_holders` | unsigned integer | derived holders occurrence count; see placement rules above. | When placement accounting runs. |
