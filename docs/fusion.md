@@ -1874,8 +1874,10 @@ and later history continues on both. This requires SolidCraft 0.69 or newer, a c
 state before the pattern, and one after it. When the pattern is the design's last step, the
 finished bodies are that second state. States that the reader only inferred, or that can lack
 changes, are not used. A body that the states do not show to be this component's, also because a
-later step may have moved it to this component, stops the history there; in a part of an assembly, so does one the part does not end with. A rectangular pattern with
-only its original slot keeps the native pattern because it makes no adjusted copies.
+later step may have moved it to this component, stops the history there. In a part of an assembly,
+a body the part does not end with counts as its own only when the states of the whole design give
+every body the pattern changes or adds to that component, and the pattern is a step of it too. A rectangular pattern with only its original slot
+keeps the native pattern because it makes no adjusted copies.
 Patterns using identical compute keep their existing output.
 
 Lofts through explicitly selected sketch regions can retain inner loops on SolidCraft

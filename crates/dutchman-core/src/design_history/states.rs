@@ -2218,16 +2218,11 @@ impl<'a> StateIndex<'a> {
     /// stands where its occurrence does.
     pub fn stays_in_component(&self, feature: &str, change: &Rewritten) -> Result<(), String> {
         const ELSEWHERE: &str = "the stored states do not show for certain that the bodies it changes or adds belong to this component, which is not supported yet";
-        let place = self
-            .outputs
-            .places
-            .get(feature)
-            .ok_or("its input or output state is missing")?;
-        let results: Vec<&String> = change.results.iter().map(|(id, _)| id).collect();
         if crate::assembly::is_slice(&self.ir.design) {
             // The states of one part's slice name no owners, and hold bodies of other parts that
-            // its steps name or change. Only a body the part ends with is surely its own, and no
-            // step may have brought it there later.
+            // its steps name or change. A body is surely the part's own when the part ends with
+            // it and no step may have brought it there later, or when the whole design showed it
+            // before the part was cut out.
             let ends: BTreeSet<&str> = self
                 .ir
                 .geometry
@@ -2235,34 +2230,54 @@ impl<'a> StateIndex<'a> {
                 .iter()
                 .map(|body| body.id.as_str())
                 .collect();
-            return if change
+            let mut ids = change
                 .replaced
                 .iter()
-                .chain(results)
-                .all(|id| ends.contains(id.as_str()) && !self.given_later(feature, id))
-            {
+                .chain(change.results.iter().map(|(id, _)| id));
+            let shown = crate::assembly::own_patterns::recorded(self.ir, feature);
+            return if ids.all(|id| {
+                shown.contains(id) || ends.contains(id.as_str()) && !self.given_later(feature, id)
+            }) {
                 Ok(())
             } else {
                 Err(ELSEWHERE.into())
             };
         }
-        let scope = place.scope.definition.as_str();
+        let place = self
+            .outputs
+            .places
+            .get(feature)
+            .ok_or("its input or output state is missing")?;
+        match self.sole_component(feature, change) {
+            Some(owner) if owner == place.scope.definition.as_str() => Ok(()),
+            None if change.replaced.is_empty() && change.results.is_empty() => Ok(()),
+            _ => Err(ELSEWHERE.into()),
+        }
+    }
+
+    /// The one component that owns every body of `change`, which `feature` made, in the states
+    /// around it. `None` when there are several, when nothing shows an owner, or when a body
+    /// belongs to one occurrence only.
+    pub(crate) fn sole_component(&self, feature: &str, change: &Rewritten) -> Option<String> {
+        let place = self.outputs.places.get(feature)?;
+        let results: Vec<&String> = change.results.iter().map(|(id, _)| id).collect();
+        let mut owners = BTreeSet::new();
         for (after, ids) in [(false, change.replaced.iter().collect()), (true, results)] {
-            let state = self.step_state(place, after)?;
+            let state = self.step_state(place, after).ok()?;
             let of_instances: BTreeSet<&str> = state
                 .instance_bodies()
                 .values()
                 .flatten()
                 .map(|body| body.as_str())
                 .collect();
-            if ids.into_iter().any(|id| {
-                of_instances.contains(id.as_str())
-                    || self.owner_around(feature, &state, id).as_deref() != Some(scope)
-            }) {
-                return Err(ELSEWHERE.into());
+            for id in ids {
+                if of_instances.contains(id.as_str()) {
+                    return None;
+                }
+                owners.insert(self.owner_around(feature, &state, id)?);
             }
         }
-        Ok(())
+        owners.pop_first().filter(|_| owners.is_empty())
     }
 
     /// The bodies that exist right after `feature` and not right before it, final or not.

@@ -42,6 +42,9 @@ pub(super) struct Index {
     pub settled: BTreeSet<String>,
     /// The bodies the history made that are gone at its end, and the steps that use them.
     pub consumed: super::consumed::Consumed,
+    /// What each pattern whose copies may differ changes and adds, when one component owns all
+    /// of it.
+    pub patterned: BTreeMap<String, super::own_patterns::Changed>,
     /// The bodies each pasted component made or took away, as the states of the whole design show.
     pub pasted: BTreeMap<String, BTreeSet<String>>,
     /// The bodies each stored-body step of Fusion took out of the design.
@@ -213,6 +216,7 @@ impl Index {
             settled: BTreeSet::new(),
             consumed: super::consumed::Consumed::default(),
             isolated: BTreeSet::new(),
+            patterned: BTreeMap::new(),
             pasted: BTreeMap::new(),
             taken: BTreeMap::new(),
             descendants: BTreeMap::new(),
@@ -409,6 +413,13 @@ impl Index {
                     }
                 }
                 Read::Step(feature) => made.push((feature, stored.proven_made_by(feature))),
+            }
+        }
+        for feature in &ir.design.features {
+            let id = feature.id.as_str();
+            if super::own_patterns::adjusts(&feature.definition.operation) {
+                self.patterned
+                    .extend(stored.patterned(id).map(|changed| (id.to_owned(), changed)));
             }
         }
         let mut links: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
