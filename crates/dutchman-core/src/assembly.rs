@@ -1265,6 +1265,8 @@ fn local_components_with_threads(
     if let Some(model) = document.get_mut("model") {
         products::project(model)?;
     }
+    let filled = parts_of_copies(&document, external);
+    let external = filled.as_ref().unwrap_or(external);
     let components = local_components_in_document(
         model, external, threads, positions, report, &source, document,
     );
@@ -1274,6 +1276,25 @@ fn local_components_with_threads(
         model.ir.keep_sketch_rows();
     }
     components
+}
+
+/// `external` with the parts of every further copy of what it fills: a sub-assembly placed twice
+/// holds one occurrence for both copies. `None` when `external` has them all.
+fn parts_of_copies(document: &Value, external: &ExternalParts) -> Option<ExternalParts> {
+    let copies: ExternalParts = listed(document.pointer("/model/occurrences"))
+        .iter()
+        .filter_map(|row| row.get("id").and_then(Value::as_str))
+        .filter(|id| !external.contains_key(*id))
+        .filter_map(|id| {
+            let part = external.get(products::source_occurrence_id(id).as_ref())?;
+            Some((id.to_owned(), part.clone()))
+        })
+        .collect();
+    (!copies.is_empty()).then(|| {
+        let mut all = external.clone();
+        all.extend(copies);
+        all
+    })
 }
 
 /// Whether this is an Onshape Part Studio whose STEP export lists several parts as products
@@ -2094,11 +2115,28 @@ fn local_components_in_document(
             .paths
             .iter()
             .map(|(id, located)| {
-                let site = world_at(&assembly, &located.path).map(|world| {
-                    crate::onshape::assembly::mates::Site {
-                        path: located.path.clone(),
-                        world,
+                let site = world_at(&assembly, &located.own).and_then(|world| {
+                    let copy = match located.shared {
+                        None => None,
+                        Some(depth) => {
+                            let copy = located.own.get(..depth)?;
+                            Some((depth, world_at(&assembly, copy)?))
+                        }
+                    };
+                    let mut above = Vec::new();
+                    let mut at = stated.parents.get(id);
+                    while let Some(holder) = at.filter(|_| above.len() < MAX_DEPTH) {
+                        above.push(products::source_occurrence_id(holder).into_owned());
+                        at = stated.parents.get(holder);
                     }
+                    above.reverse();
+                    Some(crate::onshape::assembly::mates::Site {
+                        path: located.path.clone(),
+                        own: located.own.clone(),
+                        world,
+                        above,
+                        copy,
+                    })
                 });
                 ((*id).to_owned(), site)
             })
@@ -4254,7 +4292,7 @@ fn mate_names(row: &Value) -> Option<String> {
 
 /// What a joint holds when it joins a part inside one copy of a component placed more than
 /// once to something outside that copy.
-const WHOLE_COPY: &str =
+pub(crate) const WHOLE_COPY: &str =
     "it holds the whole copy of the component placed more than once that its part is in";
 
 /// The occurrence at each placement path.
@@ -5062,7 +5100,7 @@ impl<'a> Tree<'a> {
             }
             let mut copy = model.as_ref().clone();
             // An Onshape part built from its Part Studio keeps what that studio states.
-            if !id.starts_with("onshape:") {
+            if !products::source_occurrence_id(id).starts_with("onshape:") {
                 self.keep_studio_step(&mut copy);
             }
             // What the assembly bends is no copy of another use of the same file.
@@ -7763,6 +7801,30 @@ mod tests {
             "f3d:public@model:feature#split",
             json!([])
         )));
+    }
+
+    #[test]
+    fn a_design_that_fills_a_part_fills_it_in_every_copy() {
+        let left_out = |name: &str| LeftOut {
+            name: Some(name.to_owned()),
+            file: None,
+            part_without_file: None,
+            reason: "not captured".to_owned(),
+            stage: Stage::Map,
+        };
+        let second = r#"["leaf",2]:copy"#;
+        let document = json!({"model": {"occurrences": [
+            {"id": "leaf"}, {"id": second}, {"id": "other"}
+        ]}});
+        let external = ExternalParts::from([("leaf".to_owned(), Err(left_out("leaf")))]);
+        let all = parts_of_copies(&document, &external).unwrap();
+        assert_eq!(all.keys().collect::<Vec<_>>(), [second, "leaf"]);
+        // A copy that has its own design keeps it.
+        let external = ExternalParts::from([
+            ("leaf".to_owned(), Err(left_out("leaf"))),
+            (second.to_owned(), Err(left_out("own"))),
+        ]);
+        assert!(parts_of_copies(&document, &external).is_none());
     }
 
     #[test]

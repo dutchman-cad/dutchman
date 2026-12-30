@@ -680,6 +680,45 @@ fn a_mate_across_subassemblies_joins_parts_at_different_levels() {
     assert_eq!(limits, None);
 }
 
+#[test]
+fn a_mate_to_a_part_of_a_subassembly_placed_twice_joins_the_copy_it_names() {
+    // The second copy is 50 mm above the first, and `three` is at (-10, 0, 0) mm.
+    let features = mate(
+        "REVOLUTE",
+        mated(&["sub2", "one"], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        mated(&["three"], [0.01, 0.0, 0.05], [1.0, 0.0, 0.0]),
+    );
+    let bytes = changed(
+        &mated_assembly("/rootAssembly", &features),
+        |path, value| {
+            if path != "assemblies/assembly/definition.json" {
+                return;
+            }
+            let root = &mut value["rootAssembly"];
+            root["instances"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"sub2", "type":"Assembly", "elementId":"inner"}));
+            root["occurrences"].as_array_mut().unwrap().extend([
+                json!({"path":["sub2"], "transform":[0,-1,0,0.1,1,0,0,0,0,0,1,0.05,0,0,0,1]}),
+                json!({"path":["sub2","one"], "transform":[1,0,0,0,0,1,0,0,0,0,1,0.05,0,0,0,1]}),
+                json!({"path":["sub2","two"],
+                "transform":[0,-1,0,0.04,1,0,0,0.02,0,0,1,0.053,0,0,0,1]}),
+            ]);
+        },
+    );
+    let (model, report) = read(&bytes);
+    let model = model.unwrap();
+    let assembly = model.assembly.as_ref().unwrap();
+    let copy = assembly
+        .placements
+        .iter()
+        .position(|placement| (placement.transform[2][3] - 50.0).abs() < 1e-9)
+        .unwrap();
+    assert_eq!(assembly.joints.len(), 1, "{:?}", report.losses());
+    assert_eq!(assembly.joints[0].a, [copy]);
+}
+
 /// The design features of the part placed by root placement `index`, as JSON text.
 fn features_of(model: &Model, index: usize) -> String {
     let assembly = model.assembly.as_ref().unwrap();

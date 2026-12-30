@@ -532,7 +532,9 @@ impl Adapter<'_> {
                 .and_modify(|site| *site = None)
                 .or_insert(Some(mates::Site {
                     path: vec![index],
+                    own: vec![index],
                     world: transform,
+                    ..Default::default()
                 }));
         }
         self.assembly.stored_placements.push(transform);

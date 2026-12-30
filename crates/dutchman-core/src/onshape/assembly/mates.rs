@@ -4,7 +4,7 @@
 //! where the mate holds them. So a joint is measured from the saved positions, and nothing
 //! moves. The limits CADIR states count from where the connector frames meet, as the joint's
 //! own value does: the second connector in the first one's frame.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
 use cadmpeg_ir::design::construction::{kinds, Construction, FrameAxis, InputReference};
@@ -18,7 +18,8 @@ use cadmpeg_ir::CadIr;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::assembly::{as_built, Joint, JointNote, Motion, FACING};
+use crate::assembly::products::source_occurrence_id;
+use crate::assembly::{as_built, Joint, JointNote, Motion, FACING, WHOLE_COPY};
 use crate::placement::{compose, inverse, Placement3x4, IDENTITY};
 
 /// How far outside its limits a saved position may lie by rounding: the solver's own noise.
@@ -26,16 +27,43 @@ const ANGLE_SLACK: f64 = 1e-6;
 const LENGTH_SLACK: f64 = 1e-3;
 
 /// Where an occurrence is placed in the assembly.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Site {
-    /// The placement indices that lead to it, as [`Joint::a`].
+    /// The placement indices that lead to it, as [`Joint::a`], through the first of the equal
+    /// copies of a sub-assembly that holds it.
     pub path: Vec<usize>,
+    /// The placement indices that lead to it through its own copy.
+    pub own: Vec<usize>,
     /// Its placement in the assembly's coordinates.
     pub world: Placement3x4,
+    /// The occurrences around it, as the file names them, outermost first.
+    pub above: Vec<String>,
+    /// The copy that holds it, when it is one of several equal copies of a sub-assembly: how many
+    /// of the indices in `own` lead to it, and its placement.
+    pub copy: Option<(usize, Placement3x4)>,
 }
 
-/// Where each placed occurrence is, by its id; `None` for one placed more than once.
+/// Where each placed occurrence is, by its id; `None` for one placed more than once whose
+/// places aren't told apart.
 pub(crate) type Sites = BTreeMap<String, Option<Site>>;
+
+/// The places of each occurrence, by the id the file gives it: a part of a sub-assembly has one
+/// in every copy of the sub-assembly.
+type Places<'a> = BTreeMap<String, Vec<Option<&'a Site>>>;
+
+fn places(sites: &Sites) -> Places<'_> {
+    let mut places = Places::new();
+    for (id, site) in sites {
+        places
+            .entry(source_occurrence_id(id).into_owned())
+            .or_default()
+            .push(site.as_ref());
+    }
+    places
+}
+
+const PLACED_TWICE: &str = "a part it joins is placed more than once";
+const IN_ONE_COPY: &str = "it joins parts inside one copy of a sub-assembly placed more than once";
 
 /// The joints of an assembly, and what the report says about them.
 #[derive(Debug, Default)]
@@ -82,6 +110,7 @@ pub(crate) fn read(ir: &CadIr, roots: &[&str], sites: &Sites) -> Mates {
     if mates.is_empty() {
         return out;
     }
+    let places = places(sites);
     // Without the design's records only a bound limit is unreadable, and it says so.
     let design = serde_json::to_value(&ir.design).unwrap_or(Value::Null);
     crate::design_history::with_numbers(&design, |number| {
@@ -93,15 +122,38 @@ pub(crate) fn read(ir: &CadIr, roots: &[&str], sites: &Sites) -> Mates {
                     family: None,
                 });
             };
-            match joint(feature, roots, sites, number) {
-                Ok((joint, notes)) => {
-                    notes.iter().for_each(|text| note(text));
-                    out.joints.push(joint);
+            let left = |reason: &str| format!("{reason}; its parts stay at their saved positions");
+            match joint(feature, roots, &places, number) {
+                Ok(copies) => {
+                    let several = copies.len() > 1;
+                    let mut said = BTreeSet::new();
+                    let mut written = false;
+                    for copy in copies {
+                        let notes = match copy {
+                            Ok((joint, notes)) => {
+                                out.joints.push(joint);
+                                written = true;
+                                notes
+                            }
+                            Err(reason) if several => {
+                                vec![left(&format!("in a copy of its sub-assembly, {reason}"))]
+                            }
+                            Err(reason) => vec![left(&reason)],
+                        };
+                        // What holds for every copy is said once.
+                        for text in notes {
+                            if !said.contains(&text) {
+                                note(&text);
+                                said.insert(text);
+                            }
+                        }
+                    }
+                    if !written {
+                        out.left_out += 1;
+                    }
                 }
                 Err(reason) => {
-                    note(&format!(
-                        "{reason}; its parts stay at their saved positions"
-                    ));
+                    note(&left(&reason));
                     out.left_out += 1;
                 }
             }
@@ -156,13 +208,16 @@ fn fixed_parts(ir: &CadIr, roots: &[&str], sites: &Sites, out: &mut Mates) {
     }
 }
 
-/// One mate as a joint, and what it loses.
+/// A joint, and what it loses of its mate.
+type Read = (Joint, Vec<String>);
+
+/// One mate as a joint, or a sub-assembly's own as one in each copy that differs from the others.
 fn joint(
     feature: &Feature,
     roots: &[&str],
-    sites: &Sites,
+    places: &Places<'_>,
     number: Numbers<'_>,
-) -> Result<(Joint, Vec<String>), String> {
+) -> Result<Vec<Result<Read, String>>, String> {
     let FeatureOperation::Joint(source) = &feature.definition.operation else {
         return Err("it is not a joint".to_owned());
     };
@@ -218,25 +273,55 @@ fn joint(
         .as_ref()
         .is_none_or(|owner| roots.contains(&owner.as_str()));
     let [first, second] = &source.connectors;
-    let (a, a_at, frame_a) = side(first, in_root, sites)?;
-    let (b, b_at, frame_b) = side(second, in_root, sites)?;
-    if a == b {
+    let [first, second] = [connector(first)?, connector(second)?];
+    let sides = if in_root {
+        vec![root_sides(&first, &second, places)?]
+    } else {
+        own_sides(&first, &second, places)?
+    };
+    Ok(sides
+        .into_iter()
+        .map(|sides| {
+            let joint = Joint {
+                as_built_group: false,
+                a: sides.a.0,
+                b: sides.b.0,
+                frame_a: sides.a.2,
+                frame_b: sides.b.2,
+                suppressed,
+                conflicting: false,
+                motion: motion.clone(),
+                flip,
+            };
+            let (joint, mut notes) = as_saved(
+                joint,
+                (&sides.a.1, &sides.b.1),
+                feature.unstated.is_some(),
+                limits,
+                number,
+            )?;
+            if sides.whole_copy {
+                notes.push(WHOLE_COPY.to_owned());
+            }
+            Ok((joint, notes))
+        })
+        .collect())
+}
+
+/// `joint` where its parts, placed at `a_at` and `b_at`, are saved, and what it loses. `unread`
+/// is whether part of what the mate states can't be read.
+fn as_saved(
+    mut joint: Joint,
+    (a_at, b_at): (&Placement3x4, &Placement3x4),
+    unread: bool,
+    limits: &[AxisLimits],
+    number: Numbers<'_>,
+) -> Result<Read, String> {
+    if joint.a == joint.b {
         return Err("it joins a part to itself".to_owned());
     }
-    let mut joint = Joint {
-        as_built_group: false,
-        a,
-        b,
-        frame_a,
-        frame_b,
-        suppressed,
-        conflicting: false,
-        motion,
-        flip,
-    };
     let mut notes = Vec::new();
-    let unread = feature.unstated.is_some();
-    match as_built(&a_at, &b_at, &joint) {
+    match as_built(a_at, b_at, &joint) {
         Some((motion, _, _)) => joint.motion = motion,
         // A fastened mate holds its parts wherever an offset puts them.
         None if joint.motion == Motion::Rigid && unread => notes.push(
@@ -258,8 +343,8 @@ fn joint(
         }
     }
     // Taken from where the first frame meets it, so the parts stay exactly where they are.
-    let world = compose(&a_at, &joint.frame_a);
-    joint.frame_b = compose(&inverse(&b_at), &compose(&world, &joint.meeting()));
+    let world = compose(a_at, &joint.frame_a);
+    joint.frame_b = compose(&inverse(b_at), &compose(&world, &joint.meeting()));
     Ok((joint, notes))
 }
 
@@ -358,10 +443,148 @@ fn bounds<Q: Serialize>(
     Ok((read(&bounds.min)?, read(&bounds.max)?))
 }
 
+/// The part a connector is on, its placement, and the connector's frame in it.
 type Side = (Vec<usize>, Placement3x4, Placement3x4);
 
-/// The part a connector is on, its placement, and the connector's frame in it.
-fn side(connector: &JointConnector, in_root: bool, sites: &Sites) -> Result<Side, String> {
+/// Both sides of a joint.
+struct Sides {
+    a: Side,
+    b: Side,
+    /// Whether a side is the copy of a sub-assembly that holds the part, not the part itself.
+    whole_copy: bool,
+}
+
+/// A mate's connector: the occurrences that lead to its part, as the file names them, and its
+/// frame in that part. No occurrences lead to the origin of the assembly that states the mate.
+struct Connector<'a> {
+    path: Vec<&'a str>,
+    frame: Placement3x4,
+}
+
+impl Connector<'_> {
+    /// The places its part has. The path counts where there are several: it starts at the design
+    /// for a mate of the root assembly, and at the sub-assembly for one of its own.
+    fn sites<'s>(&self, in_root: bool, places: &Places<'s>) -> Result<Vec<&'s Site>, String> {
+        let (id, above) = self.path.split_last().ok_or(PLACED_TWICE)?;
+        let found = places.get(*id).ok_or("a part it joins is not placed")?;
+        if let [one] = found.as_slice() {
+            return Ok(vec![one.ok_or(PLACED_TWICE)?]);
+        }
+        let mut sites = Vec::new();
+        for site in found {
+            let site = site.ok_or(PLACED_TWICE)?;
+            let fits = site.above.len() >= above.len()
+                && (!in_root || site.above.len() == above.len())
+                && site
+                    .above
+                    .iter()
+                    .rev()
+                    .zip(above.iter().rev())
+                    .all(|(a, b)| a == b);
+            if fits {
+                sites.push(site);
+            }
+        }
+        if sites.is_empty() {
+            return Err(PLACED_TWICE.to_owned());
+        }
+        Ok(sites)
+    }
+
+    /// The occurrences around the assembly that states the mate, for its part at `site`.
+    fn holder<'s>(&self, site: &'s Site) -> &'s [String] {
+        let depth = (site.above.len() + 1).saturating_sub(self.path.len());
+        site.above.get(..depth).unwrap_or_default()
+    }
+}
+
+/// The sides of a mate of the root assembly. It names one place for each part. Equal copies of a
+/// sub-assembly are written as one component, so a part in one of them can't be held by itself:
+/// the joint holds the copy, which the part is fixed in.
+fn root_sides(
+    first: &Connector<'_>,
+    second: &Connector<'_>,
+    places: &Places<'_>,
+) -> Result<Sides, String> {
+    let one = |connector: &Connector<'_>| -> Result<Option<Site>, String> {
+        if connector.path.is_empty() {
+            return Ok(None);
+        }
+        match connector.sites(true, places)?.as_slice() {
+            [site] => Ok(Some((*site).clone())),
+            _ => Err(PLACED_TWICE.to_owned()),
+        }
+    };
+    let (a, b) = (one(first)?, one(second)?);
+    if let (Some(a), Some(b)) = (&a, &b) {
+        let holds = |part: &Site, other: &Site| {
+            part.copy
+                .is_some_and(|(depth, _)| part.own.get(..depth) == other.own.get(..depth))
+        };
+        if holds(a, b) || holds(b, a) {
+            return Err(IN_ONE_COPY.to_owned());
+        }
+    }
+    let whole_copy = [&a, &b]
+        .into_iter()
+        .flatten()
+        .any(|site| site.copy.is_some());
+    let side = |site: Option<Site>, frame: Placement3x4| match site {
+        None => (Vec::new(), IDENTITY, frame),
+        Some(site) => match site.copy {
+            None => (site.path, site.world, frame),
+            Some((depth, copy)) => {
+                let path = site.own.into_iter().take(depth).collect();
+                let part = compose(&inverse(&copy), &site.world);
+                (path, copy, compose(&part, &frame))
+            }
+        },
+    };
+    Ok(Sides {
+        a: side(a, first.frame),
+        b: side(b, second.frame),
+        whole_copy,
+    })
+}
+
+/// The sides of a sub-assembly's own mate, in each copy of the sub-assembly. Equal copies are
+/// written as one component, so they have one joint.
+fn own_sides(
+    first: &Connector<'_>,
+    second: &Connector<'_>,
+    places: &Places<'_>,
+) -> Result<Vec<Sides>, String> {
+    if first.path.is_empty() || second.path.is_empty() {
+        return Err("it joins a part to its sub-assembly's own origin".to_owned());
+    }
+    let (a, b) = (first.sites(false, places)?, second.sites(false, places)?);
+    let pairs: Vec<(&Site, &Site)> = match (a.as_slice(), b.as_slice()) {
+        ([a], [b]) => vec![(*a, *b)],
+        _ => {
+            let held: BTreeMap<&[String], &Site> =
+                b.iter().map(|site| (second.holder(site), *site)).collect();
+            a.iter()
+                .filter_map(|site| Some((*site, *held.get(first.holder(site))?)))
+                .collect()
+        }
+    };
+    if pairs.is_empty() {
+        return Err(PLACED_TWICE.to_owned());
+    }
+    let mut written = BTreeSet::new();
+    Ok(pairs
+        .into_iter()
+        .filter(|(a, b)| written.insert((a.path.clone(), b.path.clone())))
+        .map(|(a, b)| Sides {
+            a: (a.path.clone(), a.world, first.frame),
+            b: (b.path.clone(), b.world, second.frame),
+            whole_copy: false,
+        })
+        .collect())
+}
+
+/// The part a connector is on, and its frame in it.
+fn connector(connector: &JointConnector) -> Result<Connector<'_>, String> {
     let JointConnector::Frame(frame) = connector else {
         return Err("its connector is not a frame".to_owned());
     };
@@ -376,23 +599,15 @@ fn side(connector: &JointConnector, in_root: bool, sites: &Sites) -> Result<Side
         [x.y, y.y, z.y, origin.y],
         [x.z, y.z, z.z, origin.z],
     ];
-    match occurrence(frame)? {
-        None if in_root => Ok((Vec::new(), IDENTITY, local)),
-        None => Err("it joins a part to its sub-assembly's own origin".to_owned()),
-        Some(id) => {
-            let site = sites
-                .get(id)
-                .ok_or("a part it joins is not placed")?
-                .as_ref()
-                .ok_or("a part it joins is placed more than once")?;
-            Ok((site.path.clone(), site.world, local))
-        }
-    }
+    Ok(Connector {
+        path: occurrences(frame)?,
+        frame: local,
+    })
 }
 
-/// The occurrence a connector is on: the last step of its path, whose identity names one place.
-/// `None` for the assembly itself.
-fn occurrence(frame: &Construction<kinds::Frame>) -> Result<Option<&str>, String> {
+/// The occurrences that lead to the part a connector is on, outermost first; none for the assembly
+/// itself.
+fn occurrences(frame: &Construction<kinds::Frame>) -> Result<Vec<&str>, String> {
     let unread = "the part its connector is on can't be read";
     let [input] = frame.inputs.as_slice() else {
         return Err(unread.to_owned());
@@ -407,15 +622,22 @@ fn occurrence(frame: &Construction<kinds::Frame>) -> Result<Option<&str>, String
         return Err(unread.to_owned());
     };
     let path = match &pick.context {
-        None => return Ok(None),
+        None => return Ok(Vec::new()),
         Some(PickContext::Occurrence(path)) => path,
         Some(_) => return Err("it joins a part of another design".to_owned()),
     };
-    match path.0.last().map(|step| &step.occurrence) {
-        None => Ok(None),
-        Some(StepRef::Occurrence(id)) => Ok(Some(id.as_str())),
-        Some(StepRef::Native(_)) => Err("it joins a part of another design".to_owned()),
+    if let Some(StepRef::Native(_)) = path.0.last().map(|step| &step.occurrence) {
+        return Err("it joins a part of another design".to_owned());
     }
+    Ok(path
+        .0
+        .iter()
+        .map(|step| match &step.occurrence {
+            StepRef::Occurrence(id) => id.as_str(),
+            // No occurrence has this name, so the step can't tell two places apart.
+            StepRef::Native(_) => "",
+        })
+        .collect())
 }
 
 #[cfg(test)]

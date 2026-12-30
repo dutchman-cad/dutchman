@@ -23,14 +23,22 @@ fn typed<T: DeserializeOwned>(value: Value) -> T {
 
 /// A connector on `part` at `x` along x, with z up, or down when `down`.
 fn connector(part: &str, x: f64, down: bool) -> Value {
+    connector_at(&[part], x, down)
+}
+
+/// A connector on the part that `path` leads to, as [`connector`].
+fn connector_at(path: &[&str], x: f64, down: bool) -> Value {
+    let path: Vec<Value> = path
+        .iter()
+        .map(|id| json!({"occurrence": {"kind": "occurrence", "value": id}}))
+        .collect();
     let s = if down { -1.0 } else { 1.0 };
     let vector = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
     json!({"kind": "frame", "inputs": [{
             "role": {"subject": "whole", "relation": {"kind": "coincident"}},
             "reference": {"kind": "picks", "value": {"at": {"kind": "input"},
                 "picks": {"kind": "named", "value": [{"target": {"kind": "component"},
-                    "context": {"kind": "occurrence", "value": [
-                        {"occurrence": {"kind": "occurrence", "value": part}}]}}]}}}}],
+                    "context": {"kind": "occurrence", "value": path}}]}}}}],
         "after": [], "resolved_in": {},
         "resolved": {"origin": vector(x, 0.0, 0.0), "x_axis": vector(1.0, 0.0, 0.0),
             "y_axis": vector(0.0, s, 0.0), "z_axis": vector(0.0, 0.0, s)}})
@@ -104,7 +112,9 @@ fn placed(ir: &CadIr, b: Placement3x4) -> (Mates, [Placement; 2]) {
                 id.to_owned(),
                 Some(Site {
                     path: vec![index],
+                    own: vec![index],
                     world,
+                    ..Default::default()
                 }),
             )
         })
@@ -394,7 +404,13 @@ fn a_part_fixed_inside_a_sub_assembly_is_not_held_to_the_design() {
             .into_iter()
             .map(|(id, path)| {
                 let world = turned(0.0, if id == B { 10.0 } else { 0.0 }, 0.0);
-                (id.to_owned(), Some(Site { path, world }))
+                let site = Site {
+                    own: path.clone(),
+                    path,
+                    world,
+                    ..Default::default()
+                };
+                (id.to_owned(), Some(site))
             })
             .collect();
         let mates = read(&ir, &[ROOT], &sites);
@@ -406,6 +422,149 @@ fn a_part_fixed_inside_a_sub_assembly_is_not_held_to_the_design() {
             .text
             .starts_with("fixed instances not held in place: 1;"));
     }
+}
+
+const FIRST: &str = "onshape:model:occurrence#first";
+const SECOND: &str = "onshape:model:occurrence#second";
+const DESK: &str = "onshape:model:occurrence#desk";
+
+/// A sub-assembly of A and B placed twice, 100 mm apart along y, and a desk. B is at 10 mm along
+/// x in the first copy and at `second` in the other. Equal copies share their parts.
+fn two_copies(second: f64) -> Sites {
+    let equal = second == 10.0;
+    let mut sites = Sites::new();
+    for (index, (copy, b)) in [(FIRST, 10.0), (SECOND, second)].into_iter().enumerate() {
+        let at = |x: f64| -> Placement3x4 {
+            let mut at = turned(0.0, x, 0.0);
+            at[1][3] = 100.0 * index as f64;
+            at
+        };
+        let holder = Site {
+            path: vec![index],
+            own: vec![index],
+            world: at(0.0),
+            ..Default::default()
+        };
+        sites.insert(copy.to_owned(), Some(holder));
+        for (inner, (part, x)) in [(A, 0.0), (B, b)].into_iter().enumerate() {
+            // The file has one occurrence for both copies: the second one gets its own id.
+            let id = if index == 0 {
+                part.to_owned()
+            } else {
+                format!("{}:{copy}", json!([part, index + 1]))
+            };
+            let site = Site {
+                path: vec![if equal { 0 } else { index }, inner],
+                own: vec![index, inner],
+                world: at(x),
+                above: vec![copy.to_owned()],
+                copy: equal.then(|| (1, at(0.0))),
+            };
+            sites.insert(id, Some(site));
+        }
+    }
+    let desk = Site {
+        path: vec![2],
+        own: vec![2],
+        world: IDENTITY,
+        ..Default::default()
+    };
+    sites.insert(DESK.to_owned(), Some(desk));
+    sites
+}
+
+/// A fastened mate between the parts `first` and `second` lead to, `x` along the first one, that
+/// the assembly `owner` states.
+fn fastened(first: &[&str], x: f64, second: &[&str], owner: &str) -> CadIr {
+    let mut ir = mate(JointMotion::Rigid, Vec::new(), false);
+    let feature = &mut ir.design.features[0];
+    feature.component = Some(typed(json!(owner)));
+    let FeatureOperation::Joint(source) = &mut feature.definition.operation else {
+        panic!("not a mate");
+    };
+    source.connectors = [
+        typed(connector_at(first, x, false)),
+        typed(connector_at(second, 0.0, false)),
+    ];
+    ir
+}
+
+#[test]
+fn a_mate_to_a_part_of_the_second_copy_joins_that_copy() {
+    // The copies differ, so each has its own parts. B is at 30 mm in the second one.
+    let mut ir = fastened(&[DESK], 30.0, &[SECOND, B], ROOT);
+    let FeatureOperation::Joint(source) = &mut ir.design.features[0].definition.operation else {
+        panic!("not a mate");
+    };
+    let mut on_desk = connector_at(&[DESK], 30.0, false);
+    on_desk["resolved"]["origin"]["y"] = json!(100.0);
+    source.connectors[0] = typed(on_desk.clone());
+    let mates = read(&ir, &[ROOT], &two_copies(30.0));
+    assert_eq!(texts(&mates), Vec::<&str>::new());
+    assert_eq!(mates.joints.len(), 1);
+    assert_eq!(mates.joints[0].a, [2]);
+    assert_eq!(mates.joints[0].b, [1, 1]);
+
+    // Equal copies are one component, so the joint holds the second copy, where B is in it.
+    on_desk["resolved"]["origin"]["x"] = json!(10.0);
+    let FeatureOperation::Joint(source) = &mut ir.design.features[0].definition.operation else {
+        panic!("not a mate");
+    };
+    source.connectors[0] = typed(on_desk);
+    let mates = read(&ir, &[ROOT], &two_copies(10.0));
+    assert_eq!(texts(&mates), [format!("joint 1: {WHOLE_COPY}")]);
+    assert_eq!(mates.joints.len(), 1);
+    assert_eq!(mates.joints[0].b, [1]);
+    assert!((mates.joints[0].frame_b[0][3] - 10.0).abs() < 1e-9);
+    assert!(mates.joints[0].frame_b[1][3].abs() < 1e-9);
+}
+
+#[test]
+fn a_mate_that_does_not_say_which_copy_it_joins_is_left_out() {
+    let ir = fastened(&[DESK], 10.0, &[B], ROOT);
+    for second in [10.0, 30.0] {
+        let mates = read(&ir, &[ROOT], &two_copies(second));
+        assert!(mates.joints.is_empty());
+        assert_eq!(mates.left_out, 1);
+        assert_eq!(
+            texts(&mates),
+            [format!(
+                "joint 1: {PLACED_TWICE}; its parts stay at their saved positions"
+            )]
+        );
+    }
+}
+
+#[test]
+fn a_mate_inside_a_sub_assembly_is_written_in_each_copy_that_differs() {
+    const INNER: &str = "onshape:model:product#inner";
+    let ir = fastened(&[A], 10.0, &[B], INNER);
+    let ends = |second: f64| {
+        let mates = read(&ir, &[ROOT], &two_copies(second));
+        let ends: Vec<_> = mates
+            .joints
+            .iter()
+            .map(|joint| (joint.a.clone(), joint.b.clone()))
+            .collect();
+        (ends, mates.left_out, mates.notes.len())
+    };
+    // Equal copies are one component with one joint.
+    assert_eq!(ends(10.0), (vec![(vec![0, 0], vec![0, 1])], 0, 0));
+    // The second copy's B isn't where the mate holds it, and that is said.
+    assert_eq!(ends(30.0), (vec![(vec![0, 0], vec![0, 1])], 0, 1));
+
+    // Copies that differ elsewhere each have the joint between their own parts.
+    let mut sites = two_copies(30.0);
+    for site in sites.values_mut().flatten() {
+        if site.own == [1, 1] {
+            site.world[0][3] = 10.0;
+        }
+    }
+    let mates = read(&ir, &[ROOT], &sites);
+    assert_eq!(texts(&mates), Vec::<&str>::new());
+    assert_eq!(mates.joints.len(), 2);
+    assert_eq!(mates.joints[1].a, [1, 0]);
+    assert_eq!(mates.joints[1].b, [1, 1]);
 }
 
 /// A slider mate whose root assembly places A and B and fixes A. The `inner` occurrences are fixed
