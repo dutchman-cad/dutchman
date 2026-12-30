@@ -209,8 +209,8 @@ Targets before 0.44 keep the previous output.
 ## Set up Export from Fusion with CAD Lifeboat
 
 Export from Fusion in the desktop app asks an add-in, the Fusion exporter, to export designs
-from inside your Fusion. The [CAD Lifeboat](https://github.com/cad-lifeboat/lifeboat) app sets
-that add-in up in Fusion and keeps it current, so Dutchman does not install the exporter
+from inside your Fusion. [CAD Lifeboat](https://github.com/cad-lifeboat/lifeboat), a separate
+open-source app, sets that add-in up in Fusion and keeps it current, so Dutchman does not install the exporter
 itself. The exporter runs only in Fusion, so the entry appears on Windows and macOS.
 
 1. Open **Export from Fusion**. Dutchman looks for the running add-in every few seconds. It
