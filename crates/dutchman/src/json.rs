@@ -1078,6 +1078,7 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
                     })),
                     "flexible_part": part.flexible_part,
                     "own_bodies_unknown": part.own_bodies_unknown,
+                    "assembly_bodies": part.assembly_bodies,
                     "checked": !part.unchecked,
                     "volume_differences": part.volumes.iter().map(|volume| json!({
                         "body": volume.body,
@@ -2632,6 +2633,7 @@ mod tests {
             }),
             flexible_part: true,
             own_bodies_unknown: true,
+            assembly_bodies: 1,
             held_in: Vec::new(),
             source_file: None,
             unprefixed: None,

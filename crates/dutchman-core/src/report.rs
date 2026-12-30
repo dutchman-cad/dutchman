@@ -655,6 +655,9 @@ pub struct MissingGeometry {
     /// The part's file does not say which of its bodies are the part's own and which a Smart
     /// Feature only refers to, so the assembly has all of them.
     pub own_bodies_unknown: bool,
+    /// A SolidWorks assembly with parts holds this many bodies itself. They can be its parts with
+    /// a cut or hole made in the assembly, and the whole parts are there too.
+    pub assembly_bodies: u64,
     /// With [`Self::missing_copies`] or [`Self::flexible_part`]: the component definitions
     /// (CADIR product definition ids) it belongs to. Empty when it is in none, and for what a linked file lacks.
     pub held_in: Vec<String>,
@@ -799,6 +802,7 @@ impl MissingGeometry {
             && self.missing_copies.is_none()
             && !self.flexible_part
             && !self.own_bodies_unknown
+            && self.assembly_bodies == 0
             && !self.first_feature_only
     }
 
@@ -815,6 +819,7 @@ impl MissingGeometry {
             && self.missing_copies.is_some() == other.missing_copies.is_some()
             && self.flexible_part == other.flexible_part
             && self.own_bodies_unknown == other.own_bodies_unknown
+            && self.assembly_bodies == other.assembly_bodies
             && (self.own_name(), self.faces, self.solids, self.bodies)
                 == (other.own_name(), other.faces, other.solids, other.bodies)
     }
@@ -879,6 +884,23 @@ impl MissingGeometry {
                 "the file does not say which bodies of {name} the assembly places, so all of them \
                  are here"
             ));
+        }
+        if self.assembly_bodies > 0 {
+            let whose = if self.name.trim().is_empty() {
+                "the assembly".to_owned()
+            } else {
+                format!("the assembly {name}")
+            };
+            said.push(match self.assembly_bodies {
+                1 => format!(
+                    "{whose} holds 1 body itself, which can be a part that is cut in the assembly; \
+                     the part without the cut is then here too"
+                ),
+                count => format!(
+                    "{whose} holds {count} bodies itself, which can be parts that are cut in the \
+                     assembly; the parts without the cut are then here too"
+                ),
+            });
         }
         if self.bodies_missing > 0 {
             let which = self.named_bodies();
