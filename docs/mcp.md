@@ -190,10 +190,7 @@ Default-plane frames and explicit sketch-region boundaries can be resolved from
 compressed REST query records; deterministic IDs alone are insufficient. The same
 history counts and source-geometry checks apply.
 Custom FeatureScript features report `onshape/history.not-supported`, naming the feature.
-When the bundle stores the complete body right after one, its row is `frozen`, later features
-can map onto that fixed body, and `history/cut-off-by-custom-feature` names each earlier
-feature the body replaces. Otherwise the row is `blocked`, its reason says whether the state is
-missing or incomplete, and the final STEP shape is retained.
+They are not supported yet: the row is `blocked` and the original shape is retained.
 
 Local CLI and desktop progress can name the current timeline feature, such as
 “Feature 29 of 37 · Extrude 1”, and explain when measurement takes longer.
@@ -381,7 +378,8 @@ final imported shape and reports `the source states no result after this feature
 the source records the face at the opposite end of an identical profile, the extrusion
 starts from the end that the next feature's face or the final shape confirms. Unavailable
 checks and measured mismatches also keep the final imported shape. Surface checks cover up
-to eight bodies; larger states remain refused.
+to 32 bodies after an earlier extrusion, and one body after the last feature that builds;
+larger states remain refused.
 
 Assembly visibility reports count source-hidden placements separately from retained
 editable history. An Info `visibility` note, `N editable-history component placements
@@ -667,8 +665,9 @@ once. Grounding and supported Assembly-workbench joints map like other assembly 
 Closed circular input edges can become editable fillets and equal-setback chamfers when
 targeting SolidCraft 0.44.1 or newer. Their source edge must reference an exact
 circle that the feature's input topology stores beside the edge, with center, axis, radius, and a
-full-turn parameter range. Its input topology must hold a single body that is one earlier named
-body; only that body supplies replay candidates, even when another body has a coincident rim.
+full-turn parameter range. Its input topology must hold a single body, or name the body that holds
+the edge when it holds several. That body must be one earlier named body; only it supplies replay
+candidates, even when another body has a coincident rim.
 A missing carrier or owner, and ellipses, remain refused. The rebuilt rim may be split into an edge path or have a different seam. SolidCraft must also confirm the circular carrier's center, axis, radius,
 and analytic length through `inspect.measure`; seam samples alone cannot establish its plane.
 Gaps, overlaps, ambiguous bodies, and other closed curves remain blockers.
