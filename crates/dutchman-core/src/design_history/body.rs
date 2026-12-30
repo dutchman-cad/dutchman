@@ -64,10 +64,23 @@ pub(super) fn project(
                         json!({"kind":"bodies","value":bodies})
                     }
                 };
+                // Splits whose kept pieces are not stated keep the outcome they had.
+                let all = text(&row, "pieces") == Some("all");
+                // cadmpeg marks a feature of which it states only a part.
+                if all
+                    && plan
+                        .features
+                        .get(feature)
+                        .is_some_and(|split| split.get("unstated").is_some())
+                {
+                    return Err("part of its split is not read".into());
+                }
                 let tool = row
                     .get("tool")
                     .ok_or("its splitting tool is not resolved")?;
                 let tool = match kind(tool) {
+                    // An origin plane is no feature: its frame is all there is to it.
+                    Some("plane") if tool.pointer("/value/frame").is_some() => tool.clone(),
                     Some("plane") => {
                         let id = tool
                             .pointer("/value/plane")
@@ -83,6 +96,19 @@ pub(super) fn project(
                             != Some("datum")
                         {
                             return Err("its splitting feature is not a datum plane".into());
+                        }
+                        // A datum's frame is in its own component's coordinates.
+                        if all
+                            && plan.owners.get(id).and_then(Option::as_ref)
+                                != plan.owners.get(feature).and_then(Option::as_ref)
+                        {
+                            return Err(
+                                "splitting by a plane of another component is not supported yet"
+                                    .into(),
+                            );
+                        }
+                        if all {
+                            dependencies.push(id.to_owned());
                         }
                         tool.clone()
                     }
@@ -673,12 +699,25 @@ fn normalize(operation: &Value) -> Result<Value, String> {
     // Split replay does not prove kept-side semantics. The writer uses stored
     // vertices only to name both pieces; that is not a rebuilt-result check.
     // Keep opaque options refused even when their values look like typed facts.
+    let by_plane = kind(operation) == Some("split")
+        && value.pointer("/mode/tools/kind").and_then(Value::as_str) == Some("plane");
     for key in ["native_options", "source_settings"] {
-        if value
+        let options = value
             .get(key)
-            .is_none_or(|v| v.as_object().is_none_or(|v| !v.is_empty()))
-        {
-            return Err(format!("split {key} is not supported yet"));
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("split {key} is not supported yet"))?;
+        if let Some((name, _)) = options.iter().find(|(name, option)| {
+            !(by_plane && key == "source_settings" && extends_plane(name, option))
+        }) {
+            if key == "source_settings" && name == EXTEND_TOOL {
+                return Err(if by_plane {
+                    "its \"Extend Splitting Tool\" setting is not supported yet: it is not simply on or off; set it to one of the two in Fusion and convert again"
+                } else {
+                    "splitting by anything but a plane with an \"Extend Splitting Tool\" setting is not supported yet; split by a construction plane in Fusion and convert again"
+                }
+                .into());
+            }
+            return Err(format!("split {key} is not supported yet: {name}"));
         }
     }
     if kind(operation) == Some("combine") {
@@ -695,9 +734,20 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         );
     }
     let mode = value.get("mode").ok_or("its split mode is missing")?;
-    if kind(mode) != Some("by_tools") || mode.get("kept").is_some() {
-        return Err("its split mode or kept pieces are not supported yet".into());
+    const PIECES: &str = "its split mode or kept pieces are not supported yet";
+    if kind(mode) != Some("by_tools") {
+        return Err(PIECES.into());
     }
+    // Only a source that keeps every piece, and says what the pieces are, needs no side.
+    let pieces = match mode.get("kept") {
+        None => None,
+        Some(kept) if kind(kept) == Some("all") => match text(payload(kept), "form") {
+            Some("bodies") => Some("split_body"),
+            Some("faces") => Some("split_face"),
+            _ => return Err(PIECES.into()),
+        },
+        Some(_) => return Err(PIECES.into()),
+    };
     let targets = mode.get("targets").ok_or("its split targets are missing")?;
     let picks = targets
         .pointer("/picks/value")
@@ -708,12 +758,41 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         .and_then(selection_kind)
         .and_then(Value::as_str)
         .ok_or("its split target kind is missing")?;
-    let label = match target_kind {
-        "body" | "native" => "split_body",
-        "face" => "split_face",
+    let label = match (target_kind, pieces) {
+        ("native", Some(pieces)) => pieces,
+        ("body", None | Some("split_body")) | ("native", None) => "split_body",
+        ("face", None | Some("split_face")) => "split_face",
+        ("body" | "face", Some(_)) => return Err(PIECES.into()),
         _ => return Err("its split targets are not supported yet".into()),
     };
     let tools = mode.get("tools").ok_or("its splitting tools are missing")?;
+    let intersects = mode.get("method") == Some(&json!({"kind":"intersect"}));
+    // Fusion states a method for a body split only when a sketch curve is the tool; any other
+    // tool crosses the body. A trim states no method either, but not that every piece stays.
+    let crosses =
+        intersects || (pieces.is_some() && label == "split_body" && mode.get("method").is_none());
+    if by_plane {
+        // A trim by a plane is stated like a split whose kept side was not read.
+        if pieces.is_none() {
+            return Err("which pieces its split keeps is not read".into());
+        }
+        if !crosses {
+            return Err("its split method is not supported yet".into());
+        }
+        let mut mapped = json!({"targets":targets,"tool":split_plane(tools)?});
+        if let Some(fields) = mapped.as_object_mut() {
+            if label == "split_face" {
+                // A plane has no end, so it always cuts as an extended tool does.
+                fields.insert(
+                    "method".into(),
+                    json!({"kind":"surface_intersection","extend":true}),
+                );
+            }
+            // Both pieces stay, so the writer may choose which one keeps the name.
+            fields.insert("pieces".into(), json!("all"));
+        }
+        return Ok(json!({"kind":label,"value":mapped}));
+    }
     if kind(tools) != Some("geometry") {
         return Err("its splitting tool is not supported yet".into());
     }
@@ -761,10 +840,13 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         Some(v) if v == &json!({"kind":"off"}) => false,
         _ => return Err("its splitting tool extension is not supported yet".into()),
     };
-    if mode.get("method") != Some(&json!({"kind":"intersect"})) {
+    if !crosses {
         return Err("its split method is not supported yet".into());
     }
     let mut mapped = json!({"targets":targets,"tool":tool});
+    if let Some(fields) = mapped.as_object_mut().filter(|_| pieces.is_some()) {
+        fields.insert("pieces".into(), json!("all"));
+    }
     if label == "split_face" {
         if let Some(fields) = mapped.as_object_mut() {
             fields.insert(
@@ -776,6 +858,53 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         return Err("body split extension is not supported yet".into());
     }
     Ok(json!({"kind":label,"value":mapped}))
+}
+
+/// Fusion's "Extend Splitting Tool", as cadmpeg names it.
+const EXTEND_TOOL: &str = "f3d:extend_splitting_tool";
+
+/// Whether the source setting `name` only says that a plane tool is extended. A plane has no
+/// end, so the setting changes nothing there: Fusion splits alike with it on and off.
+fn extends_plane(name: &str, option: &Value) -> bool {
+    name == EXTEND_TOOL
+        && kind(option) == Some("bool")
+        && super::json::literal(payload(option)).is_some_and(Value::is_boolean)
+}
+
+/// The tool of a split by one whole plane: a datum feature by its id, or an origin plane of
+/// the definition by its frame.
+fn split_plane(tools: &Value) -> Result<Value, String> {
+    const PLANE: &str = "its splitting plane is not one whole datum or origin plane";
+    let mut plane = tools.clone();
+    if let Some(pick) = plane
+        .pointer_mut("/inputs/0/reference/value/picks/value/0")
+        .and_then(Value::as_object_mut)
+    {
+        // Fusion states the record it read beside the target, which alone names the plane.
+        pick.remove("native");
+        if pick.get("resolution").is_some_and(|v| !v.is_null()) {
+            return Err(PLANE.into());
+        }
+    }
+    let target = super::datum::coincident_target(&plane).ok_or(PLANE)?;
+    let value = payload(target);
+    let stated = |key: &str| value.get(key).is_some_and(|v| !v.is_null());
+    match kind(target) {
+        Some("datum") if !stated("part") => {
+            Ok(json!({"kind":"plane","value":{"plane":text(value, "feature").ok_or(PLANE)?}}))
+        }
+        Some("principal") if !stated("container") => {
+            let (normal, u) = match text(value, "entity") {
+                Some("xy_plane") => ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                Some("xz_plane") => ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+                Some("yz_plane") => ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                _ => return Err(PLANE.into()),
+            };
+            Ok(json!({"kind":"plane","value":{"frame":{
+                "origin":xyz([0.0; 3]),"normal":xyz(normal),"u_axis":xyz(u)}}}))
+        }
+        _ => Err(PLANE.into()),
+    }
 }
 
 fn resolved(value: Option<&Value>) -> Result<&Value, String> {
