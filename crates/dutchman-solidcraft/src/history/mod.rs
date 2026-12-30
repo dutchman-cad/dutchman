@@ -5724,10 +5724,8 @@ fn prove_blend_inputs(
             // result frame. Never guess a translation: another face of the same shape is
             // taken only when the rebuilt result then matches the source's.
             let final_state = result_proof == Some(true) && history.stop.is_none();
-            let mut fit = if final_state {
-                Ok(measure(history, infer::MEASURE_BUDGET))
-            } else {
-                // Before the end, the source's own result after this feature is the check.
+            // The source's own result after this feature.
+            let mut at_step = |history: &History| {
                 let id = history
                     .features
                     .get(at)
@@ -5741,6 +5739,11 @@ fn prove_blend_inputs(
                     Some((id, source)) => checkpoint(history, id, source),
                     None => Err(NO_RESULT_AFTER.to_owned()),
                 }
+            };
+            let mut fit = if final_state {
+                Ok(measure(history, infer::MEASURE_BUDGET))
+            } else {
+                at_step(history)
             };
             if final_state && matches!(fit, Ok(infer::Fit::Differs(_))) && !caps.is_empty() {
                 if let Some(face) = &pending.face {
@@ -5758,6 +5761,15 @@ fn prove_blend_inputs(
                             step = 0;
                         }
                     }
+                }
+            }
+            // The finished bodies can differ for a reason that is not this feature's, such as a body
+            // pasted later that the history leaves out. The result right after it still judges it.
+            if final_state && matches!(fit, Ok(infer::Fit::Differs(_))) {
+                if let Ok(own @ (infer::Fit::Matches(_) | infer::Fit::Differs(_))) =
+                    at_step(history)
+                {
+                    fit = Ok(own);
                 }
             }
             if result_proof == Some(false) && matches!(&fit, Err(why) if why == NO_RESULT_AFTER) {
@@ -11275,6 +11287,43 @@ mod end_face_chain_tests {
             );
         }
         assert_eq!(mapping.features[0].status, FeatureStatus::Mapped);
+    }
+
+    /// The finished bodies differ, such as by a body pasted later.
+    #[test]
+    fn a_last_face_extrude_is_judged_by_its_own_result_where_the_finished_bodies_differ() {
+        let differs = |why: &str| infer::Fit::Differs(why.to_owned());
+        for matches in [true, false] {
+            let mut mapping = base_face_chain();
+            mapping.features[4].source_id = Some("last".to_owned());
+            let mut asked = Vec::new();
+            prove_blends(
+                &mut mapping,
+                replay_chain,
+                |_, _| differs("1 bodies replayed, 2 expected"),
+                |_, _, _, _| Ok(infer::Fit::Unknown),
+                |history, id, source| {
+                    asked.push((id, source.to_owned()));
+                    Ok(if matches {
+                        matching(history, infer::MEASURE_BUDGET)
+                    } else {
+                        differs("its own result")
+                    })
+                },
+                |_, _| Err(String::new()),
+            );
+            assert_eq!(asked, [(5, "last".to_owned())]);
+            for row in [2, 4] {
+                let outcome = &mapping.features[row];
+                if matches {
+                    assert_eq!(outcome.status, FeatureStatus::Mapped, "{outcome:?}");
+                } else {
+                    assert_eq!(outcome.status, FeatureStatus::Blocked, "{outcome:?}");
+                    let reason = outcome.reason.as_deref().unwrap();
+                    assert!(reason.ends_with("its own result"), "{reason}");
+                }
+            }
+        }
     }
 
     #[test]

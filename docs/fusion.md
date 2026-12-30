@@ -418,6 +418,7 @@ the historical base and the final body use the same frame. The writer checks a
 single-body result at the final body-building feature, including surface distance;
 a missing or differing result refuses the extrusion and retains the imported final
 shape. An earlier extrusion is checked against the result the source stores after it.
+So is the last one when the finished bodies differ, for example by a body pasted later.
 Without a stored result, a run of face extrusions on one imported base is judged by the
 last one's result; any other such extrusion is not supported yet, because its own result
 cannot be proved.
