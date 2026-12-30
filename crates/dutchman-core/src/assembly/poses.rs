@@ -1291,7 +1291,8 @@ fn outer_statements<'a>(
 /// statement is only taken as the last word when it names every component around the insertion:
 /// one that leaves an owner out can be from before that owner moved. When something it goes
 /// through was cut and pasted, it also has to be made after the paste. Parts with a displayed
-/// pose are left out.
+/// pose are left out, and so are those in a holder with one, unless that holder is an insertion
+/// that stands at its own current pose.
 pub(super) fn note_misplaced(
     model: &Model,
     document: &Value,
@@ -1474,6 +1475,16 @@ pub(super) fn note_misplaced(
             .and_then(|definition| definition.get("bodies")?.as_array())
             .is_some_and(|bodies| !bodies.is_empty())
     };
+    // An insertion the saved view shows where its own record states it: what the design states
+    // of the parts inside goes with that place.
+    let stands = |id: &str| {
+        let stated = native(id)
+            .and_then(|native| current_pose(references.get(native)?))
+            .and_then(|pose| native_transform(pose.get("transform")).ok());
+        stated
+            .zip(written_at(id, id))
+            .is_some_and(|(stated, written)| same_place(&stated, &written))
+    };
     let mut names = Vec::new();
     for (id, row) in &by_id {
         if !has_bodies(row) {
@@ -1482,9 +1493,18 @@ pub(super) fn note_misplaced(
         let around = holders(id);
         let path = || std::iter::once(*id).chain(around.iter().copied());
         // The innermost statement speaks for the part, unless a paste moved it in there.
-        let speaks = path().find(|id| misplaced.contains_key(id) || paste(id).is_some());
-        if speaks.and_then(|id| misplaced.get(id)) != Some(&true)
-            || path().any(|id| settled.held.contains(id) && !settled.pinned.contains(id))
+        let speaks = path().position(|id| misplaced.contains_key(id) || paste(id).is_some());
+        let Some((at, true)) = speaks.zip(
+            speaks
+                .and_then(|at| misplaced.get(path().nth(at)?))
+                .copied(),
+        ) else {
+            continue;
+        };
+        let displayed = |id: &str| settled.held.contains(id) && !settled.pinned.contains(id);
+        if path()
+            .enumerate()
+            .any(|(depth, id)| displayed(id) && (depth <= at || !stands(id)))
         {
             continue;
         }
@@ -1888,6 +1908,25 @@ mod tests {
         let got = misplaced(&mut document, crate::PartPositions::LastShown);
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(got[0].ends_with("Hinge"), "{got:?}");
+    }
+
+    #[test]
+    fn a_part_in_an_insertion_displayed_at_its_own_pose_is_still_compared() {
+        // The saved view shows the door at 100 mm, and the hinge is written at 105 mm.
+        let named = |stated: f64, current: Value| {
+            let poses = json!([{"contained_record_index": 40, "transform": at(stated)}]);
+            let mut document = door(None, &poses);
+            document["native"]["f3d"]["display_poses"] = json!([displayed("door", 100.0)]);
+            document["native"]["f3d"]["xref_references"][0]["current_pose"] = current;
+            misplaced(&mut document, crate::PartPositions::LastShown).len()
+        };
+        let here = || json!({"transform": at(10.0)});
+        assert_eq!(named(10.7, here()), 1);
+        assert_eq!(named(10.5, here()), 0);
+        // The view shows the door elsewhere, or nothing states where it stands: the statement
+        // about the hinge can be from before the door moved.
+        assert_eq!(named(10.7, json!({"transform": at(12.0)})), 0);
+        assert_eq!(named(10.7, Value::Null), 0);
     }
 
     #[test]

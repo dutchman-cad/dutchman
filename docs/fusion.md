@@ -1365,7 +1365,8 @@ transform, and each component as a product definition.
   matched within that design instance and its stored owner chain, so an
   unrelated component or mirrored sibling does not inherit the pose. A design can also state the
   place of a part several insertions down. The part takes that place, and what holds it stays,
-  unless a later move of the insertion makes the statement older. A part two joints would
+  unless a later move of the insertion makes the statement older. A part that was moved inside
+  an inserted design, while the insertion stayed, takes its own stated place. A part two joints would
   place differently is reported, and the joint that cannot hold it is written suppressed:
   SolidCraft solves the joints when it opens a design, and the part stays where the file places
   it. Earlier internal joints are checked again after outer joints place their holders,
