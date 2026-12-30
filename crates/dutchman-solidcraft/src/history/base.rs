@@ -1205,12 +1205,8 @@ fn import_history_bodies(
     nests: &[StoredBody],
     ctx: &mut Context,
 ) -> Result<Value, String> {
-    let positions: HashMap<_, _> = nests
-        .iter()
-        .enumerate()
-        .map(|(i, nest)| (nest.id.as_str(), i))
-        .collect();
-    if positions.len() != nests.len() {
+    let distinct: HashSet<&str> = nests.iter().map(|nest| nest.id.as_str()).collect();
+    if distinct.len() != nests.len() {
         return Err(format!("its {} bodies do not have distinct stored states; a partial import is not supported yet", nests.len()));
     }
     let source = ctx.source.ok_or("its source geometry is not available")?;
@@ -1248,7 +1244,35 @@ fn import_history_bodies(
     let mut part = source.clone();
     part.ir.geometry =
         serde_json::from_value(Value::Object(records)).map_err(|why| why.to_string())?;
-    // The order the base feature selects them in, whichever state held each.
+    let ids: Vec<&str> = nests.iter().map(|nest| nest.id.as_str()).collect();
+    let (text, order) = whole_shapes(&mut part, &ids)?;
+    let mut taken = Names::of(ctx);
+    let mut names = Vec::new();
+    for position in order {
+        let nest = nests
+            .get(position)
+            .ok_or("its stored body order is unavailable")?;
+        let name = taken.claim(base_name(nest.name.as_deref()));
+        ctx.named_bodies.push((nest.id.clone(), name.clone()));
+        names.push(name);
+    }
+    hold(ctx, &names, &part);
+    let id = ctx.id();
+    ctx.builds = true;
+    let name = name(feature)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("Base Feature{id}"));
+    Ok(
+        json!({"id": id, "name": name, "type": "import", "suppressed": false,
+        "file": format!("{name}.step"), "step": "", STEP: text, "body_names": names}),
+    )
+}
+
+/// The STEP text of `part`, which holds the bodies `ids` and no other, and which of them each of
+/// its shapes is. Every body must write whole, as one shape.
+fn whole_shapes(part: &mut Model, ids: &[&str]) -> Result<(String, Vec<usize>), String> {
+    let positions: HashMap<_, _> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+    // The order they are asked for in, whichever state held each.
     part.ir
         .geometry
         .bodies
@@ -1258,9 +1282,9 @@ fn import_history_bodies(
         .regions
         .sort_by_key(|region| positions.get(region.body.as_str()).copied());
     let mut losses = Report::default();
-    let text = step::restate(&part, &mut losses).map_err(|why| why.to_string())?;
+    let text = step::restate(part, &mut losses).map_err(|why| why.to_string())?;
     if step::opened_or_left_out(&text, &losses) {
-        return Err(format!("its {} stored bodies do not all write as STEP whole: a solid would open as a surface or faces would be left out; importing them is not supported yet", nests.len()));
+        return Err(format!("its {} stored bodies do not all write as STEP whole: a solid would open as a surface or faces would be left out; importing them is not supported yet", ids.len()));
     }
     // STEP emits solid/sheet regions in arena order. Require one emitted region per
     // stored body so names never silently select a fragment or a different output.
@@ -1284,32 +1308,13 @@ fn import_history_bodies(
             .ok_or("its stored region belongs to an unselected body")?;
         order.push(position);
     }
-    if order.len() != nests.len()
-        || order.iter().copied().collect::<BTreeSet<_>>().len() != nests.len()
-        || super::faces::shape_count(&text) != nests.len()
+    if order.len() != ids.len()
+        || order.iter().copied().collect::<BTreeSet<_>>().len() != ids.len()
+        || super::faces::shape_count(&text) != ids.len()
     {
-        return Err(format!("its {} stored bodies cannot each be matched to one imported shape; naming them is not supported yet", nests.len()));
+        return Err(format!("its {} stored bodies cannot each be matched to one imported shape; naming them is not supported yet", ids.len()));
     }
-    let mut taken = Names::of(ctx);
-    let mut names = Vec::new();
-    for position in order {
-        let nest = nests
-            .get(position)
-            .ok_or("its stored body order is unavailable")?;
-        let name = taken.claim(base_name(nest.name.as_deref()));
-        ctx.named_bodies.push((nest.id.clone(), name.clone()));
-        names.push(name);
-    }
-    hold(ctx, &names, &part);
-    let id = ctx.id();
-    ctx.builds = true;
-    let name = name(feature)
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("Base Feature{id}"));
-    Ok(
-        json!({"id": id, "name": name, "type": "import", "suppressed": false,
-        "file": format!("{name}.step"), "step": "", STEP: text, "body_names": names}),
-    )
+    Ok((text, order))
 }
 
 /// A model holding only the records of the stored state that holds `nest`, with `model`'s source
@@ -1324,12 +1329,17 @@ fn nested_model(
         .states()
         .and_then(|states| states.topology(nest))
         .ok_or("its stored state does not resolve")?;
+    Ok(shown_records(model, records, name))
+}
+
+/// [`records_model`] of an inner step. A reader marks its shape hidden; imported to be built on,
+/// it is shown.
+fn shown_records(model: &Model, records: cadmpeg_ir::document::Topology, name: &str) -> Model {
     let mut part = records_model(model, records, name);
-    // A reader marks the shape of an inner step hidden. Imported to be built on, it is shown.
     for body in &mut part.ir.geometry.bodies {
         body.visible = None;
     }
-    Ok(part)
+    part
 }
 
 /// A model holding only `records`, with `model`'s source and tolerances.
@@ -1401,6 +1411,17 @@ fn base_name(own: Option<&str>) -> &str {
 /// The name a history body is imported under, made unique among the bodies already named.
 fn unique_name(own: Option<&str>, ctx: &Context) -> String {
     Names::of(ctx).claim(base_name(own))
+}
+
+/// [`unique_name`], also apart from the bodies known only by the step that made them.
+fn free_name(own: Option<&str>, ctx: &Context) -> String {
+    let mut names = Names::of(ctx);
+    loop {
+        let name = names.claim(base_name(own));
+        if !ctx.body_name_taken(&name) {
+            return name;
+        }
+    }
 }
 
 fn import_produced(feature: &Value, nest: &StoredBody, ctx: &mut Context) -> Result<Value, String> {
@@ -2040,7 +2061,8 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
     Ok(mapped)
 }
 
-/// Replace an exactly resolved input inventory with the retained Adjust result.
+/// Replaces the bodies an Adjust pattern changes with its stored result. The bodies it leaves as
+/// they are stay the ones the history built.
 pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Value, String> {
     if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
         return Err("Adjust pattern result imports need SolidCraft 0.69 or newer; keep the original geometry for this target".into());
@@ -2051,44 +2073,50 @@ pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Val
         .and_then(Value::as_str)
         .ok_or("its feature identity is missing")?;
     let states = ctx.states().ok_or("its stored states are missing")?;
-    let input = states
-        .input_topology(feature_id)
-        .ok_or("its stored input is missing")?;
-    let results = states
-        .result_bodies(feature_id)
-        .ok_or("its complete stored pattern result is missing")?;
-    let selection = json!({"kind":"historical", "value":{"state":input.get("id"), "bodies":input.get("bodies")}});
-    let names = super::modify::body_names(feature, &selection, ctx)?;
-    // Restate everything before changing the mapping context.
-    let mut imports = Vec::new();
-    for nest in &results {
-        imports.push(nest_step(
-            "adjusting pattern",
-            name(feature).unwrap_or("Pattern"),
-            nest,
-            ctx,
-        )?);
+    let change = states.rewritten(feature_id)?;
+    states.stays_in_component(feature_id, &change)?;
+    if change.results.is_empty() {
+        return Err("its stored states show no body that it changes or adds".to_owned());
     }
-    let remove_id = ctx.id();
-    ctx.extra.push(
-        json!({"id":remove_id,"name":format!("{} input", name(feature).unwrap_or("Pattern")),
-        "type":"remove","suppressed":false,"bodies":names}),
-    );
+    let names = if change.replaced.is_empty() {
+        Vec::new()
+    } else {
+        super::modify::names_among(feature, &change.held, &change.replaced, ctx)?
+    };
+    // Restate everything before changing the mapping context.
+    let title = name(feature).unwrap_or("Pattern");
+    let model = ctx.source.ok_or("its source geometry is not available")?;
+    let part = shown_records(model, change.records, title);
+    let ids: Vec<&str> = change.results.iter().map(|(id, _)| id.as_str()).collect();
+    let refused = |why: String| format!("adjusting pattern \"{title}\": {why}");
+    // All of them are cut from the state together, so it is read once.
+    let mut part = dutchman_core::with_bodies(&part, &ids, title.to_owned()).map_err(refused)?;
+    let (text, order) = whole_shapes(&mut part, &ids).map_err(refused)?;
+    if !names.is_empty() {
+        let id = ctx.id();
+        ctx.extra
+            .push(json!({"id": id, "name": format!("{title} input"),
+            "type": "remove", "suppressed": false, "bodies": names}));
+    }
     ctx.named_bodies.retain(|(_, name)| !names.contains(name));
     ctx.generated_bodies
         .retain(|(_, name)| !names.contains(name));
-    let mut mapped = Vec::new();
-    for (nest, text) in results.iter().zip(imports) {
-        let id = ctx.id();
-        let body = unique_name(nest.name.as_deref(), ctx);
-        ctx.named_bodies.push((nest.id.clone(), body.clone()));
-        mapped.push(json!({"id":id,"name":name(feature).unwrap_or("Pattern"),"type":"import",
-            "suppressed":false,"file":format!("Pattern{id}.step"),"step":"",STEP:text,"body_names":[body]}));
+    let id = ctx.id();
+    let mut known = Vec::with_capacity(order.len());
+    for position in order {
+        let (body, stated) = change
+            .results
+            .get(position)
+            .ok_or("its stored body order is unavailable")?;
+        let name = free_name(stated.as_deref(), ctx);
+        ctx.named_bodies.push((body.clone(), name.clone()));
+        known.push(name);
     }
-    let last = mapped.pop().ok_or("its stored pattern result is empty")?;
-    ctx.extra.extend(mapped);
     ctx.builds = true;
-    Ok(last)
+    Ok(
+        json!({"id": id, "name": title, "type": "import", "suppressed": false,
+        "file": format!("Pattern{id}.step"), "step": "", STEP: text, "body_names": known}),
+    )
 }
 
 /// The source bodies an emitted feature imports as the design ends with them.
@@ -2309,44 +2337,70 @@ mod tests {
     }
 
     #[test]
-    fn adjust_pattern_import_replaces_the_input_before_continuing() {
-        use crate::testing::{cube, design_feature, designed, native_operation};
-        let mut source = designed(
-            cube(),
-            vec![
-                design_feature(1, "Seed", native_operation()),
-                design_feature(2, "Grid", native_operation()),
-            ],
-            vec![],
-            vec![],
+    fn adjust_pattern_import_replaces_only_the_bodies_it_changes() {
+        use crate::testing::{prism, renamed, stored_steps, together};
+        let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let before = prism(&square, 10.0);
+        // A second body, which the pattern leaves as it is.
+        let other = renamed(&before, "synthetic:other:");
+        let mut longer = prism(&square, 30.0);
+        longer["bodies"][0]["name"] = json!("Grid body");
+        let (before, after) = (together(&before, &other), together(&longer, &other));
+        let model = json!({});
+        let grid = json!({"id": "f3d:design:feature#2", "name": "Grid"});
+        let names = [
+            ("synthetic:cube:body#0".to_owned(), "Seed body".to_owned()),
+            ("synthetic:other:body#0".to_owned(), "Lid".to_owned()),
+        ];
+
+        let same = stored_steps(&before, &before);
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&same);
+        ctx.named_bodies.extend(names.clone());
+        let unchanged = adjusted_pattern(&grid, &mut ctx).unwrap_err();
+        assert_eq!(
+            unchanged,
+            "its stored states show no body that it changes or adds"
         );
-        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
-        let scope = wire["design"]["scopes"][0]["definition"].clone();
-        let records = wire["geometry"].clone();
-        wire["design"]["evaluations"] = json!([1,2].map(|n| json!({
-            "id":format!("test:design:evaluation#{n}"), "scope":scope, "status":"current",
-            "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
-            "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
-        })));
-        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-        let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
-        let input = states.input_topology("test:design:feature#2").unwrap();
-        let model = json!({"feature_input_topologies":[input]});
+        assert_eq!(ctx.named_bodies, names);
+
+        let source = stored_steps(&before, &after);
+        for taken in [false, true] {
+            let mut ctx = Context::testing(&model);
+            ctx.set_source(&source);
+            ctx.named_bodies.extend(names.clone());
+            if taken {
+                // Another step's body already has the name the state gives the result.
+                ctx.generated_bodies
+                    .push((("post".into(), "local".into()), "Grid body".into()));
+            }
+            let mapped = adjusted_pattern(&grid, &mut ctx).unwrap();
+            let named = if taken { "Grid body (2)" } else { "Grid body" };
+            assert_eq!(ctx.extra.len(), 1);
+            assert_eq!(ctx.extra[0]["type"], "remove");
+            assert_eq!(ctx.extra[0]["bodies"], json!(["Seed body"]));
+            assert_eq!(mapped["type"], "import");
+            assert_eq!(mapped["body_names"], json!([named]));
+            // The shape is the one after the pattern, 30 mm long.
+            assert!(mapped["_step"].as_str().unwrap().contains("30."));
+            let live: Vec<&str> = ctx.named_bodies.iter().map(|(_, name)| &**name).collect();
+            assert_eq!(live, ["Lid", named]);
+        }
+
+        // A copy that stays apart comes in with the changed body, as one import of two shapes.
+        let mut copy = renamed(&prism(&square, 10.0), "synthetic:copy:");
+        copy["bodies"][0]["name"] = json!("Copy");
+        let source = stored_steps(&before, &together(&copy, &after));
         let mut ctx = Context::testing(&model);
         ctx.set_source(&source);
-        ctx.named_bodies
-            .push(("synthetic:cube:body#0".into(), "Seed body".into()));
-        let mapped = adjusted_pattern(
-            &json!({"id":"test:design:feature#2","name":"Grid"}),
-            &mut ctx,
-        )
-        .unwrap();
+        ctx.named_bodies.extend(names);
+        let mapped = adjusted_pattern(&grid, &mut ctx).unwrap();
         assert_eq!(ctx.extra.len(), 1);
-        assert_eq!(ctx.extra[0]["type"], "remove");
-        assert_eq!(ctx.extra[0]["bodies"], json!(["Seed body"]));
-        assert_eq!(mapped["type"], "import");
-        assert!(mapped["_step"].as_str().unwrap().contains("ISO-10303-21"));
-        assert_eq!(ctx.named_bodies.len(), 1);
+        let text = mapped["_step"].as_str().unwrap();
+        assert_eq!(super::super::faces::shape_count(text), 2);
+        let mut two = mapped["body_names"].as_array().unwrap().clone();
+        two.sort_by_key(|name| name.as_str().map(str::to_owned));
+        assert_eq!(two, [json!("Copy"), json!("Grid body")]);
     }
 
     #[test]
