@@ -674,6 +674,11 @@ fn entity_row(entity: &Value, sketch: &str) -> Result<Option<Value>, String> {
         Some("defined") => {
             let body = payload(definition);
             let form = body.get("form").unwrap_or(&Value::Null);
+            if let Some(reason) = text(entity, super::blocks::REFUSAL) {
+                return Err(format!(
+                    "the sketch block {id} can't be placed: {reason}; this is not supported yet"
+                ));
+            }
             // Text and block instances put more than a curve on the sketch.
             if matches!(kind(form), Some("text" | "block_instance")) {
                 return Err(format!(
