@@ -2277,6 +2277,11 @@ fn parsed_deviation(compared: &Value) -> Option<Deviation> {
     })
 }
 
+/// Most bodies whose surfaces are compared at once. All of them take the same three launches, each
+/// with its own time limit, and one more command per body in the last. That one took 1.2 to 23.7 s
+/// for 32 bodies in three real designs, and 0.8 to 15.5 s for 8.
+const MAX_COMPARED_BODIES: usize = 32;
+
 /// Compare every replayed body's surface with its uniquely matching source body.
 /// Names are discovered before and after enabling the source import. Colliding
 /// names, duplicate geometric matches and incomplete measurements remain unknown.
@@ -2315,7 +2320,7 @@ fn body_set_deviation_work(
         return None;
     }
     let bodies = replayed.get("bodies")?.as_array()?;
-    if bodies.is_empty() || bodies.len() > 8 {
+    if bodies.is_empty() || bodies.len() > MAX_COMPARED_BODIES {
         return None;
     }
     let names: std::collections::BTreeSet<_> = bodies
@@ -2544,6 +2549,61 @@ mod extent_surface_tests {
                 _ => Err("unexpected request".to_owned()),
             }
         }
+    }
+
+    /// As many equal bodies beside each other as it holds, each with its source body.
+    #[derive(Debug)]
+    struct Beside(usize);
+    impl SolidCraftEvaluator for Beside {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            Err("unexpected request to synthetic evaluator".to_owned())
+        }
+        fn run(
+            &self,
+            _: &[u8],
+            commands: &[Value],
+            _: Duration,
+            label: &str,
+        ) -> Result<Vec<Value>, String> {
+            let bodies = |side: &str| -> Vec<Value> {
+                (0..self.0)
+                    .map(|n| body(&format!("{side}{n}"), 1.0, 10.0 * n as f64))
+                    .collect()
+            };
+            Ok(match label {
+                "extent bodies" => vec![json!({"bodies": bodies("R")})],
+                "extent source bodies" => {
+                    let both = [bodies("R"), bodies("S")].concat();
+                    vec![json!({}), json!({"bodies": both})]
+                }
+                _ => {
+                    let mut results = vec![json!({})];
+                    for command in commands.iter().skip(1) {
+                        let name = |side: &str| {
+                            let name = command.pointer(&format!("/params/{side}"));
+                            name.and_then(Value::as_str).unwrap().split_at(1)
+                        };
+                        assert_eq!((name("a").0, name("b").0), ("R", "S"));
+                        assert_eq!(name("a").1, name("b").1);
+                        results.push(json!({"a": body("a", 1.0, 0.0), "b": body("b", 1.0, 0.0),
+                            "deviation": {"max_mm": 0.0}}));
+                    }
+                    results
+                }
+            })
+        }
+    }
+
+    #[test]
+    fn many_bodies_are_compared_each_with_its_own() {
+        let compared =
+            |bodies: usize| body_set_deviation(&Beside(bodies), Duration::from_secs(5), &[], 5);
+        for bodies in [9, 12, MAX_COMPARED_BODIES] {
+            let found = compared(bodies).unwrap().unwrap();
+            assert!(found.within());
+            assert_eq!(found.faces, Some((6 * bodies, 6 * bodies)));
+        }
+        assert_eq!(compared(MAX_COMPARED_BODIES + 1), None);
     }
 
     #[derive(Debug)]
@@ -2824,6 +2884,39 @@ pub(crate) fn same_as_stored(
         free.remove(slot);
     }
     Some(Ok(()))
+}
+
+/// How many times the volume that a comparison lets pass a difference has to be to show clearly.
+const CLEAR: f64 = 4.0;
+
+/// Whether a difference of `volume` would show clearly in every body of `design`, over what the
+/// comparisons of bodies let pass.
+pub(crate) fn volume_shows(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    design: &[u8],
+    volume: f64,
+) -> Result<(), String> {
+    let unmeasured = || "the rebuilt bodies could not be measured".to_owned();
+    let Ok(Evaluation::Done(eval)) = evaluate(cli, timeout, "place volume", design) else {
+        return Err(unmeasured());
+    };
+    if !eval.errors.is_empty()
+        || eval.bodies.is_empty()
+        || eval.bodies.iter().any(|body| body.unmeasured)
+    {
+        return Err(unmeasured());
+    }
+    let passed = eval
+        .bodies
+        .iter()
+        .map(|body| (VOLUME_TOLERANCE * body.volume.abs()).max(mesh_slack(body, body)))
+        .fold(0.0, f64::max);
+    if volume > CLEAR * passed {
+        Ok(())
+    } else {
+        Err("its two places lie too close together to show in the volume of the body".to_owned())
+    }
 }
 
 /// Whether two designs replay to the same solids: as many bodies, each with a partner of the

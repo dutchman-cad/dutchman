@@ -87,9 +87,9 @@ fn add_pcurve(ir: &mut CadIr, at: &str, from: [f64; 2], to: [f64; 2]) {
     ir.finalize();
 }
 
-/// Give a use on a planar face a curve that runs along its edge, `off` mm beside it.
+/// Give a use on a planar face a curve `off` mm beside its edge, running the way the use does.
 fn add_face_curve(ir: &mut CadIr, at: &str, off: f64) {
-    let [from, to] = {
+    let (sense, [from, to]) = {
         let policy = policy();
         let arena = DecodeArena::new();
         let ctx = DecodeContext::for_loaded_input(&arena, &policy, 0).unwrap();
@@ -115,19 +115,19 @@ fn add_face_curve(ir: &mut CadIr, at: &str, off: f64) {
                 + (p.z - origin.z) * (axis.z - origin.z)
         };
         let ends = Ends::of(&lookup, edge, None).unwrap();
-        [ends.start, ends.end].map(|p| [along(p, u), along(p, v)])
+        let ends = [ends.start, ends.end].map(|p| [along(p, u), along(p, v)]);
+        (row.sense, ends)
     };
     // A quarter turn of the unit direction, so the whole curve lies `off` beside the edge.
     let beside = [
         -(to[1] - from[1]) / 10.0 * off,
         (to[0] - from[0]) / 10.0 * off,
     ];
-    add_pcurve(
-        ir,
-        at,
-        [from[0] + beside[0], from[1] + beside[1]],
-        [to[0] + beside[0], to[1] + beside[1]],
-    );
+    let [from, to] = [from, to].map(|p| [p[0] + beside[0], p[1] + beside[1]]);
+    match sense {
+        Sense::Forward => add_pcurve(ir, at, from, to),
+        Sense::Reversed => add_pcurve(ir, at, to, from),
+    }
 }
 
 /// Give the front use of `EDGE` its own 3D curve, `off` mm above the edge.
@@ -524,8 +524,9 @@ fn cylinder(seam_off: f64) -> CadIr {
     add_pcurve(
         &mut ir,
         "synthetic:cube:coedge#side:3",
-        [0.0, 0.0],
+        // This use runs down the seam.
         [0.0, 10.0],
+        [0.0, 0.0],
     );
     ir
 }

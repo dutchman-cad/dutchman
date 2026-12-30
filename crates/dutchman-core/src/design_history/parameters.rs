@@ -966,6 +966,31 @@ impl<'a> Binder<'a> {
         }
     }
 
+    /// The text of a dimension: its literal, or the resolved text of the parameter it binds.
+    pub(super) fn text(&self, dimension: &Value) -> Result<String, String> {
+        if kind(dimension) != Some("parameter") || self.design.is_null() {
+            return super::json::literal(dimension)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| "a value is not a text".to_owned());
+        }
+        let id = payload(dimension)
+            .as_str()
+            .ok_or("a dimension has no parameter id")?;
+        let row = find(self.design, id)?;
+        let name = text(row, "name").unwrap_or(id);
+        let (cache, _) = amount(row)
+            .map_err(|reason| format!("the parameter {name} is not readable: {reason}"))?;
+        match cache {
+            Some(ParameterAmount::Text(value)) => {
+                self.used.borrow_mut().insert(name.to_owned());
+                Ok(value)
+            }
+            Some(_) => Err(format!("the parameter {name} does not state a text")),
+            None => Err(format!("the parameter {name} has no resolved value")),
+        }
+    }
+
     /// The number of another feature's dimension. Its parameters are not this feature's.
     pub(super) fn peek(&self, dimension: &Value) -> Result<f64, String> {
         let used = self.used.borrow().clone();

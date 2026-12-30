@@ -318,6 +318,30 @@ fn sheet_faces(ir: &CadIr, id: &str) -> Option<Result<Vec<EndFace>, &'static str
         .collect()))
 }
 
+/// The limit that stands for the end at the body. `far` says at which place of the body the source
+/// ends, where it is stated. One plane is met at one place, so it keeps nothing of it.
+fn rebuilt(end: End, far: Option<bool>) -> Value {
+    match end {
+        End::Plane(plane) => {
+            let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+            json!({"kind": "to_plane", "value": {"inputs": [], "after": [], "resolved_in": {},
+                "resolved": {"origin": xyz(plane.origin), "normal": xyz(plane.normal),
+                    "x_axis": xyz(plane.x_axis)}}})
+        }
+        End::Offset { faces, distance } => {
+            let faces: Vec<Value> = faces
+                .into_iter()
+                .map(|(face, source)| json!({"face": face, "source": source}))
+                .collect();
+            let mut value = json!({"faces": faces, "distance": distance});
+            if let (Some(far), Some(fields)) = (far, value.as_object_mut()) {
+                fields.insert("far".into(), json!(far));
+            }
+            json!({"kind": "to_offset_surface", "value": value})
+        }
+    }
+}
+
 /// Replaces each extrusion end at an offset copy by the plane of the copy or by its offset from the
 /// copied faces, and refuses the extrusions that end at another body. Returns the names of the
 /// extrusions that now end at a fixed plane.
@@ -340,17 +364,21 @@ pub(super) fn resolve<'a>(
             continue;
         };
         for side in ["start", "end"] {
-            let Some(body) = payload(operation)
-                .pointer(&format!("/span/{side}"))
-                .and_then(picked_body)
-            else {
+            let Some(limit) = payload(operation).pointer(&format!("/span/{side}")) else {
+                continue;
+            };
+            let Some(body) = picked_body(limit) else {
                 continue;
             };
             let Some(faces) = sheet_faces(ir, body) else {
                 continue;
             };
-            match faces.and_then(|faces| end_of(&faces, &copies(plan, *position, &binder))) {
-                Ok(end) => changes.push((id.clone(), side, end)),
+            let end = faces.and_then(|faces| {
+                let end = end_of(&faces, &copies(plan, *position, &binder))?;
+                Ok((end, super::extent::stated_far(payload(limit))?))
+            });
+            match end {
+                Ok((end, far)) => changes.push((id.clone(), side, end, far)),
                 Err(reason) => refusals.push((id.clone(), reason)),
             }
         }
@@ -363,7 +391,7 @@ pub(super) fn resolve<'a>(
     }
     let mut names = Vec::new();
     let mut records = BTreeMap::new();
-    for (id, side, end) in changes {
+    for (id, side, end, far) in changes {
         let Some(original) = plan.features.get(&id) else {
             continue;
         };
@@ -375,23 +403,10 @@ pub(super) fn resolve<'a>(
         let Some(limit) = feature.pointer_mut(&pointer) else {
             continue;
         };
-        *limit = match end {
-            End::Plane(plane) => {
-                names.push(name);
-                let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
-                json!({"kind": "to_plane", "value": {"inputs": [], "after": [], "resolved_in": {},
-                    "resolved": {"origin": xyz(plane.origin), "normal": xyz(plane.normal),
-                        "x_axis": xyz(plane.x_axis)}}})
-            }
-            End::Offset { faces, distance } => {
-                let faces: Vec<Value> = faces
-                    .into_iter()
-                    .map(|(face, source)| json!({"face": face, "source": source}))
-                    .collect();
-                json!({"kind": "to_offset_surface",
-                    "value": {"faces": faces, "distance": distance}})
-            }
-        };
+        if matches!(end, End::Plane(_)) {
+            names.push(name);
+        }
+        *limit = rebuilt(end, far);
     }
     for (id, record) in rewritten.get_or_init(|| records) {
         plan.features.insert(id.clone(), record);

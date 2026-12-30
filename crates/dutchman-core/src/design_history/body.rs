@@ -7,6 +7,7 @@ use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 
 mod entries;
 mod moves;
+pub(super) mod pasted;
 mod touched;
 pub(super) use moves::{needs_states, stated_motion};
 pub(super) use touched::reads_touched_bodies;
@@ -217,9 +218,16 @@ pub(super) fn project(
                         }
                         tool.clone()
                     }
-                    Some("body") => {
-                        json!({"kind":"body","value":{"kind":"bodies","value":selection(Some(payload(tool)))?}})
-                    }
+                    Some("body") => match selection(Some(payload(tool))) {
+                        Ok(bodies) => {
+                            json!({"kind":"body","value":{"kind":"bodies","value":bodies}})
+                        }
+                        // As for faces that are not read, only the face split itself is left out.
+                        Err(_) if label == "split_face" => {
+                            json!({"kind":"body","value":{"kind":"unresolved"}})
+                        }
+                        Err(reason) => return Err(reason),
+                    },
                     Some("faces") if label == "split_face" => {
                         match historical(Some(payload(tool)), feature, plan) {
                             Ok(faces) => json!({"kind":"faces","value":faces}),
@@ -432,6 +440,8 @@ pub(super) fn project(
             }
             json!({"kind":"move_body","value":row})
         }
+        // Fusion's Copy/Paste Bodies.
+        "extract" => pasted::copy(value, feature, plan)?,
         "move_faces" => {
             super::ops::refuse_stated(
                 value,

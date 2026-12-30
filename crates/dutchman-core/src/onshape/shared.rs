@@ -89,6 +89,63 @@ pub(crate) fn studio_bundle(bytes: &[u8], eid: &str, element: &Value) -> Result<
     Ok(zip.finish().map_err(zip_error)?.into_inner())
 }
 
+/// A step of cadmpeg's history that is not converted.
+pub(crate) struct UnsupportedStep {
+    /// The step's feature id in its Part Studio.
+    pub feature: String,
+    /// The step's name.
+    pub step: String,
+    /// Whether it is a step of this document, not of a referenced one.
+    pub own: bool,
+    pub reason: &'static str,
+}
+
+/// The unsuppressed steps of every captured feature list that are not converted.
+pub(crate) fn unsupported_steps(bytes: &[u8]) -> Result<Vec<UnsupportedStep>, Error> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(zip_error)?;
+    let mut lists = Vec::new();
+    for index in 0..archive.len() {
+        let member = archive.by_index_raw(index).map_err(zip_error)?;
+        let Ok(name) = member.name().map(|name| name.into_owned()) else {
+            continue;
+        };
+        if name.ends_with("/features.json") {
+            lists.push(name);
+        }
+    }
+    let mut steps = Vec::new();
+    for list in lists {
+        let Some(response) = json_member(bytes, &list)? else {
+            continue;
+        };
+        let rows = response
+            .get("features")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|feature| super::suppression(feature) != Ok(true));
+        for feature in rows {
+            let Some(reason) = super::features::not_converted(feature) else {
+                continue;
+            };
+            let text = |key| {
+                feature
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            steps.push(UnsupportedStep {
+                feature: text("featureId"),
+                step: text("name"),
+                own: !list.contains("external/"),
+                reason,
+            });
+        }
+    }
+    Ok(steps)
+}
+
 /// The unsuppressed steps of Part Studio `eid` with an option that cadmpeg's history leaves
 /// out while it still states the step.
 pub(crate) fn options_left_out(bytes: &[u8], eid: &str) -> Result<Vec<LeftOutOption>, Error> {

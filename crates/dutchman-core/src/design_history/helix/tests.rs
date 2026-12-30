@@ -478,6 +478,73 @@ fn coil_input_states_are_indexed_once_and_duplicates_stay_ambiguous() {
     );
 }
 
+/// FreeCAD's `LeftHanded` bound to a formula: the hand is a text parameter with its value.
+fn bind_hand(doc: &mut Value, value: Value) {
+    doc["design"]["parameters"] = json!([{
+        "id":"test:design:parameter#hand", "name":"LeftHanded.hand",
+        "kind":{"kind":"text"}, "value":value
+    }]);
+    doc["design"]["features"][1]["definition"]["operation"]["value"]["helix"]["hand"] =
+        json!({"kind":"parameter","value":"test:design:parameter#hand"});
+}
+
+#[test]
+fn a_hand_bound_to_a_parameter_takes_its_resolved_text() {
+    for (hand, left) in [("left", true), ("right", false)] {
+        let mut doc = document("pitch_height", if left { "right" } else { "left" });
+        bind_hand(&mut doc, json!({"kind":"text","value":hand}));
+        assert_eq!(
+            operand(&doc).unwrap()["construction"]["left_handed"],
+            json!(left)
+        );
+    }
+    for (value, reason) in [
+        (
+            json!({"kind":"text","value":"sideways"}),
+            "its helix hand is not supported yet",
+        ),
+        (
+            json!(null),
+            "its helix hand is unresolved: the parameter LeftHanded.hand",
+        ),
+    ] {
+        let mut doc = document("pitch_height", "left");
+        bind_hand(&mut doc, value);
+        let refused = operand(&doc).unwrap_err();
+        assert!(refused.starts_with(reason), "{refused}");
+    }
+    let mut doc = document("pitch_height", "left");
+    bind_hand(&mut doc, json!({"kind":"text","value":"left"}));
+    doc["design"]["parameters"] = json!([]);
+    assert!(operand(&doc).unwrap_err().contains("is missing"));
+}
+
+#[test]
+fn a_resolved_hand_parameter_is_reported_on_the_feature() {
+    let mut doc = targeted_document("join");
+    bind_hand(&mut doc, json!({"kind":"text","value":"left"}));
+    let plan = Plan::new(&doc["design"]).unwrap();
+    let mut out = super::super::Rows::default();
+    let mut report = crate::Report::default();
+    plan.feature(
+        "coil",
+        &Sketches::new(&doc["design"]),
+        &Binder::new(&doc["design"]),
+        &mut out,
+        &mut report,
+    );
+    assert_eq!(out.unprojected, 0, "{report:?}");
+    assert_eq!(
+        out.features[0]["source_properties"]["bound_parameter"],
+        "LeftHanded.hand"
+    );
+    assert!(report.losses().iter().any(|loss| {
+        loss.code.as_deref() == Some("design-history/helix-hand-resolved")
+            && loss.severity == crate::Severity::Degraded
+            && loss.subject == "Helix"
+    }));
+}
+
 #[test]
 fn a_resolved_taper_parameter_is_reported_on_the_feature() {
     let mut doc = targeted_document("join");
@@ -960,7 +1027,7 @@ fn a_coil_section_may_close_an_arc_but_an_arc_alone_is_no_region() {
         "arc",
         "arc",
         json!({"center":{"u":0.,"v":0.},"radius":3.,
-            "start_angle":-std::f64::consts::FRAC_PI_2,"end_angle":std::f64::consts::FRAC_PI_2}),
+            "start":-std::f64::consts::FRAC_PI_2,"end":std::f64::consts::FRAC_PI_2}),
     );
     let chord = line("chord", [0., 3.], [0., -3.]);
     coil_region(vec![arc.clone(), chord], &["arc", "chord"], true).unwrap();
@@ -977,6 +1044,8 @@ fn swept_region(entities: Vec<Value>, whole_consumer: bool) -> (usize, Value) {
         {"target":{"kind":"sketch_region","value":{"sketch":SECTION_SKETCH,
             "region":{"outer":outer,"holes":[]}}}}]}});
     let mut features = vec![
+        // Every sketch in a timeline has a feature of its own, which names it.
+        json!({"id":"sketch","definition":{"operation":{"kind":"sketch","value":SECTION_SKETCH}}}),
         json!({"id":"sweep","definition":{"operation":{"kind":"sweep",
         "value":{"section":section}}}}),
     ];
@@ -986,7 +1055,7 @@ fn swept_region(entities: Vec<Value>, whole_consumer: bool) -> (usize, Value) {
             "value":{"profile":{"kind":"sketch","value":SECTION_SKETCH}}}}}),
         );
     }
-    let design = json!({"sketches":[{"id":SECTION_SKETCH}],"sketch_entities":entities,
+    let design = json!({"sketches":[{"id":SECTION_SKETCH,"owner":"sketch"}],"sketch_entities":entities,
         "features":features});
     let sketches = Sketches::new(&design);
     let selection = sketches
