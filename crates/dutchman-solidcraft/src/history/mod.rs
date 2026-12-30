@@ -111,6 +111,9 @@ const IR_VERSIONS: [&str; 6] = ["6", "7", "8", "9", "10", "11"];
 pub(crate) const AFTER_BLOCKER: &str =
     "after the first blocking feature; kept in the imported final shape";
 
+/// Why a step that is switched off in the source is left out.
+pub(crate) const SUPPRESSED: &str = "suppressed in the source";
+
 /// Where a history cut short on request stops, read as "history stopped at ...".
 const CUT_STOP: &str = "the feature where its history was cut on request";
 
@@ -3865,10 +3868,7 @@ fn map_into(
                 describe(feature),
                 "suppressed in the source; left out",
             );
-            out.push(outcome(
-                FeatureStatus::LeftOut,
-                Some("suppressed in the source".to_owned()),
-            ));
+            out.push(outcome(FeatureStatus::LeftOut, Some(SUPPRESSED.to_owned())));
             continue;
         }
         if feature
@@ -8210,7 +8210,7 @@ fn map_feature(
 /// it has inside a part. `None` when it could have changed a shape, or its projection failed.
 pub(crate) fn shapeless(feature: &Value) -> Option<(FeatureStatus, &'static str)> {
     if feature.get("suppressed").and_then(Value::as_bool) == Some(true) {
-        return Some((FeatureStatus::LeftOut, "suppressed in the source"));
+        return Some((FeatureStatus::LeftOut, SUPPRESSED));
     }
     if unchanged_geometry(feature) {
         return Some((FeatureStatus::LeftOut, "changes no geometry in the source"));

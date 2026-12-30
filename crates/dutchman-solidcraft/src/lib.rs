@@ -71,8 +71,8 @@ use std::time::Duration;
 
 use dutchman_core::design_history::states::measures::{DesignStates, StoredStep};
 use dutchman_core::{
-    Check, Error, FeatureOutcome, FeatureStatus, Mode, Model, Outcome, Report, Severity,
-    SourceShape, Stage, Writer,
+    Check, Error, FeatureOutcome, FeatureStatus, Mode, Model, NoSolidCause, Outcome, Report,
+    Severity, SourceShape, Stage, Writer,
 };
 use serde_json::{json, Value};
 
@@ -710,6 +710,9 @@ impl SolidCraftWriter {
         mapping.withdraw_notes(&mut history_report);
         output_links::not_written(&mut mapping.features);
         let undecoded = no_decoded_history(&mapping.features);
+        if self.sketches && sketches_only(model) {
+            report.record_no_solid(no_solid_causes(model, &mapping.features));
+        }
         match mapping.result {
             Ok(ref history) if history.stop.is_some() => {
                 report.append(history_report);
@@ -5718,7 +5721,52 @@ fn empty_assembly(model: &Model) -> bool {
 }
 
 /// What the report says of a part that holds sketches and no solids or surfaces.
-const SKETCHES_ONLY_NOTE: &str = "This part has only sketches; Dutchman wrote them as sketches.";
+const SKETCHES_ONLY_NOTE: &str =
+    "No solid in this file. This part has only sketches; Dutchman wrote them as sketches.";
+
+/// What makes a body in the source of a design that is written as sketches alone
+/// ([`sketches_only`]): a step that is switched off or not converted, or a stored solid.
+fn no_solid_causes(model: &Model, features: &[FeatureOutcome]) -> Vec<NoSolidCause> {
+    let makes_none = |kind: &str| {
+        kind.contains("sketch")
+            || kind.starts_with("datum")
+            || matches!(
+                kind,
+                "spreadsheet"
+                    | "tree_node"
+                    | "reference_image"
+                    | "sheet_metal_rule"
+                    | "cosmetic_thread"
+                    | "decal"
+                    | "curve"
+                    | "insert_component"
+                    | "component_transfer"
+                    | "mirror_components"
+                    | "assembly_joint"
+            )
+    };
+    let stored = match solid_bodies(model) {
+        0 => None,
+        solids => Some(NoSolidCause::StoredSolids(solids)),
+    };
+    features
+        .iter()
+        .filter(|feature| !makes_none(&feature.kind))
+        .filter_map(|feature| {
+            let name = feature.name.as_deref().unwrap_or(&feature.kind).to_owned();
+            match feature.status {
+                FeatureStatus::Blocked => Some(NoSolidCause::NotConverted(name)),
+                FeatureStatus::LeftOut
+                    if feature.reason.as_deref() == Some(history::SUPPRESSED) =>
+                {
+                    Some(NoSolidCause::SwitchedOff(name))
+                }
+                _ => None,
+            }
+        })
+        .chain(stored)
+        .collect()
+}
 
 /// What writing an assembly that places no parts does.
 fn empty_outcome() -> Outcome {
@@ -6431,7 +6479,11 @@ impl SolidCraftWriter {
                 GEOMETRY,
                 "the design contains sketches and no bodies",
             );
-            report.set_result_note(SKETCHES_ONLY_NOTE);
+            let causes = no_solid_causes(model, &mapping.features);
+            if causes.is_empty() {
+                report.set_result_note(SKETCHES_ONLY_NOTE);
+            }
+            report.record_no_solid(causes);
             report.push(Severity::Info, HISTORY, self.history_summary(&history));
             let bytes = self.history_design_report(
                 model,

@@ -326,6 +326,8 @@ pub struct Report {
     pub(crate) misplaced_parts: Vec<String>,
     /// See [`Report::record_opens_empty`].
     pub(crate) opens_empty: bool,
+    /// See [`Report::record_no_solid`].
+    pub(crate) no_solid: Vec<crate::NoSolidCause>,
     /// What a script says that the design does not have; see
     /// [`Report::record_script_differences`].
     pub(crate) script_differences: Vec<String>,
@@ -1747,6 +1749,7 @@ impl Report {
         self.misplaced_parts
             .extend(other.misplaced_parts.iter().cloned());
         self.opens_empty |= other.opens_empty;
+        self.no_solid.extend(other.no_solid.iter().cloned());
         self.script_differences
             .extend(other.script_differences.iter().cloned());
         self.add_unchecked_steps(&other);
@@ -2103,6 +2106,7 @@ impl Report {
         let mut said: Vec<String> = self
             .opens_empty_message()
             .into_iter()
+            .chain(self.no_solid_message())
             .chain(
                 self.missing_geometry
                     .iter()
