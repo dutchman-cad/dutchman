@@ -1216,6 +1216,20 @@ impl History {
         })
     }
 
+    /// The source row of the first kept feature whose sense of turning is assumed, and why it
+    /// cannot stay unless its mirror image was ruled out.
+    pub(crate) fn first_assumed_sense(&self) -> Option<(usize, String)> {
+        self.features.iter().find_map(|feature| {
+            let id = feature.get("id").and_then(Value::as_u64)?;
+            let why = self.assumed.get(&id)?;
+            let name = feature.get("name").and_then(Value::as_str).unwrap_or("?");
+            (*why == sweep::ASSUMED_SENSE)
+                .then(|| self.sources.get(&id))
+                .flatten()
+                .map(|source| (*source, format!("feature \"{name}\": {why}")))
+        })
+    }
+
     /// Marks the sense of the twist of the feature `id` as assumed.
     #[cfg(test)]
     pub(crate) fn assume_sense(&mut self, id: u64) {
@@ -1226,6 +1240,7 @@ impl History {
     /// This history with every twist whose sense is assumed turned the other way, or `None`
     /// when it has none.
     pub(crate) fn opposite_twists(&self) -> Option<Self> {
+        self.first_assumed_sense()?;
         let mut other = self.clone();
         let mut turned = false;
         for feature in &mut other.features {

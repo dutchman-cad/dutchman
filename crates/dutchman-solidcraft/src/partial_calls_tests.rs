@@ -856,3 +856,43 @@ fn an_assumed_sense_counts_only_where_its_mirror_image_differs() {
     // A twist that the source states needs no second look.
     assert_eq!(check(false, 0.0), (verify::Outcome::Matches, 0));
 }
+
+#[test]
+fn a_stored_state_does_not_confirm_an_assumed_sense() {
+    let turns = |assumed: bool| {
+        let (model, step, mut mapping) = stopped(&["sketch", "extrude"]);
+        let history = mapping.result.as_mut().unwrap();
+        history.features[1]["twist"] = json!("90 deg");
+        let stored = verify::StoredBody {
+            lengths: Some([10.0; 3]),
+            center: [5.0; 3],
+            exact: true,
+            volume: Some(1000.0),
+            faces: Some(6),
+        };
+        history.stored_bodies.insert(2, vec![stored]);
+        if assumed {
+            history.assume_sense(2);
+        }
+        let host = Arc::new(Recording::default());
+        writer(&host)
+            .partial(
+                &model,
+                &mut mapping,
+                &step,
+                None,
+                &mut Report::default(),
+                None,
+                None,
+            )
+            .unwrap();
+        mapping.result.is_ok_and(|history| {
+            history
+                .features
+                .iter()
+                .any(|feature| feature.get("twist").is_some())
+        })
+    };
+    assert!(turns(false));
+    assert!(!turns(true));
+}

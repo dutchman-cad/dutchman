@@ -2446,6 +2446,14 @@ impl SolidCraftWriter {
         evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
         compared: &mut Compared,
     ) -> Result<Check, Error> {
+        // Only the check of a whole history builds the mirror image of a twist. Neither a stored
+        // state nor a matching center rules it out here. A difference that was measured with such
+        // a step then says nothing about the steps that are left.
+        let why = if unproven_sense_stop(mapping, why.as_deref()) {
+            None
+        } else {
+            why
+        };
         let calls = work::Budget::calls(self.timeout, "partial-prefix evaluator calls");
         let mut checkpoint_verified = false;
         let mut final_difference = None;
@@ -5384,6 +5392,25 @@ fn unproven_assumption_stop(mapping: &mut history::Mapping, walk: Option<&StateW
         .and_then(|history| history.first_assumed(confirmed))
     else {
         return false;
+    };
+    history::shorten(mapping, source, why);
+    true
+}
+
+/// Cuts the history before its first twist whose sense is assumed, and names the `difference` that
+/// the whole history had. False when it has none.
+fn unproven_sense_stop(mapping: &mut history::Mapping, difference: Option<&str>) -> bool {
+    let Some((source, why)) = mapping
+        .result
+        .as_ref()
+        .ok()
+        .and_then(history::History::first_assumed_sense)
+    else {
+        return false;
+    };
+    let why = match difference {
+        Some(difference) => format!("{why}; {difference}"),
+        None => why,
     };
     history::shorten(mapping, source, why);
     true
