@@ -1143,10 +1143,8 @@ impl SolidCraftWriter {
             },
             |history, id, source| {
                 let fit = self.after_feature_fit(model, history, id, source, progress);
-                match &fit {
-                    Ok(history::infer::Fit::Matches(_)) => return fit,
-                    Ok(history::infer::Fit::Differs(_)) if !model.ir.fragment => return fit,
-                    _ => {}
+                if !model.ir.fragment || matches!(fit, Ok(history::infer::Fit::Matches(_))) {
+                    return fit;
                 }
                 // The state stored there can hold the bodies of other parts too, which are no
                 // measure for this one. The bodies of its own are measured for the whole design.
@@ -1155,7 +1153,13 @@ impl SolidCraftWriter {
                         against: dutchman_core::InferredAgainst::StoredBodies,
                         deviation: None,
                     })),
-                    Some(Err(why)) if fit != Err(history::NO_RESULT_AFTER.to_owned()) => Err(why),
+                    Some(Err(why)) if fit != Err(history::NO_RESULT_AFTER.to_owned()) => {
+                        if verify::states::measured_difference(&why) {
+                            Ok(history::infer::Fit::Differs(why))
+                        } else {
+                            Err(why)
+                        }
+                    }
                     _ => fit,
                 }
             },
@@ -1297,7 +1301,7 @@ impl SolidCraftWriter {
                 .map_err(|why| format!("the history up to it could not be written: {why}"))?;
             verify::states::shows(cli.as_ref(), self.timeout, &design, &state, true)
         };
-        Some(shown().map_err(|why| format!("right after it, {why}")))
+        Some(shown())
     }
 
     /// Where the extended profile of the open cut `id` meets a second part of the body, read from

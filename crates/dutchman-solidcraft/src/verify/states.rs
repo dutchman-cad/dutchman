@@ -246,25 +246,32 @@ pub(crate) fn shows(
             }
             Ok(())
         }
-        Agreement::Matches { shape: true } => {
-            Err("the boxes of the bodies agree only roughly there".to_owned())
-        }
+        Agreement::Matches { shape: true } => Err(ROUGHLY.to_owned()),
         Agreement::Matches { .. } if stored.complete && replayed.len() > stored.bodies.len() => {
             Err(format!(
-                "the replay differs: the number of its bodies is {}, and the design stores {}",
+                "{DIFFERS}the number of its bodies is {}, and the design stores {}",
                 replayed.len(),
                 stored.bodies.len()
             ))
         }
         // One replayed body that holds several stored ones is not each of them.
         Agreement::Differs(why) | Agreement::Together { apart: why, .. } => {
-            Err(format!("the replay differs: {why}"))
+            Err(format!("{DIFFERS}{why}"))
         }
         Agreement::Unknown | Agreement::Compatible | Agreement::Matches { shape: false } => {
             Err("the bodies are not known closely enough there to compare them".to_owned())
         }
     }
 }
+
+/// Whether `why`, an answer of [`shows`], says that the replay was measured and is another shape.
+/// Any other answer leaves open what it is.
+pub(crate) fn measured_difference(why: &str) -> bool {
+    why.starts_with(DIFFERS) || why == ROUGHLY
+}
+
+const DIFFERS: &str = "the replay differs: ";
+const ROUGHLY: &str = "the boxes of the bodies agree only roughly there";
 
 /// Whether each stored body has a replayed one of its own with the same shape in the same box,
 /// both boxes of the stored one within the allowance for a position.

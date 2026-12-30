@@ -598,7 +598,12 @@ like any other feature.
 
 Face extrusions on imported bases require a matching source result after the input
 face is proved. Earlier extrusions are checked against the stored result after that
-feature, with the same body measurements and surface tolerance as the final check.
+feature, with the same body measurements and surface tolerance as the final check. The last
+one is checked that way too when the finished bodies differ, for example by a body pasted
+later. In a part of an assembly, where the stored result can hold the bodies of every part,
+only the part's own bodies are compared: boxes, volumes, centers of mass, and numbers of
+faces. That can't always tell two ends of an identical profile apart; then the extrusion is
+refused.
 Without a stored result, a run of face extrusions on one imported base is judged by the
 last one's result, when that is the last feature that builds; otherwise Dutchman keeps the
 final imported shape and reports

@@ -4841,6 +4841,78 @@ fn rewrite_sketch(history: &mut History, proof: &face_profile::Proof, mirrored: 
     true
 }
 
+/// Why a face extrude is refused when nothing tells apart the ends it may start from.
+const EITHER_END: &str = "it may start from any of several like faces of the body, and more than \
+                          one of them gives the bodies stored there";
+
+/// What `at_step` finds about the result stored right after a face extrude on an imported base.
+/// The measures of a body can be the same, as closely as they are compared, whichever of two like
+/// faces the extrude starts from. So where they alone decide, each of `caps`, the other faces like
+/// the recorded one, is tried too: the extrude is kept only when exactly one fits, on that one.
+/// `moved` is set when that is another than the recorded one. A comparison of surfaces needs no
+/// such trial once it matches.
+fn own_result(
+    history: &mut History,
+    face: Option<&face_profile::Proof>,
+    caps: &[face_profile::Cap],
+    at_step: &mut impl FnMut(&History) -> Result<infer::Fit, String>,
+    moved: &mut bool,
+) -> Result<infer::Fit, String> {
+    let own = at_step(history);
+    let Some(face) = face.filter(|_| !caps.is_empty()) else {
+        return own;
+    };
+    match &own {
+        Ok(infer::Fit::Matches(found)) if found.deviation.is_none() => {}
+        Ok(infer::Fit::Differs(_)) => {}
+        _ => return own,
+    }
+    let place = |history: &History| {
+        let mut features = history.features.iter();
+        features.position(|row| row.get("id").and_then(Value::as_u64) == Some(face.sketch))
+    };
+    let Some((at, recorded)) =
+        place(history).and_then(|at| Some((at, history.features.get(at)?.clone())))
+    else {
+        return own;
+    };
+    let mut fits = Vec::new();
+    if base_face_refusal(own.clone()).is_none() {
+        fits.push((recorded.clone(), own.clone(), false));
+    }
+    // An end that can't be judged may be the right one.
+    let mut unsure = None;
+    for cap in caps {
+        let written = face
+            .shifted(cap.shift)
+            .is_some_and(|shifted| rewrite_sketch(history, &shifted, cap.mirrored));
+        if !written {
+            continue;
+        }
+        let trial = at_step(history);
+        if base_face_refusal(trial.clone()).is_none() {
+            if let Some(sketch) = history.features.get(at) {
+                fits.push((sketch.clone(), trial, true));
+            }
+        } else if let Err(why) = trial {
+            unsure.get_or_insert(why);
+        }
+    }
+    let kept = match (fits.pop(), fits.is_empty(), unsure) {
+        (Some(_), false, _) => (recorded, Err(EITHER_END.to_owned())),
+        (Some(_), true, Some(why)) => (recorded, Err(why)),
+        (Some((sketch, fit, other)), true, None) => {
+            *moved |= other;
+            (sketch, fit)
+        }
+        (None, ..) => (recorded, own),
+    };
+    if let Some(slot) = history.features.get_mut(at) {
+        *slot = kept.0;
+    }
+    kept.1
+}
+
 /// Tries each of `caps`, the other faces of the rebuilt body the same as the extrude's face, as
 /// the face the extrude starts from, and keeps the first whose result `measure` finds matching
 /// the source's. Without one the history is left as it was.
@@ -5122,6 +5194,8 @@ fn prove_blend_inputs(
         }
         // Other proven caps of the imported base, checked against the source result.
         let mut caps: Vec<face_profile::Cap> = Vec::new();
+        // Whether the next feature's face already says from which of them the extrude starts.
+        let mut end_known = false;
         let marked = |key: &str| {
             history
                 .features
@@ -5367,6 +5441,7 @@ fn prove_blend_inputs(
                 let chosen = length.zip(next).and_then(|(length, next)| {
                     face_profile::cap_ending_at(face, current.is_some(), &caps, length, next)
                 });
+                end_known = chosen.is_some();
                 match chosen {
                     Some(Some(cap)) => match face
                         .shifted(cap.shift)
@@ -5740,39 +5815,52 @@ fn prove_blend_inputs(
                     None => Err(NO_RESULT_AFTER.to_owned()),
                 }
             };
+            let others = if end_known { &[][..] } else { caps.as_slice() };
+            let mut moved = false;
             let mut fit = if final_state {
                 Ok(measure(history, infer::MEASURE_BUDGET))
             } else {
-                at_step(history)
+                own_result(
+                    history,
+                    pending.face.as_ref(),
+                    others,
+                    &mut at_step,
+                    &mut moved,
+                )
             };
             if final_state && matches!(fit, Ok(infer::Fit::Differs(_))) && !caps.is_empty() {
                 if let Some(face) = &pending.face {
                     if let Some(kept) = other_end_matching(history, face, &caps, &mut measure) {
                         fit = Ok(kept);
-                        if index.saturating_add(1) < blends.len() {
-                            let remaining: Vec<u64> = after
-                                .iter()
-                                .skip(index.saturating_add(1))
-                                .flatten()
-                                .copied()
-                                .collect();
-                            let later = blends.get(index.saturating_add(1)..).unwrap_or_default();
-                            replayed = replay_for(&mut replay, history, &remaining, later);
-                            step = 0;
-                        }
+                        moved = true;
                     }
                 }
             }
             // The finished bodies can differ for a reason that is not this feature's, such as a body
             // pasted later that the history leaves out. The result right after it still judges it.
             if final_state && matches!(fit, Ok(infer::Fit::Differs(_))) {
-                fit = match (at_step(history), fit) {
-                    (Ok(own @ (infer::Fit::Matches(_) | infer::Fit::Differs(_))), _) => Ok(own),
-                    (Err(own), Ok(infer::Fit::Differs(why))) if own != NO_RESULT_AFTER => {
-                        Err(format!("{why}; {own}"))
+                let face = pending.face.as_ref();
+                let own = own_result(history, face, others, &mut at_step, &mut moved);
+                fit = match (own, fit) {
+                    (Ok(own @ infer::Fit::Matches(_)), _) => Ok(own),
+                    (Ok(infer::Fit::Differs(own)) | Err(own), Ok(infer::Fit::Differs(why)))
+                        if own != NO_RESULT_AFTER =>
+                    {
+                        Err(format!("{why}; right after it, {own}"))
                     }
                     (_, fit) => fit,
                 };
+            }
+            if moved && index.saturating_add(1) < blends.len() {
+                let remaining: Vec<u64> = after
+                    .iter()
+                    .skip(index.saturating_add(1))
+                    .flatten()
+                    .copied()
+                    .collect();
+                let later = blends.get(index.saturating_add(1)..).unwrap_or_default();
+                replayed = replay_for(&mut replay, history, &remaining, later);
+                step = 0;
             }
             if result_proof == Some(false) && matches!(&fit, Err(why) if why == NO_RESULT_AFTER) {
                 // The source states no result after this step: it is judged with the check
@@ -11300,6 +11388,53 @@ mod end_face_chain_tests {
             );
         }
         assert_eq!(mapping.features[0].status, FeatureStatus::Mapped);
+    }
+
+    /// The drum has the extrude's circle at both ends, at 0 as recorded and at 40.
+    #[test]
+    fn measures_alone_keep_a_face_extrude_only_when_one_end_fits() {
+        let measures = || {
+            Ok(infer::Fit::Matches(infer::Measure {
+                against: dutchman_core::InferredAgainst::StoredBodies,
+                deviation: None,
+            }))
+        };
+        let differs = || Ok(infer::Fit::Differs("another place".to_owned()));
+        let unknown = || Err("SolidCraft gave no answer".to_owned());
+        let surfaces = || Ok(matching(&History::default(), infer::MEASURE_BUDGET));
+        type Answer = Result<infer::Fit, String>;
+        let judge = |recorded: Answer, other: Answer| {
+            let mut history = base_face_chain().result.unwrap();
+            let height = |history: &History| {
+                let sketch = history.features.iter().find(|f| f["id"] == 2).unwrap();
+                sketch["plane"]["plane"]["origin"][2].as_f64().unwrap()
+            };
+            let face = history.blends[0].face.clone().unwrap();
+            let caps = face_profile::caps(&face, &drum_between(0.0, 40.0));
+            assert_eq!(caps.len(), 1);
+            let (mut moved, mut asked) = (false, 0);
+            let mut at_step = |history: &History| {
+                asked += 1;
+                if height(history).abs() < 1e-6 {
+                    recorded.clone()
+                } else {
+                    other.clone()
+                }
+            };
+            let fit = own_result(&mut history, Some(&face), &caps, &mut at_step, &mut moved);
+            assert_eq!(moved, height(&history) > 39.0);
+            (fit, moved, asked)
+        };
+        assert_eq!(judge(measures(), differs()), (measures(), false, 2));
+        assert_eq!(judge(differs(), measures()), (measures(), true, 2));
+        assert_eq!(judge(differs(), differs()), (differs(), false, 2));
+        let either = (Err(EITHER_END.to_owned()), false, 2);
+        assert_eq!(judge(measures(), measures()), either);
+        // The end that can't be judged may be the right one.
+        assert_eq!(judge(measures(), unknown()), (unknown(), false, 2));
+        // The distance between the surfaces settles it alone.
+        assert_eq!(judge(surfaces(), measures()), (surfaces(), false, 1));
+        assert_eq!(judge(unknown(), measures()), (unknown(), false, 1));
     }
 
     /// The finished bodies differ, such as by a body pasted later.
