@@ -140,6 +140,16 @@ pub(crate) fn splits_faces(bytes: &[u8]) -> bool {
     })
 }
 
+/// The document of a design, as it is saved.
+pub(crate) fn document(bytes: &[u8]) -> Result<Value, Error> {
+    container::document(bytes)
+}
+
+/// The design `bytes` with another document.
+pub(crate) fn with_document(bytes: &[u8], document: &Value) -> Result<Vec<u8>, Error> {
+    container::with_document(bytes, document)
+}
+
 /// Reads a `.sc` container or a bare JSON design.
 pub fn read(bytes: &[u8]) -> Result<SavedDesign, Error> {
     let mut document = container::document(bytes)?;

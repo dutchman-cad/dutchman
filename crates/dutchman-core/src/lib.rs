@@ -109,7 +109,7 @@ pub mod repro;
 use std::path::Path;
 
 pub use assembly::{
-    flexible_use, forget_flexible_use, is_writer_key, moved_circles, FlexibleUse, MovedCircle,
+    flexible_use, forget_flexible_use, is_writer_key, moved_steps, FlexibleUse, Moved,
 };
 pub use assembly::{
     frame_aligned, local_assembly, local_assembly_with_positions, nothing_placed, unclaimed_steps,

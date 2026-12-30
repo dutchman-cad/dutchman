@@ -1,16 +1,16 @@
 //! Rebuild the solid of a part that its assembly gives a shape of its own.
 //!
-//! No file holds that solid. It is made from the part's own steps, with the converted circles on
-//! the edges they follow in this use, and counts only when its volume, area, and box are those
-//! of the display mesh that the assembly keeps of this use.
+//! No file holds that solid. It is made from the part's own steps, with the converted curves on
+//! the edges and the extrudes up to the faces that they follow in this use, and counts only when
+//! its volume, area, and box are those of the display mesh that the assembly keeps of this use.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dutchman_core::design_history::states::measures::DesignStates;
 use dutchman_core::{
-    flexible_use, forget_flexible_use, moved_circles, Assembly, FlexibleUse, Format, Model,
-    MovedCircle, Report, Severity, SourceShape,
+    flexible_use, forget_flexible_use, moved_steps, Assembly, FlexibleUse, Format, Model, Moved,
+    Report, Severity, SourceShape,
 };
 use serde_json::{json, Value};
 
@@ -20,7 +20,8 @@ use crate::history::History;
 use crate::verify::Solid;
 use crate::{shape, step, verify, SolidCraftWriter, HISTORY};
 
-/// How far, in millimeters, a circle in a written sketch may be from where its source has it.
+/// How far, in millimeters, a curve or an end in a written step may be from where its source has
+/// it.
 const SAME_MM: f64 = 1e-6;
 /// The least difference between two areas that says something, as a part of the area.
 const AREA_TOLERANCE: f64 = 1e-6;
@@ -111,7 +112,7 @@ fn settle(
                             HISTORY,
                             format!(
                                 "\"{}\" is a flexible part: its solid was rebuilt from its steps \
-                                 with the edges it follows here, and its volume, area, and box \
+                                 with the edges and faces it follows here, and its volume, area, and box \
                                  match the display mesh that the assembly keeps of it",
                                 using.name
                             ),
@@ -158,26 +159,44 @@ fn solid(
     report: &Report,
     progress: Option<&dutchman_core::Progress<'_>>,
 ) -> Result<(Model, PreparedHistory), &'static str> {
-    const NOT_FOUND: &str = "a circle that follows another edge was not found in the written steps";
+    const NOT_FOUND: &str =
+        "a curve or an end that follows another edge or face was not found in the written steps";
     let (_, flexed) = flexible_use(part).ok_or(NOT_FOUND)?;
     if writer.import_only {
         return Err("the part's steps are left out by choice");
     }
+    let _building = progress.map(|progress| {
+        progress.step(
+            dutchman_core::StepKind::Preparing,
+            Some(&format!("{}, as the assembly bends it", part.name)),
+            None,
+            None,
+        )
+    });
     let mut base = part.clone();
     forget_flexible_use(&mut base);
-    let moved = moved_circles(&base.ir, flexed).ok_or(NOT_FOUND)?;
+    let moved = moved_steps(&base.ir, flexed).ok_or(NOT_FOUND)?;
     let text = step::restate_for_imports(&base, &mut Report::default())
         .map_err(|_| "the part's own solid could not be written")?;
     let losses = report.losses().to_vec();
     let states = DesignStates::new(&base, &losses, false);
+    let writer = &SolidCraftWriter {
+        twisted_sweeps: true,
+        ..writer.clone()
+    };
     let mut prepared = prepare_history(writer, &states, &base, &text, &losses, progress)
         .map_err(|_| "the part's steps could not be written")?;
     if !crate::assembly::verified_whole(&prepared) || prepared.visited.is_some() {
         return Err("the part's own steps do not all rebuild its own solid");
     }
     let history = prepared.mapping.result.as_mut().map_err(|_| NOT_FOUND)?;
-    for circle in &moved {
-        move_circle(history, circle).ok_or(NOT_FOUND)?;
+    for step in &moved {
+        match step {
+            Moved::Circle { sketch, from, to } => move_circle(history, sketch, *from, *to),
+            Moved::Line { sketch, from, to } => move_line(history, sketch, *from, *to),
+            Moved::End { sketch, from, to } => move_end(history, sketch, *from, *to),
+        }
+        .ok_or(NOT_FOUND)?;
     }
     // What the part's file says of its states, and where its faces are, is of its own solid.
     history.stored_bodies.clear();
@@ -200,10 +219,10 @@ fn solid(
     let design = writer
         .history_design(&base, history, &text, Live::History, false)
         .map_err(|_| "its steps could not be written")?;
-    const FAILED: &str = "a step fails with the edges it follows here";
+    const FAILED: &str = "a step fails with the edges and faces it follows here";
     let opened = verify::opened(evaluator.as_ref(), writer.timeout, &design).ok_or(FAILED)?;
     if opened.bodies != 1 || opened.solids.len() != 1 {
-        return Err("its steps do not make one solid with the edges it follows here");
+        return Err("its steps do not make one solid with the edges and faces it follows here");
     }
     let rebuilt = evaluator
         .rebuilt_step(&design, writer.timeout, "flexible part")
@@ -260,49 +279,76 @@ fn same_shape(source: &SourceShape, solids: &[Solid]) -> bool {
     })
 }
 
-/// Moves the one written circle that `moved` names.
-fn move_circle(history: &mut History, moved: &MovedCircle) -> Option<()> {
+/// The id of the one written sketch of the source sketch `sketch`.
+fn written_sketch(history: &History, sketch: &str) -> Option<u64> {
     let mut written = history
         .sketch_sources
         .iter()
-        .filter(|(_, source)| **source == moved.sketch);
+        .filter(|(_, source)| *source == sketch);
     let (id, _) = written.next()?;
-    if written.next().is_some() {
-        return None;
-    }
-    let frame = *history.frames.get(id)?;
+    written.next().is_none().then_some(*id)
+}
+
+/// The written sketch of the source sketch `sketch`, and its frame.
+fn opened_sketch<'h>(
+    history: &'h mut History,
+    sketch: &str,
+) -> Option<(&'h mut Value, [[f64; 3]; 3])> {
+    let id = written_sketch(history, sketch)?;
+    let frame = *history.frames.get(&id)?;
+    history.moved_sketches.insert(id);
     let sketch = history
         .features
         .iter_mut()
-        .find(|feature| feature.get("id").and_then(Value::as_u64) == Some(*id))?
+        .find(|feature| feature.get("id").and_then(Value::as_u64) == Some(id))?
         .get_mut("sketch")?;
-    let (from, to) = (within(frame, moved.from.0), within(frame, moved.to.0));
-    let near = |a: f64, b: f64| (a - b).abs() <= SAME_MM;
+    Some((sketch, frame))
+}
 
-    let points: BTreeMap<u64, [f64; 2]> = sketch
-        .get("points")?
-        .as_array()?
-        .iter()
-        .filter_map(|point| {
-            let at = point.get("pos")?.as_array()?;
-            let [u, v] = at.as_slice() else { return None };
-            // `p7` is point 7.
-            let number = point.get("id")?.as_str()?.strip_prefix('p')?.parse().ok()?;
-            Some((number, [u.as_f64()?, v.as_f64()?]))
-        })
-        .collect();
+/// Where each point of a written sketch is, by its number, and whether it is fixed.
+fn sketch_points(sketch: &Value) -> Option<BTreeMap<u64, ([f64; 2], bool)>> {
+    let points = sketch.get("points")?.as_array()?;
+    let read = |point: &Value| {
+        let at = point.get("pos")?.as_array()?;
+        let [u, v] = at.as_slice() else { return None };
+        // `p7` is point 7.
+        let number = point.get("id")?.as_str()?.strip_prefix('p')?.parse().ok()?;
+        let fixed = point.get("fixed").and_then(Value::as_bool) == Some(true);
+        Some((number, ([u.as_f64()?, v.as_f64()?], fixed)))
+    };
+    Some(points.iter().filter_map(read).collect())
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() <= SAME_MM
+}
+
+fn same_place([a, b]: [f64; 2], [c, d]: [f64; 2]) -> bool {
+    near(a, c) && near(b, d)
+}
+
+/// Moves the one written circle at `from`, by its center and radius.
+fn move_circle(
+    history: &mut History,
+    sketch: &str,
+    from: ([f64; 3], f64),
+    to: ([f64; 3], f64),
+) -> Option<()> {
+    let (sketch, frame) = opened_sketch(history, sketch)?;
+    let points = sketch_points(sketch)?;
+    let (center, target) = (within(frame, from.0), within(frame, to.0));
     let curves = sketch.get_mut("curves")?.as_array_mut()?;
     let is_it = |curve: &Value| {
         curve.get("type").and_then(Value::as_str) == Some("circle")
             && curve
                 .get("r")
                 .and_then(Value::as_f64)
-                .is_some_and(|radius| near(radius, moved.from.1))
+                .is_some_and(|radius| near(radius, from.1))
             && curve
                 .get("c")
                 .and_then(Value::as_u64)
                 .and_then(|center| points.get(&center))
-                .is_some_and(|[u, v]| near(*u, from[0]) && near(*v, from[1]))
+                .is_some_and(|(at, _)| same_place(*at, center))
     };
     if curves.iter().filter(|curve| is_it(curve)).count() != 1 {
         return None;
@@ -312,14 +358,86 @@ fn move_circle(history: &mut History, moved: &MovedCircle) -> Option<()> {
         .find(|curve| is_it(curve))?
         .as_object_mut()?;
     // A point of its own, so that nothing else that shared the center moves with it.
-    let center = points.keys().max()?.checked_add(1)?;
-    circle.insert("c".to_owned(), json!(center));
-    circle.insert("r".to_owned(), json!(moved.to.1));
+    let own = points.keys().max()?.checked_add(1)?;
+    circle.insert("c".to_owned(), json!(own));
+    circle.insert("r".to_owned(), json!(to.1));
     sketch.get_mut("points")?.as_array_mut()?.push(json!({
-        "id": format!("p{center}"),
-        "pos": to,
+        "id": format!("p{own}"),
+        "pos": target,
         "fixed": false,
     }));
+    Some(())
+}
+
+/// Moves the one written line from `from` to `to`. Its two points move, and with them the ends
+/// of the curves that meet it there: a closed outline stays closed.
+fn move_line(
+    history: &mut History,
+    sketch: &str,
+    from: [[f64; 3]; 2],
+    to: [[f64; 3]; 2],
+) -> Option<()> {
+    let (sketch, frame) = opened_sketch(history, sketch)?;
+    let points = sketch_points(sketch)?;
+    let from = from.map(|end| within(frame, end));
+    let [start, end] = to.map(|end| within(frame, end));
+    let mut found = Vec::new();
+    for curve in sketch.get("curves")?.as_array()? {
+        if curve.get("type").and_then(Value::as_str) != Some("line") {
+            continue;
+        }
+        let number = |key| curve.get(key).and_then(Value::as_u64);
+        let (Some(a), Some(b)) = (number("a"), number("b")) else {
+            continue;
+        };
+        let (Some((at_a, _)), Some((at_b, _))) = (points.get(&a), points.get(&b)) else {
+            continue;
+        };
+        let [first, second] = from;
+        if same_place(*at_a, first) && same_place(*at_b, second) {
+            found.push([(a, start), (b, end)]);
+        } else if same_place(*at_a, second) && same_place(*at_b, first) {
+            found.push([(a, end), (b, start)]);
+        }
+    }
+    let [ends] = found.as_slice() else {
+        return None;
+    };
+    for (number, target) in ends {
+        // A fixed point holds the sketch in place.
+        if points.get(number).is_none_or(|(_, fixed)| *fixed) {
+            return None;
+        }
+        let name = format!("p{number}");
+        let point = sketch
+            .get_mut("points")?
+            .as_array_mut()?
+            .iter_mut()
+            .find(|point| point.get("id").and_then(Value::as_str) == Some(name.as_str()))?;
+        point
+            .as_object_mut()?
+            .insert("pos".to_owned(), json!(target));
+    }
+    Some(())
+}
+
+/// Gives the one written extrude of the sketch, which is `from` long, the length `to`.
+fn move_end(history: &mut History, sketch: &str, from: f64, to: f64) -> Option<()> {
+    let id = written_sketch(history, sketch)?;
+    let mut extrudes = history.features.iter_mut().filter(|feature| {
+        feature.get("type").and_then(Value::as_str) == Some("extrude")
+            && feature.get("sketch").and_then(Value::as_u64) == Some(id)
+    });
+    let extrude = extrudes.next()?;
+    if extrudes.next().is_some() {
+        return None;
+    }
+    let distance = extrude.get_mut("extent")?.get_mut("distance")?;
+    let written: f64 = distance.as_str()?.strip_suffix(" mm")?.parse().ok()?;
+    if !near(written, from) {
+        return None;
+    }
+    *distance = json!(format!("{to} mm"));
     Some(())
 }
 
@@ -329,4 +447,68 @@ fn within([origin, x, y]: [[f64; 3]; 3], at: [f64; 3]) -> [f64; 2] {
     let from = [ax - ox, ay - oy, az - oz];
     let along = |axis: [f64; 3]| from.iter().zip(axis).map(|(a, b)| a * b).sum();
     [along(x), along(y)]
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    const SKETCH: &str = "synthetic:model:sketch#1";
+
+    /// A sketch 5 mm above the origin with a closed triangle and a loose line, and an extrude.
+    fn history() -> History {
+        let point = |id: &str, u: f64, v: f64| json!({"id": id, "pos": [u, v], "fixed": false});
+        let line = |id: &str, a: u64, b: u64| json!({"id": id, "type": "line", "a": a, "b": b});
+        History {
+            sketch_sources: BTreeMap::from([(3, SKETCH.to_owned())]),
+            frames: BTreeMap::from([(3, [[0.0, 0.0, 5.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])]),
+            features: vec![
+                json!({"id": 3, "type": "sketch", "sketch": {
+                    "points": [{"id": "origin", "pos": [0.0, 0.0], "fixed": true},
+                        point("p1", 0.0, 0.0), point("p2", 4.0, 0.0), point("p3", 0.0, 3.0),
+                        point("p4", 7.0, 1.0), point("p5", 9.0, 1.0)],
+                    "curves": [line("l1", 1, 2), line("l2", 2, 3), line("l3", 3, 1),
+                        line("l4", 4, 5)]}}),
+                json!({"id": 4, "type": "extrude", "sketch": 3,
+                    "extent": {"direction": "positive", "distance": "12.5 mm"}}),
+            ],
+            ..History::default()
+        }
+    }
+
+    #[test]
+    fn a_moved_line_takes_the_ends_of_the_curves_that_meet_it_along() {
+        let mut history = history();
+        // The line runs the other way in the source.
+        let from = [[4.0, 0.0, 5.0], [0.0, 0.0, 5.0]];
+        let to = [[6.0, -1.0, 5.0], [1.0, -1.0, 5.0]];
+        move_line(&mut history, SKETCH, from, to).unwrap();
+        let points = sketch_points(&history.features[0]["sketch"]).unwrap();
+        assert_eq!(points[&1].0, [1.0, -1.0]);
+        assert_eq!(points[&2].0, [6.0, -1.0]);
+        assert_eq!(points[&3].0, [0.0, 3.0]);
+        assert_eq!(points.len(), 5);
+        // It is not there a second time, and no line is where none was.
+        assert!(move_line(&mut history, SKETCH, from, to).is_none());
+    }
+
+    #[test]
+    fn a_line_on_a_fixed_point_does_not_move() {
+        let mut history = history();
+        history.features[0]["sketch"]["points"][4]["fixed"] = json!(true);
+        let from = [[7.0, 1.0, 5.0], [9.0, 1.0, 5.0]];
+        assert!(move_line(&mut history, SKETCH, from, from).is_none());
+    }
+
+    #[test]
+    fn a_moved_end_changes_the_length_of_the_one_extrude_of_the_sketch() {
+        let mut history = history();
+        assert!(move_end(&mut history, SKETCH, 12.0, 20.0).is_none());
+        move_end(&mut history, SKETCH, 12.5, 20.25).unwrap();
+        assert_eq!(history.features[1]["extent"]["distance"], "20.25 mm");
+        let second = history.features[1].clone();
+        history.features.push(second);
+        assert!(move_end(&mut history, SKETCH, 20.25, 3.0).is_none());
+    }
 }

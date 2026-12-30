@@ -277,6 +277,43 @@ fn a_thin_wall_along_picked_curves_ignores_how_other_loops_nest() {
 }
 
 #[test]
+fn a_thin_wall_along_a_whole_open_sketch_names_its_curves() {
+    use crate::design_history::tests::{
+        blind, design_only, extrude, feature, feature_id, new_body, sketch_id, square_sketch,
+    };
+    let (sketch, square) = square_sketch(1, 1);
+    let project = |entities: Vec<serde_json::Value>| {
+        let mut operation = extrude(1, Some(blind(5.0)), new_body());
+        operation["value"]["output"]["body"] = json!({"kind":"thin","thickness":
+            {"kind":"symmetric","value":{"kind":"literal","value":1.0}}});
+        let ir = design_only(
+            vec![feature(1, "Thin", operation.clone())],
+            vec![(sketch.clone(), entities)],
+            None,
+        );
+        let design = serde_json::to_value(&ir.design).unwrap();
+        let plan = super::super::Plan::new(&design).unwrap();
+        let sketches = super::super::sketch::Sketches::new(&design);
+        let binder = Binder::new(&design);
+        super::super::ops::project(&operation, &feature_id(1), &plan, &sketches, &binder)
+    };
+    for count in [1, 3] {
+        let open: Vec<_> = square.iter().take(count).cloned().collect();
+        let ids: Vec<_> = open.iter().map(|curve| curve["id"].clone()).collect();
+        let (row, _) = project(open).unwrap();
+        let profile = &row["value"]["profile"];
+        assert_eq!(profile["value"]["kind"], "sketch_entities");
+        assert_eq!(
+            profile["value"]["value"],
+            json!({"sketch": sketch_id(1), "entities": ids})
+        );
+    }
+    // Two separate lines are no one chain: the sketch stays whole, and no curve is named.
+    let (row, _) = project(vec![square[0].clone(), square[2].clone()]).unwrap();
+    assert_ne!(row["value"]["profile"]["value"]["kind"], "sketch_entities");
+}
+
+#[test]
 fn a_thin_ring_sketch_stays_a_whole_sketch_and_no_loop_becomes_a_hole() {
     use crate::design_history::tests::{
         blind, design_only, extrude, feature, feature_id, new_body, sketch_id, square_sketch,

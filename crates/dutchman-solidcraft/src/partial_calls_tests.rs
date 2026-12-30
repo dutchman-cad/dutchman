@@ -785,3 +785,114 @@ fn only_the_construction_bodies_that_no_step_builds_are_imported() {
         "{note:?}"
     );
 }
+
+/// Answers every design with one cube, `aside` from its place where a step turns by a negative
+/// twist, and counts the designs that do.
+#[derive(Debug, Default)]
+struct Turned {
+    aside: f64,
+    negative: Mutex<usize>,
+}
+
+impl SolidCraftEvaluator for Turned {
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(design)).unwrap();
+        let doc: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let negative = doc["features"].as_array().unwrap().iter().any(|feature| {
+            feature["twist"]
+                .as_str()
+                .is_some_and(|twist| twist.starts_with('-'))
+        });
+        let x = if negative {
+            *self.negative.lock().unwrap() += 1;
+            self.aside
+        } else {
+            0.0
+        };
+        Ok(
+            json!({"timeline": [], "bodies": [{"name": "Body", "volume_mm3": 1000.0,
+            "area_mm2": 600.0, "faces": 6, "closed": true,
+            "bbox": {"min": [x, 0.0, 0.0], "max": [x + 10.0, 10.0, 10.0]}}]}),
+        )
+    }
+
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no commands expected".to_owned())
+    }
+}
+
+#[test]
+fn an_assumed_sense_counts_only_where_its_mirror_image_differs() {
+    let check = |assumed: bool, aside: f64| {
+        let (model, step, mapping) = stopped(&["sketch", "extrude"]);
+        let mut history = mapping.result.unwrap();
+        history.stop = None;
+        history.features[1]["twist"] = json!("90 deg");
+        if assumed {
+            history.assume_sense(2);
+        }
+        let host = Arc::new(Turned {
+            aside,
+            ..Turned::default()
+        });
+        let writer = SolidCraftWriter::new()
+            .evaluator(host.clone())
+            .target_version(Some(SolidCraftVersion::default()));
+        let written = writer
+            .history_design(&model, &history, &step, Live::History, false)
+            .unwrap();
+        let mut report = Report::default();
+        let outcome = writer
+            .check(&model, &history, &step, &written, None, &mut report)
+            .unwrap();
+        let negative = *host.negative.lock().unwrap();
+        (outcome, negative)
+    };
+    assert_eq!(check(true, 5.0), (verify::Outcome::Matches, 1));
+    let (same, tried) = check(true, 0.0);
+    assert!(matches!(same, verify::Outcome::Unverified(_)), "{same:?}");
+    assert_eq!(tried, 1);
+    // A twist that the source states needs no second look.
+    assert_eq!(check(false, 0.0), (verify::Outcome::Matches, 0));
+}
+
+#[test]
+fn a_stored_state_does_not_confirm_an_assumed_sense() {
+    let turns = |assumed: bool| {
+        let (model, step, mut mapping) = stopped(&["sketch", "extrude"]);
+        let history = mapping.result.as_mut().unwrap();
+        history.features[1]["twist"] = json!("90 deg");
+        let stored = verify::StoredBody {
+            lengths: Some([10.0; 3]),
+            center: [5.0; 3],
+            exact: true,
+            volume: Some(1000.0),
+            faces: Some(6),
+        };
+        history.stored_bodies.insert(2, vec![stored]);
+        if assumed {
+            history.assume_sense(2);
+        }
+        let host = Arc::new(Recording::default());
+        writer(&host)
+            .partial(
+                &model,
+                &mut mapping,
+                &step,
+                None,
+                &mut Report::default(),
+                None,
+                None,
+            )
+            .unwrap();
+        mapping.result.is_ok_and(|history| {
+            history
+                .features
+                .iter()
+                .any(|feature| feature.get("twist").is_some())
+        })
+    };
+    assert!(turns(false));
+    assert!(!turns(true));
+}

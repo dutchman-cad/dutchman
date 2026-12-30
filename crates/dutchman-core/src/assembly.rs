@@ -50,7 +50,7 @@ use std::rc::Rc;
 use serde_json::Value;
 
 pub use flexible::{
-    flexible_use, forget_flexible_use, is_writer_key, moved_circles, FlexibleUse, MovedCircle,
+    flexible_use, forget_flexible_use, is_writer_key, moved_steps, FlexibleUse, Moved,
 };
 pub use linked_copy::{LinkedBody, LinkedCopy, MirrorPlane};
 

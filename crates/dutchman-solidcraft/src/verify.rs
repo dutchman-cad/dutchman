@@ -13,6 +13,7 @@ mod regions;
 pub(crate) mod sizes;
 pub(crate) mod states;
 mod surfaces;
+mod turned;
 #[cfg(not(target_family = "wasm"))]
 use dutchman_core::activity::Process;
 #[cfg(not(target_family = "wasm"))]
@@ -1760,6 +1761,17 @@ fn compare_measurements(
         evaluate(cli, timeout, name, design)
             .map_err(|why| crate::evaluator::in_own_words(why, started.elapsed()))
     };
+    // Listing faces opens the design anew, which takes as long as evaluating it.
+    let listing = || {
+        progress.map(|p| {
+            p.step(
+                dutchman_core::StepKind::CheckingHistory,
+                Some(part),
+                Some(timeout),
+                Some(consequence),
+            )
+        })
+    };
     // A failed source import must not prevent us from finding failed history features.
     let expected = evaluate(timeout, "original", original);
     let replayed = match evaluate(timeout, "history", history) {
@@ -1796,10 +1808,45 @@ fn compare_measurements(
         Ok(pair) => pair,
         Err(outcome) => return outcome,
     };
+    let mut outcome = if complete {
+        match_complete_bodies(&replayed.bodies, &expected.bodies)
+    } else {
+        match_bodies(&replayed.bodies, &expected.bodies)
+    };
+    let fits = || match_bodies_by(&replayed.bodies, &expected.bodies, fitted_area_allowed);
+    let mut fitted = None;
+    if bodies.twisted != Twisted::No
+        && !complete
+        && matches!(outcome, Outcome::Differs(_))
+        && fits() == Outcome::Matches
+    {
+        let proven = match bodies.twisted {
+            Twisted::Proven { read } => {
+                let _checking = listing();
+                let designs = (history, original);
+                turned::proven(cli, timeout, designs, read, &expected, &replayed)
+            }
+            Twisted::No | Twisted::Compared => Ok(turned::Ends::new()),
+        };
+        match (proven, &mut outcome) {
+            (Ok(ends), _) => {
+                fitted = Some(ends);
+                outcome = Outcome::Matches;
+            }
+            (Err(reason), Outcome::Differs(why)) => {
+                why.push_str("; the wider limit for a fitted surface does not hold here: ");
+                why.push_str(reason);
+            }
+            (Err(_), _) => {}
+        }
+    }
     let mut evidence = evidence;
     if let Some(evidence) = evidence.as_deref_mut() {
         *evidence = evidence::measurements(&expected, &replayed);
         evidence::keep_split_faces(evidence, || crate::saved::splits_faces(history));
+        if let Some(ends) = &fitted {
+            evidence::keep_fitted_areas(evidence, ends);
+        }
     }
     let unsound = volume_problems(&expected.volumes(), bodies);
     if !unsound.is_empty() {
@@ -1811,17 +1858,13 @@ fn compare_measurements(
             ),
         );
     }
-    let outcome = if complete {
-        match_complete_bodies(&replayed.bodies, &expected.bodies)
-    } else {
-        match_bodies(&replayed.bodies, &expected.bodies)
-    };
     // The check of a finished history also looks at the surfaces of bodies whose measures match.
     // It names the small features of a body whose measures can't tell.
     match evidence {
         Some(evidence) if outcome == Outcome::Matches => {
             let designs = (history, original);
             let allowance = Allowance::new(timeout);
+            let _checking = listing();
             match surfaces::check(cli, allowance, designs, &expected, &replayed, evidence) {
                 Some(why) => Outcome::Differs(format!("\"{part}\": {why}")),
                 None => {
@@ -1867,6 +1910,7 @@ pub(crate) fn compare_recorded(
         sheets: 0,
         single_body_regions: 0,
         uncounted: false,
+        twisted: Twisted::No,
     };
     let mut problems = volume_problems(&expected.volumes(), bodies(solids));
     problems.extend(volume_problems(
@@ -3218,6 +3262,22 @@ pub(crate) struct Expected {
     /// Whether the solids weren't counted, as in an assembly, so the number of bodies can't be
     /// compared: `sheets` alone is not what the design holds.
     pub uncounted: bool,
+    /// Whether the history has a sweep of a SolidWorks part that turns its section.
+    pub twisted: Twisted,
+}
+
+/// How the area of a history with a twisted sweep is compared. SolidWorks stores the surface of
+/// such a sweep as a fitted one, so its area may be allowed [`fitted_area_allowed`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Twisted {
+    /// Without that allowance: no such sweep.
+    #[default]
+    No,
+    /// With it, once the angle of the sweep is proven ([`turned`]). `read`: whether its section
+    /// and its path are sketches as the source has them.
+    Proven { read: bool },
+    /// With it as it is, to see whether another history could pass for the original.
+    Compared,
 }
 
 /// A body volume, in cubic millimeters, below which SolidCraft gives the body none.
@@ -3511,6 +3571,27 @@ pub(crate) const SURFACE_STAGE: u8 = 6;
 /// Whether two sets of bodies match, regardless of body order: in position and box,
 /// volume, and area, within what SolidCraft's measuring meshes can miss.
 fn match_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
+    match_bodies_by(replayed, expected, area_allowed)
+}
+
+/// The most the areas of two bodies of one shape may differ in a history with a twisted sweep.
+/// SolidWorks stores the surface of such a sweep as a fitted one, which lies some hundredths of a
+/// millimeter about the exact surface and so has a slightly larger area. Only two bodies that both
+/// have an exact center of mass get this allowance, because only their centers are compared; any
+/// other pair keeps the ordinary one. [`turned`] settles the angle of the sweep before it is used.
+fn fitted_area_allowed(a: &Measured, b: &Measured) -> f64 {
+    if !both_exact(a, b) {
+        return area_allowed(a, b);
+    }
+    let larger = a.area.unwrap_or(0.0).abs().max(b.area.unwrap_or(0.0).abs());
+    crate::tolerances::FITTED_AREA_RELATIVE * larger
+}
+
+fn match_bodies_by(
+    replayed: &[Measured],
+    expected: &[Measured],
+    area_allowed: impl Fn(&Measured, &Measured) -> f64,
+) -> Outcome {
     if replayed.len() != expected.len() {
         return Outcome::Differs(format!(
             "{} bodies replayed, {} expected",
@@ -5990,6 +6071,44 @@ mod tests {
             match_bodies(std::slice::from_ref(&complete), std::slice::from_ref(&body)),
             Outcome::Matches
         );
+    }
+
+    #[test]
+    fn only_the_area_of_a_twisted_sweep_may_be_that_of_a_fitted_surface() {
+        let exact = |area: f64, volume: f64, center: f64| {
+            let mut body = boxed([0.0; 3], [10.0; 3]);
+            body.area = Some(area);
+            body.volume = volume;
+            body.exact_centroid = Some([center, 5.0, 5.0]);
+            [body]
+        };
+        let original = exact(600.0, 1000.0, 5.0);
+        let twisted =
+            |got: &[Measured], want: &[Measured]| match_bodies_by(got, want, fitted_area_allowed);
+        let fitted = exact(600.03, 1000.0, 5.0);
+        assert!(matches!(
+            match_bodies(&fitted, &original),
+            Outcome::Differs(_)
+        ));
+        assert_eq!(twisted(&fitted, &original), Outcome::Matches);
+        for other in [
+            // Another angle of a twist about a straight path shows in the area alone.
+            exact(600.1, 1000.0, 5.0),
+            exact(600.03, 1000.1, 5.0),
+            // A section that turns the other way moves the center of mass.
+            exact(600.03, 1000.0, 5.013),
+        ] {
+            assert!(matches!(twisted(&other, &original), Outcome::Differs(_)));
+        }
+        // Without an exact center on both sides the ordinary allowance stays.
+        let mut meshed = exact(600.03, 1000.0, 5.0);
+        meshed[0].exact_centroid = None;
+        for (got, want) in [(&meshed, &original), (&original, &meshed)] {
+            assert_eq!(
+                fitted_area_allowed(&got[0], &want[0]).to_bits(),
+                area_allowed(&got[0], &want[0]).to_bits()
+            );
+        }
     }
 
     #[test]

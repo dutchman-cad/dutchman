@@ -85,15 +85,34 @@ fn dimension(ctx: &Context, dimension: Option<&Value>) -> Option<Dim> {
         .pointer("/value/value")
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite())?;
-    let name = row
-        .get("name")
-        .and_then(Value::as_str)
-        .filter(|name| ctx.params.values().any(|written| written == name))
-        .map(str::to_owned);
+    // Two features can each have a "D1", and the written design then renames one of them: the
+    // name alone finds a parameter only where no other one has it.
+    let name = ctx.params.get(id).cloned().or_else(|| {
+        let name = row.get("name").and_then(Value::as_str)?;
+        let same = |row: &&Value| row.get("name").and_then(Value::as_str) == Some(name);
+        let parameters = ctx.design.get("parameters").and_then(Value::as_array)?;
+        let alone = parameters.iter().filter(same).nth(1).is_none();
+        (alone && ctx.params.values().any(|written| written == name)).then(|| name.to_owned())
+    });
     Some(Dim {
         value: if negated { -value } else { value },
         bound: name.map(|name| (name, negated)),
     })
+}
+
+/// Why the wall `written` for a thin extrude of a SolidWorks part can't stay unless the finished
+/// shape confirms it. The reader infers where the wall lies, and does not read whether caps close
+/// the ends of a hollow one.
+pub(super) fn assumed_wall(feature: &Value, written: &Value) -> Option<&'static str> {
+    let solidworks = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("sldprt:"));
+    let wall = written.get("thin").is_some_and(|thin| !thin.is_null());
+    (solidworks && wall).then_some(
+        "the file does not state for certain where its wall lies and whether caps close its \
+         ends, and the finished shape doesn't confirm it",
+    )
 }
 
 /// The non-construction curves of a sketch, by id.
@@ -253,12 +272,14 @@ fn typed_extrusion(design: &Value, row: &Value, ctx: &Context) -> Result<Typed, 
     if design.pointer("/direction/kind").and_then(Value::as_str) != Some("profile_normal") {
         return Err(refusal("direction kind"));
     }
-    let mut reversed = design
-        .pointer("/direction/reversed")
-        .filter(|r| r.get("kind").and_then(Value::as_str) == Some("literal"))
-        .and_then(|r| r.get("value"))
-        .and_then(Value::as_bool)
-        .ok_or_else(|| refusal("direction reversed"))?;
+    // A direction without a sense runs along the profile's normal.
+    let mut reversed = match design.pointer("/direction/reversed") {
+        None | Some(Value::Null) => false,
+        Some(stated) => (stated.get("kind").and_then(Value::as_str) == Some("literal"))
+            .then(|| stated.get("value").and_then(Value::as_bool))
+            .flatten()
+            .ok_or_else(|| refusal("direction reversed"))?,
+    };
 
     // Profile: the sketch curves the picks denote.
     let mut holed = false;
@@ -1126,6 +1147,49 @@ mod tests {
             json!([{"target":{"kind":"sketch","value":"synthetic:sketch"}}]);
         let typed = typed(&op).unwrap();
         assert_eq!(typed.entities.len(), 3, "the construction line is left out");
+    }
+
+    #[test]
+    fn a_dimension_is_bound_to_its_own_parameter_and_not_to_one_of_the_same_name() {
+        let model = model();
+        let row = |id: &str, value: f64| json!({"id": id, "name": "D1", "value": {"kind": "length", "value": value}});
+        let design = json!({"parameters": [row("plate", 5.0), row("wall", 20.0)]});
+        let mut ctx = Context::new(&model);
+        ctx.design = &design;
+        ctx.params.insert("plate".to_owned(), "D1".to_owned());
+        ctx.params.insert("wall".to_owned(), "D1_2".to_owned());
+        let bound = |ctx: &Context, id: &str| {
+            let of = json!({"kind": "parameter", "value": id});
+            dimension(ctx, Some(&of))
+                .unwrap()
+                .bound
+                .map(|(name, _)| name)
+        };
+        assert_eq!(bound(&ctx, "wall").as_deref(), Some("D1_2"));
+        assert_eq!(bound(&ctx, "plate").as_deref(), Some("D1"));
+        // Without the identity, a name that two parameters have says nothing.
+        ctx.params.remove("wall");
+        assert_eq!(bound(&ctx, "wall"), None);
+    }
+
+    #[test]
+    fn a_wall_is_assumed_only_for_solidworks() {
+        let wall = json!({"type": "extrude", "thin": {"curves": ["l1"], "thickness": "4 mm"}});
+        let part = json!({"id": "sldprt:model:feature#1"});
+        assert!(assumed_wall(&part, &wall).is_some());
+        assert!(assumed_wall(&part, &json!({"type": "extrude"})).is_none());
+        assert!(assumed_wall(&json!({"id": "f3d:design:feature#1"}), &wall).is_none());
+    }
+
+    #[test]
+    fn a_direction_without_a_sense_runs_along_the_normal() {
+        let mut op = operation();
+        op["direction"] = json!({"kind": "profile_normal"});
+        let along = typed(&op).unwrap().definition;
+        assert_eq!(along["direction"]["kind"], "profile_normal");
+        op["direction"]["reversed"] = json!({"kind": "literal", "value": true});
+        let against = typed(&op).unwrap().definition;
+        assert_eq!(against["direction"]["kind"], "reversed_profile_normal");
     }
 
     #[test]

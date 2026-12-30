@@ -780,7 +780,23 @@ pub(super) fn thin_operands(
         .iter()
         .all(|p| p.pointer("/target/kind").and_then(Value::as_str) == Some("sketch"))
     {
-        return Ok((operands, None));
+        // An open chain encloses no region to take, so the wall names its curves.
+        let whole = match picks.as_slice() {
+            [pick] => pick.pointer("/target/value").and_then(Value::as_str),
+            _ => None,
+        };
+        let chain = whole.and_then(|sketch| {
+            let (_, rows, _) = sketches.build(sketch).ok()?;
+            Some((sketch, super::sheet::open_chain(&rows)?))
+        });
+        let Some((sketch, ids)) = chain else {
+            return Ok((operands, None));
+        };
+        super::ops::carrier(sketch, feature, plan, sketches)?;
+        return Ok((
+            operands,
+            Some(json!({"kind":"sketch_entities","value":{"sketch":sketch,"entities":ids}})),
+        ));
     }
     // Picked regions are resolved as a solid extrude's are.
     if picks

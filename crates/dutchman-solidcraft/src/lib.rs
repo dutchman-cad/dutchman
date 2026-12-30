@@ -164,6 +164,9 @@ pub struct SolidCraftWriter {
     plan_deadline: Option<dutchman_core::time::Instant>,
     import_only: bool,
     import_only_reason: String,
+    /// Whether sweeps of SolidWorks parts that turn their section become steps. SolidCraft takes
+    /// long to build one, so only a flexible part, which has no other shape, gets them.
+    twisted_sweeps: bool,
     sketches: bool,
     joints: bool,
     target_version: Option<SolidCraftVersion>,
@@ -203,6 +206,7 @@ impl Default for SolidCraftWriter {
             prepare_available: None,
             plan_deadline: None,
             import_only: false,
+            twisted_sweeps: false,
             import_only_reason: IMPORT_ONLY_REASON.to_owned(),
             sketches: true,
             joints: true,
@@ -2445,6 +2449,14 @@ impl SolidCraftWriter {
         evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
         compared: &mut Compared,
     ) -> Result<Check, Error> {
+        // Only the check of a whole history builds the mirror image of a twist. Neither a stored
+        // state nor a matching center rules it out here. A difference that was measured with such
+        // a step then says nothing about the steps that are left.
+        let why = if unproven_sense_stop(mapping, why.as_deref()) {
+            None
+        } else {
+            why
+        };
         let calls = work::Budget::calls(self.timeout, "partial-prefix evaluator calls");
         let mut checkpoint_verified = false;
         let mut final_difference = None;
@@ -4349,18 +4361,27 @@ impl SolidCraftWriter {
         if let Some(why) = self.memory_refusal() {
             return Ok(unavailable(why, report));
         }
+        let opposite = history.opposite_twists();
+        let expected = verify::Expected {
+            solids: solid_bodies(model),
+            sheets: sheet_bodies(model),
+            single_body_regions: single_body_regions(model),
+            surfaced: 0,
+            uncounted: false,
+            twisted: if opposite.is_some() {
+                verify::Twisted::Proven {
+                    read: history.twists_read_sketches(),
+                }
+            } else {
+                verify::Twisted::No
+            },
+        };
         let result = verify::compare_report(
             cli.as_ref(),
             self.timeout,
             written,
             &original,
-            verify::Expected {
-                solids: solid_bodies(model),
-                sheets: sheet_bodies(model),
-                single_body_regions: single_body_regions(model),
-                surfaced: 0,
-                uncounted: false,
-            },
+            expected,
             progress,
             model,
             work::TRANSPORT_STOP,
@@ -4379,6 +4400,35 @@ impl SolidCraftWriter {
                 }
             }
             result => result,
+        };
+        // A section that turns the other way can make a body with the same measures. Then they
+        // say nothing about an assumed sense.
+        let result = match opposite {
+            Some(opposite) if result == verify::Outcome::Matches => {
+                let written = self.history_design(model, &opposite, step, Live::History, false)?;
+                let expected = verify::Expected {
+                    twisted: verify::Twisted::Compared,
+                    ..expected
+                };
+                let other = verify::compare_with_progress(
+                    cli.as_ref(),
+                    self.timeout,
+                    &written,
+                    &original,
+                    expected,
+                    progress,
+                    &format!("{}, twisted the other way", model.name),
+                    work::TRANSPORT_STOP,
+                );
+                if matches!(other, verify::Outcome::Differs(_)) {
+                    result
+                } else {
+                    verify::Outcome::Unverified(
+                        "the check can't tell which way a profile turns along its path".to_owned(),
+                    )
+                }
+            }
+            _ => result,
         };
         Ok(match result {
             verify::Outcome::Unverified(why) if history.pattern_replay_required => {
@@ -4427,6 +4477,7 @@ impl SolidCraftWriter {
                 single_body_regions: single_body_regions(model),
                 surfaced: 0,
                 uncounted: false,
+                twisted: verify::Twisted::No,
             },
             progress,
             &model.name,
@@ -4675,6 +4726,10 @@ impl history::infer::Host for Measuring<'_, '_> {
             Some(judged) if self.writer.compares_copies() => judged.copies(feature),
             _ => Copies::Unchecked,
         }
+    }
+
+    fn builds_twists(&self) -> bool {
+        self.writer.twisted_sweeps
     }
 
     fn retry(&mut self, feature: &str) -> Option<history::infer::whole_sketch::Retry> {
@@ -5377,6 +5432,25 @@ fn unproven_assumption_stop(mapping: &mut history::Mapping, walk: Option<&StateW
     true
 }
 
+/// Cuts the history before its first twist whose sense is assumed, and names the `difference` that
+/// the whole history had. False when it has none.
+fn unproven_sense_stop(mapping: &mut history::Mapping, difference: Option<&str>) -> bool {
+    let Some((source, why)) = mapping
+        .result
+        .as_ref()
+        .ok()
+        .and_then(history::History::first_assumed_sense)
+    else {
+        return false;
+    };
+    let why = match difference {
+        Some(difference) => format!("{why}; {difference}"),
+        None => why,
+    };
+    history::shorten(mapping, source, why);
+    true
+}
+
 /// Shortens `mapping` before the first flat sheet whose side `replayed` does not prove.
 fn unsided_stop(mapping: &mut history::Mapping, replayed: Option<&[verify::Placed]>) -> bool {
     let Some((source, why)) = mapping
@@ -5754,6 +5828,7 @@ pub(crate) fn expected_bodies(model: &Model) -> verify::Expected {
         single_body_regions: single_body_regions(model),
         surfaced: 0,
         uncounted: false,
+        twisted: verify::Twisted::No,
     }
 }
 
@@ -6346,6 +6421,7 @@ impl SolidCraftWriter {
                 sheets: placed_sheets(assembly, 0),
                 surfaced: empty_bodies::surfaced(report),
                 uncounted: true,
+                twisted: verify::Twisted::No,
                 ..verify::Expected::default()
             };
             let opened = self.check_geometry(
