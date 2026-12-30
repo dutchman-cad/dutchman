@@ -712,6 +712,8 @@ pub enum VersionGate {
     /// Rigid moves of resolved earlier bodies. This feature-specific gate does not
     /// count towards an installed release's general history notice.
     MoveBody,
+    /// Turned boxes and tilted tori made at the origin and moved into place.
+    MovedPrimitive,
     /// Fixed-plane drafts of faces of the feature's own input topology.
     Draft,
     /// Trimmed regions whose boundary is pinched where a hole touches the outer boundary from
@@ -810,6 +812,7 @@ impl VersionGate {
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
             Self::MoveBody => SolidCraftVersion::V0_45_0,
+            Self::MovedPrimitive => SolidCraftVersion::V0_64_0,
             Self::Draft => SolidCraftVersion::V0_46_1,
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
             Self::HoleSketchPointSide => SolidCraftVersion::V0_54_0,
@@ -937,6 +940,9 @@ pub fn solidcraft_minor(line: &str) -> Option<String> {
 pub struct SolidCraftVersion([u64; 3]);
 
 impl SolidCraftVersion {
+    /// Oldest target for primitives placed by a body move.
+    pub const V0_64_0: Self = Self([0, 64, 0]);
+
     /// Release used to prove cosmetic thread face resizing from class diameters.
     pub const V0_54_1: Self = Self([0, 54, 1]);
 

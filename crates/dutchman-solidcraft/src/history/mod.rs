@@ -1298,6 +1298,9 @@ pub(crate) struct Context<'a> {
     pattern_features: BTreeMap<String, Vec<String>>,
     /// Source ids of hollow coils, each written as an outer coil and a cut along it.
     hollow_coils: BTreeSet<String>,
+    /// Primitives written where SolidCraft can make them and then moved into place: the body
+    /// each makes, by CADIR feature id.
+    moved_primitives: BTreeMap<String, String>,
     pattern_replay_required: bool,
     topological_replay_required: bool,
     native_loft_replay_required: bool,
@@ -1403,6 +1406,7 @@ impl<'a> Context<'a> {
             consumed_bends: std::collections::BTreeSet::new(),
             pattern_features: BTreeMap::new(),
             hollow_coils: BTreeSet::new(),
+            moved_primitives: BTreeMap::new(),
             pattern_replay_required: false,
             topological_replay_required: false,
             native_loft_replay_required: false,
@@ -2054,6 +2058,10 @@ fn undecoded_history(source_losses: &[dutchman_core::Loss]) -> Option<String> {
     ))
 }
 
+/// Why a cut or an intersection with no body before it has no SolidCraft feature.
+const NOTHING_TO_CUT: &str =
+    "it cuts or intersects a body, and no earlier feature in the history builds one";
+
 /// Whether a mapped feature cuts from or intersects the bodies before it.
 fn cuts_a_body(feature: &Value) -> bool {
     matches!(
@@ -2489,10 +2497,9 @@ fn map_into(
             .iter()
             .any(|extra| extra.get("operation").and_then(Value::as_str) == Some("new_body"));
         let mapped = mapped.and_then(|mapped| match &mapped {
-            Mapped::Feature(built) if !builds && !brings_body && cuts_a_body(built) => Err(
-                "it cuts or intersects a body, and no earlier feature in the history builds one"
-                    .to_owned(),
-            ),
+            Mapped::Feature(built) if !builds && !brings_body && cuts_a_body(built) => {
+                Err(NOTHING_TO_CUT.to_owned())
+            }
             _ => Ok(mapped),
         });
         let mut imported_body = false;
@@ -4891,11 +4898,11 @@ fn map_feature(
         Some("loft") => loft::map(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("sweep") => sweep::map(feature, definition, ctx).map(Mapped::Feature),
         Some("sphere") => primitive::sphere(feature, definition, ctx).map(Mapped::Feature),
-        Some("torus") => primitive::torus(feature, definition, ctx).map(Mapped::Feature),
+        Some("torus") => primitive::torus(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("coil") => primitive::coil(feature, definition, ctx).map(Mapped::Feature),
         Some("helical_sweep") => helix::map(feature, definition, ctx, report, preceding).map(Mapped::Feature),
         Some("primitive") => primitive::placed(feature, definition, ctx).map(Mapped::Feature),
-        Some("block") => primitive::block(feature, definition, ctx).map(Mapped::Feature),
+        Some("block") => primitive::block(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("shell") => shell::map(feature, definition, ctx).map(Mapped::Feature),
         Some("draft") => draft::map(feature, definition, ctx).map(Mapped::Feature),
         Some("combine") => modify::combine(feature, definition, ctx).map(Mapped::Feature),

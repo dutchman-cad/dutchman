@@ -1612,16 +1612,15 @@ fn legacy_outside_region(
             }
             Some("extrude") if op.get("op").and_then(Value::as_str) == Some("cut") => continue,
             Some("block") => {
-                let (low, extent) = super::primitive::box_bounds(op)?;
-                let [x, y, z] = low;
-                let [dx, dy, dz] = extent;
-                for px in [x, x + dx] {
-                    for py in [y, y + dy] {
-                        for pz in [z, z + dz] {
-                            points.push([px, py, pz]);
-                        }
-                    }
+                let (corner, edges) = super::primitive::box_sides(op)?;
+                let mut corners = vec![corner];
+                for [dx, dy, dz] in edges {
+                    corners = corners
+                        .into_iter()
+                        .flat_map(|[x, y, z]| [[x, y, z], [x + dx, y + dy, z + dz]])
+                        .collect();
                 }
+                points.extend(corners);
             }
             Some("extrude") => {
                 if op.pointer("/start/kind").and_then(Value::as_str) != Some("profile_plane")

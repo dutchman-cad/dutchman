@@ -481,18 +481,66 @@ pub(super) fn combine(
         .get("keep_tools")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let out = feature(
-        source,
-        ctx,
-        "combine",
-        json!({"target": target, "tools": tools, "operation": operation, "keep_tools": keep_tools}),
-    );
+    let out = combine_step(source, ctx, &target, &tools, operation, keep_tools);
     if !keep_tools {
         ctx.named_bodies.retain(|(_, name)| !tools.contains(name));
         ctx.generated_bodies
             .retain(|(_, name)| !tools.contains(name));
     }
     Ok(out)
+}
+
+/// The SolidCraft combine that joins `tools` to `target`, cuts them from it or intersects it
+/// with them.
+pub(super) fn combine_step(
+    source: &Value,
+    ctx: &mut Context,
+    target: &str,
+    tools: &[String],
+    operation: &str,
+    keep_tools: bool,
+) -> Value {
+    feature(
+        source,
+        ctx,
+        "combine",
+        json!({"target": target, "tools": tools, "operation": operation, "keep_tools": keep_tools}),
+    )
+}
+
+/// The name of the one body the steps `preceding` leave, when it is certain: every body they
+/// make is named, and only one name is left.
+pub(super) fn only_body(ctx: &Context, preceding: &[Value]) -> Option<String> {
+    // A first join can name its body only when the file states exactly one result.
+    let first = preceding
+        .iter()
+        .find(|step| step.get("type").and_then(Value::as_str) != Some("sketch"))?;
+    let unnamed_join = first.get("operation").and_then(Value::as_str) == Some("join")
+        && !first
+            .get("body_names")
+            .and_then(Value::as_array)
+            .is_some_and(|names| names.len() == 1);
+    if ctx.unnamed_bodies || unnamed_join {
+        return None;
+    }
+    if ctx
+        .named_bodies
+        .iter()
+        .any(|(id, name)| ctx.body_name_shared(id, name))
+    {
+        return None;
+    }
+    let names: std::collections::BTreeSet<&String> = ctx
+        .named_bodies
+        .iter()
+        .map(|(_, name)| name)
+        .chain(ctx.generated_bodies.iter().map(|(_, name)| name))
+        .collect();
+    let mut names = names.into_iter();
+    match (names.next(), names.next()) {
+        (Some(name), None) => Some(name.clone()),
+        _ => None,
+    }
 }
 
 /// Body seeds of a mirror pattern; feature seeds keep the existing pattern mapping.

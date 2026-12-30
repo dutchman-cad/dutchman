@@ -1,17 +1,22 @@
-//! Solid primitives, as SolidCraft primitive features: spheres, tori about the Z axis, coils
-//! along any axis, full cylinders and cones placed by their feature frame, and boxes whose
-//! frame is aligned with the model axes.
+//! Solid primitives, as SolidCraft primitive features: spheres, tori, coils along any axis,
+//! full cylinders and cones placed by their feature frame, and boxes.
 //!
 //! cadmpeg places a box by its minimum corner: it spans its frame's positive x, y and z from
 //! the frame origin. SolidCraft's box is axis-aligned, placed by its lowest corner, so a box
-//! whose frame axes each lie along a model axis (either way) maps to the same solid; any other
-//! frame has no SolidCraft box.
+//! whose frame axes each lie along a model axis (either way) maps to the same solid.
+//!
+//! SolidCraft has no box turned off the model axes and no torus about an axis other than Z.
+//! Each is made at the origin as its own body, then turned and shifted into place by a move. A
+//! move takes whole bodies, so one that joins, cuts or intersects is a tool body, moved and
+//! then combined with the one body before it; the body it changes never moves.
 
+use dutchman_core::placement::{rigid, Placement3x4};
 use serde_json::{json, Value};
 
 use super::extrude::{body_names, operation};
 use super::sketch::{cross, dot, number, unit, v3};
-use super::{name, Context};
+use super::{modify, move_body, name, Context};
+use crate::openscad::geometry::{axis_angle, snap};
 
 /// How close to the Z axis (as a cosine) a torus's axis must be.
 const ALONG_Z: f64 = 1.0 - 1e-9;
@@ -40,26 +45,40 @@ pub(crate) fn torus(
     feature: &Value,
     definition: &Value,
     ctx: &mut Context,
+    preceding: &[Value],
 ) -> Result<Value, String> {
     let center = v3(definition.get("center")).ok_or("its center is malformed")?;
     let axis = v3(definition.get("axis"))
         .and_then(unit)
         .ok_or("its axis is malformed")?;
-    // SolidCraft's torus lies about Z; one about -Z is the same solid.
-    if axis[2].abs() < ALONG_Z {
-        return Err("a torus about an axis other than Z is not mapped yet".to_owned());
-    }
     let major = length(definition.get("major_radius"), "major radius")?;
     let minor = length(definition.get("minor_radius"), "minor radius")?;
     let operation = operation(definition.get("op"))?;
-    Ok(primitive(
-        feature,
-        ctx,
-        operation,
-        "torus",
-        "Torus",
-        json!({"center": center, "major": mm(major), "minor": mm(minor)}),
-    ))
+    let fields =
+        |center: [f64; 3]| json!({"center": center, "major": mm(major), "minor": mm(minor)});
+    // SolidCraft's torus lies about Z; one about -Z is the same solid.
+    let [x, y, z] = axis;
+    if z.abs() >= ALONG_Z {
+        return Ok(primitive(
+            feature,
+            ctx,
+            operation,
+            "torus",
+            "Torus",
+            fields(center),
+        ));
+    }
+    // The shortest turn that takes Z to the axis is about Z x axis.
+    let across = x.hypot(y);
+    let solid = Upright {
+        kind: "torus",
+        default_name: "Torus",
+        fields: fields([0.0; 3]),
+        axis: [-y / across, x / across, 0.0],
+        angle: across.atan2(z),
+        origin: center,
+    };
+    moved(feature, ctx, operation, solid, preceding)
 }
 
 /// Maps a coil feature whose operation is `definition`: a section swept along a helix.
@@ -278,9 +297,27 @@ fn coil_start_angle(axis: [f64; 3], radial: [f64; 3]) -> Result<f64, String> {
 /// How close (as a cosine) a box frame axis must be to a model axis.
 const ALONG_AXIS: f64 = 1.0 - 1e-9;
 
-/// The minimum corner and the extent along the model axes of a box whose operation is
-/// `definition`.
-pub(crate) fn box_bounds(definition: &Value) -> Result<([f64; 3], [f64; 3]), String> {
+/// A corner of the box whose operation is `definition`, and its three edges from there.
+pub(crate) fn box_sides(definition: &Value) -> Result<([f64; 3], [[f64; 3]; 3]), String> {
+    let (size, frame) = stated_box(definition)?;
+    if let Some((low, [x, y, z])) = along_axes(size, &frame)? {
+        return Ok((low, [[x, 0.0, 0.0], [0.0, y, 0.0], [0.0, 0.0, z]]));
+    }
+    let (origin, [x, y, z]) = turned_frame(&frame)?;
+    let [length_x, width_y, height_z] = size;
+    Ok((
+        origin,
+        [
+            x.map(|c| c * length_x),
+            y.map(|c| c * width_y),
+            z.map(|c| c * height_z),
+        ],
+    ))
+}
+
+/// The sizes of the box whose operation is `definition`, along the x, y and z of its frame, and
+/// that frame.
+fn stated_box(definition: &Value) -> Result<([f64; 3], Placement3x4), String> {
     let dimensions = definition
         .get("dimensions")
         .and_then(Value::as_array)
@@ -290,29 +327,29 @@ pub(crate) fn box_bounds(definition: &Value) -> Result<([f64; 3], [f64; 3]), Str
     for (cell, value) in size.iter_mut().zip(dimensions) {
         *cell = length(Some(value), "size")?;
     }
-    let frame = frame(definition, "box")?;
-    let origin = [frame[0][3], frame[1][3], frame[2][3]];
+    Ok((size, frame(definition, "box")?))
+}
+
+type BoxBounds = ([f64; 3], [f64; 3]);
+
+/// The minimum corner and the extent along the model axes of a box of `size` in `frame`, or
+/// `None` when the box is turned off them.
+fn along_axes(size: [f64; 3], frame: &Placement3x4) -> Result<Option<BoxBounds>, String> {
+    let (origin, columns) = columns(frame);
     // The box in model space: each frame axis runs along one model axis, so the box spans
     // that axis from the origin by its dimension, forwards or backwards.
     let mut low = origin;
     let mut extent = [0.0f64; 3];
     let mut used = [false; 3];
-    let [r0, r1, r2] = frame;
-    let columns = [
-        [r0[0], r1[0], r2[0]],
-        [r0[1], r1[1], r2[1]],
-        [r0[2], r1[2], r2[2]],
-    ];
     for (column, dimension) in columns.into_iter().zip(size.iter()) {
         let direction = unit(column).ok_or("its placement is malformed")?;
-        let along = direction
+        let Some(along) = direction
             .iter()
             .position(|c| c.abs() >= ALONG_AXIS)
             .filter(|axis| !used.get(*axis).copied().unwrap_or(true))
-            .ok_or(
-                "a box turned off the model axes is not mapped yet: SolidCraft's box is \
-                 axis-aligned",
-            )?;
+        else {
+            return Ok(None);
+        };
         if let (Some(flag), Some(span), Some(start), Some(sign)) = (
             used.get_mut(along),
             extent.get_mut(along),
@@ -326,7 +363,26 @@ pub(crate) fn box_bounds(definition: &Value) -> Result<([f64; 3], [f64; 3]), Str
             }
         }
     }
-    Ok((low, extent))
+    Ok(Some((low, extent)))
+}
+
+/// The origin and the x, y and z axes of a frame.
+fn columns(frame: &Placement3x4) -> ([f64; 3], [[f64; 3]; 3]) {
+    let [[x0, y0, z0, o0], [x1, y1, z1, o1], [x2, y2, z2, o2]] = *frame;
+    ([o0, o1, o2], [[x0, x1, x2], [y0, y1, y2], [z0, z1, z2]])
+}
+
+/// The origin and axes of the frame of a box turned off the model axes, which a turn and a shift
+/// must give: a mirrored or stretched frame is refused.
+fn turned_frame(frame: &Placement3x4) -> Result<([f64; 3], [[f64; 3]; 3]), String> {
+    match rigid(frame) {
+        Ok((frame, false)) => Ok(columns(&frame)),
+        _ => Err(
+            "a box turned off the model axes is not mapped yet when its frame is mirrored or \
+             stretched"
+                .to_owned(),
+        ),
+    }
 }
 
 /// Maps a box (a block) whose operation is `definition`: dimensions along its frame's x, y
@@ -335,19 +391,149 @@ pub(crate) fn block(
     feature: &Value,
     definition: &Value,
     ctx: &mut Context,
+    preceding: &[Value],
 ) -> Result<Value, String> {
-    let (low, extent) = box_bounds(definition)?;
+    let (size, frame) = stated_box(definition)?;
+    let upright = along_axes(size, &frame)?;
+    let fields = |corner: [f64; 3], [length_x, width_y, height_z]: [f64; 3]| {
+        json!({"corner": corner, "length": mm(length_x), "width": mm(width_y),
+               "height": mm(height_z)})
+    };
+    if let Some((low, extent)) = upright {
+        let operation = operation(definition.get("op"))?;
+        return Ok(primitive(
+            feature,
+            ctx,
+            operation,
+            "box",
+            "Box",
+            fields(low, extent),
+        ));
+    }
+    let (origin, axes) = turned_frame(&frame)?;
     let operation = operation(definition.get("op"))?;
-    let [length_x, width_y, height_z] = extent;
-    Ok(primitive(
+    let (axis, angle) = axis_angle(axes).ok_or("its placement is malformed")?;
+    let solid = Upright {
+        kind: "box",
+        default_name: "Box",
+        fields: fields([0.0; 3], size),
+        axis,
+        angle,
+        origin,
+    };
+    moved(feature, ctx, operation, solid, preceding)
+}
+
+/// A primitive as SolidCraft makes it at the origin, and the motion that puts it in place: a
+/// turn of `angle` radians about `axis` through the origin, then a shift to `origin`.
+struct Upright {
+    kind: &'static str,
+    default_name: &'static str,
+    fields: Value,
+    axis: [f64; 3],
+    angle: f64,
+    origin: [f64; 3],
+}
+
+/// Writes `solid` as a body of its own and the move that puts it in place, and combines it with
+/// the one body before it when the operation joins, cuts or intersects. The last step keeps the
+/// source name, so later features follow them all.
+fn moved(
+    feature: &Value,
+    ctx: &mut Context,
+    operation: &'static str,
+    solid: Upright,
+    preceding: &[Value],
+) -> Result<Value, String> {
+    let kind = solid.kind;
+    if !crate::VersionGate::MovedPrimitive.supported(ctx.target_version) {
+        return Err(format!(
+            "a {kind} turned off the model axes needs SolidCraft 0.64.0 or newer; choose a newer \
+             target to keep this feature editable"
+        ));
+    }
+    // A join with nothing before it makes a body, as a new body does.
+    let target = if operation == "new_body" || (operation == "join" && !ctx.builds) {
+        None
+    } else if !ctx.builds {
+        return Err(super::NOTHING_TO_CUT.to_owned());
+    } else {
+        Some(modify::only_body(ctx, preceding).ok_or_else(|| {
+            format!(
+                "a {kind} turned off the model axes that joins, cuts, or intersects is not \
+                 mapped yet unless the history before it makes exactly one body and the file \
+                 names it"
+            )
+        })?)
+    };
+    let label = name(feature)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{}{}", solid.default_name, ctx.next_id));
+    let names = if target.is_none() {
+        body_names(feature, ctx, "new_body")
+    } else {
+        None
+    };
+    // The move names the body it takes, so a body the source leaves unnamed gets a name too.
+    let body = match names.as_deref() {
+        None => own_body_name(ctx, &label),
+        Some([body]) => body.clone(),
+        Some(_) => {
+            return Err(format!(
+                "a {kind} that makes several bodies is not mapped yet"
+            ))
+        }
+    };
+    let mut made = written(
         feature,
         ctx,
+        "new_body",
+        (kind, solid.default_name),
+        solid.fields,
+        Some(vec![body.clone()]),
+    );
+    if let Some(fields) = made.as_object_mut() {
+        fields.insert("name".to_owned(), json!(format!("{label} ({kind})")));
+    }
+    ctx.extra.push(made);
+    if let Some(id) = feature.get("id").and_then(Value::as_str) {
+        ctx.moved_primitives.insert(id.to_owned(), body.clone());
+    }
+    let id = ctx.id();
+    let place = |label: &str| {
+        move_body::step(
+            id,
+            label,
+            std::slice::from_ref(&body),
+            solid.origin.map(snap),
+            None,
+            Some((solid.axis.map(snap), solid.angle)),
+        )
+    };
+    let Some(target) = target else {
+        return Ok(place(&label));
+    };
+    ctx.extra.push(place(&format!("{label} (move)")));
+    Ok(modify::combine_step(
+        feature,
+        ctx,
+        &target,
+        &[body],
         operation,
-        "box",
-        "Box",
-        json!({"corner": low, "length": mm(length_x), "width": mm(width_y),
-               "height": mm(height_z)}),
+        false,
     ))
+}
+
+/// A name for a body the source does not name, which no body of the design has.
+fn own_body_name(ctx: &Context, label: &str) -> String {
+    super::numbered_name(&format!("{label} body"), |name| {
+        ctx.body_name_taken(name)
+            || ctx.moved_primitives.values().any(|known| known == name)
+            || ctx
+                .arena("bodies")
+                .iter()
+                .any(|body| body.get("name").and_then(Value::as_str) == Some(name))
+    })
 }
 
 /// The feature frame of a placed primitive (`kind` names it in reasons): three rows of a 3×4
@@ -445,7 +631,50 @@ fn primitive(
     default_name: &str,
     fields: Value,
 ) -> Value {
-    let body_names = body_names(feature, ctx, operation);
+    // A first join makes a body. Name it only when the file states one result, so a
+    // later moved primitive can select it without guessing which body the join made.
+    let first_join = operation == "join"
+        && !ctx.builds
+        && crate::VersionGate::MovedPrimitive.supported(ctx.target_version);
+    let one_result = if feature
+        .pointer("/source_properties/historical_bodies")
+        .is_some()
+    {
+        super::reference::body_bindings(feature)
+            .ok()
+            .flatten()
+            .is_some_and(|bindings| bindings.len() == 1)
+    } else {
+        feature
+            .get("outputs")
+            .and_then(Value::as_array)
+            .is_some_and(|outputs| outputs.len() == 1)
+    };
+    let naming_operation = if first_join && one_result {
+        "new_body"
+    } else {
+        operation
+    };
+    let body_names = body_names(feature, ctx, naming_operation);
+    written(
+        feature,
+        ctx,
+        operation,
+        (kind, default_name),
+        fields,
+        body_names,
+    )
+}
+
+/// A primitive of `kind` making the bodies `body_names`.
+fn written(
+    feature: &Value,
+    ctx: &mut Context,
+    operation: &'static str,
+    (kind, default_name): (&str, &str),
+    fields: Value,
+    body_names: Option<Vec<String>>,
+) -> Value {
     let id = ctx.id();
     ctx.builds = true;
     let mut out = json!({
@@ -476,4 +705,29 @@ fn number_text(value: f64) -> String {
 
 fn mm(length: f64) -> String {
     format!("{} mm", super::helpers::clean(length))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_turned_box_with_a_stretched_frame_keeps_its_named_refusal() {
+        // Resolved design frames require unit axes, so exercise the mapper's defensive
+        // check directly rather than constructing a design the schema cannot represent.
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let definition = json!({
+            "dimensions": [10.0, 10.0, 10.0], "op": "new_body",
+            "placement": [[2.0 * h, -h, 0.0, 0.0], [2.0 * h, h, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]
+        });
+        let model = Value::Null;
+        let mut ctx = Context::testing(&model);
+        let reason = block(&json!({"id": "box"}), &definition, &mut ctx, &[]).unwrap_err();
+        assert!(
+            reason.contains("not mapped yet when its frame is mirrored or stretched"),
+            "{reason}"
+        );
+        assert!(!ctx.builds);
+        assert!(ctx.extra.is_empty());
+    }
 }

@@ -56,6 +56,9 @@ pub(crate) fn map(
                 if ctx.hollow_coils.contains(id) {
                     return Err("patterns of a coil of hollow section are not supported yet: SolidCraft builds it from two features, and copies of the second one would not cut the copies of the first".to_owned());
                 }
+                if ctx.moved_primitives.contains_key(id) {
+                    return Err("patterns of a box or torus turned off the model axes are not supported yet: SolidCraft builds it upright and then moves it, and a pattern of the move would not repeat the solid".to_owned());
+                }
                 if let Some(group) = ctx.pattern_features.get(id) {
                     features.extend(group.iter().cloned());
                 } else {
