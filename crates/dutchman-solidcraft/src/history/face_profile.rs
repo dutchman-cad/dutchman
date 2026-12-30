@@ -1397,8 +1397,7 @@ pub(super) fn whole_cylinder(
     ))
 }
 
-const NOT_WHOLE: &str =
-    "a hole on a face other than a plane or a whole cylinder is not mapped yet";
+const NOT_WHOLE: &str = "a hole on a face other than a plane or a whole cylinder is not mapped yet";
 const NO_SURFACE: &str = "a hole on a round face without a seam line is not mapped yet when the source does not state that the face is a cylinder";
 
 /// A complete cylinder stored without a seam: exactly two whole circles, both square to the
