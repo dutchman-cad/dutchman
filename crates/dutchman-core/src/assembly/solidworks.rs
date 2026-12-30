@@ -915,7 +915,10 @@ pub(super) mod tests {
                 );
             } else {
                 let error = result.unwrap_err().to_string();
-                assert!(error.contains("every component of this assembly is suppressed"), "{error}");
+                assert!(
+                    error.contains("every component of this assembly is suppressed"),
+                    "{error}"
+                );
             }
         }
     }
