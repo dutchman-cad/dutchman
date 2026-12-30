@@ -131,6 +131,10 @@ and microversion, with a bundle-level `consistent` flag. A bundle marked
 Older v1 bundles without these fields still convert; response microversion checks
 continue to apply. A present consistency flag must be a JSON boolean.
 
+`features.json` also states whether a step is off as of the last edit, even where that depends on
+the configuration. The final STEP export shows whether the result is right. A Part Studio with
+such a step off and no STEP export is refused, and the message names the step.
+
 `features.json` states each sketch curve as it was last drawn. Where a variable or a
 configuration drives a dimension, that size is out of date and can even be zero. Dutchman's
 own Onshape reader, which reads assemblies and the Part Studios cadmpeg refuses, takes the
