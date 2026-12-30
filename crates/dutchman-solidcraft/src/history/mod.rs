@@ -7311,7 +7311,7 @@ fn map_feature(
             // nothing says whether it is a cosmetic annotation or a modeled groove.
             Err("threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces, and whether it is cosmetic or modeled are unknown".to_owned())
         }
-        Some("cosmetic_thread") => thread::map(feature, definition, ctx, report).map(Mapped::Feature),
+        Some("cosmetic_thread") => thread::map(feature, definition, ctx, report, preceding).map(Mapped::Feature),
         Some("pattern")
             if definition.pointer("/pattern/kind").and_then(Value::as_str) == Some("mirror")
                 && definition

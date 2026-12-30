@@ -366,17 +366,27 @@ pub(super) fn held_body_name(
     ctx: &Context,
 ) -> Option<String> {
     let creators = FirstCreators::new();
-    let named = |body: &Value| -> Option<String> {
-        let selection = json!({"kind": "historical",
-            "value": {"state": state.get("id"), "bodies": [body]}});
-        let names = slot_bodies_with(&creators, source, held, &selection, ctx)
-            .or_else(|| input_state_body_with(&creators, source, &selection, ctx).ok())?;
-        match names.as_slice() {
-            [(_, name)] => Some(name.clone()),
-            _ => None,
-        }
-    };
+    let named = |body: &Value| held_name(&creators, source, state, held, body, ctx);
     named(body).or_else(|| remaining_name(&creators, source, held, body, &named, written, ctx))
+}
+
+/// The name that the history slot of `body`, its own id or the one step that made it gives.
+fn held_name<'a>(
+    creators: &FirstCreators<'a>,
+    source: &Value,
+    state: &Value,
+    held: &[Value],
+    body: &Value,
+    ctx: &Context<'a>,
+) -> Option<String> {
+    let selection = json!({"kind": "historical",
+        "value": {"state": state.get("id"), "bodies": [body]}});
+    let names = slot_bodies_with(creators, source, held, &selection, ctx)
+        .or_else(|| input_state_body_with(creators, source, &selection, ctx).ok())?;
+    match names.as_slice() {
+        [(_, name)] => Some(name.clone()),
+        _ => None,
+    }
 }
 
 /// The one live name that no other held body has. Every held body must be live, and every live
@@ -1371,9 +1381,16 @@ fn face_owner(source: &Value, value: Option<&Value>, ctx: &Context) -> Option<St
     let value = value?;
     let state = value.get("state")?;
     let row = ctx.whole(ctx.row("feature_input_topologies", state.as_str()?)?);
-    let owners = row.get("face_owners")?.as_array()?;
+    let owner = owning_body(&row, value.get("faces")?.as_array()?)?;
+    let picked = json!({"kind": "historical", "value": {"state": state, "bodies": [owner]}});
+    body_by_id(source, &picked, ctx)
+}
+
+/// The one body that holds every one of `faces` in the input `state`.
+fn owning_body<'s>(state: &'s Value, faces: &[Value]) -> Option<&'s Value> {
+    let owners = state.get("face_owners")?.as_array()?;
     let mut owner: Option<&Value> = None;
-    for face in value.get("faces")?.as_array()? {
+    for face in faces {
         let mut found = owners.iter().filter(|row| row.get("face") == Some(face));
         let (Some(row), None) = (found.next(), found.next()) else {
             return None;
@@ -1384,8 +1401,115 @@ fn face_owner(source: &Value, value: Option<&Value>, ctx: &Context) -> Option<St
         }
         owner = Some(body);
     }
-    let picked = json!({"kind": "historical", "value": {"state": state, "bodies": [owner?]}});
-    body_by_id(source, &picked, ctx)
+    owner
+}
+
+/// The written body that a pick of faces is on.
+pub(super) enum Picked {
+    /// The body of this name, the only name there is or the one shown to hold the faces.
+    On(String),
+    /// A body no earlier step could name: the one named body is another body of the same state.
+    Unnamed,
+    /// No earlier step names a body.
+    NoName,
+    /// Nothing shows which of the earlier bodies holds the faces.
+    Unproven,
+}
+
+/// The body that the faces of `selection` are on, from the step's own input state where several
+/// bodies are possible. `written` holds the features written before the step.
+pub(super) fn picked_body(
+    source: &Value,
+    selection: &Value,
+    written: &[Value],
+    ctx: &Context,
+) -> Picked {
+    let names = ctx.named_bodies.iter().map(|(_, name)| name);
+    let mut live: std::collections::BTreeSet<&String> = names
+        .chain(ctx.generated_bodies.iter().map(|(_, name)| name))
+        .collect();
+    let Some(first) = live.pop_first() else {
+        return Picked::NoName;
+    };
+    if live.is_empty() {
+        let unnamed = ctx.unnamed_bodies || !ctx.unnamed_mirror_copies.is_empty();
+        return if unnamed && held_by_another(source, selection, first, ctx) == Some(true) {
+            Picked::Unnamed
+        } else {
+            Picked::On(first.clone())
+        };
+    }
+    held_pick_name(source, selection, written, ctx).map_or(Picked::Unproven, Picked::On)
+}
+
+/// The step's own input state that `selection` picks its faces in, and the faces.
+fn picked_state<'a, 's>(
+    source: &Value,
+    selection: &'s Value,
+    ctx: &Context<'a>,
+) -> Option<(&'a Value, &'s [Value])> {
+    let faces = match selection.get("kind").and_then(Value::as_str)? {
+        "faces" => selection.get("value"),
+        "historical" | "resolved" => selection.pointer("/value/faces"),
+        _ => None,
+    }?
+    .as_array()?;
+    let state = match selection.pointer("/value/state").and_then(Value::as_str) {
+        Some(id) => ctx
+            .row("feature_input_topologies", id)
+            .filter(|state| state.get("input_of") == source.get("id"))?,
+        None => {
+            let mut states = ctx.implicit_input_states(source);
+            states.next().filter(|_| states.next().is_none())?
+        }
+    };
+    Some((state, faces.as_slice()))
+}
+
+/// The name of the one of several bodies that holds every picked face in the input state.
+fn held_pick_name(
+    source: &Value,
+    selection: &Value,
+    written: &[Value],
+    ctx: &Context,
+) -> Option<String> {
+    let (state, faces) = picked_state(source, selection, ctx)?;
+    let state = ctx.whole(state);
+    let owner = owning_body(&state, faces)?;
+    let held = state.get("bodies")?.as_array()?;
+    let name = held_body_name(source, &state, held, owner, written, ctx)?;
+    // SolidCraft would take the first body of a name that two have.
+    let shared = ctx
+        .named_bodies
+        .iter()
+        .any(|(id, known)| *known == name && ctx.body_name_shared(id, &name));
+    let made: std::collections::BTreeSet<&str> = ctx
+        .generated_bodies
+        .iter()
+        .filter(|(_, known)| *known == name)
+        .map(|((_, local), _)| local.as_str())
+        .collect();
+    let another_held = made.iter().any(|id| {
+        owner.as_str() != Some(*id) && held.iter().any(|body| body.as_str() == Some(*id))
+    });
+    (!shared && made.len() <= 1 && !another_held).then_some(name)
+}
+
+/// Whether the body called `name` is in the input state beside the one that holds the picked
+/// faces. `None` when the state doesn't show who holds them.
+fn held_by_another(source: &Value, selection: &Value, name: &str, ctx: &Context) -> Option<bool> {
+    let (state, faces) = picked_state(source, selection, ctx)?;
+    let state = ctx.whole(state);
+    let owner = owning_body(&state, faces)?;
+    let held = state.get("bodies")?.as_array()?;
+    if held.len() > MAX_HELD {
+        return None;
+    }
+    let creators = FirstCreators::new();
+    let has_it = |body: &Value| {
+        held_name(&creators, source, &state, held, body, ctx).is_some_and(|known| known == name)
+    };
+    Some(!has_it(owner) && held.iter().any(|body| body != owner && has_it(body)))
 }
 
 /// Whether the source states that a split keeps every piece.
