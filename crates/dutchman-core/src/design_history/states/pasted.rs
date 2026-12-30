@@ -132,7 +132,7 @@ impl StateIndex<'_> {
     /// says nothing of the owner, CADIR gives the definition that lists the body, or else the
     /// scope's own, so every body of a state has one.
     fn owner_in(&self, state: &ResolvedState, body: &str) -> Option<String> {
-        if self.doubts.owner_assumed(body) {
+        if self.doubts.owner_assumed_anywhere(body) {
             return None;
         }
         state
@@ -321,7 +321,9 @@ impl StateIndex<'_> {
                 .held
                 .iter()
                 .filter(|id| !sliced && *id != source)
-                .filter(|id| self.doubts.owner_assumed(id) || self.owner_in(&before, id) == from)
+                .filter(|id| {
+                    self.doubts.owner_assumed_anywhere(id) || self.owner_in(&before, id) == from
+                })
                 .collect();
             sole_shape(before.records(), source, &beside, after.records(), made)?;
         }

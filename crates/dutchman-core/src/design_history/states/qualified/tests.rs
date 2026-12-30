@@ -349,6 +349,39 @@ fn a_loss_about_another_design_is_left_to_that_design() {
 }
 
 #[test]
+fn only_an_assumed_owner_puts_the_component_of_a_body_in_doubt() {
+    let read = |code: &str, detail: &str| {
+        let mut report = Report::default();
+        report.push_coded(Severity::Info, code, code, detail);
+        Doubts::read(report.losses(), &block(None))
+    };
+    let assumed = read(
+        "f3d/history.state-owner-assumed",
+        &format!("scope {SCOPE}: the states after its timeline items give the bodies test:model:body#1 of {STREAM} the owner {SCOPE} of the current bodies of that history; the file states no owner for them."),
+    );
+    // The shapes of the states are as sure as before.
+    assert!(assumed.doubts_no_body());
+    assert!(assumed.owner_assumed(&feature_id(1), "test:model:body#1"));
+    assert!(!assumed.owner_assumed(&feature_id(1), "test:model:body#2"));
+    // A loss that only counts bodies can mean any of them.
+    let code = "f3d/assembly.component-body-owner-unresolved";
+    let text = "2 solved body binding(s) have no unique admitted Body-container component owner.";
+    let counted = read(code, text);
+    let body = "test:model:body#2";
+    let own = "f3d:design:feature#1";
+    let inserted = "f3d:Bracket/1@design:feature#1";
+    assert!(counted.doubts_no_body() && counted.owner_assumed(own, body));
+    assert!(!counted.owner_assumed(inserted, body));
+    // The same in a design merged into this one is about the steps of that one.
+    let other = read(code, &format!("xref Bracket: {text}"));
+    assert!(!other.owner_assumed(own, body));
+    assert!(other.owner_assumed(inserted, body));
+    let mut both = Doubts::default();
+    both.add(counted);
+    assert!(both.owner_assumed(own, body));
+}
+
+#[test]
 fn a_gap_of_one_history_says_nothing_of_the_bodies_of_another() {
     let one = feature_id(1);
     for text in [

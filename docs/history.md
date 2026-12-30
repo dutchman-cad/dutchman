@@ -609,12 +609,12 @@ other ends, another length, another kind of curve or another direction. Equal tw
 newer, a plane square to its axis and a coaxial cylinder of its radius; at a straight edge of a
 chamfer that also runs along a curve, or of one beside a curve,
 on 0.46.1 or newer, two square planes, with every edge SolidCraft's tangent chain carries the chamfer on to square too (older targets name the release); as SolidCraft's replay reports them. Unequal distances and other angles
-map on straight edges when the source's final body still has the chamfer's face: the face order
-that puts it there, between that face's own boundary edges along the input edge, is taken. On a
+map on straight edges when the source's body has the chamfer's face, as a Fusion design stores it
+right after the chamfer, or, where its states do not show for certain what the chamfer made of the body with its edge, as the design ends with it: the face order that puts it there, between that face's own boundary edges along the input edge, is taken. On a
 full circle between such a plane and cylinder, the order is taken that puts both of the
-chamfer's edges on circles of the source's final body. A selection on several
+chamfer's edges on circles of that body. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
-face (the one facing up most) would put the cut elsewhere on that body. A chamfer face the final body lost, an edge whose faces SolidCraft
+face (the one facing up most) would put the cut elsewhere on that body. A chamfer face that this body does not have, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
 cutting it elsewhere either way round are refused, saying which. A chamfer whose distances
 offset the faces (Onshape's offset distance) cuts differently from SolidCraft's, which run along
@@ -635,7 +635,8 @@ Edge sets of one Fusion chamfer that state
 different directions map when the sets whose cut depends on direction (unequal distances, or an
 angle other than 45 degrees) share no edge with one of another direction, and a corner only where
 straight edges between flat faces meet; each becomes
-a chamfer of its own, ordered from the source's final body. A set with one distance, two equal
+a chamfer of its own, ordered like any other one (above): from the body right after the chamfer,
+or else from the source's final body. A set with one distance, two equal
 ones or 45 degrees, at the values its parameters hold now, never counts as differing.
 Sets of different directions where one of them states a reference face are refused. Variable fillets need a stated
 chain start (below); carrier sample order alone does not establish a direction. A two-offset (asymmetric) fillet, with its
