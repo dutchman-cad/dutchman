@@ -1286,6 +1286,7 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `missing_geometry.parts[].flexible_part` | boolean | True when the part has the shape of its own file and not the one a SolidWorks assembly gives it. | For each affected part. |
 | `missing_geometry.parts[].own_bodies_unknown` | boolean | True when a SolidWorks part file does not say which of its bodies are the part's own, as an assembly places it or as it was saved, so all of them are there. | For each affected part. |
 | `missing_geometry.parts[].assembly_bodies` | integer | How many solids and surfaces a SolidWorks assembly with parts holds itself. They can be parts with a cut or hole made in the assembly, and the whole parts are there too. 0 for everything else. | For each affected part. |
+| `missing_geometry.parts[].removed_parts` | integer | How many parts that the timeline of a Fusion design removes can still be in the result. 0 for everything else. | For each affected part. |
 | `missing_geometry.parts[].message` | string | What is missing from this part. | For each affected part. |
 | `missing_geometry.parts[].missing_bodies` | array of objects | Missing bodies that SolidCraft named; empty when it named none clearly. At most `bodies_missing`. | For each affected part. |
 | `missing_geometry.parts[].missing_bodies[]` | object | One missing body. | For each named body. |
@@ -3232,6 +3233,7 @@ converted. The loss detail includes decoded record counts for each kind; these a
 record counts, not proof of complete toolpath decoding. No new JSON fields are added.
 
 `f3d/removed-components-kept`: the timeline removes components that are still in the written design.
+The result is then partial, and `missing_geometry.parts[].removed_parts` counts them.
 
 `f3d/pasted-part-position-unsure`: a part was cut and pasted, and the file doesn't settle where it stood after that:
 it doesn't state the last move, or that move states a place that is neither the part's saved position nor where the
@@ -3739,6 +3741,7 @@ cover the wrong side of its edge. `ok` is then `false`, `verification.status` is
 | `parts[].flexible_part` | `true` when a SolidWorks assembly makes the part flexible. It then has the shape of its own file, not the one the assembly gives it. `parts[].name` is the component in the assembly, or empty when we can't tell which one it is. The counts are then 0. |
 | `parts[].own_bodies_unknown` | `true` when a SolidWorks part has a body that its file does not state as one of the part's own, as an assembly places it or as it was saved. All of them are then there. The counts are then 0. |
 | `parts[].assembly_bodies` | How many solids and surfaces a SolidWorks assembly with parts holds itself. SolidWorks stores a part there when a cut or hole is made in the assembly. We can't tell which part it is yet, so the whole part is there too. `parts[].name` is the assembly. The counts are then 0. |
+| `parts[].removed_parts` | How many parts that the timeline of a Fusion design removes can still be in the result, because we can't tell which part a step removes, or whether it does. `parts[].name` is the inserted design, or empty for the design itself. The counts are then 0. |
 | `parts[].edges_unread` | Edges whose curve we couldn't read, when SolidCraft didn't check the result. |
 | `parts[].solids`, `parts[].open_solids`, `parts[].solids_without_volume` | Solids in the source, how many open as open surfaces, and how many SolidCraft can't measure a volume for. |
 | `parts[].bodies`, `parts[].bodies_missing` | Bodies in the source, and how many the result lacks. |

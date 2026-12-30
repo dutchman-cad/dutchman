@@ -658,6 +658,8 @@ pub struct MissingGeometry {
     /// A SolidWorks assembly with parts holds this many bodies itself. They can be its parts with
     /// a cut or hole made in the assembly, and the whole parts are there too.
     pub assembly_bodies: u64,
+    /// This many parts that the timeline of a Fusion design removes can still be there.
+    pub removed_parts: u64,
     /// With [`Self::missing_copies`] or [`Self::flexible_part`]: the component definitions
     /// (CADIR product definition ids) it belongs to. Empty when it is in none, and for what a linked file lacks.
     pub held_in: Vec<String>,
@@ -803,6 +805,7 @@ impl MissingGeometry {
             && !self.flexible_part
             && !self.own_bodies_unknown
             && self.assembly_bodies == 0
+            && self.removed_parts == 0
             && !self.first_feature_only
     }
 
@@ -820,6 +823,7 @@ impl MissingGeometry {
             && self.flexible_part == other.flexible_part
             && self.own_bodies_unknown == other.own_bodies_unknown
             && self.assembly_bodies == other.assembly_bodies
+            && self.removed_parts == other.removed_parts
             && (self.own_name(), self.faces, self.solids, self.bodies)
                 == (other.own_name(), other.faces, other.solids, other.bodies)
     }
@@ -884,6 +888,19 @@ impl MissingGeometry {
                 "the file does not say which of its bodies belong to {name}, so all of them are \
                  here"
             ));
+        }
+        if self.removed_parts > 0 {
+            let whose = if self.name.trim().is_empty() {
+                "the design"
+            } else {
+                name.as_str()
+            };
+            said.push(match self.removed_parts {
+                1 => format!("1 part that was removed from {whose} can still be here"),
+                count => {
+                    format!("{count} parts that were removed from {whose} can still be here")
+                }
+            });
         }
         if self.assembly_bodies > 0 {
             let whose = if self.name.trim().is_empty() {

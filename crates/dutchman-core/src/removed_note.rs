@@ -1,4 +1,5 @@
 //! Report the designs whose Fusion timeline removes components: the parts are still written.
+use crate::report::MissingGeometry;
 use crate::{Report, Severity};
 use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::document::CadIr;
@@ -11,6 +12,14 @@ const REMOVE_ITEMS: [&str; 3] = [
     "f3d:DeleteInstance",
 ];
 
+/// The reader's codes for the removals it read. Each ends the code after the format's name.
+const READ: &str = "assembly.removed-occurrence-";
+/// Of those: parts that a removal takes out and that are still shown. The message starts with
+/// their number.
+const KEPT: &str = "assembly.removed-occurrence-kept";
+/// Of those: one removal that takes nothing out, because its record or its part is not read.
+const UNREAD: &str = "assembly.removed-occurrence-native";
+
 /// The archive member a decoded id belongs to: `f3d:<member>@...`. The main design's ids have
 /// no member.
 fn member(id: &str) -> Option<&str> {
@@ -20,7 +29,52 @@ fn member(id: &str) -> Option<&str> {
     tail.starts_with('@').then_some(file)
 }
 
+/// Notes the removals that the reader says nothing of, and records every design that can show a
+/// part its timeline removes as incomplete.
 pub(crate) fn record(ir: &CadIr, report: &mut Report) {
+    let mut left = left_by_the_reader(report);
+    note_unread_steps(ir, report, &mut left);
+    for (name, count) in left {
+        report.record_missing_geometry(MissingGeometry {
+            name: name.unwrap_or_default(),
+            removed_parts: count,
+            ..MissingGeometry::default()
+        });
+    }
+}
+
+/// How many removed parts can still be there in each design, by what the reader says. The main
+/// design has no name.
+fn left_by_the_reader(report: &Report) -> BTreeMap<Option<String>, u64> {
+    let mut left = BTreeMap::<Option<String>, u64>::new();
+    for loss in report.losses() {
+        let Some(code) = loss.code.as_deref() else {
+            continue;
+        };
+        let (kept, unread) = (code.ends_with(KEPT), code.ends_with(UNREAD));
+        if !kept && !unread {
+            continue;
+        }
+        let inserted = loss
+            .detail
+            .strip_prefix("xref ")
+            .and_then(|rest| rest.split_once(": "));
+        let (name, text) = match inserted {
+            Some((name, text)) => (Some(name.to_owned()), text),
+            None => (None, loss.detail.as_str()),
+        };
+        let digits = text.split(|c: char| !c.is_ascii_digit()).next();
+        let count = digits
+            .filter(|_| kept)
+            .and_then(|digits| digits.parse().ok())
+            .unwrap_or(1);
+        let sum = left.entry(name).or_default();
+        *sum = sum.saturating_add(count);
+    }
+    left
+}
+
+fn note_unread_steps(ir: &CadIr, report: &mut Report, left: &mut BTreeMap<Option<String>, u64>) {
     let inactive = crate::design_history::inactive(&ir.design);
     let mut steps = BTreeMap::<Option<&str>, usize>::new();
     for feature in &ir.design.features {
@@ -42,6 +96,8 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
         if parts_named(report, name) {
             continue;
         }
+        let sum = left.entry(name.map(str::to_owned)).or_default();
+        *sum = sum.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
         let subject = name.unwrap_or("This design");
         report.push_coded(
             Severity::Degraded,
@@ -55,13 +111,11 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
     }
 }
 
-/// Whether the reader already names the removed parts of the design `name`, an inserted one, or
+/// Whether the reader itself says what the removals did in the design `name`, an inserted one, or
 /// of the main design. It starts the messages of an inserted design with `xref <name>:`.
 fn parts_named(report: &Report, name: Option<&str>) -> bool {
     report.losses().iter().any(|loss| {
-        loss.code
-            .as_deref()
-            .is_some_and(|code| code.ends_with("assembly.removed-occurrence-kept"))
+        loss.code.as_deref().is_some_and(|code| code.contains(READ))
             && match name {
                 None => !loss.detail.starts_with("xref "),
                 Some(name) => loss
@@ -179,6 +233,47 @@ mod tests {
             assert!(!parts_named(&report, Some("Hin")));
             record(&ir, &mut report);
             assert_eq!(report.losses().len(), told, "{detail}");
+        }
+    }
+
+    #[test]
+    fn a_design_that_can_show_removed_parts_is_incomplete() {
+        let ir = design_only(
+            vec![feature(1, "Remove1", native(REMOVE))],
+            Vec::new(),
+            None,
+        );
+        let main = "1 part that was removed from the design can still be here";
+        let inserted = "2 parts that were removed from \"Hinge\" can still be here";
+        for (losses, told) in [
+            // Nothing reads the step.
+            (vec![], vec![main]),
+            // The reader took the part out.
+            (vec![("suppressed", "Remove 7: takes out Lid")], vec![]),
+            (vec![("assumed", "Remove 7: takes out Lid")], vec![]),
+            (
+                vec![("native", "Remove 7: its part is not read")],
+                vec![main],
+            ),
+            (
+                vec![
+                    ("suppressed", "Remove 7: takes out Lid"),
+                    ("kept", "xref Hinge: 2 occurrence(s) stay: Pin, Pin"),
+                ],
+                vec![inserted],
+            ),
+        ] {
+            let mut report = Report::default();
+            for (code, detail) in &losses {
+                let code = format!("f3d/{READ}{code}");
+                report.push_coded(Severity::Info, code.clone(), &code, *detail);
+            }
+            record(&ir, &mut report);
+            let said = report.incomplete_message();
+            assert_eq!(said.is_some(), !told.is_empty(), "{losses:?}: {said:?}");
+            for sentence in told {
+                assert!(said.as_deref().unwrap_or("").contains(sentence), "{said:?}");
+            }
         }
     }
 
