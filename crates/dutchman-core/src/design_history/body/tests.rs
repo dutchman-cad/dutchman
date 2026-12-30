@@ -107,6 +107,467 @@ fn split_dispatch_uses_resolved_topology_instead_of_the_producer() {
     assert!(selection_kind(&ambiguous).is_none());
 }
 
+/// A Fusion split by one plane, as cadmpeg states it: every piece kept, the picked record
+/// beside the plane, and "Extend Splitting Tool" as a setting without effect. A body split
+/// states no method.
+fn fusion_split(target: &str, pieces: &str, plane: Value, extend: bool) -> Value {
+    let mut split = json!({"kind":"split","value":{"mode":{"kind":"by_tools",
+        "targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[103]}},
+            "resolved":[{"kind":target,"value":format!("test:model:{target}#1")}]}]}},
+        "tools":{"kind":"plane","inputs":[{
+            "role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                "picks":{"kind":"named","value":[{"target":plane,
+                    "native":{"codec":"f3d","value":{"kind":"integers","value":[101]}}}]}}}}],
+            "after":[],"resolved_in":{}},
+        "kept":{"kind":"all","value":{"form":pieces}}},
+        "native_options":{},
+        "source_settings":{"f3d:extend_splitting_tool":{"kind":"bool",
+            "value":{"kind":"literal","value":extend}}}}});
+    if pieces == "faces" {
+        split["value"]["mode"]["method"] = json!({"kind":"intersect"});
+    }
+    split
+}
+
+fn datum_target() -> Value {
+    json!({"kind":"datum","value":{"feature":"test:design:feature#plane"}})
+}
+
+#[test]
+fn fusion_splits_by_a_plane_ignore_the_extension_and_keep_every_piece() {
+    for extend in [true, false] {
+        for (target, pieces, label) in [
+            ("body", "bodies", "split_body"),
+            ("face", "faces", "split_face"),
+        ] {
+            let operation = fusion_split(target, pieces, datum_target(), extend);
+            // The test states what cadmpeg's own type writes.
+            let typed: cadmpeg_ir::design::ops::body::Split =
+                serde_json::from_value(payload(&operation).clone()).unwrap();
+            assert_eq!(&serde_json::to_value(&typed).unwrap(), payload(&operation));
+            let row = normalize(&operation).unwrap();
+            assert_eq!(row["kind"], label);
+            assert_eq!(row["value"]["pieces"], "all");
+            assert_eq!(
+                row["value"]["tool"],
+                json!({"kind":"plane","value":{"plane":"test:design:feature#plane"}})
+            );
+            assert_eq!(
+                row["value"].get("method"),
+                (label == "split_face")
+                    .then(|| json!({"kind":"surface_intersection","extend":true}))
+                    .as_ref()
+            );
+        }
+    }
+    // Unresolved picks are what the source says the pieces are.
+    let mut native = fusion_split("face", "faces", datum_target(), true);
+    native["value"]["mode"]["targets"]["picks"]["value"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("resolved");
+    assert_eq!(normalize(&native).unwrap()["kind"], "split_face");
+}
+
+#[test]
+fn an_origin_plane_splits_by_its_own_frame() {
+    for (entity, normal) in [
+        ("xy_plane", [0.0, 0.0, 1.0]),
+        ("xz_plane", [0.0, 1.0, 0.0]),
+        ("yz_plane", [1.0, 0.0, 0.0]),
+    ] {
+        let target = json!({"kind":"principal","value":{"entity":entity}});
+        let row = normalize(&fusion_split("body", "bodies", target, true)).unwrap();
+        let frame = &row["value"]["tool"]["value"]["frame"];
+        assert_eq!(frame["origin"], xyz([0.0; 3]), "{entity}");
+        assert_eq!(frame["normal"], xyz(normal), "{entity}");
+    }
+    for value in [
+        json!({"entity":"x_axis"}),
+        json!({"entity":"xy_plane","container":"test:design:container#body"}),
+    ] {
+        let target = json!({"kind":"principal","value":value});
+        assert!(normalize(&fusion_split("body", "bodies", target, true))
+            .unwrap_err()
+            .contains("not one whole datum or origin plane"));
+    }
+}
+
+#[test]
+fn a_split_that_states_anything_else_is_refused_by_name() {
+    let refusal = |edit: &dyn Fn(&mut Value)| {
+        let mut operation = fusion_split("body", "bodies", datum_target(), true);
+        edit(&mut operation["value"]);
+        normalize(&operation).unwrap_err()
+    };
+    for (option, value) in [
+        (
+            "f3d:other",
+            json!({"kind":"bool","value":{"kind":"literal","value":true}}),
+        ),
+        (
+            "f3d:extend_splitting_tool",
+            json!({"kind":"bool","value":{"kind":"parameter","value":"test:model:parameter#1"}}),
+        ),
+        (
+            "f3d:extend_splitting_tool",
+            json!({"kind":"integer","value":{"kind":"literal","value":1}}),
+        ),
+    ] {
+        let why = refusal(&|split| split["source_settings"] = json!({option: value}));
+        if option == "f3d:other" {
+            assert!(
+                why.contains("source_settings") && why.contains(option),
+                "{why}"
+            );
+        } else {
+            assert!(why.contains("set it to one of the two"), "{why}");
+            assert!(!why.contains(option), "{why}");
+        }
+        let why = refusal(&|split| {
+            split["source_settings"] = json!({});
+            split["native_options"] = json!({option: value});
+        });
+        assert!(
+            why.contains("split native_options is not supported yet"),
+            "{why}"
+        );
+    }
+    for kept in [
+        json!({"kind":"side","value":{"side":{"kind":"literal","value":false}}}),
+        json!({"kind":"pieces","value":{}}),
+        json!({"kind":"native","value":"f3d:kept"}),
+        json!({"kind":"all","value":{}}),
+        json!({"kind":"all","value":{"form":"regions"}}),
+        json!({"kind":"all","value":{"form":"faces"}}),
+    ] {
+        let why = refusal(&|split| split["mode"]["kept"] = kept.clone());
+        assert!(why.contains("kept pieces"), "{why}");
+    }
+    // A plane the split does not take as it stands.
+    for (key, value) in [
+        ("after", json!([{"kind":"flip"}])),
+        ("solution", json!(1)),
+        ("inputs", json!([])),
+    ] {
+        let why = refusal(&|split| split["mode"]["tools"][key] = value.clone());
+        assert!(why.contains("not one whole datum"), "{key}: {why}");
+    }
+    for (key, value) in [
+        ("context", json!({"occurrence":"instance"})),
+        ("resolution", json!({"kind":"unresolved"})),
+    ] {
+        let why = refusal(&|split| {
+            split["mode"]["tools"]["inputs"][0]["reference"]["value"]["picks"]["value"][0][key] =
+                value.clone();
+        });
+        assert!(why.contains("not one whole datum"), "{key}: {why}");
+    }
+    let method = json!({"kind":"project","value":{"kind":"surface_normal"}});
+    let why = refusal(&|split| split["mode"]["method"] = method.clone());
+    assert!(why.contains("split method"), "{why}");
+
+    // cadmpeg states the setting of any other tool beside the tool, never here.
+    let mut operation = split_by_a_face("body", "bodies", "off");
+    operation["value"]["source_settings"] =
+        fusion_split("body", "bodies", datum_target(), true)["value"]["source_settings"].clone();
+    let why = normalize(&operation).unwrap_err();
+    assert!(why.contains("\"Extend Splitting Tool\""), "{why}");
+    assert!(why.contains("split by a construction plane"), "{why}");
+    assert!(!why.contains("f3d:"), "{why}");
+}
+
+/// A Fusion split by a face, as cadmpeg states it: every piece kept, the extension beside the
+/// tool, and a method for faces only.
+fn split_by_a_face(target: &str, pieces: &str, extend: &str) -> Value {
+    let mut operation = fusion_split(target, pieces, datum_target(), true);
+    operation["value"]["source_settings"] = json!({});
+    operation["value"]["mode"]["tools"] = json!({"kind":"geometry","tools":{
+        "at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"feature_result","value":"test:design:feature#1"},
+            "resolved":[{"kind":"face","value":"test:model:face#tool"}]}]}},
+        "extend":{"kind":extend}});
+    operation
+}
+
+#[test]
+fn every_tool_may_keep_all_pieces_and_a_body_split_needs_no_method() {
+    for (tool, mapped) in [
+        ("face", "faces"),
+        ("body", "body"),
+        ("feature_result", "plane"),
+        ("sketch", "sketch"),
+    ] {
+        let mut operation = split_by_a_face("body", "bodies", "off");
+        operation["value"]["mode"]["tools"]["tools"]["picks"]["value"] = if tool == "sketch" {
+            json!([{"target":{"kind":"sketch","value":"test:model:sketch#1"}}])
+        } else if tool == "feature_result" {
+            json!([{"target":{"kind":"feature_result","value":"test:design:feature#plane"}}])
+        } else {
+            json!([{"target":{"kind":"feature_result","value":"test:design:feature#1"},
+                "resolved":[{"kind":tool,"value":"test:model:tool#1"}]}])
+        };
+        let row = normalize(&operation).unwrap();
+        assert_eq!(row["kind"], "split_body", "{tool}");
+        assert_eq!(row["value"]["tool"]["kind"], mapped, "{tool}");
+        assert_eq!(row["value"]["pieces"], "all", "{tool}");
+
+        // A trim states neither a method nor that every piece stays.
+        operation["value"]["mode"]
+            .as_object_mut()
+            .unwrap()
+            .remove("kept");
+        assert!(normalize(&operation).unwrap_err().contains("split method"));
+        // With a method, a source that states no pieces maps as before, without the mark.
+        operation["value"]["mode"]["method"] = json!({"kind":"intersect"});
+        assert!(normalize(&operation).unwrap()["value"]
+            .get("pieces")
+            .is_none());
+    }
+
+    for extend in ["extended", "off"] {
+        let row = normalize(&split_by_a_face("face", "faces", extend)).unwrap();
+        assert_eq!(row["kind"], "split_face");
+        assert_eq!(row["value"]["pieces"], "all");
+        assert_eq!(
+            row["value"]["method"],
+            json!({"kind":"surface_intersection","extend":extend == "extended"})
+        );
+    }
+
+    let mut unread = split_by_a_face("body", "bodies", "off");
+    unread["value"]["mode"]["tools"]
+        .as_object_mut()
+        .unwrap()
+        .remove("extend");
+    assert!(normalize(&unread).unwrap_err().contains("tool extension"));
+
+    // A face split without a method is one whose method was not read, and a sketch curve
+    // projected along its normal is another method.
+    let mut faces = split_by_a_face("face", "faces", "extended");
+    faces["value"]["mode"]
+        .as_object_mut()
+        .unwrap()
+        .remove("method");
+    let mut projected = split_by_a_face("body", "bodies", "off");
+    projected["value"]["mode"]["method"] =
+        json!({"kind":"project","value":{"kind":"sketch_normal"}});
+    for operation in [faces, projected] {
+        assert!(normalize(&operation).unwrap_err().contains("split method"));
+    }
+}
+
+#[test]
+fn an_extended_tool_of_a_body_split_is_a_face_or_a_plane() {
+    let row = normalize(&split_by_a_face("body", "bodies", "extended")).unwrap();
+    assert_eq!(row["value"]["extend"], true);
+    let off = normalize(&split_by_a_face("body", "bodies", "off")).unwrap();
+    assert!(off["value"].get("extend").is_none());
+
+    let picking = |target: Value| {
+        let mut operation = split_by_a_face("body", "bodies", "extended");
+        operation["value"]["mode"]["tools"]["tools"]["picks"]["value"] =
+            json!([{"target": target}]);
+        normalize(&operation)
+    };
+    // A datum plane has no end.
+    let row =
+        picking(json!({"kind":"feature_result","value":"test:design:feature#plane"})).unwrap();
+    assert_eq!(row["value"]["tool"]["kind"], "plane");
+    assert!(row["value"].get("extend").is_none());
+    let sketch = picking(json!({"kind":"sketch","value":"test:model:sketch#1"})).unwrap_err();
+    assert!(sketch.contains("by sketch curves"), "{sketch}");
+    let mut surface = split_by_a_face("body", "bodies", "extended");
+    surface["value"]["mode"]["tools"]["tools"]["picks"]["value"] = json!([{
+        "target":{"kind":"feature_result","value":"test:design:feature#1"},
+        "resolved":[{"kind":"body","value":"test:model:tool#1"}]}]);
+    let surface = normalize(&surface).unwrap_err();
+    assert!(surface.contains("by a surface body"), "{surface}");
+    for why in [sketch, surface] {
+        assert!(why.contains("the final shape is kept"), "{why}");
+    }
+
+    // With a method but no kept pieces, as for a plane tool, the kept side is not known.
+    let mut unstated = split_by_a_face("body", "bodies", "extended");
+    let mode = unstated["value"]["mode"].as_object_mut().unwrap();
+    mode.remove("kept");
+    mode.insert("method".into(), json!({"kind":"intersect"}));
+    assert_eq!(
+        normalize(&unstated).unwrap_err(),
+        "which pieces its split keeps is not read"
+    );
+}
+
+#[test]
+fn a_split_by_a_face_uses_its_input_topology_and_is_refused_when_partly_read() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies = vec![json!({"id":"input","input_of":"split",
+        "bodies":["test:model:body#1"],"faces":["test:model:face#tool"]})];
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let mut operation = split_by_a_face("body", "bodies", "off");
+    operation["value"]["mode"]["targets"]["picks"]["value"] = json!([{
+        "target":{"kind":"feature_result","value":"test:design:feature#1"},
+        "resolved":[{"kind":"body","value":"test:model:body#1"}]}]);
+    let (row, _) = project(&operation, "split", &plan, &sketches, &binder).unwrap();
+    assert_eq!(row["kind"], "split_body");
+    assert_eq!(row["value"]["pieces"], "all");
+    assert_eq!(
+        row["value"]["tool"]["value"]["value"]["faces"],
+        json!(["test:model:face#tool"])
+    );
+
+    plan.features
+        .insert("split".into(), json!({"id":"split","unstated":"members"}));
+    assert!(project(&operation, "split", &plan, &sketches, &binder)
+        .unwrap_err()
+        .contains("part of its split is not read"));
+    // A source that states no kept pieces keeps the outcome it had.
+    let mode = operation["value"]["mode"].as_object_mut().unwrap();
+    mode.remove("kept");
+    mode.insert("method".into(), json!({"kind":"intersect"}));
+    assert!(project(&operation, "split", &plan, &sketches, &binder).is_ok());
+}
+
+#[test]
+fn a_split_tool_face_is_taken_only_where_its_cached_surface_agrees() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let plane = |x: f64| {
+        json!({"kind":"plane","origin":{"x":x,"y":0.0,"z":0.0},
+            "normal":{"x":1.0,"y":0.0,"z":0.0},"u_axis":{"x":0.0,"y":1.0,"z":0.0}})
+    };
+    plan.input_topologies = vec![json!({"id":"input","input_of":"split",
+        "bodies":["test:model:body#1"],"faces":["test:model:face#tool"],
+        "face_geometry":[{"face":"test:model:face#tool","surface":plane(15.0)}]})];
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    // Fusion's form of a picked face: its record, the surface read for it, and the face.
+    let picking = |extension: &str, surface: Value, face: &str| {
+        let mut operation = split_by_a_face("body", "bodies", extension);
+        let picks = &mut operation["value"]["mode"];
+        picks["targets"]["picks"]["value"] = json!([{
+            "target":{"kind":"feature_result","value":"test:design:feature#1"},
+            "resolved":[{"kind":"body","value":"test:model:body#1"}]}]);
+        picks["tools"]["tools"]["picks"]["value"] = json!([{
+            "target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
+            "witness":{"curves":[],"surface":surface},
+            "resolved":[{"kind":"face","value":face}]}]);
+        project(&operation, "split", &plan, &sketches, &binder)
+    };
+    let (row, _) = picking("extended", plane(15.0), "test:model:face#tool").unwrap();
+    assert_eq!(row["value"]["extend"], true);
+    assert_eq!(
+        row["value"]["tool"]["value"]["value"]["faces"],
+        json!(["test:model:face#tool"])
+    );
+    // Another plane, or a face the input state does not hold, leaves the tool's place open.
+    for (surface, face) in [
+        (plane(16.0), "test:model:face#tool"),
+        (plane(15.0), "test:model:face#gone"),
+    ] {
+        let why = picking("extended", surface.clone(), face).unwrap_err();
+        assert!(why.contains("\"Extend Splitting Tool\" on"), "{why}");
+        assert!(why.contains("the final shape is kept"), "{why}");
+        let off = picking("off", surface, face).unwrap_err();
+        assert!(!off.contains("Extend Splitting Tool"), "{off}");
+    }
+}
+
+#[test]
+fn a_trim_by_a_plane_is_never_a_split() {
+    // cadmpeg states a Fusion Trim whose removed pieces it did not read as a split by the
+    // plane with no kept pieces and no method.
+    for (target, pieces) in [("body", "bodies"), ("face", "faces")] {
+        for method in [None, Some(json!({"kind":"intersect"}))] {
+            let mut operation = fusion_split(target, pieces, datum_target(), true);
+            operation["value"]["source_settings"] = json!({});
+            let mode = operation["value"]["mode"].as_object_mut().unwrap();
+            mode.remove("kept");
+            mode.remove("method");
+            mode.extend(method.map(|method| ("method".to_owned(), method)));
+            assert!(normalize(&operation)
+                .unwrap_err()
+                .contains("which pieces its split keeps is not read"));
+        }
+    }
+}
+
+#[test]
+fn an_inventor_split_by_a_work_plane_keeps_both_pieces() {
+    // Inventor names the body in text, states the method, and has no extension setting.
+    let operation = json!({"kind":"split","value":{"mode":{"kind":"by_tools",
+        "targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},
+            "native":{"codec":"inventor","value":{"kind":"text","value":"inventor:body#1"}}}]}},
+        "tools":{"kind":"plane","inputs":[{
+            "role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                "picks":{"kind":"named","value":[{"target":datum_target()}]}}}}],
+            "after":[],"resolved_in":{}},
+        "method":{"kind":"intersect"},
+        "kept":{"kind":"all","value":{"form":"bodies"}}},
+        "native_options":{},"source_settings":{}}});
+    let typed: cadmpeg_ir::design::ops::body::Split =
+        serde_json::from_value(payload(&operation).clone()).unwrap();
+    assert_eq!(&serde_json::to_value(&typed).unwrap(), payload(&operation));
+    let row = normalize(&operation).unwrap();
+    assert_eq!(row["kind"], "split_body");
+    assert_eq!(row["value"]["pieces"], "all");
+    assert_eq!(
+        row["value"]["tool"],
+        json!({"kind":"plane","value":{"plane":"test:design:feature#plane"}})
+    );
+}
+
+#[test]
+fn a_split_depends_on_its_plane_and_refuses_another_components() {
+    let plane = "test:design:feature#plane";
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.features.insert(
+        plane.into(),
+        json!({"id":plane,"definition":{"operation":{"kind":"datum","value":{}}}}),
+    );
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"split","bodies":["test:model:body#1"]})];
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    // The body pick as the shared native-pick step leaves it.
+    let mut operation = fusion_split("body", "bodies", datum_target(), true);
+    let body = json!({"kind":"body","value":"test:model:body#1"});
+    operation["value"]["mode"]["targets"]["picks"]["value"] = json!([{
+        "target":{"kind":"feature_result","value":"test:design:feature#1"},"resolved":[body]}]);
+    let (row, dependencies) = project(&operation, "split", &plan, &sketches, &binder).unwrap();
+    assert_eq!(row["kind"], "split_body");
+    assert_eq!(row["value"]["targets"]["value"]["state"], "input");
+    assert_eq!(row["value"]["tool"]["value"]["plane"], plane);
+    assert_eq!(dependencies, [plane]);
+
+    plan.owners
+        .insert(plane.into(), Some("test:model:component#other".into()));
+    assert!(project(&operation, "split", &plan, &sketches, &binder)
+        .unwrap_err()
+        .contains("another component"));
+    plan.owners
+        .insert("split".into(), Some("test:model:component#other".into()));
+    assert!(project(&operation, "split", &plan, &sketches, &binder).is_ok());
+
+    plan.features
+        .insert("split".into(), json!({"id":"split","unstated":"members"}));
+    assert!(project(&operation, "split", &plan, &sketches, &binder)
+        .unwrap_err()
+        .contains("part of its split is not read"));
+}
+
 #[test]
 fn boolean_projection_keeps_both_produced_operands() {
     let d = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
@@ -299,6 +760,37 @@ fn split_face_normalization_preserves_sketch_tools() {
             );
         }
     }
+}
+
+#[test]
+fn a_split_body_with_the_sources_record_beside_it_binds_in_the_input_state() {
+    let plane = "test:design:feature#plane";
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.features.insert(
+        plane.into(),
+        json!({"id":plane,"definition":{"operation":{"kind":"datum","value":{}}}}),
+    );
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let operation = fusion_split("body", "bodies", datum_target(), true);
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"split","bodies":["test:model:body#1"]})];
+    let (row, _) = project(&operation, "split", &plan, &sketches, &binder).unwrap();
+    assert_eq!(
+        row["value"]["targets"],
+        json!({"kind":"historical","value":{"state":"input","bodies":["test:model:body#1"]}})
+    );
+    // The geometry cadmpeg may cache beside a body pick does not change which body it is.
+    let mut witnessed = operation.clone();
+    witnessed["value"]["mode"]["targets"]["picks"]["value"][0]["witness"] =
+        json!({"curves":[],"point":{"x":0.0,"y":0.0,"z":0.0}});
+    let (same, _) = project(&witnessed, "split", &plan, &sketches, &binder).unwrap();
+    assert_eq!(same["value"]["targets"], row["value"]["targets"]);
+    // A body that is not in the split's input state is not taken from elsewhere.
+    plan.input_topologies[0]["bodies"] = json!(["test:model:body#2"]);
+    assert!(project(&operation, "split", &plan, &sketches, &binder).is_err());
 }
 
 #[test]
