@@ -1238,6 +1238,70 @@ impl<'a> StateIndex<'a> {
         }
     }
 
+    /// Whether no state that has to be composed to read the ones around `feature` states more
+    /// than `most` faces. Read from the stored differences alone, before anything is composed.
+    pub(super) fn few_faces_around(&self, feature: &str, most: usize) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        let earlier = place
+            .input_after
+            .as_ref()
+            .map(|earlier| Position::After(Member::Feature(earlier.clone())));
+        let positions = [Some(&place.before), earlier.as_ref(), Some(&place.after)];
+        for position in positions.into_iter().flatten() {
+            let stored = self.evaluations.at(place.scope, position);
+            if stored.is_some_and(|evaluation| !self.few_faces(evaluation, most)) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn few_faces(&self, evaluation: &'a Evaluation, most: usize) -> bool {
+        let mut current = evaluation;
+        for _ in 0..=self.evaluations.ids.len() {
+            let Some(content) = &current.content else {
+                return true;
+            };
+            if content.delta.records.faces.len() > most {
+                return false;
+            }
+            match &content.base {
+                StateBase::Evaluation(base) => match self.evaluations.ids.get(base.as_str()) {
+                    Some(base) => current = *base,
+                    None => return true,
+                },
+                StateBase::Current(_) => return self.ir.geometry.faces.len() <= most,
+                StateBase::Empty => return true,
+            }
+        }
+        true
+    }
+
+    /// The state right after `feature`. `None` when none is stored.
+    pub(super) fn resolved_after(&self, feature: &str) -> Option<Rc<ResolvedState>> {
+        let place = self.outputs.places.get(feature)?;
+        let (_, _, state) = bodies(self, place.scope, &place.after)?;
+        Some(state.state.clone())
+    }
+
+    /// The faces the model holds right before `feature`, or `None` when no stored state says.
+    pub(super) fn faces_before(&self, feature: &str) -> Option<BTreeSet<String>> {
+        let place = self.outputs.places.get(feature)?;
+        if self.held_before(place)?.is_empty() {
+            return Some(BTreeSet::new());
+        }
+        let (_, _, state) = self.bodies_before(place)?;
+        let faces = &state.state.records().faces;
+        Some(
+            faces
+                .iter()
+                .map(|face| face.id.as_str().to_owned())
+                .collect(),
+        )
+    }
+
     /// Whether no step of the scope that can build a body comes before `place`.
     fn opens_history(&self, place: &Place<'_>) -> bool {
         let Some(rank) = self.outputs.positions.get(&place.after) else {

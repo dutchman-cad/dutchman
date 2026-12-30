@@ -733,9 +733,13 @@ impl Index {
             let (Some(body), None) = (held.next(), held.next()) else {
                 continue;
             };
-            if let Some(found) =
-                super::profile_frame::Evidence::of(feature, &ir.design, body.id.as_str(), records)
-            {
+            if let Some(found) = super::profile_frame::Evidence::of(
+                feature,
+                &ir.design,
+                body.id.as_str(),
+                &super::primitive_frame::Shape::of(records),
+                None,
+            ) {
                 evidence.insert(id.to_owned(), found);
             }
         }
