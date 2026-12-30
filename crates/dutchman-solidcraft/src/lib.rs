@@ -615,12 +615,16 @@ impl SolidCraftWriter {
             Some(assembly) if assembly.placements.is_empty() && !assembly.left_out.is_empty() => {
                 Err(dutchman_core::nothing_placed(&assembly.left_out).to_string())
             }
-            Some(assembly)
-                if any_part(assembly)
-                    || assembly.placements.is_empty()
-                    || geometry_free_assembly(model) =>
-            {
-                Ok(())
+            Some(assembly) if any_part(assembly) || assembly.placements.is_empty() => Ok(()),
+            // Its own sketches and the meshes it holds are still written.
+            Some(_) if geometry_free_assembly(model) => {
+                let version = self.resolved_version();
+                if (self.sketches && !model.ir.design.sketches.is_empty())
+                    || !model.ir.model.tessellations.is_empty()
+                {
+                    return Ok(());
+                }
+                assembly::left_behind(self, model, version).map_or(Ok(()), Err)
             }
             Some(_) => {
                 Err("none of the assembly's parts has geometry SolidCraft can import".to_owned())
@@ -5766,6 +5770,34 @@ fn geometry_free_assembly(model: &Model) -> bool {
         })
 }
 
+/// Why a STEP file that would leave nothing to see in the design is refused.
+const NO_STEP_SHAPES: &str = "no solids or surfaces were found in this STEP file. Export solid \
+    bodies or surfaces from the source CAD program, then convert the new STEP file";
+
+/// Whether STEP `text` names a solid, a surface body or a tessellated shape. Text that only
+/// mentions one, in a name for example, counts too: SolidCraft then decides.
+fn step_names_shapes(text: &str) -> bool {
+    [
+        "FACETED_BREP",
+        "OPEN_SHELL",
+        "CLOSED_SHELL",
+        "SHELL_BASED_SURFACE",
+        "FACE_BASED_SURFACE",
+        "B_SPLINE_SURFACE",
+        "ADVANCED_FACE",
+        "FACE_SURFACE",
+        "BOUNDED_SURFACE",
+        "TRIMMED_SURFACE",
+        "TESSELLATED_",
+        "_SURFACE_SET",
+        "_SOLID",
+        "SOLID_MODEL",
+        "CSG_",
+    ]
+    .iter()
+    .any(|entity| text.contains(entity))
+}
+
 /// What the report says when an assembly is written as one part by [`flattened_assembly`].
 const FLATTENED_ASSEMBLY: &str = "the assembly's placed parts hold no geometry SolidCraft can \
     import, so the design's own bodies are written as one part without component placements";
@@ -5817,6 +5849,11 @@ fn no_solid_causes(model: &Model, features: &[FeatureOutcome]) -> Vec<NoSolidCau
                     | "component_transfer"
                     | "mirror_components"
                     | "assembly_joint"
+                    | "joint"
+                    | "rigid_group"
+                    | "component_pattern"
+                    | "place"
+                    | "place_set"
             )
     };
     let stored = match solid_bodies(model) {
@@ -6602,6 +6639,14 @@ impl SolidCraftWriter {
             return Ok(bytes);
         }
         let step = match &model.source_step {
+            // Curves and points alone would show as a design with nothing in it.
+            Some(text)
+                if model.ir.geometry.faces.is_empty()
+                    && model.ir.design.features.is_empty()
+                    && !step_names_shapes(text) =>
+            {
+                return Err(Error::NoGeometry(NO_STEP_SHAPES.to_owned()));
+            }
             // A STEP input goes to SolidCraft as it is: restating it would only lose detail.
             Some(text) => {
                 report.push(

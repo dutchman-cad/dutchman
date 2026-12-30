@@ -3922,6 +3922,94 @@ fn a_geometry_free_assembly_keeps_its_empty_occurrences() {
     assert_eq!(completeness.placed_empty, 2);
 }
 
+/// [`placed_twice`] without any body, its part with the history and sketches of `drawn`.
+fn placing_sketches_only(drawn: &Model) -> Model {
+    let mut model = placed_twice();
+    model.ir.geometry.bodies.clear();
+    let part = &mut model.assembly.as_mut().unwrap().parts[0];
+    part.ir = drawn.ir.clone();
+    part.ir.geometry.bodies.clear();
+    part.ir.model.occurrences.clear();
+    model
+}
+
+#[test]
+fn an_assembly_whose_parts_have_only_sketches_is_refused_instead_of_written_empty() {
+    let _integration_test = crate::parallel_test();
+    let model = placing_sketches_only(&with_sketches());
+    for (sketches, next) in [(true, "on their own"), (false, "Turn on sketches")] {
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .sketches(sketches);
+        let mut bytes = Vec::new();
+        let why = writer
+            .write(&model, &mut bytes, &mut Report::default())
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("only sketches, no bodies"), "{why}");
+        assert!(why.contains(next), "{why}");
+        assert!(writer.convertible(&model).unwrap_err().contains(next));
+        assert!(bytes.is_empty());
+    }
+}
+
+#[test]
+fn an_assembly_with_its_own_sketches_and_a_lost_solid_step_is_partial() {
+    let _integration_test = crate::parallel_test();
+    let mut model = with_sketches();
+    model.ir.geometry.bodies.clear();
+    for part in &mut model.assembly.as_mut().unwrap().parts {
+        part.ir.geometry.bodies.clear();
+    }
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let boss = "f3d:design:feature#90";
+    let row = json!({"id": boss, "name": "Boss",
+        "definition": {"operation": {"kind": "native", "value": {"kind": "test:Extrude",
+            "native_options": {}, "source_settings": {}}}}});
+    let design = &mut wire["design"];
+    design["features"].as_array_mut().unwrap().push(row);
+    design["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind": "feature", "value": boss}));
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string())
+        .unwrap()
+        .into();
+    let (bytes, report) = written(&model);
+    let features = document(&bytes)["features"].clone();
+    assert!(!features.as_array().unwrap().is_empty());
+    let why = report.incomplete_message().unwrap();
+    assert!(why.contains("\"Boss\" isn't converted"), "{why}");
+}
+
+#[test]
+fn a_step_file_without_solids_or_surfaces_is_refused_instead_of_written_empty() {
+    let _integration_test = crate::parallel_test();
+    let curve = "ISO-10303-21;DATA;#1=LINE('',#2,#3);ENDSEC;END-ISO-10303-21;";
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let mut structure = placed_twice();
+    structure.ir.geometry.bodies.clear();
+    structure.assembly.as_mut().unwrap().parts[0]
+        .ir
+        .geometry
+        .bodies
+        .clear();
+    let mut single = structure.clone();
+    single.assembly = None;
+    single.ir.geometry.faces.clear();
+    single.ir.design.features.clear();
+    for mut model in [structure, single] {
+        model.source_step = Some(curve.to_owned());
+        let mut bytes = Vec::new();
+        let why = writer
+            .write(&model, &mut bytes, &mut Report::default())
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("no solids or surfaces were found"), "{why}");
+        assert!(bytes.is_empty());
+    }
+}
+
 // Synthetic writer boundary: supply already placed mesh vertices in document
 // millimeters beside an assembly of solids. Native occurrence and Move/Align
 // decoding are not exercised by these cases.

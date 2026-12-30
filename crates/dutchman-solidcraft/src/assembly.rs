@@ -22,8 +22,8 @@ use dutchman_core::design_history::states::measures::DesignStates;
 use dutchman_core::placement::{compose, rigid, IDENTITY};
 use dutchman_core::{Assembly, Motion};
 use dutchman_core::{
-    Check, Error, FeatureOutcome, FeatureStatus, Mode, Model, Outcome, PartHistory, Report,
-    Severity, Stage,
+    Check, Error, FeatureOutcome, FeatureStatus, Mode, Model, NoSolidCause, Outcome, PartHistory,
+    Report, Severity, Stage,
 };
 use serde_json::{json, Value};
 
@@ -131,6 +131,80 @@ fn planned_work(
         }
         path.pop();
     }
+}
+
+/// The steps of `model` and of the parts it places that make a body and are not written.
+fn bodiless_steps(model: &Model) -> Vec<NoSolidCause> {
+    let mut rows = Vec::new();
+    retain_unassigned_rows(model, &design_rows(model), &mut rows);
+    let mut causes = crate::no_solid_causes(model, &rows);
+    for part in model.assembly.iter().flat_map(|a| a.parts.iter()) {
+        for cause in bodiless_steps(part) {
+            // A component of the same file can list the design's own steps again.
+            if !causes.contains(&cause) {
+                causes.push(cause);
+            }
+        }
+    }
+    causes
+}
+
+/// Whether `found` holds for `model` or a part it places, at any depth.
+fn any_model(model: &Model, found: &dyn Fn(&Model) -> bool) -> bool {
+    found(model)
+        || model
+            .assembly
+            .iter()
+            .flat_map(|assembly| assembly.parts.iter())
+            .any(|part| any_model(part, found))
+}
+
+/// What the source of `model`, an assembly that would be written with nothing but empty
+/// components, holds that the design would lack. `None` when its components are empty in the
+/// source too, and when one links to a design that is not there: its place is then kept, and
+/// the result says that it is incomplete.
+pub(crate) fn left_behind(
+    writer: &SolidCraftWriter,
+    model: &Model,
+    version: crate::SolidCraftVersion,
+) -> Option<String> {
+    use dutchman_core::parts::EmptyCause;
+    if model.source_step.is_some() {
+        return Some(crate::NO_STEP_SHAPES.to_owned());
+    }
+    let empty = dutchman_core::parts::empty_parts(model);
+    let because = |cause| empty.iter().any(|part| part.cause == cause);
+    if because(EmptyCause::UnresolvedLink) {
+        return None;
+    }
+    let nothing = "nothing would be left of this assembly";
+    let meshed =
+        |part: &Model| part.assembly.is_none() && !crate::mesh::bodies(part, version).is_empty();
+    if because(EmptyCause::MeshOnly) || any_model(model, &meshed) {
+        return Some(format!(
+            "{nothing}: the shapes of its parts are stored only as meshes, not as solids. \
+             Convert the meshes to solids in the source program, then convert again"
+        ));
+    }
+    // A step the source has switched off makes no body there either.
+    let lost = bodiless_steps(model)
+        .into_iter()
+        .find(|cause| !matches!(cause, NoSolidCause::SwitchedOff(_)));
+    if let Some(cause) = lost {
+        return Some(format!(
+            "{nothing}: {}. Export a STEP file from the source program and convert that instead",
+            cause.words()
+        ));
+    }
+    let drawn = |part: &Model| !part.ir.design.sketch_entities.is_empty();
+    any_model(model, &drawn).then(|| {
+        let next = if writer.sketches {
+            "Convert the part files with the sketches on their own"
+        } else {
+            "Turn on sketches, or convert the part files on their own"
+        };
+        format!("{nothing}: its parts have only sketches, no bodies. {next}")
+    })
 }
 
 /// Writes `assembly`, the assembly `model` places, as a SolidCraft design container, and
@@ -285,6 +359,7 @@ pub(crate) fn write(
             "none of the assembly's parts has geometry SolidCraft can import".to_owned(),
         ));
     }
+    let bodiless = builder.features.is_empty() && crate::mesh::bodies(model, version).is_empty();
     // Importing only places the copies; no step is written.
     let (mirrors, mirrored) = if builder.writer.import_only {
         Default::default()
@@ -295,6 +370,15 @@ pub(crate) fn write(
     let mut hidden = builder.sketches(model);
     hidden.append(&mut builder.reference_sketches);
     hidden.append(&mut builder.unused_sketches);
+    if bodiless {
+        if !builder.features.is_empty() {
+            builder.report.record_no_solid(bodiless_steps(model));
+        } else if builder.report.missing_links().is_none() {
+            if let Some(why) = left_behind(writer, model, version) {
+                return Err(Error::NoGeometry(why));
+            }
+        }
+    }
     if !builder.writer.import_only {
         note_unwritten_parameters(model, &builder.written_params, builder.report);
     }
@@ -4056,6 +4140,71 @@ mod feature_history_accounting_tests {
         // A second pass adds nothing.
         retain_unassigned_rows(&model, &source, &mut rows);
         assert_eq!(rows.len(), steps.len() - 1);
+    }
+
+    /// An assembly of one part without bodies, which has the one step `operation`.
+    #[allow(clippy::unwrap_used)]
+    fn placing_a_part_with(operation: Value, suppressed: bool) -> Model {
+        let mut wire = serde_json::to_value(cadmpeg_ir::CadIr::empty()).unwrap();
+        let mut step = json!({"id":"test:design:feature#1","name":"Boss",
+            "definition":{"operation":operation}});
+        if suppressed {
+            step["suppressed"] = json!({"kind":"literal","value":true});
+        }
+        let timeline = "test:design:container#root";
+        wire["design"]["scopes"] = json!([{
+            "definition":"test:design:component#root","roots":[timeline],
+            "active_arrangements":[],"occurrences":{},"current":[],"unproduced":[]
+        }]);
+        wire["design"]["containers"] = json!([{"kind":"ordered","value":{
+            "id":timeline,"kind":"timeline",
+            "members":[{"kind":"feature","value":"test:design:feature#1"}],
+            "folders":[],"rollback":{"kind":"end"}
+        }}]);
+        wire["design"]["features"] = json!([step]);
+        let part = model(dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap());
+        Model {
+            assembly: Some(Assembly {
+                own_part: None,
+                parts: vec![part].into(),
+                placements: vec![dutchman_core::Placement {
+                    name: None,
+                    part: 0,
+                    transform: IDENTITY,
+                    hidden: false,
+                    unproven: false,
+                }],
+                joints: Vec::new(),
+                left_out: Vec::new(),
+                held: Vec::new(),
+                joint_notes: Vec::new(),
+                stored_placements: Vec::new(),
+                identities: Vec::new(),
+                definitions: Vec::new(),
+            }),
+            ..model(cadmpeg_ir::CadIr::empty())
+        }
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn empty_components_are_refused_when_a_step_that_makes_a_body_is_not_converted() {
+        let write = |model: &Model| {
+            dutchman_core::Writer::write(
+                &SolidCraftWriter::new().verification(crate::Verification::Off),
+                model,
+                &mut Vec::<u8>::new(),
+                &mut Report::default(),
+            )
+        };
+        let boss = json!({"kind":"native","value":{"kind":"test:Extrude",
+            "native_options":{},"source_settings":{}}});
+        let lost = placing_a_part_with(boss.clone(), false);
+        let why = write(&lost).unwrap_err().to_string();
+        assert!(why.contains("step \"Boss\" isn't converted"), "{why}");
+        assert!(SolidCraftWriter::new().convertible(&lost).is_err());
+        // Switched off, it makes no body in the source either.
+        write(&placing_a_part_with(boss, true)).unwrap();
     }
 
     #[test]

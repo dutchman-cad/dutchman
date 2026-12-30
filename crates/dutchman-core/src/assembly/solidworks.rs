@@ -171,7 +171,9 @@ pub(super) fn resolve(
     // Filter before resolving references, including placements with no path at all.
     // The component-tree builder also excludes them from placement counts.
     let mut rows: Vec<&Value> = rows.iter().collect();
+    let listed = rows.len();
     leave_out_solidworks_suppressed(&mut rows, &mut Report::default(), true);
+    let all_suppressed = listed > 0 && rows.is_empty();
     let folder = input_folder(input);
     let mut external = ExternalParts::new();
     let mut files: BTreeMap<(PathBuf, Option<String>), LoadedPart> = BTreeMap::new();
@@ -361,6 +363,24 @@ pub(super) fn resolve(
                 );
                 return Ok(None);
             }
+            // Inside another assembly it is a component that shows nothing, as in SolidWorks.
+            None if all_suppressed && open.len() > 1 => {
+                report.push(
+                    Severity::Info,
+                    &model.name,
+                    "every component of the assembly file is suppressed, so there is nothing to \
+                     place from it",
+                );
+                return Ok(None);
+            }
+            None if all_suppressed => {
+                return Err(Error::Assembly(
+                    "every component of this assembly is suppressed, so there is nothing to \
+                     convert. Unsuppress the components you need in SolidWorks, save the \
+                     assembly, and convert it again"
+                        .to_owned(),
+                ))
+            }
             None => {
                 return Err(Error::Assembly(
                     "no component placements could be read from the assembly".to_owned(),
@@ -486,6 +506,33 @@ pub(super) mod tests {
                 "{kind:?} {code:?}: {unread}"
             );
         }
+    }
+
+    #[test]
+    fn an_assembly_with_every_component_suppressed_says_so_and_is_empty_inside_another() {
+        let mut row = occurrence(0, "Pin.sldprt", json!({"kind":"root"}));
+        row["suppressed"] = json!(true);
+        let mut source = assembly(&cube(), vec![row]);
+        source.source_file = Some("Top.sldasm".into());
+        let decode = |_: Format, _: &Path, _: &mut Report| Ok(source.clone());
+        let resolved = |mut open: Vec<PathBuf>| {
+            resolve(
+                &source,
+                Path::new("Top.sldasm"),
+                &mut Report::default(),
+                &decode,
+                &Finder::new(&PartSearch::default()),
+                &mut open,
+                &mut SolidWorksReads::new(),
+            )
+        };
+        let why = resolved(vec!["Top.sldasm".into()]).unwrap_err().to_string();
+        assert!(
+            why.contains("every component of this assembly is suppressed"),
+            "{why}"
+        );
+        let inside = resolved(vec!["Whole.sldasm".into(), "Top.sldasm".into()]);
+        assert!(matches!(inside, Ok(None)));
     }
 
     fn assembly(cube: &Model, rows: Vec<Value>) -> Model {

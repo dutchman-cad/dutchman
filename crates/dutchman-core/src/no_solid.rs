@@ -17,7 +17,8 @@ pub enum NoSolidCause {
 }
 
 impl NoSolidCause {
-    fn words(&self) -> String {
+    /// The cause in words, to follow "because" or a colon.
+    pub fn words(&self) -> String {
         match self {
             Self::SwitchedOff(step) => format!("step \"{step}\" is switched off in the source"),
             Self::NotConverted(step) => format!("step \"{step}\" isn't converted"),

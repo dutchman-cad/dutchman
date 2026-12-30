@@ -262,7 +262,9 @@ count as one part with several placements. If referenced files are also missing,
 message says both. Suppressed components and their children do not count.
 
 An assembly file can list no components, for example when someone deleted all of them and saved it.
-Dutchman then places an empty component for it and says so.
+Dutchman then places an empty component for it and says so. It does the same for a sub-assembly
+whose components are all suppressed. When that is the assembly you convert, Dutchman refuses it and
+asks you to unsuppress the components you need.
 
 A flexible part has a shape that the assembly solves for one placement. No file holds its solid:
 the assembly keeps only the edges that the part's sketches follow there, the faces that its

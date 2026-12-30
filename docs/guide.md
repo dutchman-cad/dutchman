@@ -532,6 +532,13 @@ In every format, an assembly with a missing part and nothing left to write (no p
 body or a sketch, and the assembly file holds no body of its own) is refused with "none of the
 assembly's parts could be found or read", which names the missing files. No output is written.
 
+A design is also refused, with exit code 1, when it would come out empty although its file holds
+something: a shape that couldn't be read, a step that makes a body and isn't converted, or parts
+with only sketches or only meshes that can't be kept in the assembly. The message says which, and
+what to do next. When the assembly's own sketches are written but such a step is missing, the
+result is Incomplete (exit code 3). A design whose components are all empty in its
+own program is still written with them.
+
 If an Inventor `.ipt` file is truncated or its compound-file header cannot be read,
 Dutchman says the file looks incomplete. Open the original in Inventor, save it again,
 and retry. The message also keeps cadmpeg's original diagnostic for troubleshooting.

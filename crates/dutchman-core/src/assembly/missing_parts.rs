@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use super::{nothing_placed, Assembly, LeftOut, MAX_DEPTH};
-use crate::{Error, Format, Model, Report};
+use crate::{Error, Format, Loss, Model, Report, Severity};
 
 /// How many missing files the refusal names before it says there are more.
 const NAMED: usize = 3;
@@ -24,10 +24,28 @@ pub(super) fn none_found(missing: &BTreeSet<&str>) -> Error {
     ))
 }
 
-/// Refuses `model`, read with the parts it places, when at least one of those parts is
-/// missing and nothing is left to write. Every format and every output passes here, between
-/// reading and writing. A design that is empty with no part missing is left alone, and so is
-/// an assembly of which one part holds bodies or sketches.
+/// Whether `loss` can mean that a body or a component of the source was not read. An assembly
+/// file that keeps its parts in other files can say that it holds no geometry of its own, so
+/// there only what was dropped counts.
+fn may_hide_content(format: Format, loss: &Loss) -> bool {
+    let code = loss.code.as_deref().unwrap_or_default();
+    // These are about spreadsheets, expressions and machining, not about a shape.
+    if code != crate::report::SHAPE_MISSING
+        && (code.starts_with("freecad/") || code == "f3d/cam-not-converted")
+    {
+        return false;
+    }
+    let shape = code
+        .split_once('/')
+        .is_some_and(|(_, kind)| kind.starts_with("geometry.") || kind.starts_with("topology."));
+    loss.severity == Severity::Dropped
+        || (loss.severity == Severity::Degraded && shape && !format.is_assembly())
+}
+
+/// Refuses `model`, read with the parts it places, when nothing is left to write and a part is
+/// missing or something in the source was not read. Every format and every output passes here,
+/// between reading and writing. A design that is empty in its source too is left alone, and so
+/// is an assembly of which one part holds bodies or sketches.
 pub(crate) fn refuse_without_parts(
     format: Format,
     model: &Model,
@@ -49,7 +67,36 @@ pub(crate) fn refuse_without_parts(
     if format == Format::OnshapeBundle && !left_out.is_empty() {
         return Err(nothing_placed(&left_out));
     }
-    Ok(())
+    let design = &model.ir.design;
+    let only_parameters = design.features.is_empty() && !design.parameters.is_empty();
+    // A design's own sketches are still written, and the writer refuses a part without geometry.
+    if !design.sketches.is_empty() || (model.assembly.is_none() && !only_parameters) {
+        return Ok(());
+    }
+    // A linked design that isn't there keeps its place, and the result says it is incomplete.
+    if report.missing_links().is_some()
+        || crate::parts::empty_parts(model)
+            .iter()
+            .any(|part| part.cause == crate::parts::EmptyCause::UnresolvedLink)
+    {
+        return Ok(());
+    }
+    if !left_out.is_empty() {
+        return Err(nothing_placed(&left_out));
+    }
+    match report
+        .losses()
+        .iter()
+        .find(|loss| may_hide_content(format, loss))
+    {
+        Some(loss) => Err(Error::Assembly(format!(
+            "nothing in it could be converted, and part of it could not be read: {}. Dutchman \
+             does not write an empty design. Export a STEP file from the source program and \
+             convert that instead",
+            loss.detail.trim().trim_end_matches('.')
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Whether `model`, or a part it places, has a body, a mesh or a sketch to write. The sketches
@@ -177,6 +224,62 @@ mod tests {
     fn one_part_of_two_converts() {
         let model = assembly(vec![cube()], &["gone.FCStd"]);
         assert_eq!(check(&model, &Report::default()), Ok(()));
+    }
+
+    #[test]
+    fn placed_parts_that_are_all_empty_are_refused_when_something_was_not_read() {
+        let model = assembly(vec![empty()], &[]);
+        let with = |format, severity, code: &str| {
+            let mut report = Report::default();
+            report.push_coded(severity, "decode", code, "a shape is damaged.");
+            refuse_without_parts(format, &model, &report).map_err(|error| error.to_string())
+        };
+        let why = with(
+            Format::EdrawingsAssembly,
+            Severity::Dropped,
+            "decode/record.undecoded",
+        )
+        .unwrap_err();
+        assert!(
+            why.contains("not be read: a shape is damaged. Dutchman"),
+            "{why}"
+        );
+        assert!(why.contains("does not write an empty design"), "{why}");
+        let geometry = "rhino/geometry.unread";
+        assert!(with(Format::Rhino, Severity::Degraded, geometry).is_err());
+        let shown = crate::report::SHAPE_MISSING;
+        assert!(with(Format::FreeCadDocument, Severity::Dropped, shown).is_err());
+        // An assembly file has no geometry of its own to read.
+        let own = "sldprt/geometry.other";
+        assert!(with(Format::SolidWorksAssembly, Severity::Degraded, own).is_ok());
+        // Neither notes about other things nor smaller ones say that a shape is missing.
+        for (severity, code) in [
+            (Severity::Dropped, "freecad/spreadsheet-layout"),
+            (Severity::Dropped, "f3d/cam-not-converted"),
+            (Severity::Degraded, "f3d/material.other"),
+            (Severity::Info, geometry),
+        ] {
+            assert!(
+                with(Format::FusionArchive, severity, code).is_ok(),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_places_of_linked_designs_are_kept() {
+        let mut report = Report::default();
+        report.push(Severity::Dropped, "Lid", "the linked design is not there");
+        report.record_missing_links(&["Lid".to_owned()]);
+        assert_eq!(check(&assembly(vec![empty()], &[]), &report), Ok(()));
+    }
+
+    #[test]
+    fn an_empty_part_does_not_stand_in_for_parts_left_out_without_a_file() {
+        let mut model = assembly(vec![empty()], &["lid"]);
+        model.assembly.as_mut().unwrap().left_out[0].file = None;
+        let why = check(&model, &Report::default()).unwrap_err();
+        assert!(why.contains("none of the assembly's parts"), "{why}");
     }
 
     #[test]
