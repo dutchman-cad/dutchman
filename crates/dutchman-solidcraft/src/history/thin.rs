@@ -112,6 +112,24 @@ fn sketch_curves(ctx: &Context, sketch: &str) -> Vec<Value> {
         .collect()
 }
 
+/// Whether the source states a thin wall as the result of `feature`.
+pub(super) fn stated(feature: &Value, ctx: &Context) -> bool {
+    feature.get("id").is_some_and(|id| {
+        ctx.design
+            .get("features")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|record| record.get("id") == Some(id))
+            .any(|record| {
+                record
+                    .pointer("/definition/operation/value/output/body/kind")
+                    .and_then(Value::as_str)
+                    == Some("thin")
+            })
+    })
+}
+
 pub(super) fn map(feature: &Value, ctx: &Context) -> Result<Option<Thin>, String> {
     let Some(id) = feature.get("id").and_then(Value::as_str) else {
         return Ok(None);

@@ -79,7 +79,7 @@ pub(crate) fn map(
                 }
                 if let Some(group) = ctx.pattern_features.get(id) {
                     if splits_a_new_body(group, preceding) {
-                        return Err("patterns of a two-sided extrude that makes a new body, or of a new body from several sketches, are not supported yet: the later sweeps would join the original body".to_owned());
+                        return Err("patterns of a two-sided extrude that makes a new body, or of a new body from several sketches or overlapping regions, are not supported yet: the later sweeps would join the original body".to_owned());
                     }
                     features.extend(group.iter().cloned());
                 } else {

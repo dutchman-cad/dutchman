@@ -1896,32 +1896,147 @@ pub(super) fn inside(p: P2, polygon: &[P2]) -> bool {
 /// one of them, cut where the other meets it, runs both inside and outside it. Outlines that
 /// only touch, and one within another, do not.
 pub(super) fn areas_overlap(a: &[P2], b: &[P2]) -> bool {
-    let straddles = |a: &[P2], b: &[P2]| {
-        let tolerance = tolerance(b);
-        let (mut within, mut outside) = (false, false);
-        for (p, q) in edges(a) {
-            let mut cuts = vec![0.0, 1.0];
-            cuts.extend(
-                edges(b).filter_map(|(r, s)| Some(intersection(p, q, r, s).ok().flatten()?.0)),
-            );
-            cuts.sort_by(f64::total_cmp);
-            for (from, to) in cuts.iter().zip(cuts.iter().skip(1)) {
-                if to - from <= EPS {
-                    continue;
-                }
-                let middle = along(p, q, (from + to) / 2.0);
-                if !on_boundary(middle, b, tolerance) {
-                    if inside(middle, b) {
-                        within = true;
-                    } else {
-                        outside = true;
-                    }
+    let both = |a: &[P2], b: &[P2]| {
+        straddles(a, b, tolerance(b), &mut { usize::MAX }) == Some((true, true))
+    };
+    both(a, b) || both(b, a)
+}
+
+/// Whether `a`, cut where `b` meets it, runs inside `b` and whether it runs outside it, by more
+/// than `clear`. `None` once it has compared more than `left` pairs of edges.
+fn straddles(a: &[P2], b: &[P2], clear: f64, left: &mut usize) -> Option<(bool, bool)> {
+    let (mut within, mut outside) = (false, false);
+    for (p, q) in edges(a) {
+        *left = left.checked_sub(b.len())?;
+        let mut cuts = vec![0.0, 1.0];
+        cuts.extend(edges(b).filter_map(|(r, s)| Some(intersection(p, q, r, s).ok().flatten()?.0)));
+        cuts.sort_by(f64::total_cmp);
+        for (from, to) in cuts.iter().zip(cuts.iter().skip(1)) {
+            if to - from <= EPS {
+                continue;
+            }
+            *left = left.checked_sub(b.len())?;
+            let middle = along(p, q, (from + to) / 2.0);
+            if !on_boundary(middle, b, clear) {
+                if inside(middle, b) {
+                    within = true;
+                } else {
+                    outside = true;
                 }
             }
         }
-        within && outside
-    };
-    straddles(a, b) || straddles(b, a)
+        if within && outside {
+            break;
+        }
+    }
+    Some((within, outside))
+}
+
+/// How far the chords of a spline or a conic may lie from it (mm) where only the overlap of
+/// outlines matters.
+const OUTLINE_CHORD: f64 = 1e-2;
+
+/// A closed outline as points along it.
+pub(super) struct Outline {
+    pub points: Vec<P2>,
+    /// How far the outline can lie from the lines between them.
+    error: f64,
+}
+
+/// How two outlines lie to each other. Where they come closer than their points show, they count
+/// as touching.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Relation {
+    /// They share no area.
+    Apart,
+    /// They share some area, and neither holds the other.
+    Overlap,
+    /// One holds the other.
+    Holds,
+    /// One of them stays so close to the other that it can lie on either side, or be the same.
+    Unclear,
+}
+
+/// The outline of a whole source loop of lines, circles, arcs, ellipses, other conics, and
+/// splines.
+pub(super) fn outline(members: &[Value], entities: &[&Value]) -> Option<Outline> {
+    if members.len() > MAX_CURVES {
+        return None;
+    }
+    let mut ring: Vec<P2> = Vec::new();
+    let mut error = 0.0_f64;
+    for member in members {
+        let entity = entity_named(entities, member.get("entity")?.as_str()?)?;
+        let geometry = entity.get("geometry")?;
+        let kind = geometry.get("kind")?.as_str()?;
+        let (mut points, bound) = if kind == "nurbs" {
+            super::sketch::spline_outline(geometry.get("curve"), OUTLINE_CHORD)
+                .or_else(|| super::sketch::conic_outline(geometry, OUTLINE_CHORD))?
+        } else if matches!(kind, "parabola" | "hyperbola") {
+            super::sketch::conic_outline(geometry, OUTLINE_CHORD)?
+        } else {
+            let points = samples_at(entity, false)?;
+            let sweep = if kind == "arc" {
+                (number(geometry.get("end_angle"))? - number(geometry.get("start_angle"))?).abs()
+            } else {
+                std::f64::consts::TAU
+            };
+            let bound = if kind == "ellipse" {
+                // An ellipse is a circle drawn out to its longer radius, sampled as finely.
+                number(geometry.get("major_radius"))?
+                    * (1.0 - (std::f64::consts::PI / CIRCLE_SAMPLES as f64).cos())
+            } else {
+                chord_error(geometry, sweep, points.len())?
+            };
+            (points, bound)
+        };
+        error = error.max(bound);
+        if member.get("reversed").and_then(Value::as_bool) == Some(true) {
+            points.reverse();
+        }
+        if let (Some(&last), Some(&first)) = (ring.last(), points.first()) {
+            if super::sketch::distance(last, first) > JOINED {
+                return None;
+            }
+        }
+        ring.extend(points);
+        if ring.len() > MAX_POINTS {
+            return None;
+        }
+    }
+    if super::sketch::distance(*ring.first()?, *ring.last()?) > JOINED
+        || !ring.iter().flatten().all(|value| value.is_finite())
+    {
+        return None;
+    }
+    ring.dedup_by(|a, b| super::sketch::distance(*a, *b) <= JOINED);
+    ring.pop();
+    (ring.len() >= 3).then_some(Outline {
+        points: ring,
+        error: error + 2.0 * JOINED,
+    })
+}
+
+/// How two outlines lie to each other. `None` once it has compared more than `left` pairs of
+/// their edges.
+pub(super) fn relation(a: &Outline, b: &Outline, left: &mut usize) -> Option<Relation> {
+    let clear = a.error + b.error + tolerance(&a.points).max(tolerance(&b.points));
+    if disjoint(&a.points, &b.points, clear) {
+        return Some(Relation::Apart);
+    }
+    let sides = [
+        straddles(&a.points, &b.points, clear, left)?,
+        straddles(&b.points, &a.points, clear, left)?,
+    ];
+    Some(if sides.contains(&(true, true)) {
+        Relation::Overlap
+    } else if sides.contains(&(true, false)) {
+        Relation::Holds
+    } else if sides.contains(&(false, false)) {
+        Relation::Unclear
+    } else {
+        Relation::Apart
+    })
 }
 
 /// A line arrangement is deliberately bounded: intersections and directed edges grow
@@ -4142,6 +4257,123 @@ fn simple_loops(curves: &[Followed<'_>], vertices: usize) -> Option<SimpleLoops>
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use serde_json::json;
+
+    /// The relation of the loops `a` and `b`, each a list of geometries that follow each other.
+    fn relate(a: &[serde_json::Value], b: &[serde_json::Value]) -> super::Relation {
+        let [first, second] = [("a", a), ("b", b)].map(|(name, curves)| {
+            let rows: Vec<_> = curves
+                .iter()
+                .enumerate()
+                .map(|(n, geometry)| json!({"id":format!("{name}{n}"),"geometry":geometry}))
+                .collect();
+            let members: Vec<_> = rows
+                .iter()
+                .map(|row| json!({"entity":row["id"],"reversed":false}))
+                .collect();
+            super::outline(&members, &rows.iter().collect::<Vec<_>>()).unwrap()
+        });
+        let relation = |a, b| super::relation(a, b, &mut 1_000_000).unwrap();
+        let found = relation(&first, &second);
+        assert_eq!(found, relation(&second, &first));
+        if found != super::Relation::Apart {
+            assert_eq!(super::relation(&first, &second, &mut 10), None);
+        }
+        found
+    }
+
+    #[test]
+    fn outlines_that_only_touch_do_not_overlap() {
+        let circle = |u: f64, v: f64, radius: f64| {
+            [json!({"kind":"circle","center":{"u":u,"v":v},"radius":radius})]
+        };
+        // From inside, at angles where neither circle has a sample at the point they share.
+        for degrees in [0.0_f64, 10.0, 45.0, 50.0] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let inner = circle(40.0 * cos, 40.0 * sin, 10.0);
+            let outer = circle(0.0, 0.0, 50.0);
+            assert_eq!(relate(&inner, &outer), super::Relation::Holds, "{degrees}");
+            let beside = circle(60.0 * cos, 60.0 * sin, 10.0);
+            assert_eq!(relate(&beside, &outer), super::Relation::Apart, "{degrees}");
+            let across = circle(45.0 * cos, 45.0 * sin, 10.0);
+            assert_eq!(
+                relate(&across, &outer),
+                super::Relation::Overlap,
+                "{degrees}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_circle_that_touches_an_ellipse_from_inside_does_not_overlap_it() {
+        let ellipse = [
+            json!({"kind":"ellipse","center":{"u":0.0,"v":0.0},"major_radius":50.0,
+            "minor_radius":30.0,"major_angle":0.0}),
+        ];
+        // At angles where the ellipse has no sample.
+        for degrees in [10.0_f64, 40.0, 50.0, 80.0] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let (x, y) = (cos / 50.0, sin / 30.0);
+            let length = x.hypot(y);
+            let at = |depth: f64| {
+                let (u, v) = (
+                    50.0 * cos - depth * x / length,
+                    30.0 * sin - depth * y / length,
+                );
+                [json!({"kind":"circle","center":{"u":u,"v":v},"radius":5.0})]
+            };
+            assert_eq!(
+                relate(&at(5.0), &ellipse),
+                super::Relation::Holds,
+                "{degrees}"
+            );
+            assert_eq!(
+                relate(&at(3.0), &ellipse),
+                super::Relation::Overlap,
+                "{degrees}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_ring_thinner_than_the_points_show_is_unclear() {
+        let circle =
+            |radius: f64| [json!({"kind":"circle","center":{"u":0.0,"v":0.0},"radius":radius})];
+        assert_eq!(
+            relate(&circle(99.8), &circle(100.0)),
+            super::Relation::Unclear
+        );
+        assert_eq!(
+            relate(&circle(90.0), &circle(100.0)),
+            super::Relation::Holds
+        );
+    }
+
+    #[test]
+    fn a_spline_side_is_followed() {
+        let line = |a: [f64; 2], b: [f64; 2]| json!({"kind":"line","start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}});
+        let pole = |[u, v]: [f64; 2]| json!({"u":u,"v":v});
+        // Its poles reach 4, the curve itself only 2.
+        let arch = [
+            json!({"kind":"nurbs","curve":{"degree":2,"knots":[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                "periodic":false,"poles":{"kind":"polynomial","points":[
+                    pole([0.0, 0.0]), pole([4.0, 4.0]), pole([8.0, 0.0])]}}}),
+            line([8.0, 0.0], [0.0, 0.0]),
+        ];
+        let block = |low: f64| {
+            let corners = [[3.0, low], [5.0, low], [5.0, low + 5.0], [3.0, low + 5.0]];
+            [0, 1, 2, 3].map(|k| line(corners[k], corners[(k + 1) % 4]))
+        };
+        assert_eq!(relate(&arch, &block(1.0)), super::Relation::Overlap);
+        assert_eq!(relate(&arch, &block(2.5)), super::Relation::Apart);
+        // With a weight of 3 at its middle pole, the same arch reaches 3.
+        let mut weighted = arch.clone();
+        weighted[0]["curve"]["poles"] = json!({"kind":"rational","points":[
+            {"point":pole([0.0, 0.0]),"weight":1.0},
+            {"point":pole([4.0, 4.0]),"weight":3.0},
+            {"point":pole([8.0, 0.0]),"weight":1.0}]});
+        assert_eq!(relate(&weighted, &block(2.5)), super::Relation::Overlap);
+        assert_eq!(relate(&weighted, &block(3.5)), super::Relation::Apart);
+    }
 
     #[test]
     fn a_circle_inside_an_unstated_outline_is_stated_as_its_hole() {

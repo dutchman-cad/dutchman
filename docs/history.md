@@ -856,7 +856,8 @@ over a corner of the other) cover their union. Every region the lines divide the
 selected once, and SolidCraft makes the regions that share edges one body. When those regions
 cannot be told apart, as for loops that also run along one line, the step is refused: its
 selected profile loops overlap each other, and the area they cover together cannot be picked
-yet. Loops with arcs or circles are not tested for this.
+yet. Overlapping loops with a hole or a curved side are covered in
+[Overlapping regions](#overlapping-regions).
 
 A feature that takes a whole sketch, or a list of its profile loops, treats loops inside loops
 as holes (even-odd nesting), as Fusion does: two concentric circles are a ring, not a disc. The
@@ -1803,6 +1804,19 @@ and is rebuilt when it is too small. If one region fails, the whole feature is r
 stored result of the feature, when the file has one, is compared after the last sweep only.
 Without one, the cuts must leave a body. Open joins then wait for a later comparison when the
 last sweep is a join, and are refused otherwise.
+
+### Overlapping regions
+
+The regions that an extrude picks in one sketch can overlap, so that their outlines cross.
+SolidCraft splits both outlines there, and neither is a profile of the sketch any more. When one
+of the picked regions has a hole, or one that overlaps another has a curved side, Dutchman
+writes one sweep for each region, takes them together, and says so in the report. Each sweep has
+its own copy of the sketch, in which the other curves are construction. The first sweep of a new
+body makes it, and the others join it. The same limits hold as for several sketches. The end
+must be blind, symmetric, or through all, and the start must not be a face. Thin walls and
+tapers are not split this way, and neither are regions of a new body that lie apart. The same
+goes for more than 32 regions, and for a list of plain loops in which one may lie inside
+another, since that one is a hole.
 
 ### Holes and open profiles
 
