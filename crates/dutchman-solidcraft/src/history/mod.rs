@@ -71,6 +71,7 @@ mod spatial;
 pub(crate) mod spline_loft;
 pub(crate) mod stored_states;
 mod sweep;
+pub(crate) use sketch::written_frame;
 mod targets;
 mod thin;
 mod thin_loft;
@@ -2094,6 +2095,8 @@ pub(crate) struct Context<'a> {
     feature_ids: BTreeMap<String, u64>,
     /// Source features written as one sweep for each of their sketches.
     composite_sweeps: BTreeSet<String>,
+    /// Whether a sweep of a SolidWorks part that turns its section becomes a step.
+    builds_twists: bool,
     /// The fields that the step being mapped changed in earlier features.
     edits: Vec<Edit>,
     /// Source ids of bends written with their attached plate.
@@ -2327,6 +2330,7 @@ impl<'a> Context<'a> {
             feature_names: BTreeMap::new(),
             feature_ids: BTreeMap::new(),
             composite_sweeps: BTreeSet::new(),
+            builds_twists: false,
             edits: Vec::new(),
             consumed_bends: std::collections::BTreeSet::new(),
             pattern_features: BTreeMap::new(),
@@ -3733,6 +3737,7 @@ fn map_into(
     ctx.design = document.get("design").unwrap_or(&Value::Null);
     ctx.target_version = target_version;
     ctx.confirming_consumed_bodies = confirming_consumed_bodies;
+    ctx.builds_twists = check.builds_twists();
     ctx.linked = Some((&model.linked_copies, linked));
     ctx.params = param_names;
     ctx.stated = stated;

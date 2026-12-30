@@ -101,6 +101,11 @@ pub(crate) trait Host {
         Copies::Unchecked
     }
 
+    /// Whether a sweep of a SolidWorks part that turns its section becomes a step.
+    fn builds_twists(&self) -> bool {
+        false
+    }
+
     /// Begin a search over several candidates for one feature. Until the next search begins
     /// its candidates share one allowance of counted work and one evaluation of the original.
     /// `false` when this host can't measure anything.

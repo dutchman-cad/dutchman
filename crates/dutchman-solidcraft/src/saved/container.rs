@@ -1,7 +1,7 @@
 //! Opens a saved design: a zip holding `document.json`, or a bare JSON design. Every size a
 //! file states is capped before anything is read.
 
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 
 use dutchman_core::Error;
 use serde_json::Value;
@@ -65,6 +65,35 @@ pub(super) fn document(bytes: &[u8]) -> Result<Value, Error> {
         ));
     }
     parse(&text)
+}
+
+/// The design `bytes` with `document` as its `document.json`, and every other member as it is.
+pub(super) fn with_document(bytes: &[u8], document: &Value) -> Result<Vec<u8>, Error> {
+    let failure = |err: &dyn std::fmt::Display| {
+        unreadable(format!(
+            "this SolidCraft design could not be changed: {err}"
+        ))
+    };
+    let text = serde_json::to_vec(document).map_err(|err| failure(&err))?;
+    if !bytes.starts_with(b"PK") {
+        return Ok(text);
+    }
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|err| failure(&err))?;
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let member = archive.by_index_raw(index).map_err(|err| failure(&err))?;
+        let replaced = member.name().map_err(|err| failure(&err))? == "document.json";
+        if replaced {
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            out.start_file("document.json", options)
+                .map_err(|err| failure(&err))?;
+            out.write_all(&text).map_err(|err| failure(&err))?;
+        } else {
+            out.raw_copy_file(member).map_err(|err| failure(&err))?;
+        }
+    }
+    Ok(out.finish().map_err(|err| failure(&err))?.into_inner())
 }
 
 /// serde_json refuses nesting past 128 levels, which bounds every later walk.

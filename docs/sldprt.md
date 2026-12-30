@@ -664,6 +664,14 @@ A radius mismatch still refuses: the exact radius must come from the helix's
 defining sketch circle, which waits for a cadmpeg pin that reads it.
 Wrap remains unsupported because the writer has no surface-wrap command.
 
+### Sweeps that turn their section
+
+A sweep of a SolidWorks part that turns its section along the path (a twist) becomes a step only in
+a flexible part, which an assembly bends into a shape that no file stores. The step is checked as
+[history.md](history.md) describes. Everywhere else the part keeps its final shape as SolidWorks
+saved it, the steps before the sweep stay editable, and the report says why the sweep is left out:
+SolidCraft builds such a sweep slowly. The step will come over once SolidCraft builds it faster.
+
 Native Imported solids can use a captured historical body, or an unchanged final
 body whose identity and later independent outputs prove it survives. Historical
 imports require the complete new-body inventory: a mixed result containing a

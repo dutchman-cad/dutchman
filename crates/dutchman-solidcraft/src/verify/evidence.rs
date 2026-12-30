@@ -18,7 +18,10 @@ const SPLIT_LINE_NOTE: &str =
 
 /// Why the area of a twisted sweep may differ by more than two exact measurements do.
 const FITTED_AREA_NOTE: &str =
-    "The design has a sweep that turns its section, whose surface the source stores as a fitted one.";
+    "The area was compared at 0.01%, not 0.001%: the design has a sweep that turns its section, and \
+     the source stores its surface as a fitted one, whose area is a little off. The end faces of the \
+     sweep are where the original has them, and a turn more or less would change the area by at \
+     least ten times that limit.";
 
 /// Passes an area that differs by no more than a fitted surface's does, for a history with a
 /// twisted sweep, where the volume, the center of mass, and the box of the body all agree.
@@ -1157,7 +1160,7 @@ mod tests {
                 sheets: 0,
                 single_body_regions: 1,
                 uncounted: false,
-                fitted_sweep: false,
+                twisted: Twisted::No,
             },
             None,
             &model(),
@@ -1710,7 +1713,7 @@ mod tests {
                 sheets: 0,
                 single_body_regions: 1,
                 uncounted: false,
-                fitted_sweep: false,
+                twisted: Twisted::No,
             },
             None,
             &model(),

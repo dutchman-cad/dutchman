@@ -164,6 +164,9 @@ pub struct SolidCraftWriter {
     plan_deadline: Option<dutchman_core::time::Instant>,
     import_only: bool,
     import_only_reason: String,
+    /// Whether sweeps of SolidWorks parts that turn their section become steps. SolidCraft takes
+    /// long to build one, so only a flexible part, which has no other shape, gets them.
+    twisted_sweeps: bool,
     sketches: bool,
     joints: bool,
     target_version: Option<SolidCraftVersion>,
@@ -203,6 +206,7 @@ impl Default for SolidCraftWriter {
             prepare_available: None,
             plan_deadline: None,
             import_only: false,
+            twisted_sweeps: false,
             import_only_reason: IMPORT_ONLY_REASON.to_owned(),
             sketches: true,
             joints: true,
@@ -4365,7 +4369,11 @@ impl SolidCraftWriter {
             single_body_regions: single_body_regions(model),
             surfaced: 0,
             uncounted: false,
-            fitted_sweep: opposite.is_some(),
+            twisted: if opposite.is_some() {
+                verify::Twisted::Proven
+            } else {
+                verify::Twisted::No
+            },
         };
         let result = verify::compare_report(
             cli.as_ref(),
@@ -4397,6 +4405,10 @@ impl SolidCraftWriter {
         let result = match opposite {
             Some(opposite) if result == verify::Outcome::Matches => {
                 let written = self.history_design(model, &opposite, step, Live::History, false)?;
+                let expected = verify::Expected {
+                    twisted: verify::Twisted::Compared,
+                    ..expected
+                };
                 let other = verify::compare_with_progress(
                     cli.as_ref(),
                     self.timeout,
@@ -4404,7 +4416,7 @@ impl SolidCraftWriter {
                     &original,
                     expected,
                     progress,
-                    &model.name,
+                    &format!("{}, twisted the other way", model.name),
                     work::TRANSPORT_STOP,
                 );
                 if matches!(other, verify::Outcome::Differs(_)) {
@@ -4464,7 +4476,7 @@ impl SolidCraftWriter {
                 single_body_regions: single_body_regions(model),
                 surfaced: 0,
                 uncounted: false,
-                fitted_sweep: false,
+                twisted: verify::Twisted::No,
             },
             progress,
             &model.name,
@@ -4713,6 +4725,10 @@ impl history::infer::Host for Measuring<'_, '_> {
             Some(judged) if self.writer.compares_copies() => judged.copies(feature),
             _ => Copies::Unchecked,
         }
+    }
+
+    fn builds_twists(&self) -> bool {
+        self.writer.twisted_sweeps
     }
 
     fn retry(&mut self, feature: &str) -> Option<history::infer::whole_sketch::Retry> {
@@ -5796,7 +5812,7 @@ pub(crate) fn expected_bodies(model: &Model) -> verify::Expected {
         single_body_regions: single_body_regions(model),
         surfaced: 0,
         uncounted: false,
-        fitted_sweep: false,
+        twisted: verify::Twisted::No,
     }
 }
 
@@ -6389,7 +6405,7 @@ impl SolidCraftWriter {
                 sheets: placed_sheets(assembly, 0),
                 surfaced: empty_bodies::surfaced(report),
                 uncounted: true,
-                fitted_sweep: false,
+                twisted: verify::Twisted::No,
                 ..verify::Expected::default()
             };
             let opened = self.check_geometry(

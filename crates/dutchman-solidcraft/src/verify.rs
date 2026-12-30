@@ -13,6 +13,7 @@ mod regions;
 pub(crate) mod sizes;
 pub(crate) mod states;
 mod surfaces;
+mod turned;
 #[cfg(not(target_family = "wasm"))]
 use dutchman_core::activity::Process;
 #[cfg(not(target_family = "wasm"))]
@@ -1760,6 +1761,17 @@ fn compare_measurements(
         evaluate(cli, timeout, name, design)
             .map_err(|why| crate::evaluator::in_own_words(why, started.elapsed()))
     };
+    // Listing faces opens the design anew, which takes as long as evaluating it.
+    let listing = || {
+        progress.map(|p| {
+            p.step(
+                dutchman_core::StepKind::CheckingHistory,
+                Some(part),
+                Some(timeout),
+                Some(consequence),
+            )
+        })
+    };
     // A failed source import must not prevent us from finding failed history features.
     let expected = evaluate(timeout, "original", original);
     let replayed = match evaluate(timeout, "history", history) {
@@ -1796,11 +1808,42 @@ fn compare_measurements(
         Ok(pair) => pair,
         Err(outcome) => return outcome,
     };
+    let allowance = Allowance::new(timeout);
+    let mut outcome = if complete {
+        match_complete_bodies(&replayed.bodies, &expected.bodies)
+    } else {
+        match_bodies(&replayed.bodies, &expected.bodies)
+    };
+    let fits = || match_bodies_by(&replayed.bodies, &expected.bodies, fitted_area_allowed);
+    let mut fitted = false;
+    if bodies.twisted != Twisted::No
+        && !complete
+        && matches!(outcome, Outcome::Differs(_))
+        && fits() == Outcome::Matches
+    {
+        let proven = if bodies.twisted == Twisted::Compared {
+            Ok(())
+        } else {
+            let _checking = listing();
+            turned::proven(cli, allowance, (history, original), &expected, &replayed)
+        };
+        match (proven, &mut outcome) {
+            (Ok(()), _) => {
+                fitted = true;
+                outcome = Outcome::Matches;
+            }
+            (Err(reason), Outcome::Differs(why)) => {
+                why.push_str("; the wider limit for a fitted surface does not hold here: ");
+                why.push_str(reason);
+            }
+            (Err(_), _) => {}
+        }
+    }
     let mut evidence = evidence;
     if let Some(evidence) = evidence.as_deref_mut() {
         *evidence = evidence::measurements(&expected, &replayed);
         evidence::keep_split_faces(evidence, || crate::saved::splits_faces(history));
-        if bodies.fitted_sweep {
+        if fitted {
             evidence::keep_fitted_areas(evidence);
         }
     }
@@ -1814,19 +1857,12 @@ fn compare_measurements(
             ),
         );
     }
-    let outcome = if complete {
-        match_complete_bodies(&replayed.bodies, &expected.bodies)
-    } else if bodies.fitted_sweep {
-        match_bodies_by(&replayed.bodies, &expected.bodies, fitted_area_allowed)
-    } else {
-        match_bodies(&replayed.bodies, &expected.bodies)
-    };
     // The check of a finished history also looks at the surfaces of bodies whose measures match.
     // It names the small features of a body whose measures can't tell.
     match evidence {
         Some(evidence) if outcome == Outcome::Matches => {
             let designs = (history, original);
-            let allowance = Allowance::new(timeout);
+            let _checking = listing();
             match surfaces::check(cli, allowance, designs, &expected, &replayed, evidence) {
                 Some(why) => Outcome::Differs(format!("\"{part}\": {why}")),
                 None => {
@@ -1872,7 +1908,7 @@ pub(crate) fn compare_recorded(
         sheets: 0,
         single_body_regions: 0,
         uncounted: false,
-        fitted_sweep: false,
+        twisted: Twisted::No,
     };
     let mut problems = volume_problems(&expected.volumes(), bodies(solids));
     problems.extend(volume_problems(
@@ -3224,9 +3260,21 @@ pub(crate) struct Expected {
     /// Whether the solids weren't counted, as in an assembly, so the number of bodies can't be
     /// compared: `sheets` alone is not what the design holds.
     pub uncounted: bool,
-    /// Whether the history has a sweep of a SolidWorks part that turns its section. SolidWorks
-    /// stores its surface as a fitted one, so its area is allowed [`fitted_area_allowed`].
-    pub fitted_sweep: bool,
+    /// Whether the history has a sweep of a SolidWorks part that turns its section.
+    pub twisted: Twisted,
+}
+
+/// How the area of a history with a twisted sweep is compared. SolidWorks stores the surface of
+/// such a sweep as a fitted one, so its area may be allowed [`fitted_area_allowed`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Twisted {
+    /// Without that allowance: no such sweep.
+    #[default]
+    No,
+    /// With it, once the angle of the sweep is proven ([`turned`]).
+    Proven,
+    /// With it as it is, to see whether another history could pass for the original.
+    Compared,
 }
 
 /// A body volume, in cubic millimeters, below which SolidCraft gives the body none.
@@ -3527,7 +3575,7 @@ fn match_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
 /// SolidWorks stores the surface of such a sweep as a fitted one, which lies some hundredths of a
 /// millimeter about the exact surface and so has a slightly larger area. Only two bodies that both
 /// have an exact center of mass get this allowance, because only their centers are compared; any
-/// other pair keeps the ordinary one.
+/// other pair keeps the ordinary one. [`turned`] settles the angle of the sweep before it is used.
 fn fitted_area_allowed(a: &Measured, b: &Measured) -> f64 {
     if !both_exact(a, b) {
         return area_allowed(a, b);

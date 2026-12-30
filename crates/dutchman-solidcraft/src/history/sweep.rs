@@ -241,6 +241,9 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     // A twist turns a circular section onto itself, and SolidCraft would fit splines to the tube.
     let twist = number(definition.get("twist")).filter(|twist| *twist != 0.0 && !generated);
     if let Some(twist) = twist {
+        if assumed_sense(feature, definition).is_some() && !ctx.builds_twists {
+            return Err(TWIST_LEFT_OUT.to_owned());
+        }
         if twist.abs() > 4.0 * std::f64::consts::TAU {
             return Err("sweep twists beyond four turns are not mapped yet".to_owned());
         }
@@ -497,6 +500,11 @@ pub(super) fn assumed_turn(feature: &Value, definition: &Value) -> Option<&'stat
          its profile turns along it",
     )
 }
+
+/// Why a sweep of a SolidWorks part that turns its section is no step outside a flexible part.
+pub(super) const TWIST_LEFT_OUT: &str =
+    "it turns its profile along the path, which SolidCraft still builds slowly. The final shape is \
+     kept as SolidWorks saved it, and the step will come over once SolidCraft builds it faster";
 
 /// Why a sweep whose sense of turning is assumed can't stay unless the finished shape rules out
 /// its mirror image.

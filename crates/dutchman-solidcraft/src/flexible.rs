@@ -165,6 +165,14 @@ fn solid(
     if writer.import_only {
         return Err("the part's steps are left out by choice");
     }
+    let _building = progress.map(|progress| {
+        progress.step(
+            dutchman_core::StepKind::Preparing,
+            Some(&format!("{}, as the assembly bends it", part.name)),
+            None,
+            None,
+        )
+    });
     let mut base = part.clone();
     forget_flexible_use(&mut base);
     let moved = moved_steps(&base.ir, flexed).ok_or(NOT_FOUND)?;
@@ -172,6 +180,10 @@ fn solid(
         .map_err(|_| "the part's own solid could not be written")?;
     let losses = report.losses().to_vec();
     let states = DesignStates::new(&base, &losses, false);
+    let writer = &SolidCraftWriter {
+        twisted_sweeps: true,
+        ..writer.clone()
+    };
     let mut prepared = prepare_history(writer, &states, &base, &text, &losses, progress)
         .map_err(|_| "the part's steps could not be written")?;
     if !crate::assembly::verified_whole(&prepared) || prepared.visited.is_some() {

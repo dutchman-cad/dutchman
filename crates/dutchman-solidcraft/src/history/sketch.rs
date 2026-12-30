@@ -546,6 +546,31 @@ const ORIGIN_PLANES: [(&str, V3, V3, V3); 3] = [
     ("YZ", [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
 ];
 
+/// The origin and the two axes of a written sketch's plane, when the plane itself states them.
+pub(crate) fn written_frame(plane: &Value) -> Option<[V3; 3]> {
+    let row = plane.as_object()?;
+    let only = |keys: [&str; 2]| row.len() == 2 && keys.iter().all(|key| row.contains_key(*key));
+    match plane.get("type")?.as_str()? {
+        "origin" if only(["type", "name"]) => {
+            let name = plane.get("name")?.as_str()?;
+            let (_, x, y, _) = ORIGIN_PLANES.iter().find(|(known, ..)| *known == name)?;
+            Some([[0.0; 3], *x, *y])
+        }
+        "custom" if only(["type", "plane"]) => {
+            let row = plane.get("plane")?;
+            let read = |key: &str| {
+                let values = row.get(key)?.as_array()?;
+                let [x, y, z] = values.as_slice() else {
+                    return None;
+                };
+                Some([x.as_f64()?, y.as_f64()?, z.as_f64()?])
+            };
+            Some([read("origin")?, read("x_dir")?, read("y_dir")?])
+        }
+        _ => None,
+    }
+}
+
 /// The plane of a sketch lying parallel to an origin plane at the height of a point of an
 /// earlier sketch whose position the earlier sketch's dimensions set: that origin plane,
 /// offset by those dimensions, so the sketch moves with them. Also the frame it then has and
