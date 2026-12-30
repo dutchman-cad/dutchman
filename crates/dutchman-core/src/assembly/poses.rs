@@ -1196,9 +1196,95 @@ fn stated_before_a_move(
     false
 }
 
+/// The parts whose place a design states through several insertions
+/// (`nested_contained_poses`), each with whether it is written there. The path of such a
+/// statement starts below the insertion that carries it, outermost record first.
+///
+/// Left out are statements the reader marks as superseded, parts that something cut and pasted
+/// holds, parts with statements that differ, and statements from before the insertion moved. The path does not name the components around
+/// the insertion, so where there are any, a statement only confirms a place.
+fn outer_statements<'a>(
+    by_id: &BTreeMap<&'a str, &'a Value>,
+    targets: &BTreeMap<(&'a str, u64), Vec<&'a str>>,
+    holders: &impl Fn(&str) -> Vec<&'a str>,
+    is_inserted: &impl Fn(&str) -> bool,
+    reference: impl Fn(&str) -> Option<&'a Value>,
+    pasted: impl Fn(&str) -> bool,
+    written_at: impl Fn(&str, &str) -> Option<Placement3x4>,
+) -> BTreeMap<&'a str, bool> {
+    // For each part, how deep the outermost insertion that states its place is, that insertion,
+    // and the places.
+    let mut stated = BTreeMap::<&str, (usize, &str, Vec<Placement3x4>)>::new();
+    for insertion in by_id.keys().copied().filter(|id| is_inserted(id)) {
+        let depth = holders(insertion).len();
+        for pose in reference(insertion)
+            .and_then(|reference| reference.get("nested_contained_poses")?.as_array())
+            .into_iter()
+            .flatten()
+            .filter(|pose| pose.get("superseded").and_then(Value::as_bool) != Some(true))
+        {
+            let mut design = insertion;
+            let target = pose
+                .get("path_record_indices")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .try_fold(None, |_, record| {
+                    let [found] = targets.get(&(design, record.as_u64()?))?.as_slice() else {
+                        return None;
+                    };
+                    if is_inserted(found) {
+                        design = *found;
+                    }
+                    Some(Some(*found))
+                })
+                .flatten();
+            let (Some(target), Ok(place)) = (target, native_transform(pose.get("transform")))
+            else {
+                continue;
+            };
+            let entry = stated
+                .entry(target)
+                .or_insert_with(|| (depth, insertion, Vec::new()));
+            if depth < entry.0 {
+                *entry = (depth, insertion, Vec::new());
+            }
+            if entry.1 == insertion {
+                entry.2.push(place);
+            }
+        }
+    }
+    let mut found = BTreeMap::new();
+    for (target, (_, insertion, places)) in stated {
+        let (Some(first), Some(written), Some(reference)) = (
+            places.first(),
+            written_at(insertion, target),
+            reference(insertion),
+        ) else {
+            continue;
+        };
+        let owned = holders(insertion)
+            .first()
+            .is_some_and(|holder| !is_inserted(holder));
+        if std::iter::once(target).chain(holders(target)).any(&pasted)
+            || !places.iter().all(|place| same_place(place, first))
+        {
+            continue;
+        }
+        let stands = same_place(&written, first);
+        if stands || !(owned || stated_before_a_move(target, insertion, first, reference, by_id)) {
+            found.insert(target, stands);
+        }
+    }
+    found
+}
+
 /// Names the parts that do not stand where the file says. `worlds` are the places the parts are
 /// written at, so the joints have to be solved before: a joint can move a part to its place or
 /// away from it.
+///
+/// The outermost design that states a part's place has the last word: it was made with the
+/// designs inside it.
 ///
 /// A design states the place of parts inside a design it inserts, in its own frame. Such a
 /// statement is only taken as the last word when it names every component around the insertion:
@@ -1221,9 +1307,13 @@ pub(super) fn note_misplaced(
     let references: BTreeMap<&str, &Value> = arena("/native/f3d/xref_references")
         .iter()
         .filter(|row| {
-            row.get("contained_poses")
-                .and_then(Value::as_array)
-                .is_some_and(|poses| !poses.is_empty())
+            ["contained_poses", "nested_contained_poses"]
+                .iter()
+                .any(|key| {
+                    row.get(*key)
+                        .and_then(Value::as_array)
+                        .is_some_and(|poses| !poses.is_empty())
+                })
         })
         .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
         .collect();
@@ -1279,6 +1369,14 @@ pub(super) fn note_misplaced(
             targets.entry((insertion, *record)).or_default().push(*id);
         }
     }
+    // Where an occurrence is written, in the frame of the design that holds `insertion`.
+    let written_at = |insertion: &str, target: &str| {
+        let world = worlds.get(target)?;
+        match holders(insertion).into_iter().find(|id| is_inserted(id)) {
+            Some(design) => Some(compose(&inverse(worlds.get(design)?), world)),
+            None => Some(*world),
+        }
+    };
     let mut misplaced = BTreeMap::<&str, bool>::new();
     for ((insertion, record), found) in &targets {
         let ([target], Some(reference)) = (
@@ -1350,20 +1448,21 @@ pub(super) fn note_misplaced(
         if own.is_empty() && stated_before_a_move(target, insertion, first, reference, &by_id) {
             continue;
         }
-        // The target's place in the frame of the design that states it.
-        let Some(world) = worlds.get(target) else {
+        let Some(written) = written_at(insertion, target) else {
             continue;
         };
-        let written = match around.iter().find(|id| is_inserted(id)) {
-            Some(design) => {
-                let Some(design) = worlds.get(design) else {
-                    continue;
-                };
-                compose(&inverse(design), world)
-            }
-            None => *world,
-        };
         misplaced.insert(*target, !same_place(&written, first));
+    }
+    for (target, stands) in outer_statements(
+        &by_id,
+        &targets,
+        &holders,
+        &is_inserted,
+        |id| native(id).and_then(|native| references.get(native).copied()),
+        |id| paste(id).is_some(),
+        written_at,
+    ) {
+        misplaced.insert(target, !stands);
     }
 
     let definitions = definitions(document);
@@ -1881,6 +1980,54 @@ mod tests {
         document["native"]["f3d"]["xref_references"][0]["contained_poses"][0]["transform"] =
             json!(at(34.1));
         assert_eq!(misplaced(&mut document, mode).len(), 2);
+    }
+
+    #[test]
+    fn the_outermost_design_that_states_a_place_has_the_last_word() {
+        // The house holds the door at 1000 mm, so the hinge is written at 1105 mm, and at
+        // 105 mm in the house's design. `inner` is what that design states, `outer` what the
+        // design around the house states.
+        let house_document = |holder: Option<&str>, inner: f64, outer: &[f64]| {
+            let inner = json!([{"contained_record_index": 40, "transform": at(inner)}]);
+            let mut document = door(Some("house"), &inner);
+            let rows = document["model"]["occurrences"].as_array_mut().unwrap();
+            rows.push(occurrence("house", holder, "o", 1000.0));
+            let native = &mut document["native"]["f3d"]["xref_references"];
+            native[0]["placement_source"] = json!({"carrier_record_index": 9});
+            let outer: Vec<_> = outer
+                .iter()
+                .map(|x| json!({"path_record_indices": [9, 40], "transform": at(*x)}))
+                .collect();
+            native
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id": "o", "transform": at(100.0), "nested_contained_poses": outer}));
+            document
+        };
+        let house = |holder: Option<&str>, inner: f64, outer: &[f64]| {
+            let mut document = house_document(holder, inner, outer);
+            misplaced(&mut document, crate::PartPositions::Smart).len()
+        };
+        // Without a word from outside, the older place in the house's design is compared.
+        assert_eq!(house(None, 34.1, &[]), 1);
+        assert_eq!(house(None, 34.1, &[110.5, 110.5]), 0);
+        assert_eq!(house(None, 10.5, &[]), 0);
+        assert_eq!(house(None, 10.5, &[120.0]), 1);
+        // Statements that differ say nothing, so the inner one stays.
+        assert_eq!(house(None, 34.1, &[110.5, 120.0]), 1);
+        assert_eq!(house(None, 10.5, &[110.5, 120.0]), 0);
+        // The reader does not use a superseded statement, so it says nothing either.
+        let superseded = |inner: f64| {
+            let mut document = house_document(None, inner, &[120.0]);
+            document["native"]["f3d"]["xref_references"][1]["nested_contained_poses"][0]
+                ["superseded"] = json!(true);
+            misplaced(&mut document, crate::PartPositions::Smart).len()
+        };
+        assert_eq!(superseded(10.5), 0);
+        assert_eq!(superseded(34.1), 1);
+        // The path does not name the frame around the house, so it can only confirm.
+        assert_eq!(house(Some("frame"), 34.1, &[110.5]), 0);
+        assert_eq!(house(Some("frame"), 10.5, &[120.0]), 0);
     }
 
     #[test]
