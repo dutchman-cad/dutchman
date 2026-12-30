@@ -730,6 +730,8 @@ body or a sketch, a trim, or a split whose kept pieces the source doesn't state 
 yet. Curved or noncoplanar tools, incomplete input selections, and
 final-body face selections receive specific refusal reasons; conversion keeps the original
 geometry.
+A split by a face that cadmpeg had to assume stays editable only when SolidCraft's replay up to
+it makes the bodies the file stores right after it.
 A body kept only earlier in the timeline is imported from the source's history body before
 the Split. When a Base Feature already imported that same body, the Split reuses it.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.

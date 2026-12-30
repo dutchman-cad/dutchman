@@ -203,7 +203,9 @@ pub(crate) fn replay(
 
 /// Whether the replay of `design` holds exactly the bodies `stored`: as many, in the same boxes,
 /// and with the volumes and centers of mass the source's are known by. The error says what is
-/// missing. A body that is not known that well on either side is as good as a wrong one.
+/// missing. A body that is not known that well on either side is as good as a wrong one. The boxes
+/// have to agree as closely as those of a whole replay: a body cut by a tilted plane can have the
+/// volume, the face count, and nearly the center of one cut square.
 pub(crate) fn shows(
     cli: &(impl SolidCraftEvaluator + ?Sized),
     timeout: Duration,
@@ -222,7 +224,10 @@ pub(crate) fn shows(
     }
     let replayed = read(&eval).ok_or("SolidCraft could not measure every body there")?;
     match compare(stored, &replayed) {
-        Agreement::Matches { shape: true } => Ok(()),
+        Agreement::Matches { shape: true } if closely(stored, &replayed) => Ok(()),
+        Agreement::Matches { shape: true } => {
+            Err("the boxes of the bodies agree only roughly there".to_owned())
+        }
         Agreement::Matches { .. } if stored.complete && replayed.len() > stored.bodies.len() => {
             Err(format!(
                 "the replay differs: the number of its bodies is {}, and the design stores {}",
@@ -238,6 +243,25 @@ pub(crate) fn shows(
             Err("the bodies are not known closely enough there to compare them".to_owned())
         }
     }
+}
+
+/// Whether each stored body has a replayed one of its own with the same shape in the same box,
+/// both boxes of the stored one within the allowance for a position.
+fn closely(stored: &StoredStep, replayed: &[Replayed]) -> bool {
+    let same_box = |want: &MeasuredBody, got: &Replayed| {
+        let allowed = position_allowance(diagonal(got.bounds));
+        want.bounds.as_ref().is_some_and(|bounds| {
+            within(furthest(bounds.outer, got.bounds), allowed)
+                && (bounds.inner).is_some_and(|inner| within(furthest(inner, got.bounds), allowed))
+        })
+    };
+    let mut free: Vec<&Replayed> = replayed.iter().collect();
+    stored.bodies.iter().all(|want| {
+        let found = free.iter().position(|got| {
+            conflict(want, got).is_none() && same_shape(want, got) && same_box(want, got)
+        });
+        found.map(|index| free.swap_remove(index)).is_some()
+    })
 }
 
 /// How far a box corner may be off: the allowance for a box the source states exactly.
@@ -836,6 +860,32 @@ mod tests {
         );
         refused(&same, |step| step.bodies[0].bounds = None, "closely enough");
         refused(&same, |step| step.complete = false, "closely enough");
+        // Half of a bar, cut by a tilted plane where the source's cut is square: the volume and
+        // the number of faces are the same, and the center is off by less than its allowance.
+        let half = |step: &mut StoredStep, inner: f64| {
+            let body = &mut step.bodies[0];
+            let to = |x: f64| ([0.0; 3], [x, 50.0, 50.0]);
+            body.bounds = Some(StoredBox {
+                outer: to(500.0),
+                inner: Some(to(inner)),
+            });
+            body.volume = Some((1_250_000.0, 0.1));
+            body.centroid = Some(([250.0, 25.0, 25.0], 1e-6));
+        };
+        let bar = |end: f64, center: f64| {
+            let row = serde_json::json!({"volume_mm3": 1_250_000.0, "area_mm2": 105_045.0,
+                "faces": 6, "center_of_mass": [center, 25, 25],
+                "bbox": {"min": [0, 0, 0], "max": [end, 50, 50]}});
+            answer(vec![row], none())
+        };
+        assert_eq!(shown(&bar(500.0, 250.0), |step| half(step, 500.0)), Ok(()));
+        refused(
+            &bar(504.75, 250.08),
+            |step| half(step, 500.0),
+            "only roughly",
+        );
+        // The source's own box is not known that closely.
+        refused(&bar(500.0, 250.0), |step| half(step, 498.0), "only roughly");
         // No answer, and a step that fails, with its name.
         refused(
             &Answer(Err("timed out".into())),

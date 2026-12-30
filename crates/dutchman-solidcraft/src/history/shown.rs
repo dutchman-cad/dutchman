@@ -4,19 +4,14 @@
 //! The finished check comes too late for such a step. It says nothing about a history that stops
 //! later, and by then a stored body can no longer stand in for the step.
 
-use std::time::Duration;
-
-use dutchman_core::time::Instant;
 use serde_json::Value;
 
 use super::{infer, Context, History};
 
-/// How many of these replays one history may take. Each holds every step up to the one it has to
-/// show, so a history with many such steps would take much longer than its finished check.
+/// How many of these replays one mapping of a history may take. Each holds every step up to the
+/// one it has to show, so a history with many such steps would take much longer than its finished
+/// check. They have no time limit: what is kept may not depend on how fast a computer is.
 const MAX_REPLAYS: usize = 4;
-
-/// The time they may take together: a quarter of what one search over candidates gets.
-const TIME: Duration = Duration::from_secs(infer::MEASURE_BUDGET.as_secs() / 4);
 
 /// The replays made to show a step. A design is mapped several times, mostly with the same
 /// steps, so each is kept with what it found. A kept one uses up the allowance as its first run
@@ -25,54 +20,50 @@ const TIME: Duration = Duration::from_secs(infer::MEASURE_BUDGET.as_secs() / 4);
 pub(crate) struct Replays {
     known: Vec<Known>,
     asked: usize,
-    spent: Duration,
 }
 
 struct Known {
+    step: String,
     features: Vec<Value>,
     params: Vec<Value>,
     sheet_rules: Vec<Value>,
     found: Result<(), String>,
-    took: Duration,
 }
 
 impl Replays {
     /// Gives the next mapping of a history the whole allowance.
     pub(crate) fn start(&mut self) {
         self.asked = 0;
-        self.spent = Duration::ZERO;
     }
 
-    /// What the replay `run` of `prefix` finds, unless it is known. `run` gets the time left.
+    /// What the replay `run` of `prefix` finds about its last step, the source feature `step`,
+    /// unless it is known.
     pub(crate) fn of(
         &mut self,
         prefix: &History,
-        run: impl FnOnce(Duration) -> Result<(), String>,
+        step: &str,
+        run: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
-        let left = TIME.saturating_sub(self.spent);
-        if self.asked >= MAX_REPLAYS || left.is_zero() {
+        if self.asked >= MAX_REPLAYS {
             return Err("the replays allowed for such steps of one history are used up".to_owned());
         }
         self.asked = self.asked.saturating_add(1);
         let known = self.known.iter().find(|known| {
-            known.features == prefix.features
+            known.step == step
+                && known.features == prefix.features
                 && known.params == prefix.params
                 && known.sheet_rules == prefix.sheet_rules
         });
         if let Some(known) = known {
-            self.spent = self.spent.saturating_add(known.took);
             return known.found.clone();
         }
-        let started = Instant::now();
-        let found = run(left);
-        let took = started.elapsed();
-        self.spent = self.spent.saturating_add(took);
+        let found = run();
         self.known.push(Known {
+            step: step.to_owned(),
             features: prefix.features.clone(),
             params: prefix.params.clone(),
             sheet_rules: prefix.sheet_rules.clone(),
             found: found.clone(),
-            took,
         });
         found
     }
@@ -92,16 +83,10 @@ fn up_to(mapped: &Value, ctx: &Context, history: &History, params: &[Value]) -> 
     infer::replayable(written, ctx, params)
 }
 
-/// Checks a split whose face pick the decoder assumed. The file has to store more bodies right
-/// after it than right before it, or a split that cuts nothing would match them too.
-pub(super) fn split(
-    feature: &Value,
-    mapped: &Value,
-    ctx: &Context,
-    history: &History,
-    params: &[Value],
-    check: &mut infer::Check<'_>,
-) -> Result<(), String> {
+/// Whether the file stores more bodies right after a split than right before it. A split that
+/// cuts nothing would match a state that lacks it, and one that keeps a single piece leaves no
+/// count to tell the two apart.
+pub(super) fn cuts(feature: &Value, ctx: &Context) -> Result<(), String> {
     let source = feature.get("id").and_then(Value::as_str);
     let source = source.ok_or("it has no id")?;
     let states = ctx
@@ -128,6 +113,21 @@ pub(super) fn split(
     if after <= before {
         return Err("the shapes stored around the step do not show that it cuts a body".to_owned());
     }
+    Ok(())
+}
+
+/// Checks a split whose face pick the decoder assumed, once [`cuts`] has found nothing against
+/// it.
+pub(super) fn split(
+    feature: &Value,
+    mapped: &Value,
+    ctx: &Context,
+    history: &History,
+    params: &[Value],
+    check: &mut infer::Check<'_>,
+) -> Result<(), String> {
+    let source = feature.get("id").and_then(Value::as_str);
+    let source = source.ok_or("it has no id")?;
     check.shows_step(&up_to(mapped, ctx, history, params), source)
 }
 
@@ -155,29 +155,28 @@ mod tests {
                     0 => Err("another body".to_owned()),
                     _ => Ok(()),
                 };
-                let shown = replays.of(&step(n), |time| {
-                    assert!(time <= TIME);
+                let shown = replays.of(&step(n), "step", || {
                     runs += 1;
                     found.clone()
                 });
                 assert_eq!(shown, found);
             }
-            let past = replays.of(&step(99), |_| Ok(()));
+            let past = replays.of(&step(99), "step", || Ok(()));
             assert!(past.unwrap_err().contains("used up"));
         }
         assert_eq!(runs, MAX_REPLAYS);
-        replays.start();
-        replays.spent = TIME;
-        assert!(replays.of(&step(98), |_| Ok(())).is_err());
     }
 
     #[test]
-    fn a_kept_replay_uses_up_its_time_again() {
+    fn a_replay_answers_only_for_the_step_it_was_made_for() {
         let mut replays = Replays::default();
-        assert_eq!(replays.of(&step(1), |_| Ok(())), Ok(()));
-        replays.known[0].took = TIME;
-        replays.start();
-        assert_eq!(replays.of(&step(1), |_| Err("not run".to_owned())), Ok(()));
-        assert!(replays.of(&step(2), |_| Ok(())).is_err());
+        assert_eq!(replays.of(&step(1), "one", || Ok(())), Ok(()));
+        assert_eq!(
+            replays.of(&step(1), "one", || Err("run".to_owned())),
+            Ok(())
+        );
+        assert!(replays
+            .of(&step(1), "two", || Err("run".to_owned()))
+            .is_err());
     }
 }

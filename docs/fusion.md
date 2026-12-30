@@ -739,8 +739,8 @@ SolidCraft replays the history up to and including the Split. Its bodies have to
 file stores there: as many, with the same boxes, volumes, and centers of mass, and as many faces
 where both sides know the number. The Split is not kept when there is no SolidCraft to ask, when the
 replay fails (also at an earlier step, such as a fillet whose edges are only found later), when a
-stored body is known only approximately, or after four such replays or 30 seconds in one history.
-The message says which of these it was.
+stored body is known only approximately, or after four such replays while one history is mapped.
+A Split that keeps only one piece is never kept this way. The message says which of these it was.
 
 A Split that states a setting with an unknown meaning stops with a reason that names the setting.
 

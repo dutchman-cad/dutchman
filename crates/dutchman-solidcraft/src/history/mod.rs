@@ -3540,27 +3540,39 @@ fn map_into(
                 ctx.generated_bodies.clone(),
                 ctx.split_names.clone(),
                 ctx.topological_replay_required,
+                ctx.next_id,
             )
         });
+        // Its notes hold only for a split that is kept.
+        let mut split_notes = Report::default();
         let split = several_sketches::one_sweep_per_chain(feature, &ctx);
         let feature = split.as_ref().unwrap_or(feature);
         let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
             .or_else(|| assumed.clone().filter(|_| !judged && !by_replay))
-        {
+            .or_else(|| {
+                let reason = assumed.as_ref().filter(|_| by_replay)?;
+                let why = shown::cuts(feature, &ctx).err()?;
+                Some(format!("{reason}: {why}"))
+            }) {
             Err(reason)
         } else {
+            let notes = if split_state.is_some() {
+                &mut split_notes
+            } else {
+                &mut *report
+            };
             let mapped = infer::map(
                 feature,
                 &mut ctx,
-                report,
+                notes,
                 &mut history,
                 &params,
                 last_builder == Some(position),
                 check,
             )
             .unwrap_or_else(|| {
-                map_feature(feature, &mut ctx, report, &mut history.features)
+                map_feature(feature, &mut ctx, notes, &mut history.features)
                     .map_err(|why| older_reason(feature, &ctx, &history.features, why))
             });
             let assumed = assumed.and_then(|reason| {
@@ -3582,11 +3594,12 @@ fn map_into(
                 Some(reason) if !mapped.as_ref().is_ok_and(judged_by_result) => {
                     ctx.builds = builds;
                     ctx.named_bodies.truncate(named_bodies);
-                    if let Some((named, generated, names, required)) = split_state {
+                    if let Some((named, generated, names, required, next_id)) = split_state {
                         ctx.named_bodies = named;
                         ctx.generated_bodies = generated;
                         ctx.split_names = names;
                         ctx.topological_replay_required = required;
+                        ctx.next_id = next_id;
                     }
                     ctx.unnamed_bodies = unnamed_bodies;
                     ctx.extra.clear();
@@ -3599,7 +3612,10 @@ fn map_into(
                     history.features.truncate(before);
                     Err(reason)
                 }
-                _ => mapped,
+                _ => {
+                    report.append(split_notes);
+                    mapped
+                }
             }
         };
         // The source's own end cap can show that a step doesn't take its whole sketch, before
