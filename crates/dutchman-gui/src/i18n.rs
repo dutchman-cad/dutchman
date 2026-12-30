@@ -594,6 +594,8 @@ texts! {
     OnshapeLifeboatWaitingToOpen => "onshape_lifeboat.waiting_to_open",
     OnshapeLifeboatNotStarted => "onshape_lifeboat.not_started",
     OnshapeLifeboatDownload => "onshape_lifeboat.download",
+    OnshapeLifeboatInstallNote => "onshape_lifeboat.install_note",
+    OnshapeLifeboatFinishInstaller => "onshape_lifeboat.finish_installer",
     OnshapeLifeboatQueued => "onshape_lifeboat.queued",
     OnshapeLifeboatRunningOf => "onshape_lifeboat.running_of" [done, total],
     OnshapeLifeboatRunning => "onshape_lifeboat.running" [done],

@@ -1198,6 +1198,13 @@ impl App {
         self.onshape.preview_lifeboat(link, cad);
     }
 
+    /// The same panel after a request on a computer without CAD Lifeboat (screenshots only).
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn preview_onshape_lifeboat_missing(&mut self, link: &str, cad: PathBuf) {
+        self.onshape.preview_lifeboat_missing(link, cad);
+    }
+
     /// Replaces the function that starts CAD Lifeboat (UI tests only).
     #[cfg(feature = "test-support")]
     #[doc(hidden)]

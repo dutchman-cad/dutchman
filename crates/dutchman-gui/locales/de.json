@@ -1183,6 +1183,14 @@
     "source": "Download CAD Lifeboat",
     "text": "CAD Lifeboat herunterladen"
   },
+  "onshape_lifeboat.install_note": {
+    "source": "Downloads the installer of the latest release, checks it against the published checksums, and runs it. Your export then starts by itself.",
+    "text": "Lädt das aktuelle Installationsprogramm, prüft es anhand der veröffentlichten Prüfsummen und führt es aus. Danach startet dein Export von selbst."
+  },
+  "onshape_lifeboat.finish_installer": {
+    "source": "Finish CAD Lifeboat's installer. Your export then starts by itself.",
+    "text": "Schließe die Installation von CAD Lifeboat ab. Danach startet dein Export von selbst."
+  },
   "onshape_lifeboat.queued": {
     "source": "Waiting for CAD Lifeboat to start your export.",
     "text": "Warte, bis CAD Lifeboat den Export startet."

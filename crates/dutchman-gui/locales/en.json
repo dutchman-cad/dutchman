@@ -197,6 +197,8 @@
   "onshape_lifeboat.waiting_to_open": "Waiting for CAD Lifeboat to open.",
   "onshape_lifeboat.not_started": "CAD Lifeboat could not be started. Is it installed?",
   "onshape_lifeboat.download": "Download CAD Lifeboat",
+  "onshape_lifeboat.install_note": "Downloads the installer of the latest release, checks it against the published checksums, and runs it. Your export then starts by itself.",
+  "onshape_lifeboat.finish_installer": "Finish CAD Lifeboat's installer. Your export then starts by itself.",
   "onshape_lifeboat.queued": "Waiting for CAD Lifeboat to start your export.",
   "onshape_lifeboat.running_of": "Exporting: {done} of {total} Part Studios done.",
   "onshape_lifeboat.running": "Exporting: {done} Part Studios done.",

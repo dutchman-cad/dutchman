@@ -10856,6 +10856,40 @@ fn batch_review_screenshots(private_review: bool) {
     std::fs::write(dir.join(format!("{test}-{locale}.md")), index).unwrap();
 }
 
+/// The Onshape panel on a computer without CAD Lifeboat. `DUTCHMAN_LANGUAGE` picks the language.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn onshape_lifeboat_missing_screenshot() {
+    let directory = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&directory).unwrap();
+    let cad = tempfile::tempdir().unwrap();
+    let files = cad.path().to_path_buf();
+    let link = format!(
+        "https://cad.onshape.com/documents/{}/w/{}/e/{}",
+        "a".repeat(24),
+        "b".repeat(24),
+        "c".repeat(24)
+    );
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 800.0))
+        .build_eframe(move |cc| {
+            let mut app = test_app(cc);
+            app.preview_solidcraft(Some("0.75.0"));
+            app.preview_onshape_lifeboat_missing(&link, files);
+            app
+        });
+    h.ctx.set_theme(ThemePreference::Light);
+    h.run_steps(16);
+    let language = std::env::var("DUTCHMAN_LANGUAGE").unwrap_or_else(|_| "en".to_owned());
+    h.get_by_label(match language.as_str() {
+        "de" => "CAD Lifeboat installieren",
+        _ => "Install CAD Lifeboat",
+    });
+    let path = directory.join(format!("onshape-lifeboat-missing-{language}.png"));
+    h.render().unwrap().save(path).unwrap();
+}
+
 /// CI's screenshots workflow runs this integration target with test-support enabled.
 #[cfg(feature = "test-support")]
 #[test]

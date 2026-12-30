@@ -933,14 +933,18 @@ URLs, credentials, or conversion diagnostics from private documents.
 ## Without an API key: CAD Lifeboat
 
 This is the first choice in Dutchman's Onshape panel, because it uses no Onshape API calls
-and needs no keys. Install and open the CAD Lifeboat app on the same computer. In the panel,
+and needs no keys. CAD Lifeboat runs on the same computer. In the panel,
 paste a document link and choose **Open with CAD Lifeboat (no API key)**; pressing Enter in the
 link field does the same. Company Onshape
 links work too. Sign in inside CAD Lifeboat. Dutchman saves the export in its output folder,
 as an API fetch does, in a folder named after the document; when no output folder is
 set yet, it asks for one. Dutchman sends the request through local files and does not
 contact Onshape for this path. You can send a request before CAD Lifeboat is open: Dutchman
-says so and offers **Open CAD Lifeboat**, or a download link when CAD Lifeboat is not installed.
+opens it. When CAD Lifeboat is not installed, **Install CAD Lifeboat** downloads the installer of
+its latest release, checks it against the published checksums, and runs it. Dutchman then opens
+CAD Lifeboat and goes on with your link. On a Mac or on Linux, finish
+the installer that opens; Dutchman carries on by itself. If the install fails, Dutchman says why
+and links to CAD Lifeboat's download page.
 
 Dutchman shows progress and offers **Stop**. If Onshape asks CAD Lifeboat to slow down,
 Dutchman shows the time on this computer when it carries on by itself. When finished,
