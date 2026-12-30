@@ -77,7 +77,7 @@ pub(in crate::design_history) fn together(bodies: &[Value]) -> Value {
     out
 }
 
-fn state(n: u32, feature: u32, bodies: &[Value]) -> Value {
+pub(in crate::design_history) fn state(n: u32, feature: u32, bodies: &[Value]) -> Value {
     json!({"id": format!("test:design:evaluation#{n}"),
         "scope": "test:design:product-definition#1", "status": "current",
         "of": {"kind": "state", "value": {"kind": "after",

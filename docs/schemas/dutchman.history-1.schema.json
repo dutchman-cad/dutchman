@@ -414,7 +414,7 @@
       "oneOf": [
         {"properties": {"kind": {"const": "distance"}, "distance": {"$ref": "#/$defs/dimension"}}, "required": ["distance"]},
         {"properties": {"kind": {"enum": ["through_all", "next"]}}},
-        {"properties": {"kind": {"const": "face"}, "faces": {"type": "array", "items": {"$ref": "#/$defs/pick"}}, "offset": {"$ref": "#/$defs/dimension"}}, "required": ["faces"]},
+        {"properties": {"kind": {"const": "face"}, "faces": {"type": "array", "items": {"$ref": "#/$defs/pick"}}, "offset": {"$ref": "#/$defs/dimension"}, "far": {"type": "boolean"}}, "required": ["faces"]},
         {"properties": {"kind": {"const": "plane"}, "plane": {"$ref": "#/$defs/frame"}}, "required": ["plane"]},
         {"properties": {"kind": {"const": "point"}, "at": {"$ref": "#/$defs/vec3"}}, "required": ["at"]}
       ]

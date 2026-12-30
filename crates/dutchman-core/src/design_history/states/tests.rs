@@ -10,9 +10,10 @@ use super::{consumed_by, input_topology, made_by, topology};
 
 use crate::design_history::stored_profile::tests::{block, together};
 use crate::design_history::tests::{
-    blind, construction, cut, datum, design_only, extrude, feature, feature_id, new_body,
+    blind, construction, cut, datum, design_only, extrude, feature, feature_id, native, new_body,
     sketch_id, square_sketch, xyz,
 };
+use crate::Report;
 
 const SCOPE: &str = "test:design:product-definition#1";
 
@@ -1211,19 +1212,433 @@ fn displaced_start_checkpoint_crosses_only_bodyless_steps() {
         .is_none());
 }
 
+/// Gives the first body of `records` the name `name` and stands it elsewhere.
+fn change(records: &mut Value, name: &str) {
+    records["bodies"][0]["name"] = json!(name);
+    records["bodies"][0]["transform"] = json!([
+        [1.0, 0.0, 0.0, 5.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0]
+    ]);
+}
+
 #[test]
-fn pattern_result_inventory_uses_its_exact_state_even_for_existing_bodies() {
-    let ir = history(|earlier, _| vec![state(1, 1, earlier), state(2, 2, earlier)]);
-    let index = super::StateIndex::new(&ir);
-    let result = index.result_bodies(&feature_id(2)).unwrap();
-    assert_eq!(result.len(), 1);
-    assert_eq!(result[0].evaluation, "test:design:evaluation#2");
-    assert_eq!(result[0].id, "synthetic:earlier:body#0");
-    assert!(index.made_by(&feature_id(2)).is_empty());
-    let missing = history(|earlier, _| vec![state(1, 1, earlier)]);
-    assert!(super::StateIndex::new(&missing)
-        .result_bodies(&feature_id(2))
-        .is_none());
+fn only_an_edge_of_a_wire_body_without_faces_is_marked_as_saved() {
+    let id = |of: &str| format!("synthetic:earlier:{of}#saved");
+    // The edges marked after the cut, where a body of `kind` holds `edge` and `change` is made.
+    let marked = |kind: &str, own_edge: bool, change: &dyn Fn(&mut Value)| -> Vec<String> {
+        let ir = history(|earlier, _| {
+            let mut after = earlier.clone();
+            let mut edge = after["edges"][0].clone();
+            if own_edge {
+                edge["id"] = json!(id("edge"));
+                after["edges"].as_array_mut().unwrap().push(edge.clone());
+            }
+            for (arena, record) in [
+                ("bodies", json!({"id": id("body"), "kind": kind})),
+                (
+                    "regions",
+                    json!({"id": id("region"), "body": id("body"), "shells": [id("shell")]}),
+                ),
+                (
+                    "shells",
+                    json!({"id": id("shell"), "region": id("region"),
+                        "members": [{"kind": "wire_edge", "id": edge["id"]}]}),
+                ),
+            ] {
+                after[arena].as_array_mut().unwrap().push(record);
+            }
+            change(&mut after);
+            vec![state(1, 1, earlier), state(2, 2, &after)]
+        });
+        let topology = super::StateIndex::new(&ir)
+            .result_topology(&feature_id(2))
+            .unwrap();
+        let edges = topology["edge_geometry"].as_array().unwrap();
+        // It stays an edge that a pick can name.
+        let named = |edge: &Value| edge["edge"] == json!(id("edge"));
+        assert_eq!(edges.iter().any(named), own_edge);
+        edges
+            .iter()
+            .filter(|edge| edge.get("saved_edge").is_some())
+            .map(|edge| edge["edge"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let none: [String; 0] = [];
+    assert_eq!(marked("wire", true, &|_| {}), [id("edge")]);
+    // The same edge bounds two faces of the cube.
+    assert_eq!(marked("wire", false, &|_| {}), none);
+    // A sheet body is no wire, also where its faces were not read.
+    assert_eq!(marked("sheet", true, &|_| {}), none);
+    // A body with a face is a sheet, whatever its kind says.
+    let faced = |after: &mut Value| after["faces"][0]["shell"] = json!(id("shell"));
+    assert_eq!(marked("wire", true, &faced), none);
+    // The cube holds the edge as well.
+    let shared = |after: &mut Value| {
+        let member = json!({"kind": "wire_edge", "id": id("edge")});
+        let shell = &mut after["shells"][0];
+        if shell["members"].is_null() {
+            shell["members"] = json!([]);
+        }
+        shell["members"].as_array_mut().unwrap().push(member);
+    };
+    assert_eq!(marked("wire", true, &shared), none);
+    // A saved edge has a body with one region, one shell and one edge.
+    let last = |rows: &mut Value| -> Value { rows.as_array().unwrap().last().unwrap().clone() };
+    let two_edges = |after: &mut Value| {
+        let first = after["edges"][0]["id"].clone();
+        let shells = after["shells"].as_array_mut().unwrap();
+        let members = shells.last_mut().unwrap()["members"].as_array_mut();
+        members
+            .unwrap()
+            .push(json!({"kind": "wire_edge", "id": first}));
+    };
+    let two_regions = |after: &mut Value| {
+        let mut region = last(&mut after["regions"]);
+        region["id"] = json!("synthetic:earlier:region#lost");
+        region["shells"] = json!([]);
+        after["regions"].as_array_mut().unwrap().push(region);
+    };
+    assert_eq!(marked("wire", true, &two_edges), none);
+    assert_eq!(marked("wire", true, &two_regions), none);
+
+    // Where a face may be missing, an edge can be all that is left to show it.
+    let row = |arena: &'static str, key: &'static str, value: Value| {
+        move |after: &mut Value| after[arena][0][key] = value.clone()
+    };
+    let loops = |after: &mut Value| {
+        let boundary = &mut after["faces"][0]["loops"];
+        *boundary = json!({"kind": "partial_unspecified", "loops": []});
+    };
+    // Its only face was not read, so nothing is left of a sheet but its body.
+    let hollow = |after: &mut Value| {
+        let body = json!({"id": "synthetic:earlier:body#lost", "kind": "wire"});
+        after["bodies"].as_array_mut().unwrap().push(body);
+    };
+    let without_body = |after: &mut Value| {
+        after["faces"][0]["shell"] = json!("synthetic:earlier:shell#lost");
+    };
+    type Change<'a> = &'a dyn Fn(&mut Value);
+    let lost: [(&str, Change); 6] = [
+        ("body", &row("bodies", "unstated", json!("members"))),
+        (
+            "region",
+            &row("regions", "unstated", json!({"kind": "voids"})),
+        ),
+        ("shell", &row("shells", "unstated", json!("members"))),
+        ("loops", &loops),
+        ("hollow body", &hollow),
+        ("face without a body", &without_body),
+    ];
+    for (what, change) in lost {
+        assert_eq!(marked("wire", true, change), none, "{what}");
+    }
+}
+
+#[test]
+fn a_rewrite_lists_the_changed_bodies_and_leaves_the_others_and_the_wires_out() {
+    let named = |records: &Value, name: &str| -> Value {
+        let text = serde_json::to_string(records).unwrap();
+        serde_json::from_str(&text.replace("synthetic:earlier:", name)).unwrap()
+    };
+    let add = |records: &mut Value, more: &Value| {
+        for (arena, rows) in more.as_object().unwrap() {
+            let rows = rows.as_array().unwrap().iter().cloned();
+            records[arena].as_array_mut().unwrap().extend(rows);
+        }
+    };
+    let wired = |mut records: Value| {
+        let wire = json!({"id": "synthetic:saved:body#0", "kind": "wire"});
+        records["bodies"].as_array_mut().unwrap().push(wire);
+        records
+    };
+    let ir = history(|earlier, _| {
+        let other = named(earlier, "synthetic:other:");
+        let mut before = earlier.clone();
+        add(&mut before, &other);
+        let mut after = before.clone();
+        change(&mut after, "Grid");
+        // Another name and color are no change of the shape.
+        after["bodies"][1]["name"] = json!("Lid");
+        after["bodies"][1]["visible"] = json!(false);
+        add(&mut after, &named(earlier, "synthetic:made:"));
+        vec![state(1, 1, &wired(before)), state(2, 2, &wired(after))]
+    });
+    let rewritten = super::StateIndex::new(&ir)
+        .rewritten(&feature_id(2))
+        .unwrap();
+    let (earlier, other) = ("synthetic:earlier:body#0", "synthetic:other:body#0");
+    assert_eq!(rewritten.held, [earlier, other]);
+    assert_eq!(rewritten.replaced, [earlier]);
+    // Its edges are known by the body that held them; those of the other one are not there.
+    assert_eq!(rewritten.edges.len(), 12);
+    assert!(rewritten
+        .edges
+        .iter()
+        .all(|(edge, body)| { edge.starts_with("synthetic:earlier:") && body == earlier }));
+    let made = "synthetic:made:body#0";
+    assert_eq!(
+        rewritten.results,
+        [
+            (earlier.to_owned(), Some("Grid".to_owned())),
+            // The copy keeps the name of the cube it was made from.
+            (made.to_owned(), Some("unit cube".to_owned()))
+        ]
+    );
+}
+
+#[test]
+fn a_rewritten_body_of_another_component_is_refused() {
+    let ir = history(|_, _| Vec::new());
+    let other = ir
+        .model
+        .product_definitions
+        .iter()
+        .map(|definition| definition.id.as_str())
+        .find(|id| *id != SCOPE)
+        .unwrap()
+        .to_owned();
+    for (owner, own) in [(None, true), (Some(other), false)] {
+        let ir = history(|earlier, _| {
+            let mut after = earlier.clone();
+            change(&mut after, "Grid");
+            let mut second = state(2, 2, &after);
+            if let Some(owner) = &owner {
+                second["content"]["delta"]["owners"] = json!({"synthetic:earlier:body#0": owner});
+            }
+            vec![state(1, 1, earlier), second]
+        });
+        let index = super::StateIndex::new(&ir);
+        let change = index.rewritten(&feature_id(2)).unwrap();
+        let stays = index.stays_in_component(&feature_id(2), &change);
+        assert_eq!(stays.is_ok(), own, "{stays:?}");
+    }
+}
+
+/// The states of a body that the second of three steps changes, each a step by its number.
+fn three_steps(third: Value) -> CadIr {
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Hole", extrude(2, Some(blind(2.0)), cut())),
+            feature(3, "Third", third),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let before = elsewhere(&ir);
+    let mut after = before.clone();
+    change(&mut after, "Grid");
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, 1, &before), state(2, 2, &after)]);
+    crate::ir_wire::from_str(&wire.to_string()).unwrap()
+}
+
+fn doubts(ir: &CadIr, code: &str, detail: &str) -> super::Doubts {
+    let mut report = crate::Report::default();
+    report.push_coded(crate::Severity::Info, "history", code, detail);
+    super::Doubts::read(report.losses(), ir)
+}
+
+#[test]
+fn a_rewrite_needs_states_the_file_itself_places() {
+    const STREAM: &str = "Asset[Active]/Breps.BlobParts/BREP.1.smbh";
+    let ir = three_steps(extrude(2, Some(blind(1.0)), cut()));
+    let timeline = ir.design.scopes[0].roots[0].as_str().to_owned();
+    let inferred = |step: u32| {
+        (
+            "f3d/history.state-inferred",
+            format!("scope {SCOPE}: the state after feature {} is taken to be state 7 of {STREAM}: its parameter scope binds none of them.", feature_id(step)),
+        )
+    };
+    let short = |step: u32| {
+        (
+            "f3d/history.state-tail-assumed",
+            format!("scope {SCOPE}: no timeline position joins the states 8, 9 of {STREAM}, which it stores after state 7 of feature {}. They are the states of scopes that the timeline does not list.", feature_id(step)),
+        )
+    };
+    let damaged = "An ASM history span remains opaque because record framing failed: x.";
+    for ((code, detail), usable) in [
+        // The state before the step, the one after it, and a later one.
+        (inferred(1), false),
+        (inferred(2), false),
+        (inferred(3), true),
+        (short(1), false),
+        (short(2), false),
+        (short(3), true),
+        (
+            (
+                "f3d/history.state-inferred",
+                format!("scope {SCOPE}: worded in another way."),
+            ),
+            false,
+        ),
+        (
+            ("f3d/history.record-framing-failed", damaged.to_owned()),
+            false,
+        ),
+        (
+            (
+                "f3d/history.record-framing-failed",
+                format!("xref Bracket: {damaged}"),
+            ),
+            true,
+        ),
+        (
+            (
+                "f3d/history.rollback-unread",
+                format!("timeline {timeline}: rollback marker not read"),
+            ),
+            false,
+        ),
+        (
+            (
+                "f3d/history.rollback-bound-unread",
+                "timeline test:other: the item is unread".to_owned(),
+            ),
+            false,
+        ),
+    ] {
+        let mut index = super::StateIndex::new(&ir);
+        assert!(index.rewritten(&feature_id(2)).is_ok());
+        index.doubt(doubts(&ir, code, &detail));
+        let read = index.rewritten(&feature_id(2));
+        assert_eq!(read.is_ok(), usable, "{detail}");
+        // The readings that ask less keep what they had.
+        assert!(!index.rests_on_assumed(&feature_id(2)), "{detail}");
+        assert!(index.touched_bodies(&feature_id(2)).is_ok());
+    }
+}
+
+#[test]
+fn a_later_step_that_may_give_the_body_away_leaves_its_owner_unknown() {
+    let body_to_component = || crate::design_history::tests::native("f3d:BodyToComponent");
+    let stays = |ir: &CadIr| {
+        let index = super::StateIndex::new(ir);
+        let change = index.rewritten(&feature_id(2)).unwrap();
+        index.stays_in_component(&feature_id(2), &change).is_ok()
+    };
+    assert!(stays(&three_steps(extrude(2, Some(blind(1.0)), cut()))));
+    let given = three_steps(body_to_component());
+    assert!(!stays(&given));
+    // With one component there is no other to give it to.
+    let mut single = given.clone();
+    single
+        .model
+        .product_definitions
+        .retain(|definition| definition.id.as_str() == SCOPE);
+    assert!(stays(&single));
+    // A body that is gone before that step is not the one it moves.
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Hole", extrude(2, Some(blind(2.0)), cut())),
+            feature(3, "Join", extrude(2, Some(blind(1.0)), cut())),
+            feature(4, "Give", body_to_component()),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let before = elsewhere(&ir);
+    let mut after = before.clone();
+    change(&mut after, "Grid");
+    let other = named_body(&before, "other");
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([
+        state(1, 1, &before),
+        state(2, 2, &after),
+        state(3, 3, &other)
+    ]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    assert!(stays(&ir));
+}
+
+#[test]
+fn an_assumed_owner_is_a_doubt_only_beside_another_component() {
+    let body = "synthetic:earlier:body#0";
+    let several = three_steps(extrude(2, Some(blind(1.0)), cut()));
+    let mut single = several.clone();
+    single
+        .model
+        .product_definitions
+        .retain(|definition| definition.id.as_str() == SCOPE);
+    let named = format!("scope {SCOPE}: the states after its timeline items give the consumed bodies {body} of x/BREP.1.smbh the owner {SCOPE} that their entity cluster places them in, because their body-map pairs state no Body-container component owner.");
+    let counted =
+        "2 solved body binding(s) have no unique admitted Body-container component owner.";
+    let code = "f3d/assembly.component-body-owner-fallback";
+    let unresolved = "f3d/assembly.component-body-owner-unresolved";
+    for (code, detail, sure) in [
+        (code, named, false),
+        (unresolved, counted.to_owned(), false),
+        // The owners of an inserted design say nothing about this one's.
+        (unresolved, format!("xref Bracket: {counted}"), true),
+    ] {
+        for (ir, expected) in [(&several, sure), (&single, true)] {
+            let mut index = super::StateIndex::new(ir);
+            index.doubt(doubts(ir, code, &detail));
+            let change = index.rewritten(&feature_id(2)).unwrap();
+            let stays = index.stays_in_component(&feature_id(2), &change);
+            assert_eq!(stays.is_ok(), expected, "{detail}");
+        }
+    }
+}
+
+#[test]
+fn a_part_slice_rewrites_only_bodies_the_part_ends_with() {
+    let whole = history(|_, _| Vec::new());
+    let cube = crate::ir_wire::to_value(&whole).unwrap()["geometry"].clone();
+    let hole = || extrude(2, Some(blind(1.0)), cut());
+    let given = || crate::design_history::tests::native("f3d:BodyToComponent");
+    for (own, last, foreign) in [
+        (true, hole(), false),
+        (false, hole(), true),
+        // The part ends with the body because a later step gave it to the part.
+        (true, given(), true),
+    ] {
+        let mut wire = crate::ir_wire::to_value(&three_steps(last)).unwrap();
+        let earlier = elsewhere(&whole);
+        let before = if own { &cube } else { &earlier };
+        let mut after = before.clone();
+        change(&mut after, "Grid");
+        wire["design"]["evaluations"] = json!([state(1, 1, before), state(2, 2, &after)]);
+        let timeline = wire["design"]["containers"][0]["value"]["id"].to_string();
+        let text = wire
+            .to_string()
+            .replace(&timeline, "\"dutchman:slice:container#timeline\"");
+        let ir = crate::ir_wire::from_str(&text).unwrap();
+        assert!(crate::assembly::is_slice(&ir.design));
+        let index = super::StateIndex::new(&ir);
+        let change = index.rewritten(&feature_id(2)).unwrap();
+        let stays = index.stays_in_component(&feature_id(2), &change);
+        assert_eq!(stays.is_err(), foreign, "{stays:?}");
+    }
+}
+
+#[test]
+fn a_rewrite_by_the_last_step_leaves_the_finished_design() {
+    let ir = history(|_, _| Vec::new());
+    let geometry = crate::ir_wire::to_value(&ir).unwrap()["geometry"].clone();
+    let ir = history(|_, _| {
+        let mut before = geometry.clone();
+        change(&mut before, "Seed");
+        vec![state(1, 1, &before)]
+    });
+    // Nothing says that the finished design is what the last step left.
+    assert!(super::StateIndex::new(&ir)
+        .rewritten(&feature_id(2))
+        .is_err());
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let cube = "synthetic:cube:body#0";
+    wire["design"]["scopes"][0]["current"] = json!([{"status": "current",
+        "at": {"kind": "after", "value": {"kind": "feature", "value": feature_id(2)}},
+        "bodies": [cube], "poses": []}]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let rewritten = super::StateIndex::new(&ir)
+        .rewritten(&feature_id(2))
+        .unwrap();
+    assert_eq!(rewritten.replaced, [cube]);
+    assert_eq!(rewritten.results.len(), 1);
+    assert_eq!(rewritten.results[0].0, cube);
 }
 
 #[test]
@@ -4048,6 +4463,685 @@ fn joined(first: &Value, second: &Value) -> Value {
     all
 }
 
+const PASTE: &str = "f3d:design:feature#2";
+const OTHER: &str = "test:design:product-definition#2";
+
+/// The one source a paste states: the body `resolved`, or only the source's own record of it.
+fn paste_source(resolved: Option<&str>) -> Value {
+    let mut pick = json!({"target":{"kind":"native","value":{}},
+        "native":{"codec":"f3d","value":{"kind":"integers","value":[41]}}});
+    if let Some(body) = resolved {
+        pick["resolved"] = json!([{"kind":"body","value":body}]);
+    }
+    json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}})
+}
+
+fn copy_of(resolved: Option<&str>) -> Value {
+    json!({"kind":"extract","value":{"source":paste_source(resolved),
+        "native_options":{},"source_settings":{}}})
+}
+
+/// The bodies `(name, x)` of one state, and the definition that owns each, where it is stated.
+type Held<'a> = &'a [(&'a str, f64, Option<&'a str>)];
+
+/// Projects a base extrude and the paste `operation`, with `before` and `after` stored around
+/// the paste. Returns the paste's row and the report's messages.
+fn project_paste(operation: Value, before: Option<Held>, after: Held) -> (Value, String) {
+    project_paste_with(operation, before, after, &[], |_| {})
+}
+
+/// [`project_paste`], after the reader reported `losses` as `(code, text)`, with the document
+/// changed by `edit`.
+fn project_paste_with(
+    operation: Value,
+    before: Option<Held>,
+    after: Held,
+    losses: &[(&str, &str)],
+    edit: impl FnOnce(&mut Value),
+) -> (Value, String) {
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Paste", operation),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let earlier = elsewhere(&ir);
+    let stored = |n: u32, held: Held| {
+        let records = held
+            .iter()
+            .map(|(name, x, _)| placed_copy(&earlier, name, *x))
+            .reduce(|all, more| joined(&all, &more))
+            .unwrap();
+        let mut row = state(n, n, &records);
+        for (name, _, owner) in held {
+            if let Some(owner) = owner {
+                row["content"]["delta"]["owners"][format!("synthetic:{name}:body#0")] =
+                    json!(owner);
+            }
+        }
+        row
+    };
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["model"]["product_definitions"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"id": OTHER, "storage": {"kind": "embedded"}, "bom_properties": {},
+            "bodies": [], "occurrences": [], "instance_bodies": []}),
+        );
+    let mut states: Vec<Value> = before.map(|held| stored(1, held)).into_iter().collect();
+    states.push(stored(2, after));
+    wire["design"]["evaluations"] = Value::Array(states);
+    edit(&mut wire);
+    let text = wire.to_string().replace(&feature_id(2), PASTE);
+    let ir = crate::ir_wire::from_str(&text).unwrap();
+    let mut report = Report::default();
+    for (code, text) in losses {
+        let text = format!("scope {SCOPE}: {text}");
+        report.push_coded(crate::Severity::Info, *code, code, text);
+    }
+    let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+    let row = rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == PASTE)
+        .unwrap()
+        .clone();
+    let messages: Vec<String> = report.losses().iter().map(|l| l.detail.clone()).collect();
+    (row, messages.join("\n"))
+}
+
+const SOURCE: &str = "synthetic:source:body#0";
+
+#[test]
+fn a_copied_body_is_rebuilt_from_the_source_the_states_prove() {
+    // With one component's owner on both sides, and with none stated, as in a part's slice.
+    for owner in [None, Some(SCOPE)] {
+        let source = ("source", 20.0, owner);
+        let (row, messages) = project_paste(
+            copy_of(Some(SOURCE)),
+            Some(&[source, ("other", 60.0, owner)]),
+            &[source, ("other", 60.0, owner), ("pasted", 20.0, owner)],
+        );
+        let operation = &row["definition"]["value"];
+        assert_eq!(operation["kind"], "move_body", "{row} {messages}");
+        assert_eq!(operation["value"]["copies"], 1);
+        assert_eq!(operation["value"]["translation"], xyz([0.0; 3]));
+        assert_eq!(
+            operation["value"]["bodies"]["value"]["bodies"],
+            json!([SOURCE])
+        );
+        // The writer has the stored copy at hand where it has no source body to copy.
+        assert_eq!(
+            operation["value"]["stored"],
+            json!(["synthetic:pasted:body#0"])
+        );
+        assert_eq!(row["outputs"], json!(["synthetic:pasted:body#0"]));
+    }
+}
+
+/// Why a paste's row holds its bodies as stored ones instead of a copy.
+fn unsourced(row: &Value) -> &str {
+    let why = row["definition"]["value"]["value"]["unsourced"]
+        .as_str()
+        .unwrap_or_default();
+    // The step was written, so its note must not read like a refusal.
+    assert!(!why.contains("not supported"), "{why}");
+    why
+}
+
+#[test]
+fn a_copy_whose_source_the_states_do_not_prove_is_a_stored_body() {
+    let source = ("source", 20.0, None);
+    let other = ("other", 60.0, None);
+    let pasted = ("pasted", 20.0, None);
+    let stored = |operation: Value, before: Held, after: Held, reason: &str| {
+        let (row, messages) = project_paste(operation, Some(before), after);
+        let held = &row["definition"]["value"];
+        assert_eq!(held["kind"], "base_feature", "{row} {messages}");
+        assert_eq!(
+            held["value"]["bodies"]["value"]["bodies"],
+            json!(["synthetic:pasted:body#0"])
+        );
+        assert_eq!(row["outputs"], json!(["synthetic:pasted:body#0"]));
+        assert!(unsourced(&row).contains(reason), "{row}");
+    };
+    let shape = "is not the shape of the source body it states";
+    // The pick names another body than the one that was copied.
+    stored(
+        copy_of(Some("synthetic:other:body#0")),
+        &[source, other],
+        &[source, other, pasted],
+        shape,
+    );
+    stored(
+        copy_of(Some(SOURCE)),
+        &[source],
+        &[source, ("pasted", 21.0, None)],
+        shape,
+    );
+    stored(
+        copy_of(None),
+        &[source],
+        &[source, pasted],
+        "its source body is not resolved",
+    );
+    stored(
+        copy_of(Some(SOURCE)),
+        &[other],
+        &[other, pasted],
+        "its source body is not in the state before it",
+    );
+}
+
+#[test]
+fn a_copy_whose_stored_result_is_not_clear_is_refused() {
+    let source = ("source", 20.0, None);
+    let other = ("other", 60.0, None);
+    let pasted = ("pasted", 20.0, None);
+    let refused = |operation: Value, before: Option<Held>, after: Held, reason: &str| {
+        let (row, messages) = project_paste(operation, before, after);
+        assert_eq!(row["definition"]["value"]["kind"], "native", "{row}");
+        assert!(messages.contains(reason), "{messages}");
+    };
+    let copy = || copy_of(Some(SOURCE));
+    // Another body changes its shape or goes, more bodies come, or the state before is not
+    // stored.
+    refused(
+        copy(),
+        Some(&[source, other]),
+        &[source, ("other", 61.0, None), pasted],
+        "changing other bodies",
+    );
+    refused(copy(), Some(&[source]), &[pasted], "changing other bodies");
+    refused(
+        copy(),
+        Some(&[source]),
+        &[source, pasted, other],
+        "2 new bodies where it pastes 1",
+    );
+    refused(copy(), None, &[source, pasted], "input");
+    refused(copy_of(None), None, &[source, pasted], "input");
+}
+
+#[test]
+fn a_paste_beside_a_body_that_only_changed_its_records_is_a_stored_body() {
+    let source = ("source", 20.0, None);
+    let (row, messages) = project_paste_with(
+        copy_of(Some(SOURCE)),
+        Some(&[source]),
+        &[source, ("pasted", 20.0, None)],
+        &[],
+        |wire| {
+            let records = &mut wire["design"]["evaluations"][1]["content"]["delta"]["records"];
+            let body = records["bodies"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row["id"] == SOURCE)
+                .unwrap();
+            body["name"] = json!("Renamed");
+        },
+    );
+    let kind = &row["definition"]["value"]["kind"];
+    assert_eq!(kind, "base_feature", "{row} {messages}");
+    assert!(unsourced(&row).contains("changing other bodies"), "{row}");
+}
+
+#[test]
+fn a_paste_beside_too_many_changed_bodies_is_refused() {
+    let source = ("source", 20.0, None);
+    for (count, kind) in [(16_u32, "base_feature"), (17, "native")] {
+        let names: Vec<String> = (0..count).map(|n| format!("beside{n}")).collect();
+        let mut held = vec![source];
+        for (at, name) in names.iter().enumerate() {
+            held.push((name.as_str(), 60.0 + 40.0 * at as f64, None));
+        }
+        let mut after = held.clone();
+        after.push(("pasted", 20.0, None));
+        let (row, messages) = project_paste_with(copy_of(None), Some(&held), &after, &[], |wire| {
+            let records = &mut wire["design"]["evaluations"][1]["content"]["delta"]["records"];
+            for body in records["bodies"].as_array_mut().unwrap() {
+                if body["id"].as_str().unwrap().contains(":beside") {
+                    body["name"] = json!("Renamed");
+                }
+            }
+        });
+        let found = &row["definition"]["value"]["kind"];
+        assert_eq!(found, kind, "{count} {messages}");
+    }
+}
+
+#[test]
+fn a_pasted_body_of_an_open_component_has_to_end_where_it_was_pasted() {
+    let source = ("source", 20.0, Some(SCOPE));
+    // A later item can have moved the body to another component.
+    for (end, kind) in [(20.0, "base_feature"), (25.0, "native")] {
+        let later = feature(3, "Later", native("f3d:BodyToComponent"));
+        let (row, messages) = project_paste_with(
+            copy_of(None),
+            Some(&[source]),
+            &[source, ("pasted", 20.0, Some(SCOPE))],
+            &[],
+            move |wire| {
+                let cube = wire["geometry"].to_string();
+                let cube = cube.replace("synthetic:cube:", "synthetic:earlier:");
+                let cube = serde_json::from_str(&cube).unwrap();
+                wire["geometry"] = joined(&wire["geometry"], &placed_copy(&cube, "pasted", end));
+                let member = json!({"kind":"feature","value":later["id"]});
+                let design = &mut wire["design"];
+                design["features"].as_array_mut().unwrap().push(later);
+                let members = &mut design["containers"][0]["value"]["members"];
+                members.as_array_mut().unwrap().push(member);
+            },
+        );
+        let found = &row["definition"]["value"]["kind"];
+        assert_eq!(found, kind, "{end} {messages}");
+    }
+}
+
+#[test]
+fn several_bodies_copied_in_one_paste_are_stored_bodies() {
+    let mut copy = copy_of(Some(SOURCE));
+    let picks = &mut copy["value"]["source"]["picks"]["value"];
+    let mut second = picks[0].clone();
+    second["native"]["value"]["value"] = json!([42]);
+    second["resolved"][0]["value"] = json!("synthetic:other:body#0");
+    picks.as_array_mut().unwrap().push(second);
+    let held = [("source", 20.0, None), ("other", 60.0, None)];
+    let made = [("pasted", 20.0, None), ("second", 60.0, None)];
+    let (row, messages) = project_paste(
+        copy.clone(),
+        Some(&held),
+        &[held[0], held[1], made[0], made[1]],
+    );
+    let operation = &row["definition"]["value"];
+    assert_eq!(operation["kind"], "base_feature", "{row} {messages}");
+    let all = json!(["synthetic:pasted:body#0", "synthetic:second:body#0"]);
+    assert_eq!(operation["value"]["bodies"]["value"]["bodies"], all);
+    assert!(unsourced(&row).contains("several bodies"), "{row}");
+    // One of the two is not there, also when its pick is not resolved.
+    let mut unread = copy.clone();
+    let pick = unread["value"]["source"]["picks"]["value"][1].as_object_mut();
+    pick.unwrap().remove("resolved");
+    let one = [held[0], held[1], made[0]];
+    for paste in [copy, unread.clone()] {
+        let (row, _) = project_paste(paste, Some(&held), &one);
+        assert_eq!(row["definition"]["value"]["kind"], "native", "{row}");
+    }
+    let (row, _) = project_paste(unread, Some(&held), &[held[0], held[1], made[0], made[1]]);
+    assert_eq!(row["definition"]["value"]["kind"], "base_feature", "{row}");
+}
+
+#[test]
+fn a_body_copied_into_another_component_is_a_stored_body() {
+    let source = ("source", 20.0, Some(SCOPE));
+    // In the other component's coordinates the copy can lie elsewhere.
+    let (row, messages) = project_paste(
+        copy_of(Some(SOURCE)),
+        Some(&[source]),
+        &[source, ("pasted", 5.0, Some(OTHER))],
+    );
+    let operation = &row["definition"]["value"];
+    assert_eq!(operation["kind"], "base_feature", "{row} {messages}");
+    assert_eq!(
+        operation["value"]["bodies"]["value"]["bodies"],
+        json!(["synthetic:pasted:body#0"])
+    );
+    assert!(!row.to_string().contains(SOURCE), "{row}");
+    // The timeline is the other component's, and the step states no component.
+    assert_eq!(row["product_definition"], OTHER);
+    // A body whose owner no state gives belongs to the component whose timeline this is (CADIR
+    // §5.4), whichever of the two it is.
+    for (from, to, kind) in [
+        (Some(SCOPE), None, "move_body"),
+        (None, Some(SCOPE), "move_body"),
+        (None, Some(OTHER), "base_feature"),
+        (Some(OTHER), None, "base_feature"),
+    ] {
+        let source = ("source", 20.0, from);
+        let (row, messages) = project_paste(
+            copy_of(Some(SOURCE)),
+            Some(&[source]),
+            &[source, ("pasted", 20.0, to)],
+        );
+        let found = &row["definition"]["value"]["kind"];
+        assert_eq!(found, kind, "{from:?} {to:?} {messages}");
+    }
+}
+
+/// A cut and paste as cadmpeg states it: stored bodies linked to a source that goes.
+fn cut_of(resolved: Option<&str>) -> Value {
+    json!({"kind":"stored","value":{"bodies":["synthetic:pasted:body#0"],"tessellations":[],
+        "origin":{"kind":"linked","source":paste_source(resolved)},
+        "native_options":{"f3d:source_removed":
+            {"kind":"bool","value":{"kind":"literal","value":true}}},
+        "source_settings":{}}})
+}
+
+#[test]
+fn a_cut_body_never_stays_beside_its_paste() {
+    use crate::design_history::{kept_copy, KeptCopy};
+    let source = ("source", 20.0, Some(SCOPE));
+    let elsewhere = ("pasted", 5.0, Some(OTHER));
+    let within = ("pasted", 20.0, Some(SCOPE));
+    let project = |operation: &Value, after: Held| {
+        let (row, messages) = project_paste(operation.clone(), Some(&[source]), after);
+        let kept = match kept_copy(PASTE, operation, &row) {
+            Some(KeptCopy::Stored(bodies)) => bodies,
+            _ => Vec::new(),
+        };
+        let kind = row["definition"]["value"]["kind"].clone();
+        (kind, kept, messages)
+    };
+    let cut = cut_of(Some(SOURCE));
+    // The part the body lands in keeps it as a stored body; the whole design stops there.
+    let (kind, kept, messages) = project(&cut, &[elsewhere]);
+    assert_eq!(kind, "native");
+    assert_eq!(kept, ["synthetic:pasted:body#0"]);
+    assert!(messages.contains("into another component"), "{messages}");
+    for (operation, after, reason) in [
+        (&cut, &[within][..], "takes a body out of its component"),
+        // The states still hold the source.
+        (&cut, &[source, elsewhere][..], "changing other bodies"),
+        (
+            &cut_of(None),
+            &[elsewhere][..],
+            "its source body is not resolved",
+        ),
+    ] {
+        let (kind, kept, messages) = project(operation, after);
+        assert_eq!(kind, "native");
+        assert!(kept.is_empty(), "{kept:?}");
+        assert!(messages.contains(reason), "{messages}");
+    }
+    // Without the option the states show what goes: a body of the same component would be there
+    // twice. One of another component is for its own part to leave.
+    let mut plain = cut;
+    plain["value"]["native_options"] = json!({});
+    for (after, expected) in [
+        (&[within][..], "native"),
+        (&[elsewhere][..], "base_feature"),
+        (&[source, within][..], "base_feature"),
+    ] {
+        let (kind, _, messages) = project(&plain, after);
+        assert_eq!(kind, expected, "{messages}");
+    }
+}
+
+#[test]
+fn a_copy_is_compared_by_its_surfaces_and_not_by_its_corners_alone() {
+    let source = ("source", 20.0, None);
+    let project = |edit: fn(&mut Value)| {
+        project_paste_with(
+            copy_of(Some(SOURCE)),
+            Some(&[source]),
+            &[source, ("pasted", 20.0, None)],
+            &[],
+            edit,
+        )
+    };
+    let (row, messages) = project(|_| {});
+    assert_eq!(
+        row["definition"]["value"]["kind"], "move_body",
+        "{messages}"
+    );
+    // The copy's corners stay; one of its planes lies elsewhere.
+    let (row, messages) = project(|wire| {
+        let records = &mut wire["design"]["evaluations"][1]["content"]["delta"]["records"];
+        let surface = records["surfaces"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"].as_str().unwrap().starts_with("synthetic:pasted:"))
+            .unwrap();
+        fn shift(value: &mut Value) -> bool {
+            if let Some(x) = value.pointer_mut("/origin/x") {
+                *x = json!(x.as_f64().unwrap() + 0.5);
+                return true;
+            }
+            match value {
+                Value::Object(fields) => fields.values_mut().any(shift),
+                _ => false,
+            }
+        }
+        assert!(shift(&mut surface["geometry"]));
+    });
+    let kind = &row["definition"]["value"]["kind"];
+    assert_eq!(kind, "base_feature", "{row} {messages}");
+    assert!(
+        unsourced(&row).contains("is not the shape of the source"),
+        "{row}"
+    );
+}
+
+#[test]
+fn a_copy_of_one_of_two_equal_bodies_in_one_place_is_a_stored_body() {
+    let source = ("source", 20.0, Some(SCOPE));
+    let pasted = ("pasted", 20.0, Some(SCOPE));
+    for (twin, kind) in [
+        (("twin", 20.0, Some(SCOPE)), "base_feature"),
+        (("twin", 21.0, Some(SCOPE)), "move_body"),
+        // In another component the same numbers are another place.
+        (("twin", 20.0, Some(OTHER)), "move_body"),
+    ] {
+        let (row, messages) = project_paste(
+            copy_of(Some(SOURCE)),
+            Some(&[source, twin]),
+            &[source, twin, pasted],
+        );
+        let found = &row["definition"]["value"]["kind"];
+        assert_eq!(found, kind, "{messages}");
+        let ambiguous = unsourced(&row).contains("another body with the same shape");
+        assert_eq!(ambiguous, kind == "base_feature", "{row}");
+    }
+}
+
+#[test]
+fn an_assumed_owner_proves_no_component() {
+    let source = ("source", 20.0, Some(SCOPE));
+    let after = [source, ("pasted", 5.0, Some(OTHER))];
+    let assumed = |body: &str| {
+        format!("the states after its timeline items give the bodies {body} of x.smbh the owner {OTHER} of the current bodies of that history; the file states no owner for them.")
+    };
+    let fallback = |body: &str| {
+        format!("the states after its timeline items give the consumed bodies {body} of x.smbh the owner {SCOPE} that their entity cluster places them in, because x.")
+    };
+    let pasted = "synthetic:pasted:body#0";
+    for (code, text, kind) in [
+        ("f3d/history.state-owner-assumed", assumed(pasted), "native"),
+        (
+            "f3d/assembly.component-body-owner-fallback",
+            // The states still say for certain what was pasted, and where.
+            fallback(SOURCE),
+            "base_feature",
+        ),
+        // A text that names no body can mean any.
+        (
+            "f3d/assembly.component-body-owner-unresolved",
+            "1 solved body binding has no owner.".to_owned(),
+            "native",
+        ),
+        (
+            "f3d/assembly.component-body-owner-roster-assumed",
+            "1 solved body binding takes the component of a roster as its owner.".to_owned(),
+            "native",
+        ),
+        (
+            "f3d/history.state-owner-assumed",
+            assumed("synthetic:cube:body#0"),
+            "base_feature",
+        ),
+    ] {
+        let (row, messages) = project_paste_with(
+            copy_of(Some(SOURCE)),
+            Some(&[source]),
+            &after,
+            &[(code, text.as_str())],
+            |_| {},
+        );
+        assert_eq!(row["definition"]["value"]["kind"], kind, "{messages}");
+        let unsure = "do not show for certain which component";
+        assert_eq!(messages.contains(unsure), kind == "native", "{messages}");
+        let source = text.contains(SOURCE);
+        assert_eq!(unsourced(&row).contains(unsure), source, "{row}");
+    }
+}
+
+#[test]
+fn a_later_item_that_can_move_a_body_leaves_the_components_open() {
+    let source = ("source", 20.0, Some(SCOPE));
+    let project = |later: &str, to: &str| {
+        let later = feature(3, "Later", native(later));
+        project_paste_with(
+            copy_of(Some(SOURCE)),
+            Some(&[source]),
+            &[source, ("pasted", 20.0, Some(to))],
+            &[],
+            move |wire| {
+                let member = json!({"kind":"feature","value":later["id"]});
+                let design = &mut wire["design"];
+                design["features"].as_array_mut().unwrap().push(later);
+                let members = &mut design["containers"][0]["value"]["members"];
+                members.as_array_mut().unwrap().push(member);
+            },
+        )
+    };
+    for (later, to, kind) in [
+        ("f3d:BodyToComponent", OTHER, "native"),
+        ("f3d:Ground", OTHER, "base_feature"),
+        // Both end in one component, so one part holds both.
+        ("f3d:BodyToComponent", SCOPE, "move_body"),
+    ] {
+        let (row, messages) = project(later, to);
+        let found = &row["definition"]["value"]["kind"];
+        assert_eq!(found, kind, "{later} {messages}");
+        // The stored copy can have the coordinates of another component.
+        assert!(row["definition"]["value"]["value"]["stored"].is_null());
+        let open = messages.contains("a later step can have moved");
+        assert_eq!(open, kind == "native", "{messages}");
+    }
+}
+
+#[test]
+fn a_pasted_component_stops_the_history_only_when_it_changes_its_own_component() {
+    let source = |owner| ("source", 20.0, owner);
+    let pasted = |owner| ("pasted", 20.0, owner);
+    let (here, there) = (Some(SCOPE), Some(OTHER));
+    for (before, after, stops) in [
+        (
+            Some(&[source(None)][..]),
+            &[source(None), pasted(None)][..],
+            true,
+        ),
+        (
+            Some(&[source(here)][..]),
+            &[source(here), pasted(here)][..],
+            true,
+        ),
+        // Paste New: the body is the new component's.
+        (
+            Some(&[source(here)][..]),
+            &[source(here), pasted(there)][..],
+            false,
+        ),
+        (Some(&[source(here)][..]), &[source(here)][..], false),
+        (None, &[source(None), pasted(None)][..], false),
+    ] {
+        let (row, messages) = project_paste(native("f3d:CopyPaste"), before, after);
+        let refused = messages.contains("a pasted component that changes the design's bodies");
+        assert_eq!(refused, stops, "{messages}");
+        // Under its own kind the writer leaves the step out; under another it stops.
+        let own = row["definition"]["value"]["value"]["kind"] == "f3d:CopyPaste";
+        assert_eq!(own, !stops, "{row}");
+    }
+}
+
+#[test]
+fn a_body_that_only_changes_its_id_is_no_change_of_a_pasted_component() {
+    let source = |owner| ("source", 20.0, owner);
+    let pasted = |owner| ("pasted", 20.0, owner);
+    let (here, there) = (Some(SCOPE), Some(OTHER));
+    for (after, faces, stops) in [
+        (&[source(here)][..], "same", false),
+        (&[source(here), pasted(there)][..], "same", false),
+        // It moved to another component as well.
+        (&[source(there)][..], "same", true),
+        // Another body was made beside it.
+        (&[source(here), pasted(here)][..], "same", true),
+        // Its faces go on in two bodies.
+        (&[source(here), pasted(here)][..], "split", true),
+        // It was cut or joined as well, so one of its faces is another.
+        (&[source(here)][..], "changed", true),
+    ] {
+        let (_, messages) = project_paste_with(
+            native("f3d:CopyPaste"),
+            Some(&[source(here)]),
+            after,
+            &[],
+            |wire| {
+                // The body keeps its faces under a new id.
+                let states = wire["design"]["evaluations"].as_array_mut().unwrap();
+                let renamed = states[1]
+                    .to_string()
+                    .replace(SOURCE, "synthetic:new:body#0");
+                states[1] = serde_json::from_str(&renamed).unwrap();
+                if faces == "changed" {
+                    let rows = states[1].pointer("/content/delta/records/faces").unwrap();
+                    let face = rows[0]["id"].to_string();
+                    let changed = states[1]
+                        .to_string()
+                        .replace(&face, "\"synthetic:cut:face#0\"");
+                    states[1] = serde_json::from_str(&changed).unwrap();
+                }
+                if faces == "split" {
+                    let faces = states[1].pointer_mut("/content/delta/records/faces");
+                    let faces = faces.unwrap().as_array_mut().unwrap();
+                    let made = faces
+                        .iter()
+                        .find(|face| face["id"].as_str().unwrap().contains(":pasted:"))
+                        .unwrap()["shell"]
+                        .clone();
+                    let kept = faces
+                        .iter_mut()
+                        .find(|face| face["id"].as_str().unwrap().contains(":source:"));
+                    kept.unwrap()["shell"] = made;
+                }
+            },
+        );
+        let refused = messages.contains("a pasted component that changes the design's bodies");
+        assert_eq!(refused, stops, "{after:?} {faces}: {messages}");
+    }
+}
+
+#[test]
+fn an_assumed_owner_does_not_show_that_a_renamed_body_stayed() {
+    let made = "synthetic:new:body#0";
+    let ir = history(|earlier, _| {
+        let held = |n: u32, body: &str| {
+            let mut row = state(n, n, &placed_copy(earlier, "source", 20.0));
+            row["content"]["delta"]["owners"][SOURCE] = json!(SCOPE);
+            serde_json::from_str(&row.to_string().replace(SOURCE, body)).unwrap()
+        };
+        vec![held(1, SOURCE), held(2, made)]
+    });
+    let mut index = super::StateIndex::new(&ir);
+    assert_eq!(index.list_change(&feature_id(2)), None);
+    let mut report = crate::Report::default();
+    report.push_coded(
+        crate::Severity::Info,
+        "history",
+        "f3d/assembly.component-body-owner-unresolved",
+        format!("scope {SCOPE}: 1 solved body binding has no owner."),
+    );
+    index.doubt(super::Doubts::read(report.losses(), &ir));
+    let change = index.list_change(&feature_id(2)).unwrap();
+    assert_eq!(change.into_keys().collect::<Vec<_>>(), [made, SOURCE]);
+}
+
 #[test]
 fn the_pieces_of_a_body_are_what_the_next_state_adds() {
     let body = "synthetic:earlier:body#0";
@@ -4330,6 +5424,59 @@ fn a_body_a_state_only_assumes_proves_nothing_about_a_step() {
             assert_eq!(touched.changed, [BODY]);
         }
     }
+}
+
+#[test]
+fn the_shape_after_a_step_is_judged_for_one_body() {
+    // The current geometry holds the cube, and both states hold it just like that.
+    const ASSUMED: &str = "synthetic:cube:body#0";
+    const OTHER: &str = "synthetic:earlier:body#0";
+    let mut report = crate::Report::default();
+    report.push_coded(
+        crate::Severity::Degraded,
+        "history",
+        "f3d/history.state-body-inherited",
+        format!(
+            "scope {SCOPE}: the states after its timeline items hold the current bodies {ASSUMED} \
+             as the current geometry does"
+        ),
+    );
+    let ir = history(|earlier, _| {
+        let mut both = earlier.clone();
+        add(&mut both, &named_body(earlier, "cube"));
+        vec![state(1, 1, &both), state(2, 2, &both)]
+    });
+    let mut index = super::StateIndex::new(&ir);
+    let step = feature_id(2);
+    assert!(index.shape_after(&step, Some(ASSUMED)).is_some());
+    index.doubt(super::Doubts::read(report.losses(), &ir));
+    assert!(index.rests_on_assumed(&step));
+    assert!(index.shape_after(&step, Some(OTHER)).is_some());
+    assert!(index.shape_after(&step, Some(ASSUMED)).is_none());
+    // Without a name, it may be any of them.
+    assert!(index.shape_after(&step, None).is_none());
+}
+
+#[test]
+fn a_body_left_out_of_the_shape_after_a_step_hides_only_itself() {
+    const HELD: &str = "synthetic:earlier:body#0";
+    const STOPPED: &str = "synthetic:stopped:body#0";
+    let states = |earlier: &Value| vec![state(1, 1, earlier), state(2, 2, earlier)];
+    let step = feature_id(2);
+
+    let ir = leaving_out(STOPPED, states);
+    let index = super::StateIndex::new(&ir);
+    let shape = index.shape_after(&step, Some(HELD)).unwrap();
+    assert_eq!(shape["bodies"], json!([HELD, super::OMITTED_BODIES]));
+    assert!(index.shape_after(&step, Some(STOPPED)).is_none());
+    assert!(index.shape_after(&step, None).is_none());
+
+    // A shape that leaves nothing out is compared whatever it calls the body.
+    let ir = history(|earlier, _| states(earlier));
+    let index = super::StateIndex::new(&ir);
+    assert!(index.shape_after(&step, Some(HELD)).is_some());
+    assert!(index.shape_after(&step, Some(STOPPED)).is_some());
+    assert!(index.shape_after(&step, None).is_some());
 }
 
 #[test]

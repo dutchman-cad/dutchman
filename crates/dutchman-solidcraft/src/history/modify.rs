@@ -231,8 +231,6 @@ fn input_state_body_with<'a>(
     selection: &Value,
     ctx: &Context<'a>,
 ) -> Result<Vec<(Option<String>, String)>, String> {
-    const UNSUPPORTED: &str = "a body from an earlier history state is not supported yet \
-        when that state holds several bodies";
     let state = selection
         .pointer("/value/state")
         .and_then(Value::as_str)
@@ -247,6 +245,32 @@ fn input_state_body_with<'a>(
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
+    held_body_names(creators, source, held_bodies, selection, ctx)
+}
+
+/// The names of `selected`, some of the bodies `held` right before `source`.
+pub(super) fn names_among(
+    source: &Value,
+    held: &[String],
+    selected: &[String],
+    ctx: &Context,
+) -> Result<Vec<String>, String> {
+    let held: Vec<Value> = held.iter().map(|id| json!(id)).collect();
+    let selection = json!({"kind": "historical", "value": {"bodies": selected}});
+    let named = held_body_names(&FirstCreators::new(), source, &held, &selection, ctx)?;
+    Ok(named.into_iter().map(|(_, name)| name).collect())
+}
+
+/// The bodies of a selection in an input state that holds `held_bodies`.
+fn held_body_names<'a>(
+    creators: &FirstCreators<'a>,
+    source: &Value,
+    held_bodies: &[Value],
+    selection: &Value,
+    ctx: &Context<'a>,
+) -> Result<Vec<(Option<String>, String)>, String> {
+    const UNSUPPORTED: &str = "a body from an earlier history state is not supported yet \
+        when that state holds several bodies";
     // Exact live identities need no inferred correspondence between stored slots.
     if let Some(selected) = selection.pointer("/value/bodies").and_then(Value::as_array) {
         let direct = json!({"kind":"bodies","value":selected});
@@ -401,17 +425,27 @@ pub(super) fn held_body_name(
     ctx: &Context,
 ) -> Option<String> {
     let creators = FirstCreators::new();
-    let named = |body: &Value| -> Option<String> {
-        let selection = json!({"kind": "historical",
-            "value": {"state": state.get("id"), "bodies": [body]}});
-        let names = slot_bodies_with(&creators, source, held, &selection, ctx)
-            .or_else(|| input_state_body_with(&creators, source, &selection, ctx).ok())?;
-        match names.as_slice() {
-            [(_, name)] => Some(name.clone()),
-            _ => None,
-        }
-    };
+    let named = |body: &Value| held_name(&creators, source, state, held, body, ctx);
     named(body).or_else(|| remaining_name(&creators, source, held, body, &named, written, ctx))
+}
+
+/// The name that the history slot of `body`, its own id or the one step that made it gives.
+fn held_name<'a>(
+    creators: &FirstCreators<'a>,
+    source: &Value,
+    state: &Value,
+    held: &[Value],
+    body: &Value,
+    ctx: &Context<'a>,
+) -> Option<String> {
+    let selection = json!({"kind": "historical",
+        "value": {"state": state.get("id"), "bodies": [body]}});
+    let names = slot_bodies_with(creators, source, held, &selection, ctx)
+        .or_else(|| input_state_body_with(creators, source, &selection, ctx).ok())?;
+    match names.as_slice() {
+        [(_, name)] => Some(name.clone()),
+        _ => None,
+    }
 }
 
 /// The one live name that no other held body has. Every held body must be live, and every live
@@ -913,15 +947,23 @@ pub(super) fn mirror(
         .and_then(Value::as_array)
         .ok_or("its mirror seeds are missing")?;
     let mut seeds_found = Vec::new();
+    let mut unshown = Vec::new();
+    let mut known_by_id = true;
     let mut features = Vec::new();
     for seed in seeds {
         match seed.get("kind").and_then(Value::as_str) {
             Some("bodies") => {
-                seeds_found.extend(bodies(
-                    source,
-                    seed.get("value").unwrap_or(&Value::Null),
-                    ctx,
-                )?);
+                let selection = seed.get("value").unwrap_or(&Value::Null);
+                let named = bodies(source, selection, ctx)?;
+                // The outputs don't say whether the mirror joined a body the design doesn't end
+                // with, whatever id the history knows it by.
+                let picked = among_several(source, selection, ctx);
+                if picked.iter().any(|id| ctx.row("bodies", id).is_none()) {
+                    let by_id = json!({"kind": "bodies", "value": picked});
+                    known_by_id &= bodies(source, &by_id, ctx).is_ok();
+                    unshown.extend(picked);
+                }
+                seeds_found.extend(named);
             }
             Some("feature") => {
                 let mapped = seed
@@ -947,8 +989,20 @@ pub(super) fn mirror(
     let normal =
         v3(pattern.get("plane_normal")).ok_or("its mirror plane normal is not resolved")?;
     let plane = plane(origin, normal)?;
-    let combine =
-        joins_its_seeds(source, &seeds_found) || joined_in_its_states(source, &seeds_found, ctx);
+    let shown = if unshown.is_empty() || unshown.len() != seeds_found.len() {
+        Err(JOIN_UNSHOWN.to_owned())
+    } else {
+        joins_by_its_states(source, &unshown, ctx)
+    };
+    let combine = match shown {
+        Ok(joins) => joins.ok_or(JOIN_UNSHOWN)?,
+        // Without states to ask, a body the history knows by its own id is mirrored as its outputs
+        // say. One known only by the step that made it needs the proof.
+        Err(_) if known_by_id => {
+            joins_its_seeds(source, &seeds_found) || joined_in_its_states(source, &seeds_found, ctx)
+        }
+        Err(why) => return Err(why),
+    };
     let bodies: Vec<String> = seeds_found.into_iter().map(|(_, name)| name).collect();
     // One copied body and one new output have an unambiguous correspondence. A result
     // already named before this mirror is not a new copy, and duplicate display names
@@ -1106,17 +1160,80 @@ fn joined_in_its_states(source: &Value, seeds: &[(Option<String>, String)], ctx:
     joined() == Some(true)
 }
 
+const JOIN_UNSHOWN: &str = "the stored states do not show whether it joins its copies to the bodies it mirrors, which is not supported yet";
+
+/// The ids a Fusion step picks from an input state that holds several bodies; none for any other
+/// selection.
+fn among_several(source: &Value, selection: &Value, ctx: &Context) -> Vec<String> {
+    if !super::from_fusion(source) {
+        return Vec::new();
+    }
+    let (state, picked) = match selection.get("kind").and_then(Value::as_str) {
+        Some("historical") => (
+            selection
+                .pointer("/value/state")
+                .and_then(Value::as_str)
+                .and_then(|id| ctx.row("feature_input_topologies", id)),
+            selection.pointer("/value/bodies"),
+        ),
+        Some("bodies") => (
+            ctx.implicit_input_states(source).next(),
+            selection.get("value"),
+        ),
+        _ => return Vec::new(),
+    };
+    let several = state
+        .and_then(|state| state.get("bodies")?.as_array())
+        .is_some_and(|held| held.len() > 1);
+    picked
+        .and_then(Value::as_array)
+        .filter(|_| several)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether a mirror of the bodies `picked` joins its copies to them, by the states on both sides
+/// of it: it changes exactly those bodies, or it leaves every body as it was and adds one for
+/// each. Anything else shows neither (`None`). The error says why there are no states to ask.
+fn joins_by_its_states(
+    source: &Value,
+    picked: &[String],
+    ctx: &Context,
+) -> Result<Option<bool>, String> {
+    let id = source.get("id").and_then(Value::as_str);
+    let change = id
+        .zip(ctx.states())
+        .ok_or(JOIN_UNSHOWN)
+        .map(|(id, states)| states.rewritten(id))?
+        .map_err(|why| format!("{JOIN_UNSHOWN}: {why}"))?;
+    let picked: std::collections::BTreeSet<&str> = picked.iter().map(String::as_str).collect();
+    let replaced: std::collections::BTreeSet<&str> =
+        change.replaced.iter().map(String::as_str).collect();
+    let results: std::collections::BTreeSet<&str> =
+        change.results.iter().map(|(id, _)| id.as_str()).collect();
+    if replaced == picked && results == picked {
+        Ok(Some(true))
+    } else if replaced.is_empty() && results.len() == picked.len() {
+        Ok(Some(false))
+    } else {
+        Ok(None)
+    }
+}
+
 /// The topology arenas a body's vertices are reached through.
 const TOPOLOGY: [&str; 8] = [
     "regions", "shells", "faces", "loops", "coedges", "edges", "vertices", "points",
 ];
 
-/// Most vertices looked at to place a body on one side of a plane.
+/// Most topology records looked at to place a body on one side of a plane.
 const VERTEX_LIMIT: usize = 100_000;
 
 /// The positions of a body's vertices, placed by the body's own transform when it has one;
-/// `None` when that transform is not a 3x4 matrix, or the body's topology does not reach its
-/// vertices.
+/// `None` when that transform is not a 3x4 matrix, the body's topology does not reach its
+/// vertices, or it has more records than [`VERTEX_LIMIT`], since some vertices prove no side.
 fn vertices(ctx: &Context, body: &str) -> Option<Vec<[f64; 3]>> {
     let body_row = ctx.row("bodies", body)?;
     if let Some(transform) = body_row.get("transform").filter(|t| !t.is_null()) {
@@ -1129,8 +1246,11 @@ fn vertices(ctx: &Context, body: &str) -> Option<Vec<[f64; 3]>> {
             return None;
         }
     }
-    let points = topology(ctx, body_row)
-        .0
+    let (rows, complete) = topology(ctx, body_row);
+    if !complete {
+        return None;
+    }
+    let points = rows
         .into_iter()
         .filter_map(|row| super::sketch::v3(row.get("position")))
         .map(|position| super::faces::placed(body_row, position))
@@ -1418,9 +1538,16 @@ fn face_owner(source: &Value, value: Option<&Value>, ctx: &Context) -> Option<St
     let value = value?;
     let state = value.get("state")?;
     let row = ctx.whole(ctx.row("feature_input_topologies", state.as_str()?)?);
-    let owners = row.get("face_owners")?.as_array()?;
+    let owner = owning_body(&row, value.get("faces")?.as_array()?)?;
+    let picked = json!({"kind": "historical", "value": {"state": state, "bodies": [owner]}});
+    body_by_id(source, &picked, ctx)
+}
+
+/// The one body that holds every one of `faces` in the input `state`.
+fn owning_body<'s>(state: &'s Value, faces: &[Value]) -> Option<&'s Value> {
+    let owners = state.get("face_owners")?.as_array()?;
     let mut owner: Option<&Value> = None;
-    for face in value.get("faces")?.as_array()? {
+    for face in faces {
         let mut found = owners.iter().filter(|row| row.get("face") == Some(face));
         let (Some(row), None) = (found.next(), found.next()) else {
             return None;
@@ -1431,8 +1558,115 @@ fn face_owner(source: &Value, value: Option<&Value>, ctx: &Context) -> Option<St
         }
         owner = Some(body);
     }
-    let picked = json!({"kind": "historical", "value": {"state": state, "bodies": [owner?]}});
-    body_by_id(source, &picked, ctx)
+    owner
+}
+
+/// The written body that a pick of faces is on.
+pub(super) enum Picked {
+    /// The body of this name, the only name there is or the one shown to hold the faces.
+    On(String),
+    /// A body no earlier step could name: the one named body is another body of the same state.
+    Unnamed,
+    /// No earlier step names a body.
+    NoName,
+    /// Nothing shows which of the earlier bodies holds the faces.
+    Unproven,
+}
+
+/// The body that the faces of `selection` are on, from the step's own input state where several
+/// bodies are possible. `written` holds the features written before the step.
+pub(super) fn picked_body(
+    source: &Value,
+    selection: &Value,
+    written: &[Value],
+    ctx: &Context,
+) -> Picked {
+    let names = ctx.named_bodies.iter().map(|(_, name)| name);
+    let mut live: std::collections::BTreeSet<&String> = names
+        .chain(ctx.generated_bodies.iter().map(|(_, name)| name))
+        .collect();
+    let Some(first) = live.pop_first() else {
+        return Picked::NoName;
+    };
+    if live.is_empty() {
+        let unnamed = ctx.unnamed_bodies || !ctx.unnamed_mirror_copies.is_empty();
+        return if unnamed && held_by_another(source, selection, first, ctx) == Some(true) {
+            Picked::Unnamed
+        } else {
+            Picked::On(first.clone())
+        };
+    }
+    held_pick_name(source, selection, written, ctx).map_or(Picked::Unproven, Picked::On)
+}
+
+/// The step's own input state that `selection` picks its faces in, and the faces.
+fn picked_state<'a, 's>(
+    source: &Value,
+    selection: &'s Value,
+    ctx: &Context<'a>,
+) -> Option<(&'a Value, &'s [Value])> {
+    let faces = match selection.get("kind").and_then(Value::as_str)? {
+        "faces" => selection.get("value"),
+        "historical" | "resolved" => selection.pointer("/value/faces"),
+        _ => None,
+    }?
+    .as_array()?;
+    let state = match selection.pointer("/value/state").and_then(Value::as_str) {
+        Some(id) => ctx
+            .row("feature_input_topologies", id)
+            .filter(|state| state.get("input_of") == source.get("id"))?,
+        None => {
+            let mut states = ctx.implicit_input_states(source);
+            states.next().filter(|_| states.next().is_none())?
+        }
+    };
+    Some((state, faces.as_slice()))
+}
+
+/// The name of the one of several bodies that holds every picked face in the input state.
+fn held_pick_name(
+    source: &Value,
+    selection: &Value,
+    written: &[Value],
+    ctx: &Context,
+) -> Option<String> {
+    let (state, faces) = picked_state(source, selection, ctx)?;
+    let state = ctx.whole(state);
+    let owner = owning_body(&state, faces)?;
+    let held = state.get("bodies")?.as_array()?;
+    let name = held_body_name(source, &state, held, owner, written, ctx)?;
+    // SolidCraft would take the first body of a name that two have.
+    let shared = ctx
+        .named_bodies
+        .iter()
+        .any(|(id, known)| *known == name && ctx.body_name_shared(id, &name));
+    let made: std::collections::BTreeSet<&str> = ctx
+        .generated_bodies
+        .iter()
+        .filter(|(_, known)| *known == name)
+        .map(|((_, local), _)| local.as_str())
+        .collect();
+    let another_held = made.iter().any(|id| {
+        owner.as_str() != Some(*id) && held.iter().any(|body| body.as_str() == Some(*id))
+    });
+    (!shared && made.len() <= 1 && !another_held).then_some(name)
+}
+
+/// Whether the body called `name` is in the input state beside the one that holds the picked
+/// faces. `None` when the state doesn't show who holds them.
+fn held_by_another(source: &Value, selection: &Value, name: &str, ctx: &Context) -> Option<bool> {
+    let (state, faces) = picked_state(source, selection, ctx)?;
+    let state = ctx.whole(state);
+    let owner = owning_body(&state, faces)?;
+    let held = state.get("bodies")?.as_array()?;
+    if held.len() > MAX_HELD {
+        return None;
+    }
+    let creators = FirstCreators::new();
+    let has_it = |body: &Value| {
+        held_name(&creators, source, &state, held, body, ctx).is_some_and(|known| known == name)
+    };
+    Some(!has_it(owner) && held.iter().any(|body| body != owner && has_it(body)))
 }
 
 /// Whether the source states that a split keeps every piece.
@@ -2322,6 +2556,20 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_body_with_too_many_records_is_on_no_side() {
+        let side_with = |others: usize| {
+            let others: Vec<String> = (0..others).map(|n| format!("record#{n}")).collect();
+            let model = json!({
+                "bodies": [{"id": "body", "vertices": ["vertex"], "others": others}],
+                "vertices": [{"id": "vertex", "position": {"x": 0.0, "y": 0.0, "z": 5.0}}]});
+            let ctx = Context::testing(&model);
+            side(&ctx, "body", [0.0; 3], [0.0, 0.0, 1.0])
+        };
+        assert_eq!(side_with(10), Some(true));
+        assert_eq!(side_with(VERTEX_LIMIT), None);
+    }
 
     #[test]
     fn a_combine_refuses_one_body_as_target_and_tool() {
@@ -3245,6 +3493,80 @@ mod tests {
         assert_eq!(removed["bodies"], json!(["Kept", "Omitted"]));
         assert!(ctx.named_bodies.is_empty());
         assert!(ctx.generated_bodies.is_empty());
+    }
+
+    /// A mirror of a body that a later step uses up, beside another body, joins its copy or
+    /// leaves it apart as the stored states show.
+    #[test]
+    fn a_mirror_of_a_consumed_body_joins_only_where_the_states_show_it() {
+        use crate::testing::{prism, renamed, stored_steps, together};
+        let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let rib = |length: f64| renamed(&prism(&square, length), "synthetic:rib:");
+        let lid = renamed(&prism(&square, 10.0), "synthetic:lid:");
+        let copy = renamed(&prism(&square, 10.0), "synthetic:copy:");
+        let before = together(&rib(10.0), &lid);
+        let longer_lid = renamed(&prism(&square, 20.0), "synthetic:lid:");
+        let model = json!({"feature_input_topologies": [{"id": "input",
+            "input_of": "f3d:design:feature#2",
+            "bodies": ["synthetic:lid:body#0", "synthetic:rib:body#0"]}]});
+        let definition = json!({
+            "seeds": [{"kind": "bodies", "value": {"kind": "historical", "value": {
+                "state": "input", "bodies": ["synthetic:rib:body#0"]}}}],
+            "pattern": {"plane_origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}
+        });
+        let feature = json!({"id": "f3d:design:feature#2", "name": "Mirror"});
+        // Without states, a body known by its id is still mirrored, as one that stays apart.
+        for by_id in [false, true] {
+            let mut ctx = Context::testing(&model);
+            let rib = "synthetic:rib:body#0".to_owned();
+            if by_id {
+                ctx.named_bodies.push((rib, "Rib".into()));
+            } else {
+                let made = ("f3d:design:feature#1".into(), rib);
+                ctx.generated_bodies.push((made, "Rib".into()));
+            }
+            let mapped = mirror(&feature, &definition, &mut ctx);
+            if by_id {
+                let mapped = mapped.unwrap();
+                assert_eq!(mapped["bodies"], json!(["Rib"]));
+                assert_eq!(mapped["combine"], json!(false));
+            } else {
+                assert!(mapped.unwrap_err().starts_with(JOIN_UNSHOWN));
+            }
+        }
+        for (after, joins) in [
+            (together(&rib(20.0), &lid), Some(true)),
+            (together(&before, &copy), Some(false)),
+            // The copy joined the other body, or nothing changed.
+            (together(&rib(10.0), &longer_lid), None),
+            (before.clone(), None),
+        ] {
+            let source = stored_steps(&before, &after);
+            // Known only by the step that made it, or by its id, as an import registers it.
+            for by_id in [false, true] {
+                let mut ctx = Context::testing(&model);
+                ctx.set_source(&source);
+                ctx.named_bodies
+                    .push(("synthetic:lid:body#0".into(), "Lid".into()));
+                let rib = "synthetic:rib:body#0".to_owned();
+                if by_id {
+                    ctx.named_bodies.push((rib, "Rib".into()));
+                } else {
+                    ctx.generated_bodies
+                        .push((("f3d:design:feature#1".into(), rib), "Rib".into()));
+                }
+                let mapped = mirror(&feature, &definition, &mut ctx);
+                match joins {
+                    Some(joins) => {
+                        let mapped = mapped.unwrap();
+                        assert_eq!(mapped["bodies"], json!(["Rib"]));
+                        assert_eq!(mapped["combine"], json!(joins));
+                    }
+                    None => assert!(mapped.unwrap_err().starts_with(JOIN_UNSHOWN)),
+                }
+            }
+        }
     }
 
     #[test]
