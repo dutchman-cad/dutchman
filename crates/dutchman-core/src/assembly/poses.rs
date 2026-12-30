@@ -5,6 +5,8 @@ use super::*;
 use cadmpeg_ir::design::feature::FeatureOperation;
 
 fn stored_frame_fallback(id: &str) -> bool {
+    // Every further copy of what holds the occurrence has an id made up from its own.
+    let id = products::source_occurrence_id(id);
     id.starts_with("f3d:") && id.ends_with("/stored-frame-occurrence")
 }
 
@@ -449,6 +451,8 @@ pub(super) fn select(
         }
     }
     for (id, row) in &by_id {
+        // A paste inside an inserted design is one step for every copy of that design.
+        let paste = pasted.get(products::source_occurrence_id(id).as_ref());
         let native = row.get("native_ref").and_then(Value::as_str);
         let record = native.and_then(|native| records.get(native)).copied();
         let mut member = None;
@@ -480,21 +484,20 @@ pub(super) fn select(
             display.insert((*id).to_owned());
             continue;
         }
-        let pose =
-            record
-                .and_then(current_pose)
-                .filter(|pose| match age(pose, native, pasted.get(*id)) {
-                    Age::BeforePaste => false,
-                    Age::Unstated => {
-                        unsure.push(id);
-                        true
-                    }
-                    Age::Contradicted(last) => {
-                        contradicted.push((id, Pose::Document(member.clone(), last)));
-                        false
-                    }
-                    Age::Current => true,
-                });
+        let pose = record
+            .and_then(current_pose)
+            .filter(|pose| match age(pose, native, paste) {
+                Age::BeforePaste => false,
+                Age::Unstated => {
+                    unsure.push(id);
+                    true
+                }
+                Age::Contradicted(last) => {
+                    contradicted.push((id, Pose::Document(member.clone(), last)));
+                    false
+                }
+                Age::Current => true,
+            });
         let Some(pose) = pose else {
             counts.no_current_pose += 1;
             continue;
@@ -2613,6 +2616,63 @@ mod tests {
             current
         );
         assert_eq!(pasted_part(&[], false, Some((200, 3.0))), current);
+    }
+
+    #[test]
+    fn a_paste_inside_a_design_inserted_twice_holds_for_both_copies() {
+        use crate::design_history::tests::design_only;
+        // The part was pasted to 30 mm in the inserted design. Its pose, 40 mm, is where the
+        // paste took it from. The design is inserted at 0 and at 100 mm.
+        let step = "f3d:model:feature#1:Design1/BulkStream.dat:CutPaste1:200";
+        let mut model = empty_model();
+        model.ir = design_only(vec![place_step(step, "CutPaste", false)], Vec::new(), None).into();
+        let part = "f3d:model:occurrence#moved";
+        let again = format!("{}:moved", json!([part, 3]));
+        let mut document = json!({"model": {"occurrences": [
+            occurrence("first", None, "x:first", 0.0),
+            occurrence(part, Some("first"), "f3d:Design1:record#1", 30.0),
+            occurrence("second", None, "x:second", 100.0),
+            occurrence(&again, Some("second"), "f3d:Design1:record#1", 30.0)
+        ]}, "native": {"f3d": {
+            "xref_references": [{"id": "x:first"}, {"id": "x:second"}],
+            "design_component_occurrences": [{"id": "f3d:Design1:record#1", "current_pose": {
+                "carrier_record_index": 100, "transform": at(4.0),
+                "last_operation_record_index": 200}}]
+        }}});
+        select(
+            &model,
+            &mut document,
+            crate::PartPositions::LastShown,
+            &mut Report::default(),
+        )
+        .unwrap();
+        for index in [1, 3] {
+            let row = &document["model"]["occurrences"][index];
+            assert_eq!(transform(row).unwrap(), at(30.0), "{}", row["id"]);
+        }
+    }
+
+    #[test]
+    fn a_part_without_a_read_place_is_named_in_every_copy_of_its_design() {
+        let part = "f3d:model:component#part/stored-frame-occurrence";
+        let again = format!("{}:part/stored-frame-occurrence", json!([part, 3]));
+        let mut document = json!({"model": {"occurrences": [
+            occurrence("first", None, "x:first", 0.0),
+            occurrence(part, Some("first"), "none", 0.0),
+            occurrence("second", None, "x:second", 100.0),
+            occurrence(&again, Some("second"), "none", 0.0)
+        ]}, "native": {"f3d": {"xref_references": [
+            {"id": "x:first", "transform": at(0.0)}, {"id": "x:second", "transform": at(10.0)}
+        ]}}});
+        let found = unproven(&document, &Settled::default(), &Report::default());
+        assert_eq!(found, BTreeSet::from([part.to_owned(), again]));
+        let named = assumed(&mut document, crate::PartPositions::Smart);
+        let identity = crate::PlacementAssumption::Identity.id();
+        assert_eq!(
+            named.iter().filter(|(_, why)| *why == identity).count(),
+            2,
+            "{named:?}"
+        );
     }
 
     #[test]

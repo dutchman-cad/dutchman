@@ -1336,7 +1336,7 @@ fn refuse_unstated_placements(
         let fusion = ["native_ref", "id"].iter().any(|key| {
             row.get(key)
                 .and_then(Value::as_str)
-                .is_some_and(|value| value.starts_with("f3d:"))
+                .is_some_and(|value| products::source_occurrence_id(value).starts_with("f3d:"))
         });
         if fusion
             && row.get(products::UNSTATED).and_then(Value::as_bool) == Some(true)
@@ -8927,6 +8927,33 @@ mod tests {
             assert_eq!(counts.unplaced, unplaced, "{displayed:?} {mode:?}");
             assert_eq!(counts.placed, 2 - u64::from(named));
         }
+    }
+
+    #[test]
+    fn a_component_without_a_placement_is_left_out_of_every_copy_of_its_design() {
+        let part = "f3d:model:occurrence#part";
+        let row = |id: &str, parent: &str| {
+            json!({"id": id, "name": "Pin", "transform": IDENTITY, "placement_unstated": true,
+                "prototype": {"kind": "local", "definition": "part"},
+                "parent": {"kind": "occurrence", "occurrence": parent}})
+        };
+        let again = format!("{}:part", json!([part, 3]));
+        let mut document = json!({"model": {"occurrences": [
+            {"id": "first", "transform": IDENTITY, "parent": {"kind": "root"}},
+            row(part, "first"),
+            {"id": "second", "transform": IDENTITY, "parent": {"kind": "root"}},
+            row(&again, "second")
+        ]}});
+        let left = refuse_unstated_placements(
+            &mut document,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            false,
+            &mut Report::default(),
+        );
+        assert_eq!(left.len(), 2);
+        let kept = document["model"]["occurrences"].as_array().unwrap();
+        assert_eq!(kept.len(), 2, "{kept:?}");
     }
 
     #[test]
