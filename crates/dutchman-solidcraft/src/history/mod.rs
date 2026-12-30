@@ -3244,6 +3244,37 @@ pub(crate) fn mesh_step_sources(model: &Model) -> Vec<String> {
         .collect()
 }
 
+/// What the steps mapped so far say of the bodies, from before one more is mapped. A step can
+/// also take names away or use up a group, so a length would not bring them back.
+struct KnownBodies {
+    builds: bool,
+    named_bodies: Vec<(String, String)>,
+    generated_bodies: Vec<((String, String), String)>,
+    unnamed_bodies: bool,
+    body_groups: Vec<body_groups::Group>,
+}
+
+impl KnownBodies {
+    fn of(ctx: &Context) -> Self {
+        Self {
+            builds: ctx.builds,
+            named_bodies: ctx.named_bodies.clone(),
+            generated_bodies: ctx.generated_bodies.clone(),
+            unnamed_bodies: ctx.unnamed_bodies,
+            body_groups: ctx.body_groups.clone(),
+        }
+    }
+
+    /// Takes back what the step mapped since says of them.
+    fn restore(&self, ctx: &mut Context) {
+        ctx.builds = self.builds;
+        ctx.named_bodies.clone_from(&self.named_bodies);
+        ctx.generated_bodies.clone_from(&self.generated_bodies);
+        ctx.unnamed_bodies = self.unnamed_bodies;
+        ctx.body_groups.clone_from(&self.body_groups);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn map_into(
     model: &Model,
@@ -3639,10 +3670,7 @@ fn map_into(
             &mut history,
             references,
         );
-        let builds = ctx.builds;
-        let named_bodies = ctx.named_bodies.len();
-        let unnamed_bodies = ctx.unnamed_bodies;
-        let body_groups = ctx.body_groups.len();
+        let known = KnownBodies::of(&ctx);
         let before = history.features.len();
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
@@ -3677,10 +3705,7 @@ fn map_into(
                 // The step is kept only if its result is the source's, so a wrong pick
                 // can't pass.
                 Some(reason) if !mapped.as_ref().is_ok_and(judged_by_result) => {
-                    ctx.builds = builds;
-                    ctx.named_bodies.truncate(named_bodies);
-                    ctx.unnamed_bodies = unnamed_bodies;
-                    ctx.body_groups.truncate(body_groups);
+                    known.restore(&mut ctx);
                     ctx.extra.clear();
                     ctx.blends.truncate(blends);
                     ctx.terminal_faces.truncate(terminal_faces);
@@ -3700,10 +3725,7 @@ fn map_into(
             if !ctx.profile_mismatch || !whole_of_several(feature, &ctx) {
                 return Err(reason);
             }
-            ctx.builds = builds;
-            ctx.named_bodies.truncate(named_bodies);
-            ctx.unnamed_bodies = unnamed_bodies;
-            ctx.body_groups.truncate(body_groups);
+            known.restore(&mut ctx);
             ctx.extra.clear();
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
@@ -3734,7 +3756,7 @@ fn map_into(
             .iter()
             .any(|extra| extra.get("operation").and_then(Value::as_str) == Some("new_body"));
         let mapped = mapped.and_then(|mapped| match &mapped {
-            Mapped::Feature(built) if !builds && !brings_body && cuts_a_body(built) => Err(
+            Mapped::Feature(built) if !known.builds && !brings_body && cuts_a_body(built) => Err(
                 "it cuts or intersects a body, and no earlier feature in the history builds one"
                     .to_owned(),
             ),
@@ -3758,10 +3780,7 @@ fn map_into(
             if !absent && !curved {
                 return Err(reason);
             }
-            ctx.builds = builds;
-            ctx.named_bodies.truncate(named_bodies);
-            ctx.unnamed_bodies = unnamed_bodies;
-            ctx.body_groups.truncate(body_groups);
+            known.restore(&mut ctx);
             ctx.extra.clear();
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
@@ -3821,10 +3840,7 @@ fn map_into(
             if !freeze || (!custom && !history.frozen.is_empty()) {
                 return Err(reason);
             }
-            ctx.builds = builds;
-            ctx.named_bodies.truncate(named_bodies);
-            ctx.unnamed_bodies = unnamed_bodies;
-            ctx.body_groups.truncate(body_groups);
+            known.restore(&mut ctx);
             ctx.extra.clear();
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
@@ -4220,7 +4236,7 @@ fn map_into(
                     made_together::tell_apart(
                         feature,
                         before,
-                        unnamed_bodies,
+                        known.unnamed_bodies,
                         &mut ctx,
                         &mut history,
                         &params,
@@ -4241,7 +4257,7 @@ fn map_into(
                         "Split Face left out: {reason}; later features continue on the unpartitioned faces"
                     ),
                 );
-                ctx.builds = builds;
+                known.restore(&mut ctx);
                 ctx.profile_unverified = false;
                 ctx.inferred = None;
                 ctx.measured = None;
@@ -4268,7 +4284,7 @@ fn map_into(
                         "stored geometry left out: {reason}; later features continue without it"
                     ),
                 );
-                ctx.builds = builds;
+                known.restore(&mut ctx);
                 ctx.profile_unverified = false;
                 ctx.inferred = None;
                 ctx.measured = None;
@@ -4280,7 +4296,7 @@ fn map_into(
             }
             Err(reason) => {
                 refusal::report(feature, &reason, report);
-                ctx.builds = builds;
+                known.restore(&mut ctx);
                 ctx.profile_unverified = false;
                 ctx.final_body = false;
                 ctx.inferred = None;
