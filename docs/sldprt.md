@@ -285,6 +285,12 @@ where one of several bodies comes from, all of them are placed, the report names
 `missing_geometry` with `own_bodies_unknown: true`, and the conversion returns exit code 3. Only
 the configuration that the assembly places counts for this.
 
+A cut or hole made in an assembly changes only the assembly, not the file of the part. The
+assembly file then holds the part with the cut as a body of its own. Dutchman can't tell yet
+which part that body belongs to, so it places both the body and the whole part. The report names the
+assembly under `missing_geometry` with the number of such bodies in `assembly_bodies`, and the
+conversion returns exit code 3.
+
 A part with a Tab and Slot feature also stores the feature's tools as bodies, in a section of
 their own. The part's bodies already have the tabs and slots, so the tools are left out of
 every configuration, and a note says how many. If no other body was read, they stay, and a note

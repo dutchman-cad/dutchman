@@ -15,6 +15,7 @@ mod after_state;
 pub use after_state::state_after;
 mod alibre_companions;
 mod assembly;
+mod assembly_bodies;
 /// The file name of a bulk export's manifest.
 pub const EXPORT_MANIFEST: &str = export_folder::MANIFEST;
 mod ball_faces;

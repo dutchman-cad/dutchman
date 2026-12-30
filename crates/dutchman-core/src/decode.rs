@@ -1684,6 +1684,9 @@ fn decode_native(
     };
     drop_removed_bodies(&mut ir, report);
     crate::open_bodies::record(open_bodies, &bodies, &ir, report);
+    if format == Format::SolidWorksAssembly {
+        crate::assembly_bodies::record(&ir, report);
+    }
     let mut tools = Default::default();
     let configuration_geometry = if format == Format::SolidWorksPart {
         let mut configurations = retain_configuration_geometry(&ir);
