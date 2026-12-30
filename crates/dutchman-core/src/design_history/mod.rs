@@ -3077,7 +3077,7 @@ impl Rows {
                                 Severity::Degraded,
                                 &header.name,
                                 moved_body::CODE_WITHOUT_STEPS,
-                                format!("it is a body that was moved or copied from elsewhere in this same design; it comes over as a solid without its earlier steps{why}"),
+                                format!("{}{why}", moved_body::WITHOUT_STEPS),
                             );
                         }
                     } else if link_severed {

@@ -11,9 +11,13 @@ use serde_json::{json, Value};
 
 use super::json::{kind, payload, text};
 use crate::placement::{Placement3x4, IDENTITY};
+use crate::Report;
 
 /// A body came from another component of the same design without the steps that built it.
 pub const CODE_WITHOUT_STEPS: &str = "design-history/moved-body-without-steps";
+
+/// What the report says of such a body, before the reason.
+pub(super) const WITHOUT_STEPS: &str = "it is a body that was moved or copied from elsewhere in this same design; it comes over as a solid without its earlier steps";
 
 /// The setting of a move whose bodies the part builds itself, in the steps before it.
 const SETTING: &str = "dutchman:moved_bodies";
@@ -55,6 +59,18 @@ pub fn moved(feature: &Feature) -> Option<Moved> {
     }
     let row = serde_json::to_value(&feature.definition).ok()?;
     in_operation(row.get("operation")?)
+}
+
+/// Takes back what the history of the whole design said of the moves that the part `part` builds
+/// the bodies of itself: that they come over without their steps. `settled` holds the moves this
+/// was done for already.
+pub fn withdraw_followed(part: &CadIr, settled: &mut BTreeSet<String>, report: &mut Report) {
+    for feature in &part.design.features {
+        let id = feature.id.as_str();
+        if moved(feature).is_some() && settled.insert(id.to_owned()) {
+            report.withdraw(feature.name.as_deref().unwrap_or(id), WITHOUT_STEPS);
+        }
+    }
 }
 
 /// [`moved`], for the operation of a design row.

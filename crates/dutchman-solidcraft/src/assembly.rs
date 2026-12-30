@@ -340,6 +340,7 @@ pub(crate) fn write(
         emitted_sketches: BTreeMap::new(),
         design_rows: None,
         slice_sketches: BTreeMap::new(),
+        followed_moves: BTreeSet::new(),
         definition_components: BTreeMap::new(),
         homes: BTreeMap::new(),
         written_sketches: BTreeSet::new(),
@@ -1696,6 +1697,8 @@ struct Builder<'r> {
     /// The component of the first part whose slice of the source holds each sketch (by its
     /// CADIR id): where a sketch no part wrote itself belongs.
     slice_sketches: BTreeMap<String, u64>,
+    /// The moves of a body whose steps a written part holds.
+    followed_moves: BTreeSet<String>,
     /// The component written for each component definition (CADIR product definition id), the
     /// outermost one where a sub-assembly and its own bodies share a definition.
     definition_components: BTreeMap<String, u64>,
@@ -2471,6 +2474,13 @@ impl Builder<'_> {
             )?,
         };
         let part = visited.as_deref().unwrap_or(part);
+        if visited.is_some() && mapping.result.is_ok() {
+            dutchman_core::design_history::moved_body::withdraw_followed(
+                &part.ir,
+                &mut self.followed_moves,
+                self.report,
+            );
+        }
         if visited.is_some() && self.writer.sketches {
             for sketch in &part.ir.design.sketches {
                 self.slice_sketches

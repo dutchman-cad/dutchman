@@ -1,6 +1,6 @@
 //! A body built in one component and then moved or copied into another.
 use super::*;
-use crate::design_history::moved_body::{moved, CODE_WITHOUT_STEPS};
+use crate::design_history::moved_body::{moved, withdraw_followed, CODE_WITHOUT_STEPS};
 use crate::design_history::tests as design;
 
 const BLOCK: &str = "f3d:model:component#block";
@@ -324,6 +324,32 @@ fn a_followed_move_reports_no_missing_steps() {
             Some(CODE_WITHOUT_STEPS | crate::design_history::CODE_LINK_SEVERED)
         )
     }));
+}
+
+#[test]
+fn a_followed_move_takes_back_what_the_whole_design_said_of_it() {
+    let model = design_with(MOVED);
+    let mut report = Report::default();
+    crate::design_history::project(&model.ir, &mut report).unwrap();
+    let said = |report: &Report| {
+        let losses = report.losses().iter();
+        losses
+            .filter(|loss| loss.code.as_deref() == Some(CODE_WITHOUT_STEPS))
+            .count()
+    };
+    assert_eq!(said(&report), 1);
+    let block = part(&model, BLOCK, PASTED);
+    let mut settled = std::collections::BTreeSet::new();
+    // The part as it is without the steps holds the solid, so the note stays.
+    withdraw_followed(&block.ir, &mut settled, &mut report);
+    assert_eq!(said(&report), 1);
+    let with = &block.configuration_geometry[crate::WITH_VISITING_STEPS];
+    withdraw_followed(with, &mut settled, &mut report);
+    assert_eq!(said(&report), 0);
+    // A second part of the same move takes back nothing more.
+    crate::design_history::project(&model.ir, &mut report).unwrap();
+    withdraw_followed(with, &mut settled, &mut report);
+    assert_eq!(said(&report), 1);
 }
 
 #[test]
