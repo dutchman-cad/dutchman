@@ -357,9 +357,14 @@ pub(crate) fn find(proof: &Proof, carried: &Carried, replay: &Replay) -> Result<
 /// Most flat faces of one stored body that are looked for.
 const BODY_FACES: usize = 8;
 
+/// How many of those faces have to be found for each one that is not. SolidCraft can leave a flat
+/// face divided that the source has in one, on a body that is otherwise the same.
+const FOUND_FOR_EACH_LOST: usize = 3;
+
 /// The name of the rebuilt body that the body `id` of the stored `state` is: the only one with
-/// each of its flat faces whose whole boundary can be read. `None` when there is no such face,
-/// one of them is not rebuilt, or another body has them all too.
+/// each of its flat faces that is rebuilt at all, of those whose whole boundary can be read.
+/// `None` when there is no such face, too many of them are not rebuilt
+/// ([`FOUND_FOR_EACH_LOST`]), or another body has them all too.
 pub(in super::super) fn stored_body<'r>(
     state: &Value,
     id: &str,
@@ -370,16 +375,25 @@ pub(in super::super) fn stored_body<'r>(
     }
     let faces = flat_faces(state, id, BODY_FACES);
     let mut candidates: Option<std::collections::BTreeSet<usize>> = None;
+    let (mut kept, mut lost) = (0usize, 0usize);
     for proof in faces {
         let normal = unit(cross(proof.x, proof.y))?;
         let (found, _) = found_faces(&proof, proof.faces.first()?, normal, replay).ok()?;
         // Bodies that touch can have the same face, so one face may leave several.
         let with: std::collections::BTreeSet<usize> =
             found.iter().map(|(_, (body, _))| *body).collect();
+        if with.is_empty() {
+            lost = lost.saturating_add(1);
+            continue;
+        }
+        kept = kept.saturating_add(1);
         candidates = Some(match candidates {
             Some(known) => known.intersection(&with).copied().collect(),
             None => with,
         });
+    }
+    if kept < lost.saturating_mul(FOUND_FOR_EACH_LOST) {
+        return None;
     }
     let mut candidates = candidates?.into_iter();
     let (Some(body), None) = (candidates.next(), candidates.next()) else {
