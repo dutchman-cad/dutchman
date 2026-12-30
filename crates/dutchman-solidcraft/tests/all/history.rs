@@ -237,6 +237,10 @@ const PATH: &str = "f3d:model:sketch#3";
 /// The example cube built instead by sweeping its 10 mm base square along a 10 mm line up Z,
 /// drawn in a sketch on XZ; `change` edits the sweep's definition.
 fn sweep_history(change: impl FnOnce(&mut Value)) -> Model {
+    cube_model(&sweep_wire_with_history(change))
+}
+
+fn sweep_wire_with_history(change: impl FnOnce(&mut Value)) -> Value {
     let base = cube_with_history(10.0, first_profile(), None);
     let mut wire = unshared_value(&base.ir).unwrap();
     let model = &mut wire["model"];
@@ -272,10 +276,7 @@ fn sweep_history(change: impl FnOnce(&mut Value)) -> Model {
             .cloned()
             .collect(),
     );
-    Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
-        ..base
-    }
+    wire
 }
 
 #[test]
@@ -8141,12 +8142,18 @@ fn whole_and_trimmed_history() -> Model {
 
 /// As [`whole_and_trimmed_history`], with the whole region's consumer taking `profile`.
 fn whole_and_trimmed_history_with(profile: Value) -> Model {
+    whole_and_trimmed_history_beside(profile, &[])
+}
+
+/// The same, with `more` curves in the sketch.
+fn whole_and_trimmed_history_beside(profile: Value, more: &[Value]) -> Model {
     let mut wire = cube_wire_with_history(2.0, whole_sketch(), None);
     let m = &mut wire["model"];
-    m["sketch_entities"]
-        .as_array_mut()
-        .unwrap()
-        .extend([line(5, [3.0, 0.0], [3.0, 10.0]), circle(6, [7.0, 5.0], 1.0)]);
+    m["sketch_entities"].as_array_mut().unwrap().extend(
+        [line(5, [3.0, 0.0], [3.0, 10.0]), circle(6, [7.0, 5.0], 1.0)]
+            .into_iter()
+            .chain(more.iter().cloned()),
+    );
     m["sketches"][0]["profiles"]
         .as_array_mut()
         .unwrap()
@@ -8265,6 +8272,135 @@ fn solidcraft_builds_the_whole_of_a_divided_trimmed_region() {
     let got = volumes(&cli, &bytes);
     assert_eq!(got.len(), 1, "{got:?}");
     assert!((got[0] - expected).abs() < 1e-3, "{got:?} for {expected}");
+}
+
+/// The square with its hole and, picked beside it, a ring across the line that divides it.
+fn divided_region_under_a_ring() -> Model {
+    let boundary = |key: u32, range: [f64; 2]| json!({"entity": format!("f3d:model:sketch-entity#{key}"), "parameter_range": range, "reversed": false});
+    let turn = [0.0, std::f64::consts::TAU];
+    let square = [1, 2, 3, 4].map(|key| boundary(key, [0.0, 1.0]));
+    whole_and_trimmed_history_beside(
+        json!({"kind": "sketch_regions", "value": {"sketch": SKETCH, "regions": [
+            {"kind": "trimmed", "outer_boundary": square,
+             "hole_boundaries": [[boundary(6, turn)]]},
+            {"kind": "trimmed", "outer_boundary": [boundary(7, turn)],
+             "hole_boundaries": [[boundary(8, turn)]]}]}}),
+        &[circle(7, [3.0, 5.0], 2.0), circle(8, [3.0, 5.0], 1.0)],
+    )
+}
+
+#[test]
+fn a_picked_ring_does_not_cover_what_lies_in_its_hole() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, report) = convert(&divided_region_under_a_ring(), &writer);
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{report:?}"
+    );
+    let block = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["type"] == "extrude")
+        .unwrap();
+    // The square on both sides of the line, both halves of the disk in the ring, and the ring's
+    // own two.
+    let points = block["profiles"]["points"].as_array().unwrap();
+    assert_eq!(points.len(), 6, "{points:?}");
+    let in_the_hole = |p: &&Value| {
+        let (x, y) = (p[0].as_f64().unwrap() - 3.0, p[1].as_f64().unwrap() - 5.0);
+        x.hypot(y) < 1.0
+    };
+    assert_eq!(points.iter().filter(in_the_hole).count(), 2, "{points:?}");
+}
+
+#[test]
+fn solidcraft_builds_what_lies_in_the_hole_of_a_picked_ring() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (bytes, _) = written_with(&divided_region_under_a_ring(), &writer);
+    let expected = 2.0 * (100.0 - std::f64::consts::PI) - 30.0;
+    let got = volumes(&cli, &bytes);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!((got[0] - expected).abs() < 1e-3, "{got:?} for {expected}");
+}
+
+/// The 10 mm square of a sweep's or loft's first section, bounded by parts of curves, and a line
+/// across it that a later cut, 1 mm deep, takes a strip of 3 mm by.
+fn divide_the_section(wire: &mut Value) -> Value {
+    let boundary = |key: u32, range: [f64; 2]| json!({"entity": format!("f3d:model:sketch-entity#{key}"), "parameter_range": range, "reversed": false});
+    let picked = |outer: Value| json!({"kind": "sketch_regions", "value": {"sketch": SKETCH, "regions": [{"kind": "trimmed", "outer_boundary": outer, "hole_boundaries": []}]}});
+    let mut cut = cube_wire_with_history(1.0, first_profile(), None)["model"]["features"][1].take();
+    cut["id"] = json!("synthetic:strip:feature#cut");
+    cut["name"] = json!("Strip cut");
+    cut["ordinal"] = json!(3);
+    cut["outputs"] = json!([]);
+    let definition = &mut cut["definition"]["value"]["value"];
+    definition["op"] = json!("cut");
+    definition["extent"]["side"]["termination"]["length"] = json!(1.0);
+    definition["profile"]["value"] = picked(json!([
+        boundary(1, [0.0, 0.3]),
+        boundary(5, [0.0, 1.0]),
+        boundary(3, [0.7, 1.0]),
+        boundary(4, [0.0, 1.0])
+    ]));
+    let model = &mut wire["model"];
+    let entities = model["sketch_entities"].as_array_mut().unwrap();
+    entities.push(line(5, [3.0, 0.0], [3.0, 10.0]));
+    model["features"].as_array_mut().unwrap().push(cut);
+    picked(json!([
+        boundary(1, [0.0, 0.3]),
+        boundary(1, [0.3, 1.0]),
+        boundary(2, [0.0, 1.0]),
+        boundary(3, [0.0, 1.0]),
+        boundary(4, [0.0, 1.0])
+    ]))
+}
+
+/// SolidCraft joins the parts of a section to one before it sweeps or lofts it.
+#[test]
+fn solidcraft_sweeps_and_lofts_the_whole_of_a_divided_section() {
+    let _integration_test = crate::parallel_test();
+    let mut sweep = sweep_wire_with_history(|_| {});
+    let section = divide_the_section(&mut sweep);
+    sweep["model"]["features"][2]["definition"]["value"]["value"]["shape"]["section"]["value"] =
+        section;
+    let mut loft = loft_wire_with_history(10.0, |_| {});
+    let section = divide_the_section(&mut loft);
+    loft["model"]["features"][2]["definition"]["value"]["value"]["sections"][0] =
+        loft_section(section);
+    let cli = solidcraft();
+    for (kind, wire) in [("sweep", sweep), ("loft", loft)] {
+        let model = cube_model(&wire);
+        let writer = SolidCraftWriter::new().verification(Verification::Off);
+        let (document, report) = convert(&model, &writer);
+        assert!(
+            history_line(&report).starts_with("4 of 4 features rebuilt"),
+            "{kind}: {report:?}"
+        );
+        let feature = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == kind)
+            .unwrap();
+        let profiles = match kind {
+            "sweep" => &feature["profiles"],
+            _ => &feature["sections"][0]["profiles"],
+        };
+        assert_eq!(
+            profiles["points"].as_array().unwrap().len(),
+            2,
+            "{kind}: {profiles}"
+        );
+        if let Some(cli) = &cli {
+            let got = volumes(cli, &written_with(&model, &writer).0);
+            assert_eq!(got.len(), 1, "{kind}: {got:?}");
+            assert!((got[0] - 970.0).abs() < 1e-3, "{kind}: {got:?}");
+        }
+    }
 }
 
 #[test]
