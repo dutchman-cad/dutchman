@@ -4358,12 +4358,14 @@ impl SolidCraftWriter {
         if let Some(why) = self.memory_refusal() {
             return Ok(unavailable(why, report));
         }
+        let opposite = history.opposite_twists();
         let expected = verify::Expected {
             solids: solid_bodies(model),
             sheets: sheet_bodies(model),
             single_body_regions: single_body_regions(model),
             surfaced: 0,
             uncounted: false,
+            fitted_sweep: opposite.is_some(),
         };
         let result = verify::compare_report(
             cli.as_ref(),
@@ -4392,7 +4394,7 @@ impl SolidCraftWriter {
         };
         // A section that turns the other way can make a body with the same measures. Then they
         // say nothing about an assumed sense.
-        let result = match history.opposite_twists() {
+        let result = match opposite {
             Some(opposite) if result == verify::Outcome::Matches => {
                 let written = self.history_design(model, &opposite, step, Live::History, false)?;
                 let other = verify::compare_with_progress(
@@ -4462,6 +4464,7 @@ impl SolidCraftWriter {
                 single_body_regions: single_body_regions(model),
                 surfaced: 0,
                 uncounted: false,
+                fitted_sweep: false,
             },
             progress,
             &model.name,
@@ -5793,6 +5796,7 @@ pub(crate) fn expected_bodies(model: &Model) -> verify::Expected {
         single_body_regions: single_body_regions(model),
         surfaced: 0,
         uncounted: false,
+        fitted_sweep: false,
     }
 }
 
@@ -6385,6 +6389,7 @@ impl SolidCraftWriter {
                 sheets: placed_sheets(assembly, 0),
                 surfaced: empty_bodies::surfaced(report),
                 uncounted: true,
+                fitted_sweep: false,
                 ..verify::Expected::default()
             };
             let opened = self.check_geometry(

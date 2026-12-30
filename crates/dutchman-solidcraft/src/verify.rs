@@ -1800,7 +1800,9 @@ fn compare_measurements(
     if let Some(evidence) = evidence.as_deref_mut() {
         *evidence = evidence::measurements(&expected, &replayed);
         evidence::keep_split_faces(evidence, || crate::saved::splits_faces(history));
-        evidence::keep_fitted_areas(evidence, || crate::saved::twists_a_sweep(history));
+        if bodies.fitted_sweep {
+            evidence::keep_fitted_areas(evidence);
+        }
     }
     let unsound = volume_problems(&expected.volumes(), bodies);
     if !unsound.is_empty() {
@@ -1814,16 +1816,10 @@ fn compare_measurements(
     }
     let outcome = if complete {
         match_complete_bodies(&replayed.bodies, &expected.bodies)
+    } else if bodies.fitted_sweep {
+        match_bodies_by(&replayed.bodies, &expected.bodies, fitted_area_allowed)
     } else {
-        let outcome = match_bodies(&replayed.bodies, &expected.bodies);
-        match &outcome {
-            Outcome::Differs(why)
-                if why.starts_with(AREA_DIFFERS) && crate::saved::twists_a_sweep(history) =>
-            {
-                match_twisted_bodies(&replayed.bodies, &expected.bodies)
-            }
-            _ => outcome,
-        }
+        match_bodies(&replayed.bodies, &expected.bodies)
     };
     // The check of a finished history also looks at the surfaces of bodies whose measures match.
     // It names the small features of a body whose measures can't tell.
@@ -1876,6 +1872,7 @@ pub(crate) fn compare_recorded(
         sheets: 0,
         single_body_regions: 0,
         uncounted: false,
+        fitted_sweep: false,
     };
     let mut problems = volume_problems(&expected.volumes(), bodies(solids));
     problems.extend(volume_problems(
@@ -3227,6 +3224,9 @@ pub(crate) struct Expected {
     /// Whether the solids weren't counted, as in an assembly, so the number of bodies can't be
     /// compared: `sheets` alone is not what the design holds.
     pub uncounted: bool,
+    /// Whether the history has a sweep of a SolidWorks part that turns its section. SolidWorks
+    /// stores its surface as a fitted one, so its area is allowed [`fitted_area_allowed`].
+    pub fitted_sweep: bool,
 }
 
 /// A body volume, in cubic millimeters, below which SolidCraft gives the body none.
@@ -3523,18 +3523,17 @@ fn match_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
     match_bodies_by(replayed, expected, area_allowed)
 }
 
-/// How a comparison that found another area starts.
-const AREA_DIFFERS: &str = "a body's area is ";
-
-/// [`match_bodies`] for a replay with a twisted sweep. SolidWorks stores the surface of such a
-/// sweep as a fitted one, which lies some hundredths of a millimeter about the exact surface and
-/// so has a slightly larger area. The volume, the center of mass, and the box still have to agree
-/// as those of any other two bodies.
-fn match_twisted_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
-    match_bodies_by(replayed, expected, |got, want| {
-        let larger = got.area.unwrap_or(0.0).max(want.area.unwrap_or(0.0));
-        AREA_TOLERANCE * larger
-    })
+/// The most the areas of two bodies of one shape may differ in a history with a twisted sweep.
+/// SolidWorks stores the surface of such a sweep as a fitted one, which lies some hundredths of a
+/// millimeter about the exact surface and so has a slightly larger area. Only two bodies that both
+/// have an exact center of mass get this allowance, because only their centers are compared; any
+/// other pair keeps the ordinary one.
+fn fitted_area_allowed(a: &Measured, b: &Measured) -> f64 {
+    if !both_exact(a, b) {
+        return area_allowed(a, b);
+    }
+    let larger = a.area.unwrap_or(0.0).abs().max(b.area.unwrap_or(0.0).abs());
+    crate::tolerances::FITTED_AREA_RELATIVE * larger
 }
 
 fn match_bodies_by(
@@ -6033,37 +6032,32 @@ mod tests {
             [body]
         };
         let original = exact(600.0, 1000.0, 5.0);
-        let fitted = exact(600.1, 1000.0, 5.0);
-        assert!(matches!(match_bodies(&fitted, &original),
-            Outcome::Differs(why) if why.starts_with(AREA_DIFFERS)));
-        assert_eq!(match_twisted_bodies(&fitted, &original), Outcome::Matches);
+        let twisted =
+            |got: &[Measured], want: &[Measured]| match_bodies_by(got, want, fitted_area_allowed);
+        let fitted = exact(600.03, 1000.0, 5.0);
+        assert!(matches!(
+            match_bodies(&fitted, &original),
+            Outcome::Differs(_)
+        ));
+        assert_eq!(twisted(&fitted, &original), Outcome::Matches);
         for other in [
-            exact(601.0, 1000.0, 5.0),
-            exact(600.1, 1000.1, 5.0),
+            // Another angle of a twist about a straight path shows in the area alone.
+            exact(600.1, 1000.0, 5.0),
+            exact(600.03, 1000.1, 5.0),
             // A section that turns the other way moves the center of mass.
-            exact(600.1, 1000.0, 5.013),
+            exact(600.03, 1000.0, 5.013),
         ] {
-            assert!(matches!(
-                match_twisted_bodies(&other, &original),
-                Outcome::Differs(_)
-            ));
+            assert!(matches!(twisted(&other, &original), Outcome::Differs(_)));
         }
-        let design = |feature: Value| {
-            serde_json::json!({"features": [feature]})
-                .to_string()
-                .into_bytes()
-        };
-        let twists = |feature: Value| crate::saved::twists_a_sweep(&design(feature));
-        assert!(twists(
-            serde_json::json!({"type": "sweep", "twist": "450 deg"})
-        ));
-        assert!(!twists(serde_json::json!({"type": "sweep"})));
-        assert!(!twists(
-            serde_json::json!({"type": "sweep", "twist": "450 deg", "suppressed": true})
-        ));
-        assert!(!twists(
-            serde_json::json!({"type": "extrude", "twist": "450 deg"})
-        ));
+        // Without an exact center on both sides the ordinary allowance stays.
+        let mut meshed = exact(600.03, 1000.0, 5.0);
+        meshed[0].exact_centroid = None;
+        for (got, want) in [(&meshed, &original), (&original, &meshed)] {
+            assert_eq!(
+                fitted_area_allowed(&got[0], &want[0]).to_bits(),
+                area_allowed(&got[0], &want[0]).to_bits()
+            );
+        }
     }
 
     #[test]

@@ -14,6 +14,11 @@ pub(crate) const VOLUME_RELATIVE: f64 = 1e-4;
 /// in volume and in area at which a replay no longer matches the original.
 pub(crate) const EXACT_MEASURE_RELATIVE: f64 = 1e-5;
 
+/// The relative difference in area allowed to such a pair in a history with a twisted sweep of a
+/// SolidWorks part, whose surface SolidWorks stores as a fitted one. The largest difference
+/// measured is a third of it.
+pub(crate) const FITTED_AREA_RELATIVE: f64 = 1e-4;
+
 /// For such a pair, the least its center of mass may move, in millimeters, and the share of the
 /// larger box diagonal.
 pub(crate) const EXACT_CENTROID: (f64, f64) = (1e-3, 1e-5);
@@ -177,6 +182,7 @@ pub fn report() -> Value {
             "volume_relative": VOLUME_RELATIVE,
             "area_relative": AREA_RELATIVE,
             "exact_measure_relative": EXACT_MEASURE_RELATIVE,
+            "fitted_area_relative": FITTED_AREA_RELATIVE,
             "exact_centroid_min_mm": EXACT_CENTROID.0,
             "exact_centroid_diagonal_relative": EXACT_CENTROID.1,
             "surface_position_mm": SURFACE_POSITION_MM,
@@ -262,6 +268,7 @@ mod tests {
         assert_eq!(POSITION_DIAGONAL_RELATIVE, 4.0 * 5e-5);
         assert_eq!(AREA_RELATIVE, 1e-3);
         assert_eq!(EXACT_MEASURE_RELATIVE, 1e-5);
+        assert_eq!(FITTED_AREA_RELATIVE, 1e-4);
         assert_eq!(EXACT_CENTROID, (1e-3, 1e-5));
         assert_eq!((SURFACE_POSITION_MM, SURFACE_DIRECTION), (0.01, 1e-4));
         assert_eq!(SURFACE_AREA, (0.01, 1e-3));
