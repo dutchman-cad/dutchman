@@ -822,11 +822,14 @@ fn settle(
     Ok(world)
 }
 
+/// A copy of an occurrence: its id, and the records that lead to it when all of them are known.
+type CopyAt<'a> = (&'a str, Option<Vec<u64>>);
+
 /// The placed rows of each source occurrence that is placed more than once, each with the
 /// records its place in the design is made of, outermost first. A design that is inserted twice
 /// holds one occurrence for both copies, so only this chain tells them apart. A row with an
 /// occurrence around it that has no known record has no chain.
-fn copies(document: &Value) -> BTreeMap<String, Vec<(&str, Option<Vec<u64>>)>> {
+fn copies(document: &Value) -> BTreeMap<String, Vec<CopyAt<'_>>> {
     let arena = |name: &str| {
         document
             .pointer(name)
@@ -886,10 +889,7 @@ fn copies(document: &Value) -> BTreeMap<String, Vec<(&str, Option<Vec<u64>>)>> {
 
 /// The placed row a displayed pose is of. `path` names a component and an occurrence record for
 /// each level; the occurrence records are the chain of exactly one copy, or the pose is of none.
-fn displayed_copy<'a>(
-    copies: &[(&'a str, Option<Vec<u64>>)],
-    path: Option<&Value>,
-) -> Option<&'a str> {
+fn displayed_copy<'a>(copies: &[CopyAt<'a>], path: Option<&Value>) -> Option<&'a str> {
     let path: Vec<u64> = path?
         .as_array()?
         .iter()
