@@ -1,10 +1,11 @@
 //! Bodies one step made together, which the source does not tell apart.
 //!
-//! An extrude or revolve can make several new bodies at once. The source states their ids, and
-//! nothing states which of the solids has which id. A later Combine that takes all of them does
-//! not have to know: it gives the same result for every order of their names. Where another step
-//! picks one of them, or they stay in the design as kept tools, [`super::made_together`] asks a
-//! SolidCraft replay, and a group whose bodies it tells apart is dissolved.
+//! An extrude, revolve, or body pattern can make several new bodies at once. The source states
+//! their ids, and nothing states which of the solids has which id. A later Combine that takes all
+//! of them does not have to know: it gives the same result for every order of their names. Where
+//! another step picks one of them, or they stay in the design as kept tools,
+//! [`super::made_together`] asks a SolidCraft replay, and a group whose bodies it tells apart is
+//! dissolved.
 
 use serde_json::Value;
 
@@ -135,14 +136,17 @@ fn taken_later(feature: &Value, bodies: &[&str], ctx: &Context) -> bool {
     })
 }
 
-/// Names for the several new bodies of an extrude or revolve, held back from every selection
-/// until a Combine takes them all. `None`, which leaves them unnamed, when no later step does.
+/// Names for the several new bodies of an extrude, revolve, or body pattern, held back from every
+/// selection until a Combine takes them all. `None`, which leaves them unnamed, when no later step
+/// does.
 /// Where it matters which body is which, no solid gets the source's name or color of a body
 /// here: it could be another one.
 pub(super) fn form(feature: &Value, bodies: &[&str], ctx: &mut Context) -> Option<Vec<String>> {
     let step = feature.get("id").and_then(Value::as_str)?;
-    if !matches!(operation_kind(feature), Some("extrude" | "revolve"))
-        || !(2..=MAX_GROUP).contains(&bodies.len())
+    if !matches!(
+        operation_kind(feature),
+        Some("extrude" | "revolve" | "pattern")
+    ) || !(2..=MAX_GROUP).contains(&bodies.len())
         || !taken_later(feature, bodies, ctx)
     {
         return None;
@@ -155,6 +159,7 @@ pub(super) fn form(feature: &Value, bodies: &[&str], ctx: &mut Context) -> Optio
             .collect(),
     };
     let any_order = group.needs_no_order(ctx);
+    let pattern = operation_kind(feature) == Some("pattern");
     let mut members: Vec<(String, String)> = Vec::with_capacity(bodies.len());
     for &id in bodies {
         let kept = ctx.row("bodies", id).filter(|_| any_order);
@@ -164,6 +169,7 @@ pub(super) fn form(feature: &Value, bodies: &[&str], ctx: &mut Context) -> Optio
         let name = kept
             .and_then(|row| row.get("name"))
             .and_then(Value::as_str)
+            .filter(|name| !pattern || made_together::kept_by_pattern(name))
             .filter(|name| !name.trim().is_empty() && free(name))
             .map(str::to_owned)
             .or_else(|| {
@@ -423,5 +429,20 @@ mod tests {
         let (mut ctx, _) = made(&model);
         release(&definition("join", false, "o", &["x"]), &mut ctx).unwrap();
         assert_eq!(ctx.body_groups.len(), 1);
+    }
+
+    #[test]
+    fn a_combine_that_is_taken_back_leaves_the_bodies_as_they_were() {
+        let model = model(definition("join", false, "o", &["a", "b", "c"]));
+        let (mut ctx, _) = made(&model);
+        let (named, generated) = (ctx.named_bodies.clone(), ctx.generated_bodies.clone());
+        let known = crate::history::KnownBodies::of(&ctx);
+        combine(&model, &mut ctx).unwrap();
+        // It uses the group up, and the names of its tools with it.
+        assert!(ctx.body_groups.is_empty());
+        known.restore(&mut ctx);
+        assert_eq!(ctx.body_groups.len(), 1);
+        assert_eq!(ctx.named_bodies, named);
+        assert_eq!(ctx.generated_bodies, generated);
     }
 }
