@@ -339,14 +339,50 @@ fn each_assumed_step_is_compared_with_the_state_after_it_first() {
 }
 
 #[test]
+fn a_state_after_a_later_step_speaks_before_the_finished_body() {
+    let own = |id| (id, false, ResultCheck::OwnState);
+    let later = (4, false, ResultCheck::Reading);
+    for stops in [false, true] {
+        let mut mapping = assumed(&[], &[2, 3]);
+        let history = mapping.result.as_mut().unwrap();
+        history.comparable = [4].into();
+        history.stop = stops.then(|| "a later step".to_owned());
+        let asked = proven_by_states(&mut mapping, &[], &[2, 3]);
+        assert_eq!(asked, [own(2), own(3), later]);
+        assert_eq!(names(&mapping).len(), 5);
+    }
+    // One that can't be compared after all leaves it to the finished body.
+    let mut mapping = assumed(&[], &[2]);
+    mapping.result.as_mut().unwrap().comparable = [4].into();
+    let mut asked = Vec::new();
+    prove(&mut mapping, &mut |_, id, finished, _| {
+        asked.push((id, finished));
+        if finished {
+            matches()
+        } else {
+            Ok(Fit::Unknown)
+        }
+    });
+    assert_eq!(asked, [(2, false), (4, false), (5, true)]);
+    assert_eq!(names(&mapping).len(), 5);
+}
+
+#[test]
 fn a_finished_body_that_agrees_does_not_excuse_a_wrong_step() {
-    // The step after it is not even looked at, and the one before it is.
+    // The step after it is not even looked at.
     let mut wrong = assumed(&[], &[2, 3, 4]);
-    let asked = proven_by_states(&mut wrong, &[3], &[2]);
-    assert!(asked.iter().all(|(id, _, _)| *id != 4), "{asked:?}");
+    let asked = proven_by_states(&mut wrong, &[3], &[]);
+    assert_eq!(asked, [2, 3].map(|id| (id, false, ResultCheck::OwnState)));
     assert_eq!(names(&wrong), ["Base", "Rib"]);
     let why = wrong.features[2].reason.as_deref().unwrap();
     assert!(why.contains("compared after the step"), "{why}");
+    // A finished body with a wrong step in it says nothing of the step before.
+    let mut before = assumed(&[], &[2, 3]);
+    let asked = proven_by_states(&mut before, &[3], &[2]);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(names(&before), ["Base"]);
+    let why = before.features[1].reason.as_deref().unwrap();
+    assert!(why.contains("missing or not known closely"), "{why}");
     // Nor does the proof that an open join or a stated place needs anyway.
     for late in [
         Late::new("feature 2", None),

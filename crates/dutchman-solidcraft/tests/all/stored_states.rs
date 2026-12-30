@@ -850,6 +850,52 @@ const TOO_DEEP: AssumedCut = AssumedCut {
     ],
     later: None,
 };
+/// The same cut in a design that has it 3 mm deep too.
+const DEEP: AssumedCut = AssumedCut {
+    stored: TOO_DEEP.written.1,
+    ..TOO_DEEP
+};
+/// A cut 10 mm deep where the design has 5 mm, hidden by a larger one. Its volume is off by more,
+/// and still by less than SolidCraft's mesh of a plate this large may be.
+const HIDDEN_DEEP: AssumedCut = AssumedCut {
+    written: (
+        &[[100.0, -1.0], [120.0, -1.0], [120.0, 10.0], [100.0, 10.0]],
+        &[
+            [0.0, 0.0],
+            [100.0, 0.0],
+            [100.0, 10.0],
+            [120.0, 10.0],
+            [120.0, 0.0],
+            [400.0, 0.0],
+            [400.0, 200.0],
+            [0.0, 200.0],
+        ],
+    ),
+    stored: &[
+        [0.0, 0.0],
+        [100.0, 0.0],
+        [100.0, 5.0],
+        [120.0, 5.0],
+        [120.0, 0.0],
+        [400.0, 0.0],
+        [400.0, 200.0],
+        [0.0, 200.0],
+    ],
+    later: Some((
+        &[[90.0, -1.0], [130.0, -1.0], [130.0, 20.0], [90.0, 20.0]],
+        &[
+            [0.0, 0.0],
+            [90.0, 0.0],
+            [90.0, 20.0],
+            [130.0, 20.0],
+            [130.0, 0.0],
+            [400.0, 0.0],
+            [400.0, 200.0],
+            [0.0, 200.0],
+        ],
+    )),
+    ..TOO_DEEP
+};
 
 impl AssumedCut {
     /// Converts the design, with the bodies after `states`, and gives what became of the cut.
@@ -944,23 +990,42 @@ fn assert_an_assumed_cut_is_judged_by_its_own_state(
     writer: impl Fn(&AssumedCut) -> SolidCraftWriter,
 ) {
     let all = &[1, 2, 3][..];
-    // The right cut stays, also before a step that ends the history.
-    for stops in [false, true] {
-        let cut = RIGHT.converted(all, stops, &writer(&RIGHT));
+    // The right cut stays, also before a step that ends the history, and where only the state
+    // before it isn't stored.
+    for (right, states, stops) in [
+        (&RIGHT, all, false),
+        (&RIGHT, all, true),
+        (&RIGHT, &[2, 3], false),
+        (&DEEP, all, false),
+        (&DEEP, all, true),
+    ] {
+        let cut = right.converted(states, stops, &writer(right));
         assert_eq!(cut.status, FeatureStatus::Mapped, "{:?}", cut.reason);
         assert!(!cut.body_unchecked);
     }
     // The finished body is the same whichever side was cut, and the plate is so large that the
     // depth hardly shows in its volume. The bodies stored around the step show both.
-    for wrong in [HIDDEN, TOO_DEEP] {
-        let cut = wrong.converted(all, false, &writer(&wrong));
+    for (wrong, states) in [
+        (&HIDDEN, all),
+        (&HIDDEN, &[2, 3]),
+        (&TOO_DEEP, all),
+        (&HIDDEN_DEEP, all),
+    ] {
+        let cut = wrong.converted(states, false, &writer(wrong));
         assert_eq!(cut.status, FeatureStatus::Blocked);
         let why = cut.reason.unwrap();
-        assert!(why.contains("in which direction it runs"), "{why}");
+        assert!(
+            why.contains("in which direction it runs") && why.contains("after the step"),
+            "{why}"
+        );
+        assert!(!why.contains("too little"), "{why}");
     }
-    // Where nothing is stored after the step, only the finished body can speak.
-    let cut = HIDDEN.converted(&[1, 3], false, &writer(&HIDDEN));
-    assert_eq!(cut.status, FeatureStatus::Mapped, "{:?}", cut.reason);
+    // Where nothing is stored right after the step, the state after a later one speaks, or the
+    // finished body. Neither can show what the later step removed.
+    for (cut, stops) in [(&RIGHT, false), (&RIGHT, true), (&HIDDEN, false)] {
+        let cut = cut.converted(&[1, 3], stops, &writer(cut));
+        assert_eq!(cut.status, FeatureStatus::Mapped, "{:?}", cut.reason);
+    }
 }
 
 #[test]

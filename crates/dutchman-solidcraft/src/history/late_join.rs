@@ -66,6 +66,10 @@ impl Late {
         }
     }
 
+    pub(super) fn is_assumed(&self) -> bool {
+        self.reading.is_some()
+    }
+
     fn unproven(&self) -> String {
         let refusal = self.place.map_or(UNPROVEN, |(refusal, _)| refusal);
         match self.reading {
@@ -137,11 +141,18 @@ enum Own {
     Refutes(Unproven),
 }
 
+/// Whether the source stores bodies after the step `id` that a replay can be compared with.
+fn can_be_compared(history: &History, id: u64) -> bool {
+    history.comparable.contains(&id) || history.volumes_after(id).is_some()
+}
+
 type Compared = BTreeMap<(Option<u64>, Option<(&'static str, u64)>, bool), Option<Unproven>>;
 
 /// The comparisons made so far, each once.
 struct Comparisons<'a, R> {
     ids: &'a [u64],
+    /// Whether the finished body speaks for these steps. Not when the history stops later.
+    finished: bool,
     result: &'a mut R,
     made: Compared,
 }
@@ -166,23 +177,31 @@ impl<R: FnMut(&mut History, u64, bool, ResultCheck) -> Result<Fit, String>> Comp
             .place
             .map(|(refusal, volume)| (refusal, volume.to_bits()));
         let result = &mut *self.result;
+        let finished_speaks = self.finished;
         let last = self.ids.last();
         self.made
             .entry((witness, place, read))
-            .or_insert_with(|| match (witness, last) {
-                (Some(step), _) => Unproven::of(
-                    result(history, step, false, check),
-                    if step == id {
+            .or_insert_with(|| {
+                let mut found = None;
+                if let Some(step) = witness {
+                    let place = if step == id {
                         "after the step"
                     } else {
                         "after a later step"
-                    },
-                ),
-                (None, Some(last)) if history.stop.is_none() => Unproven::of(
-                    result(history, *last, true, finished),
-                    "with the finished body",
-                ),
-                _ => Some(Unproven::Because(NOTHING_STORED.to_owned())),
+                    };
+                    found = match result(history, step, false, check) {
+                        // Stored, and yet not to be compared.
+                        Ok(Fit::Unknown) => None,
+                        fit => Some(Unproven::of(fit, place)),
+                    };
+                }
+                found.unwrap_or_else(|| match last {
+                    Some(last) if finished_speaks => Unproven::of(
+                        result(history, *last, true, finished),
+                        "with the finished body",
+                    ),
+                    _ => Some(Unproven::Because(NOTHING_STORED.to_owned())),
+                })
             })
             .clone()
     }
@@ -232,7 +251,7 @@ impl<R: FnMut(&mut History, u64, bool, ResultCheck) -> Result<Fit, String>> Comp
             .iter()
             .copied()
             .skip_while(|step| *step != id)
-            .find(|step| history.volumes_after(*step).is_some())
+            .find(|step| can_be_compared(history, *step))
     }
 }
 
@@ -258,6 +277,7 @@ pub(super) fn prove(
         .collect();
     let mut comparisons = Comparisons {
         ids: &ids,
+        finished: history.stop.is_none(),
         result,
         made: BTreeMap::new(),
     };
@@ -280,15 +300,26 @@ pub(super) fn prove(
             }
         }
     }
+    // What comes after a wrong step says nothing of the ones before it.
+    if let Some(at) = refuted
+        .as_ref()
+        .and_then(|(wrong, _, _)| ids.iter().position(|id| id == wrong))
+    {
+        comparisons.ids = ids.get(..at).unwrap_or(&ids);
+        comparisons.finished = false;
+    }
     let stop = waiting.into_iter().find_map(|(id, late)| {
-        let witness = ids
+        let witness = comparisons
+            .ids
             .iter()
             .copied()
             .skip_while(|step| *step != id)
             .skip(1)
             .find(|later| {
-                if late.place.is_some() || late.reading.is_some() {
+                if late.place.is_some() {
                     history.volumes_after(*later).is_some()
+                } else if late.reading.is_some() {
+                    can_be_compared(history, *later)
                 } else {
                     next_end::stored_volumes(history, *later)
                 }

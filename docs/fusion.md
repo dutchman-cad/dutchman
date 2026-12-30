@@ -50,18 +50,18 @@ of its sketch a step uses, which way an extrude or revolve runs, where it ends o
 the side of a rib, the settings of a loft or of a pattern along a path, or the bend values of a
 sheet-metal rule. Such a step is mapped, and kept only when the result confirms it.
 First, SolidCraft's replay up to the step is compared with the bodies the file stores right
-after it, as in the check of a partial history: as many bodies, each with the same box, volume,
-center of mass, and number of faces. The step also has to change the volume and its center of
-mass as between the bodies stored before and after it, to a thousandth of that change. An error
-that is the same on two opposite sides doesn't show in that. A stored state that may lack a
-step's last changes, as after a pattern, says nothing. A mirror of a single body or feature has
-only one copy to store, so its state counts, and a state before the step counts when replaying
-the earlier steps gives the same bodies. These checks use at most half of the time limit below.
-When the file stores nothing after the step that is known closely enough, the bodies after a
-later step count, or the finished body. These prove the steps up to there together, not each
-one: a wrong step whose effect a later one removes again is not noticed there. A design with
-more than eight such steps compares neighbors together first, and tells them apart when that
-fails.
+after it. There have to be as many, and their volume and center of mass may be off by no more
+than a thousandth of what the step itself changes, or a hundredth where faces aren't flat. So a
+small cut in the wrong place shows on a large body too. An error that is the same on two
+opposite sides doesn't show in that. A step that changes too little to be seen is not
+confirmed. A stored state that may lack a step's last changes, as after a pattern, says
+nothing. A mirror of a single body or feature has only one copy to store, so its state counts.
+These checks use at most half of the time limit below.
+When the file stores nothing after the step that is known closely enough, the bodies it stores
+after a later step count, or the finished body. These prove the steps up to there together, not
+each one: a wrong step whose effect a later one removes again is not noticed there. A design
+with more than eight such steps compares neighbors together first, and tells them apart when
+that fails.
 Without a match, or without SolidCraft to compare with, the history stops at the step and says
 what was assumed. All these comparisons of one part share the time limit of one, and nothing
 else uses it up; when it runs out, the history stops at the first step not confirmed yet. A

@@ -686,8 +686,8 @@ fn an_assumed_step_is_compared_with_its_own_state_when_its_change_shows() {
     assert!(matches(fit(Some(sized(1500.0)), cube.clone(), whole)));
     assert!(matches(fit(None, cube.clone(), whole)));
     // The step changed nothing that can be seen: it may have been read either way.
-    let why = fit(Some(cube.clone()), cube.clone(), whole).unwrap_err();
-    assert!(why.contains("changes too little"), "{why}");
+    let unseen = |fit| matches!(fit, Ok(Fit::Differs(why)) if why.contains("changes too little"));
+    assert!(unseen(fit(Some(cube.clone()), cube.clone(), whole)));
     let other = fit(Some(sized(1500.0)), sized(2000.0), whole);
     assert!(matches!(other, Ok(Fit::Differs(_))), "{other:?}");
     let mut short = cube.clone();
@@ -717,10 +717,11 @@ fn an_assumed_step_is_compared_with_its_own_state_when_its_change_shows() {
     assert!(unknown(mirror(json!(["Body", "Other"]), [1, 2])));
     // Part of a step that writes more, as a composite pattern does.
     assert!(unknown(mirror(json!(["Body"]), [1, 1])));
-    // The steps before give a cube of 1000 mm³, not the state that may be short.
+    // Instead of a state that may be short, the replay's own bodies before the step count. Here
+    // they are the same cube.
     let mut before = sized(1500.0);
     before.may_be_short = true;
-    assert!(unknown(fit(Some(before), cube.clone(), whole)));
+    assert!(unseen(fit(Some(before), cube.clone(), whole)));
     // Half the time stays for the comparisons with a finished body.
     let spent = fit(None, cube.clone(), whole / 2);
     assert!(matches!(spent, Ok(Fit::Exhausted(_))), "{spent:?}");

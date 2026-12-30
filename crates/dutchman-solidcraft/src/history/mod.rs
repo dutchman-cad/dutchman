@@ -131,6 +131,9 @@ pub(crate) struct History {
     /// The bodies a Fusion design stores right after a feature whose own proof needs its result,
     /// by the id of the feature it became.
     pub(crate) stored_results: BTreeMap<u64, Vec<crate::verify::StoredBody>>,
+    /// The features after whose step a state is stored that a replay can be compared with. Filled
+    /// only when the decoder read a step on an assumption.
+    pub(crate) comparable: BTreeSet<u64>,
     /// The bodies a Fusion design stores after a source row, for the step-by-step check. Filled
     /// by [`stored_states::measure`] once a history is about to be kept in part.
     pub(crate) stored_states:
@@ -1035,6 +1038,11 @@ impl History {
                 _ => None,
             }
         })
+    }
+
+    /// Whether the decoder read one of the steps on an assumption, and nothing proved it yet.
+    pub(crate) fn has_assumed_step(&self) -> bool {
+        self.late_joins.values().any(late_join::Late::is_assumed)
     }
 
     /// The bodies the source stores after the feature `id`, where it gives all their volumes.

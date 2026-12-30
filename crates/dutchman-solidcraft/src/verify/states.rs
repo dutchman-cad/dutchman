@@ -19,6 +19,8 @@ pub(crate) struct Replayed {
     pub(crate) volume: f64,
     pub(crate) area: Option<f64>,
     pub(crate) centroid: Option<[f64; 3]>,
+    /// It has flat faces only, which SolidCraft's mesh follows exactly.
+    pub(crate) flat: bool,
 }
 
 /// What comparing a step with the source's own state says.
@@ -184,6 +186,15 @@ pub(super) fn read(eval: &Eval) -> Option<Vec<Replayed>> {
                 volume: body.volume,
                 area: body.area,
                 centroid: super::evidence::vector(row.get("center_of_mass")),
+                flat: row
+                    .get("face_types")
+                    .and_then(Value::as_object)
+                    .is_some_and(|kinds| {
+                        kinds.contains_key("plane")
+                            && kinds
+                                .iter()
+                                .all(|(kind, count)| kind == "plane" || count.as_u64() == Some(0))
+                    }),
             })
         })
         .collect()
@@ -403,88 +414,202 @@ fn equal_solids(want: &[Replayed], got: &[Replayed]) -> bool {
     })
 }
 
-/// How far the replay may be off in what a step changes, as a share of that change. Flat bodies
-/// agree far more closely. On a curved one, what the replay's own measuring leaves open can be
-/// more, and then a small step stays unproven.
-const CHANGE_SHARE: f64 = 1e-3;
+/// How far the replay may be off in what a step changes, as a share of that change: with flat
+/// faces only, and with others, which SolidCraft's mesh follows less closely.
+const CHANGE_SHARE: (f64, f64) = (1e-3, 1e-2);
 
-/// Why the change of a step isn't shown.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Unshown {
-    /// The bodies before and after it are not known closely enough.
-    Unknown,
-    /// They are, and speak against the step or don't show it.
-    Wrong(&'static str),
+/// The smallest change that shows, as a share of the volume of the bodies.
+const LEAST_CHANGE: f64 = 1e-9;
+
+/// What the bodies stored after a step say of the replay's there.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Verdict {
+    Confirms,
+    /// They aren't known closely enough, or may not be all that the step left.
+    Silent,
+    Refutes(String),
 }
 
-/// Whether the replay makes the change that the source stores for one step, from the bodies
-/// `before` it to those `after`. On a large body a small cut in the wrong place is within what
-/// [`compare`] allows for the whole body, so the difference is held against the change itself: in
-/// volume, and in volume times distance, which moves with the change's center. Both are sums, so a
-/// change that is wrong by the same on two opposite sides doesn't show. `before` is `None` for the
-/// first step.
-pub(crate) fn makes_change(
-    before: Option<&StoredStep>,
-    after: &StoredStep,
-    replayed: &[Replayed],
-) -> Result<(), Unshown> {
-    use Unshown::{Unknown, Wrong};
-    if after.may_be_short || before.is_some_and(|step| step.may_be_short || !step.complete) {
-        return Err(Unknown);
-    }
-    let shows = before.is_none_or(|before| {
-        before.bodies.len() != replayed.len()
-            || matches!(compare(before, replayed), Agreement::Differs(_))
-    });
-    if !shows {
-        return Err(Wrong(
-            "the step changes too little for the comparison to show it",
-        ));
-    }
-    let stored = |step: &StoredStep| -> Option<Vec<(f64, [f64; 3])>> {
-        let of = |body: &MeasuredBody| Some((body.volume?.0, body.centroid?.0));
-        step.bodies.iter().map(of).collect()
+/// What was there before a step.
+pub(crate) enum Before<'a> {
+    /// No body: it is the first step.
+    Nothing,
+    Stored(&'a StoredStep),
+    /// The bodies the replay has there.
+    Replayed(&'a [Replayed]),
+}
+
+/// Several bodies taken together: their volume, that times the distance of their center from a
+/// fixed point, and how far the volume may be off by the way it was computed.
+#[derive(Clone, Copy)]
+struct Sums {
+    volume: f64,
+    moment: [f64; 3],
+    loose: f64,
+}
+
+fn sums(bodies: &[(f64, [f64; 3])], loose: f64, from: [f64; 3]) -> Sums {
+    let mut all = Sums {
+        volume: 0.0,
+        moment: [0.0; 3],
+        loose,
     };
-    let old = match before {
-        Some(before) => stored(before).ok_or(Unknown)?,
-        None => Vec::new(),
-    };
-    let new = stored(after).ok_or(Unknown)?;
-    let of = |body: &Replayed| Some((body.volume, body.centroid?));
-    let got: Vec<_> = replayed
+    for (volume, center) in bodies {
+        all.volume += volume;
+        for ((sum, at), from) in all.moment.iter_mut().zip(center).zip(from) {
+            *sum += volume * (at - from);
+        }
+    }
+    all
+}
+
+/// The volume and the center of every body of a state that is certain to be whole, and how far
+/// the volumes may be off by the way they were computed. `None` when one isn't known closely.
+fn known(step: &StoredStep) -> Option<(Vec<(f64, [f64; 3])>, f64)> {
+    if !step.complete || step.may_be_short || step.bodies.len() > MAX_BODIES {
+        return None;
+    }
+    let mut loose = 0.0;
+    let bodies = step
+        .bodies
         .iter()
-        .map(of)
-        .collect::<Option<_>>()
-        .ok_or(Unknown)?;
+        .map(|body| {
+            let size = diagonal(exact_box(body.bounds.as_ref()?)?);
+            let (volume, open) = body.volume?;
+            let (center, off) = body.centroid?;
+            loose += body.volume_computing.max(0.0);
+            (within(open, OPEN_VOLUME * volume.abs()) && within(off, position_allowance(size)))
+                .then_some((volume, center))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((bodies, loose))
+}
+
+/// Whether a state can say anything of a replay: it is certain to be whole, and every body in it
+/// is known closely.
+pub(crate) fn usable(step: &StoredStep) -> bool {
+    !step.bodies.is_empty() && known(step).is_some()
+}
+
+fn measured(replayed: &[Replayed]) -> Option<Vec<(f64, [f64; 3])>> {
+    replayed
+        .iter()
+        .map(|body| Some((body.volume, body.centroid?)))
+        .collect()
+}
+
+/// Whether both sides count as many faces, as far as both do.
+fn same_faces(stored: &StoredStep, replayed: &[Replayed]) -> bool {
+    let of = |body: &MeasuredBody| body.faces;
+    let stored = stored.bodies.iter().map(of).collect::<Option<Vec<_>>>();
+    let got = replayed.iter().map(|body| body.faces);
+    match (stored, got.collect::<Option<Vec<_>>>()) {
+        (Some(stored), Some(got)) => {
+            let sum = |counts: Vec<u64>| counts.into_iter().fold(0, u64::saturating_add);
+            let (joined, single): (Vec<u64>, Vec<u64>) = stored.into_iter().unzip();
+            (sum(joined)..=sum(single)).contains(&sum(got))
+        }
+        _ => true,
+    }
+}
+
+/// The part of a [`Verdict`] that needs no look at what a step changes: `None` when nothing tells
+/// the two apart, and both have the same number of bodies.
+fn apart(after: &StoredStep, replayed: &[Replayed]) -> Option<Verdict> {
+    // A state that may lack the step's last changes doesn't count against it either.
+    if after.may_be_short {
+        return Some(Verdict::Silent);
+    }
+    match compare(after, replayed) {
+        Agreement::Differs(why) => Some(Verdict::Refutes(why)),
+        Agreement::Matches { .. } if !usable(after) => Some(Verdict::Silent),
+        Agreement::Matches { .. } if after.bodies.len() != replayed.len() => {
+            Some(Verdict::Refutes(
+                "the replay has more bodies than the file stores after the step".to_owned(),
+            ))
+        }
+        Agreement::Matches { .. } => None,
+        Agreement::Unknown | Agreement::Compatible | Agreement::Together { .. } => {
+            Some(Verdict::Silent)
+        }
+    }
+}
+
+/// Whether the replay leaves what the source stores after a step, held against what the step
+/// changes. On a large body a small cut in the wrong place is within what [`compare`] allows for
+/// the whole body. The change is taken in volume, and in volume times distance, which moves with
+/// its center. Both are sums, so a change that is wrong by the same on two opposite sides doesn't
+/// show.
+pub(crate) fn judge(before: &Before, after: &StoredStep, replayed: &[Replayed]) -> Verdict {
+    if let Some(verdict) = apart(after, replayed) {
+        return verdict;
+    }
+    let old = match before {
+        Before::Nothing => Some((Vec::new(), 0.0)),
+        Before::Stored(step) => known(step),
+        Before::Replayed(bodies) => measured(bodies).map(|bodies| (bodies, 0.0)),
+    };
+    let (Some(old), Some(new), Some(got)) = (old, known(after), measured(replayed)) else {
+        return Verdict::Silent;
+    };
     // Distances count from the first body after the step, so that where the design lies in space
     // doesn't matter.
-    let (_, from) = *new.first().ok_or(Unknown)?;
-    let sums = |bodies: &[(f64, [f64; 3])]| {
-        bodies
-            .iter()
-            .fold((0.0, [0.0; 3]), |(volume, moment), (own, at)| {
-                let mut moment: [f64; 3] = moment;
-                for ((sum, at), from) in moment.iter_mut().zip(at).zip(from) {
-                    *sum += own * (at - from);
-                }
-                (volume + own, moment)
-            })
+    let Some(from) = new.0.first().map(|(_, center)| *center) else {
+        return Verdict::Silent;
     };
-    let (old, new, got) = (sums(&old), sums(&new), sums(&got));
     let size = after
         .bodies
         .iter()
         .filter_map(|body| Some(diagonal(body.bounds.as_ref()?.outer)))
         .fold(0.0, f64::max);
+    let old = sums(&old.0, old.1, from);
+    let new = sums(&new.0, new.1, from);
+    let got = sums(&got, 0.0, from);
     let length = |a: [f64; 3], b: [f64; 3]| diagonal((a, b));
-    let volume = (new.0 - old.0).abs();
-    let moment = volume * size + length(new.1, old.1);
-    let agrees = within((got.0 - new.0).abs(), CHANGE_SHARE * moment / size)
-        && within(length(got.1, new.1), CHANGE_SHARE * moment);
-    if agrees {
-        Ok(())
+    let change = (new.volume - old.volume).abs() * size + length(new.moment, old.moment);
+    let whole = new.volume.abs().max(old.volume.abs()) * size;
+    if within(change, LEAST_CHANGE * whole) {
+        return Verdict::Refutes(
+            "the step changes too little for the comparison to show it".to_owned(),
+        );
+    }
+    let (flat, curved) = CHANGE_SHARE;
+    let share = if replayed.iter().all(|body| body.flat) {
+        flat
     } else {
-        Err(Wrong("the change the step makes differs from the one between the bodies the file stores before and after it"))
+        curved
+    };
+    let most = share * change;
+    if !within((old.loose + new.loose) * size, most) {
+        return Verdict::Silent;
+    }
+    let agrees = within((got.volume - new.volume).abs() * size, most)
+        && within(length(got.moment, new.moment), most);
+    if !agrees {
+        Verdict::Refutes("the change the step makes differs from the one between the bodies the file stores before and after it".to_owned())
+    } else if same_faces(after, replayed) {
+        Verdict::Confirms
+    } else {
+        Verdict::Silent
+    }
+}
+
+/// Whether the replay leaves what the source stores after a later step. That speaks for all the
+/// steps up to there together.
+pub(crate) fn judge_later(after: &StoredStep, replayed: &[Replayed]) -> Verdict {
+    if let Some(verdict) = apart(after, replayed) {
+        return verdict;
+    }
+    match compare(after, replayed) {
+        Agreement::Matches { shape: true } => Verdict::Confirms,
+        // Both sides are exact here, so what is off is no matter of measuring.
+        _ if same_faces(after, replayed) && replayed.iter().all(|body| body.flat) => {
+            Verdict::Refutes(
+                "a body's volume or center of mass differs from the one the file stores there"
+                    .to_owned(),
+            )
+        }
+        _ => Verdict::Silent,
     }
 }
 
@@ -890,26 +1015,122 @@ mod tests {
                 volume: left,
                 area: None,
                 centroid: Some([center(x), 150.0, 130.0]),
+                flat: true,
             }]
         };
         let (before, after) = (step(block(whole, 150.0)), step(block(left, center(50.0))));
-        assert_eq!(makes_change(Some(&before), &after, &got(50.0)), Ok(()));
+        let judged = |before: &StoredStep, x: f64| judge(&Before::Stored(before), &after, &got(x));
+        assert_eq!(judged(&before, 50.0), Verdict::Confirms);
         // For the body as a whole, a cut 50 mm away is still the same shape.
         let same = Agreement::Matches { shape: true };
         assert_eq!(compare(&after, &got(100.0)), same);
+        assert_eq!(judge_later(&after, &got(100.0)), Verdict::Confirms);
         for wrong in [40.0, 55.0, 100.0] {
-            assert!(makes_change(Some(&before), &after, &got(wrong)).is_err());
+            assert!(matches!(judged(&before, wrong), Verdict::Refutes(_)));
         }
         // A state before that may lack its last changes, or bodies, shows no change.
         let mut short = before.clone();
         short.may_be_short = true;
         let mut open = before.clone();
         open.complete = false;
-        for before in [short, open] {
-            assert!(makes_change(Some(&before), &after, &got(50.0)).is_err());
+        for before in [short.clone(), open] {
+            assert_eq!(judged(&before, 50.0), Verdict::Silent);
         }
-        assert!(makes_change(Some(&after), &after, &got(50.0)).is_err());
-        assert_eq!(makes_change(None, &after, &got(50.0)), Ok(()));
+        // Nor does one after it speak for or against the step.
+        for x in [50.0, 100.0] {
+            assert_eq!(judge(&Before::Nothing, &short, &got(x)), Verdict::Silent);
+        }
+        let why = format!("{:?}", judged(&after, 50.0));
+        assert!(why.contains("changes too little"), "{why}");
+        assert_eq!(
+            judge(&Before::Nothing, &after, &got(50.0)),
+            Verdict::Confirms
+        );
+    }
+
+    /// A plate of 400 x 200 x 10 mm and what a pocket of `volume` mm³ around `x` leaves of it, as
+    /// stored and as SolidCraft measures it, with the plate's area.
+    fn pocketed(volume: f64, x: f64) -> (MeasuredBody, Replayed) {
+        let bounds = ([0.0; 3], [400.0, 200.0, 10.0]);
+        let left = 800_000.0 - volume;
+        let center = [(800_000.0 * 200.0 - volume * x) / left, 100.0, 5.0];
+        let (body, replayed) = cube_at(0.0);
+        (
+            MeasuredBody {
+                bounds: Some(StoredBox {
+                    outer: bounds,
+                    inner: Some(bounds),
+                }),
+                volume: Some((left, 0.0)),
+                centroid: Some((center, 0.0)),
+                ..body
+            },
+            Replayed {
+                bounds,
+                volume: left,
+                area: Some(172_000.0),
+                centroid: Some(center),
+                ..replayed
+            },
+        )
+    }
+
+    #[test]
+    fn a_step_is_held_against_its_own_change_and_not_the_size_of_the_body() {
+        let step = |body: &MeasuredBody| StoredStep {
+            bodies: vec![body.clone()],
+            counted: true,
+            complete: true,
+            may_be_short: false,
+        };
+        let whole = pocketed(0.0, 0.0);
+        let before = step(&whole.0);
+        // Far less than what the mesh of such a plate may be off by, and more than that is.
+        for volume in [40.0, 1_000.0, 20_000.0] {
+            let after = step(&pocketed(volume, 100.0).0);
+            let judged = |replayed: Replayed| judge(&Before::Stored(&before), &after, &[replayed]);
+            assert_eq!(judged(pocketed(volume, 100.0).1), Verdict::Confirms);
+            for wrong in [pocketed(volume * 2.0, 100.0), pocketed(volume, 120.0)] {
+                let verdict = judged(wrong.1);
+                assert!(
+                    matches!(verdict, Verdict::Refutes(_)),
+                    "{volume}: {verdict:?}"
+                );
+            }
+            // The replay's own body before the step does as well as a stored one.
+            let replayed = Before::Replayed(&[whole.1]);
+            let own = judge(&replayed, &after, &[pocketed(volume, 100.0).1]);
+            assert_eq!(own, Verdict::Confirms);
+            // A mesh misses a little of a round wall.
+            let round = |share: f64| Replayed {
+                flat: false,
+                ..pocketed(volume * share, 100.0).1
+            };
+            assert_eq!(judged(round(1.004)), Verdict::Confirms);
+            assert!(matches!(judged(round(1.1)), Verdict::Refutes(_)));
+            // What isn't known speaks neither for the step nor against it.
+            let mut unmeasured = after.clone();
+            unmeasured.bodies[0].volume = None;
+            let mut open = before.clone();
+            open.bodies[0].centroid = None;
+            let got = [pocketed(volume * 2.0, 100.0).1];
+            assert_eq!(
+                judge(&Before::Stored(&before), &unmeasured, &got),
+                Verdict::Silent
+            );
+            assert_eq!(judge(&Before::Stored(&open), &after, &got), Verdict::Silent);
+            assert!(usable(&after) && !usable(&unmeasured) && !usable(&open));
+        }
+        // After a later step the whole body is compared, exactly where both sides are flat.
+        let after = step(&pocketed(20_000.0, 100.0).0);
+        let later = |replayed: Replayed| judge_later(&after, &[replayed]);
+        assert_eq!(later(pocketed(20_000.0, 100.0).1), Verdict::Confirms);
+        let off = pocketed(21_000.0, 100.0).1;
+        assert!(matches!(later(off), Verdict::Refutes(_)));
+        assert_eq!(later(Replayed { flat: false, ..off }), Verdict::Silent);
+        // One body more than a list that is certain to be whole.
+        let two = [pocketed(20_000.0, 100.0).1, cube_at(900.0).1];
+        assert!(matches!(judge_later(&after, &two), Verdict::Refutes(_)));
     }
 
     fn cube_at(x: f64) -> (MeasuredBody, Replayed) {
@@ -934,6 +1155,7 @@ mod tests {
                 volume: 1000.0,
                 area: Some(600.0),
                 centroid: Some([x + 5.0, 5.0, 5.0]),
+                flat: true,
             },
         )
     }
@@ -1117,6 +1339,7 @@ mod tests {
             volume: 2000.0,
             area: Some(1200.0),
             centroid: Some([30.0, 5.0, 5.0]),
+            flat: true,
         };
         let stored = [first.clone(), second.clone()];
         let together = |stored: &[MeasuredBody], replayed: &[Replayed]| {
@@ -1180,6 +1403,7 @@ mod tests {
             volume: 2000.0,
             area: Some(1200.0),
             centroid: Some([30.0, 5.0, 5.0]),
+            flat: true,
         };
         let with = |change: fn(&mut MeasuredBody)| {
             let mut second = second.clone();
@@ -1230,6 +1454,7 @@ mod tests {
             volume: 2000.0,
             area: Some(1200.0),
             centroid: Some([30.0, 5.0, 5.0]),
+            flat: true,
         };
         let mut step = StoredStep {
             bodies: vec![first, second],
@@ -1414,6 +1639,7 @@ mod tests {
             volume: 2000.0,
             area: Some(1200.0),
             centroid: Some([30.0, 5.0, 5.0]),
+            flat: true,
         };
         // Far too small a change for the allowances of a volume.
         let mut cut = first.clone();

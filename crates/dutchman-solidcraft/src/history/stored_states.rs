@@ -89,18 +89,18 @@ fn state(
 
 /// The states the source stores before and after one step of a history.
 pub(crate) struct Around {
-    /// `None` for the first step, which has no body before it.
+    /// `None` when none is stored, or for the first step.
     pub before: Option<StoredStep>,
     pub after: StoredStep,
-    /// The feature that the replay runs to for `before`, when the step before stores that state
-    /// itself.
+    /// The step before, as the feature that the replay runs to for its bodies. `None` for the
+    /// first step, which has no body before it.
     pub previous: Option<u64>,
 }
 
 /// The states around the step that wrote the feature `id`. `rows` holds the source feature of
 /// each row. The state before is the last one stored from the step written before it on, so a
-/// source feature between the two that wrote nothing keeps its own change. `None` when one of the two states isn't stored, or `id` isn't the last feature its
-/// source row wrote.
+/// source feature between the two that wrote nothing keeps its own change. `None` when no state
+/// is stored after the step, or `id` isn't the last feature its source row wrote.
 pub(crate) fn around(
     history: &History,
     stored: &DesignStates<'_>,
@@ -116,21 +116,35 @@ pub(crate) fn around(
         state(stored, part, source, &finished)
     };
     let (_, row) = *steps.get(at)?;
+    let earlier = at.checked_sub(1).and_then(|before| steps.get(before));
     let after = of(row)?;
-    let Some(before) = at.checked_sub(1) else {
-        return Some(Around {
-            before: None,
-            after,
-            previous: None,
-        });
-    };
-    let (previous, earlier) = *steps.get(before)?;
-    let (from, before) = (earlier..row).rev().find_map(|row| Some((row, of(row)?)))?;
     Some(Around {
-        before: Some(before),
+        before: earlier.and_then(|(_, earlier)| (*earlier..row).rev().find_map(of)),
         after,
-        previous: (from == earlier).then_some(previous),
+        previous: earlier.map(|(previous, _)| *previous),
     })
+}
+
+/// The steps after which a state is stored that a replay can be compared with.
+pub(crate) fn comparable(
+    history: &History,
+    stored: &DesignStates<'_>,
+    part: &Model,
+    rows: &[Option<String>],
+) -> BTreeSet<u64> {
+    let finished = finished(history);
+    steps(history)
+        .into_iter()
+        .filter(|(id, row)| {
+            rows.get(*row)
+                .and_then(|source| state(stored, part, source.as_deref()?, &finished))
+                .is_some_and(|mut step| {
+                    step.may_be_short &= !super::makes_one_copy(history, *id);
+                    states::usable(&step)
+                })
+        })
+        .map(|(id, _)| id)
+        .collect()
 }
 
 /// A stored step as exact bodies, for the checks made while features map. `None` unless the
@@ -426,7 +440,7 @@ mod tests {
         let find = |history: &History, id: u64| around(history, &stored, &model, &rows, id);
         let own = |row: usize| stored.after(&model, rows[row].as_deref().unwrap());
         let first = find(&history, 1).unwrap();
-        assert!(first.before.is_none());
+        assert!(first.before.is_none() && first.previous.is_none());
         assert_eq!(Some(first.after), own(0));
         // Only the last feature of a source row has the state after it.
         assert!(find(&history, 2).is_none());
@@ -435,6 +449,14 @@ mod tests {
         assert_eq!(second.previous, Some(1));
         // Nothing is stored after the last one.
         assert!(find(&history, 4).is_none());
+        assert_eq!(
+            comparable(&history, &stored, &model, &rows),
+            BTreeSet::from([1, 3])
+        );
+        // The step before is still known when no state is stored after it.
+        let unnamed: Vec<_> = [None, rows[1].clone(), None].into();
+        let alone = around(&history, &stored, &model, &unnamed, 3).unwrap();
+        assert!(alone.before.is_none() && alone.previous == Some(1));
         // A body that is written as the design ends is missing from both states.
         history.features[0]["type"] = json!("import");
         history.features[0]["_bodies"] = json!([CUBE]);
