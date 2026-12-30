@@ -651,10 +651,10 @@ object-ended heights, adjacent/tangent bend placement, flanges flipped to the ot
 sheet, and picks on already modified sheets keep the geometry and report the reason. Final-body edges alone never select a flange.
 An attached plate with its paired bend maps to one SolidCraft edge flange (the bend is reported
 as mapped with its plate) when the plate is one rectangle that spans the whole proven input edge,
-stands square to the sheet at 90 degrees, is flush with the edge's end face, has the sheet's
-thickness and starts where the bend ends or, as Inventor stores a flange measured from where
-the outer faces meet, at the sheet's outer face; the flange height is the plate's far end measured
-from the sheet's outer face. The unchanged base can be a single simple polygon, including an
+stands square to the sheet at 90 degrees, has its outer face flush with the edge's end face and
+its thickness inward from there, has the sheet's thickness, and starts where the bend ends or, as
+Inventor stores a flange measured from where the outer faces meet, at the sheet's outer face; the
+flange height is the plate's far end measured from the sheet's outer face. The unchanged base can be a single simple polygon, including an
 L-shaped or notched sheet: attachment uses the actual profile edge, including a concave edge,
 rather than the edge of a bounding rectangle. Curved, open, crossing, disconnected, or
 collinear base edges and base profiles with holes or partial regions are not supported yet

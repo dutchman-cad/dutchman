@@ -12283,7 +12283,9 @@ const PLATE: &str = "f3d:model:sketch#41";
 
 /// A 1 mm base sheet, then a plate sketched square to its front edge from `near` to 20 mm
 /// up, attached to that edge, then the plate's bend of `radius`. `extra` adds a line to the
-/// plate sketch, which makes it more than one rectangle.
+/// plate sketch, which makes it more than one rectangle. The sketch lies in the end face with
+/// its normal out of the sheet, so the plate is thick against that normal: its outer face is
+/// flush with the end face, as an Inventor 90 degree flange's is.
 fn attached_plate(near: f64, radius: f64, extra: bool) -> Model {
     attached_plate_on(near, radius, extra, 1)
 }
@@ -12346,7 +12348,7 @@ fn attached_plate_on(near: f64, radius: f64, extra: bool, attached: usize) -> Mo
     }
     let features = m["features"].as_array_mut().unwrap();
     features.push(json!({"id": "f3d:model:feature#3", "ordinal": 2, "name": "Plate sketch", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": PLATE}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-    features.push(json!({"id": "f3d:model:feature#4", "ordinal": 3, "name": "Plate", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sheet_metal_attached_plate", "value": {"profile": {"kind": "sketch", "value": PLATE}, "thickness": 1.0, "side": "forward", "attachment": attachment("plate")}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
+    features.push(json!({"id": "f3d:model:feature#4", "ordinal": 3, "name": "Plate", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sheet_metal_attached_plate", "value": {"profile": {"kind": "sketch", "value": PLATE}, "thickness": 1.0, "side": "reverse", "attachment": attachment("plate")}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
     features.push(json!({"id": "f3d:model:feature#5", "ordinal": 4, "name": "Bend", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sheet_metal_bend", "value": {"plate": "f3d:model:feature#4", "attachment": attachment("bend"), "inside_radius": radius, "relief": {"form": "style_default", "width": 1.0, "depth": 0.5,
                        "minimum_remnant": 0.0, "seam_gap": 0.0}, "transition": {"form": "style_default", "radius": 0.0}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
@@ -12430,6 +12432,337 @@ fn a_plate_starting_at_the_outer_face_is_the_same_edge_flange() {
     assert_eq!(flange["radius"], "2 mm");
 }
 
+type Edge = [[f64; 3]; 2];
+
+/// Where a plate's sketch lies (its origin, u axis, and normal) and the side its thickness is on.
+type PlateSketch = ([f64; 3], [f64; 3], [f64; 3], &'static str);
+
+const FRONT: Edge = [[0.0, 0.0, 1.0], [10.0, 0.0, 1.0]];
+const BACK: Edge = [[0.0, 10.0, 1.0], [10.0, 10.0, 1.0]];
+
+/// In the front end face, thick along a normal that points into the sheet.
+const INTO_SHEET: PlateSketch = ([10.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], "along");
+/// One thickness inside the front end face, thick along a normal that points out of the sheet.
+const INSET: PlateSketch = ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0], "along");
+
+/// In the front end face with the normal out of the sheet: only `against` lies in the sheet.
+fn outward(side: &'static str) -> PlateSketch {
+    ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0], side)
+}
+
+/// Restates a plate and its bend in the design `wire` as Inventor's decoder does: the profile
+/// is one region, each picked edge is a native selector with only its measured geometry, and
+/// the native options repeat the operands. The decoder only ever states the side `along`.
+fn state_as_inventor(
+    wire: &mut Value,
+    [sketch, plate, bend]: [&str; 3],
+    (origin, u, normal, side): PlateSketch,
+    plate_edges: &[Edge],
+    bend_edges: &[Edge],
+) {
+    const RECORD: &str = "inventor:pmdc:selection#attachment";
+    let attachment = |edges: &[Edge]| {
+        let picks: Vec<Value> = edges
+            .iter()
+            .enumerate()
+            .map(|(selector, [start, end])| {
+                let along: [f64; 3] = std::array::from_fn(|i| end[i] - start[i]);
+                let length = along.iter().map(|v| v * v).sum::<f64>().sqrt();
+                json!({"target": {"kind": "native", "value": {}},
+                "native": {"codec": "inventor",
+                    "value": {"kind": "integers", "value": [selector]}},
+                "witness": {
+                    "point": xyz(std::array::from_fn(|i| (start[i] + end[i]) / 2.0)),
+                    "direction": xyz(along.map(|v| v / length)),
+                    "endpoints": [xyz(*start), xyz(*end)],
+                    "curves": [],
+                }})
+            })
+            .collect();
+        json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": picks},
+            "native": [RECORD]})
+    };
+    let text =
+        |value: &Value| json!({"kind": "text", "value": {"kind": "literal", "value": value}});
+    let boundary: Vec<Value> = wire["design"]["sketch_entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entity| entity["sketch"] == sketch)
+        .map(|entity| json!({"entity": entity["id"]}))
+        .collect();
+    assert_eq!(boundary.len(), 4);
+    let v = [
+        normal[1] * u[2] - normal[2] * u[1],
+        normal[2] * u[0] - normal[0] * u[2],
+        normal[0] * u[1] - normal[1] * u[0],
+    ];
+    row(&mut wire["design"]["sketches"], sketch)["plane"]["resolved"] = json!({
+        "origin": xyz(origin), "x_axis": xyz(u), "y_axis": xyz(v), "z_axis": xyz(normal)});
+
+    let sheet =
+        &mut row(&mut wire["design"]["features"], plate)["definition"]["operation"]["value"];
+    assert_eq!(sheet["kind"]["kind"], "attached_plate");
+    let edges = attachment(plate_edges);
+    sheet["native_options"] = json!({"inventor:attachment_edges":
+        {"kind": "ordered_selection", "value": edges}});
+    sheet["kind"]["value"]["attachment"] = edges;
+    sheet["kind"]["value"]["side"] = json!(side);
+    sheet["kind"]["value"]["profile"] = json!({"at": {"kind": "input"},
+        "picks": {"kind": "named", "value": [{"target": {"kind": "sketch_region",
+            "value": {"sketch": sketch, "region": {"outer": boundary, "holes": []}}}}]}});
+
+    let sheet = &mut row(&mut wire["design"]["features"], bend)["definition"]["operation"]["value"];
+    assert_eq!(sheet["kind"]["kind"], "attached_bend");
+    let edges = attachment(bend_edges);
+    let mut options = json!({
+        "inventor:attachment_edges": {"kind": "ordered_selection", "value": edges},
+        "inventor:paired_plate": text(&json!(plate)),
+        "inventor:attachment": text(&json!(RECORD)),
+    });
+    sheet["kind"]["value"]["attachment"] = edges;
+    assert_eq!(sheet["kind"]["value"]["plate"], plate);
+    for (option, operand) in [
+        ("relief_width", "/kind/value/relief/width"),
+        ("relief_depth", "/kind/value/relief/depth"),
+        ("minimum_remnant", "/kind/value/relief/minimum_remnant"),
+        ("seam_gap", "/kind/value/relief/seam_gap"),
+        ("transition_radius", "/kind/value/transition_radius"),
+    ] {
+        options[format!("inventor:{option}")] =
+            json!({"kind": "length", "value": sheet.pointer(operand).unwrap()});
+    }
+    sheet["native_options"] = options;
+}
+
+/// The row of `arena` with this id.
+fn row<'a>(arena: &'a mut Value, id: &str) -> &'a mut Value {
+    arena
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == id)
+        .unwrap()
+}
+
+const PLATE_ROWS: [&str; 3] = [PLATE, "f3d:model:feature#4", "f3d:model:feature#5"];
+
+/// `model` with its plate and bend stated as Inventor's decoder states them.
+fn as_inventor_states_plates(
+    model: &Model,
+    lies: PlateSketch,
+    plate_edges: &[Edge],
+    bend_edges: &[Edge],
+) -> Model {
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    state_as_inventor(&mut wire, PLATE_ROWS, lies, plate_edges, bend_edges);
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model.clone()
+    }
+}
+
+/// The front flange, 20 mm high, and a second plate and bend like it on the edge of its tip,
+/// whose sketch lies as `lies` says.
+fn plate_on_a_flange_tip(lies: PlateSketch) -> Model {
+    let model = attached_plate(3.0, 2.0, false);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    // The second sketch, plate, and bend are copies of the first under their own ids.
+    let copy = |value: &Value| -> Value {
+        let mut text = value.to_string();
+        for (from, to) in [
+            ("model:sketch#41", "model:sketch#51"),
+            ("sketch-entity#4", "sketch-entity#5"),
+            ("model:feature#3", "model:feature#6"),
+            ("model:feature#4", "model:feature#7"),
+            ("model:feature#5", "model:feature#8"),
+        ] {
+            text = text.replace(from, to);
+        }
+        serde_json::from_str(&text).unwrap()
+    };
+    for (arena, key, ids) in [
+        ("sketches", "id", &[PLATE][..]),
+        ("sketch_entities", "sketch", &[PLATE][..]),
+        (
+            "features",
+            "id",
+            &[
+                "f3d:model:feature#3",
+                "f3d:model:feature#4",
+                "f3d:model:feature#5",
+            ][..],
+        ),
+    ] {
+        let rows = wire["design"][arena].as_array_mut().unwrap();
+        let copies: Vec<Value> = rows
+            .iter()
+            .filter(|row| ids.iter().any(|id| row[key] == *id))
+            .map(copy)
+            .collect();
+        assert_eq!(
+            copies.len(),
+            if arena == "sketch_entities" {
+                4
+            } else {
+                ids.len()
+            }
+        );
+        rows.extend(copies);
+        rows.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
+    }
+    let bend = json!({"kind": "feature", "value": "f3d:model:feature#5"});
+    let members = wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .filter_map(|container| container.pointer_mut("/value/members")?.as_array_mut())
+        .find(|members| members.contains(&bend))
+        .unwrap();
+    for id in 6..=8 {
+        members.push(json!({"kind": "feature", "value": format!("f3d:model:feature#{id}")}));
+    }
+    state_as_inventor(&mut wire, PLATE_ROWS, INTO_SHEET, &[FRONT], &[FRONT]);
+    let tip: Edge = [[0.0, 0.0, 20.0], [10.0, 0.0, 20.0]];
+    state_as_inventor(
+        &mut wire,
+        [
+            "f3d:model:sketch#51",
+            "f3d:model:feature#7",
+            "f3d:model:feature#8",
+        ],
+        lies,
+        &[tip],
+        &[tip],
+    );
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model
+    }
+}
+
+/// The written flanges, after the checks every rebuilt Inventor plate shares.
+fn inventor_flanges(model: &Model, rebuilt: &str) -> Vec<Value> {
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, report) = convert(model, &writer);
+    assert!(
+        history_line(&report).starts_with(rebuilt),
+        "{}",
+        history_line(&report)
+    );
+    // The bend's relief, gap, and transition lengths aren't written, so without a replay the
+    // original stays the visible model.
+    assert_eq!(report.outcome().unwrap().mode, Mode::PartialHistory);
+    assert!(report.losses().iter().any(|loss| loss.code.as_deref()
+        == Some("design-history/native-options-unread")
+        && loss.detail.contains("relief, remnant, gap, and transition")));
+    let flanges: Vec<Value> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["type"] == "sheet_flange")
+        .cloned()
+        .collect();
+    for flange in &flanges {
+        assert_eq!(flange["height"], "20 mm");
+        assert_eq!(flange["radius"], "2 mm");
+        assert_eq!(flange["position"], "inside");
+    }
+    flanges
+}
+
+/// Inventor states every attached plate `along` its sketch normal. The sketch can lie in the
+/// end face with that normal into the sheet, or one thickness inside with it out: both put the
+/// plate's outer face flush with the end face. `against` is stated by no Inventor file today,
+/// but it means the same plate when the normal points out.
+#[test]
+fn plates_and_bends_as_inventor_states_them_become_one_edge_flange() {
+    let _integration_test = crate::parallel_test();
+    for (lies, edges, points) in [
+        (INTO_SHEET, &[FRONT][..], json!([[5.0, 0.0, 1.0]])),
+        (INSET, &[FRONT][..], json!([[5.0, 0.0, 1.0]])),
+        (
+            INTO_SHEET,
+            &[FRONT, BACK][..],
+            json!([[5.0, 0.0, 1.0], [5.0, 10.0, 1.0]]),
+        ),
+        (outward("against"), &[FRONT][..], json!([[5.0, 0.0, 1.0]])),
+    ] {
+        let stored = attached_plate(3.0, 2.0, false);
+        let model = as_inventor_states_plates(&stored, lies, edges, edges);
+        let flanges = inventor_flanges(&model, "4 of 4 features rebuilt");
+        let [flange] = flanges.as_slice() else {
+            panic!("{flanges:?}")
+        };
+        assert_eq!(flange["edges"], points, "{lies:?}");
+    }
+}
+
+/// The first flange stands 20 mm up from the sheet at y = 0, so its tip looks up and a second
+/// flange rises from it toward -Y. That one's outer face is flush with the tip only when its
+/// thickness runs down from there.
+#[test]
+fn a_plate_on_a_flange_tip_lies_flush_with_the_tip() {
+    let _integration_test = crate::parallel_test();
+    let down = ([0.0, 1.0, 20.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], "along");
+    let flanges = inventor_flanges(&plate_on_a_flange_tip(down), "6 of 6 features rebuilt");
+    let picks: Vec<_> = flanges.iter().map(|flange| &flange["edges"]).collect();
+    assert_eq!(
+        picks,
+        [&json!([[5.0, 0.0, 1.0]]), &json!([[5.0, 0.0, 20.0]])]
+    );
+
+    let up = (
+        [10.0, 1.0, 20.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        "along",
+    );
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (_, report) = convert(&plate_on_a_flange_tip(up), &writer);
+    assert!(
+        history_line(&report).contains("outer face is not flush with the end face"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn inventor_plates_solidcraft_would_build_elsewhere_are_refused() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let stored = attached_plate(3.0, 2.0, false);
+    // An edge the base sheet doesn't have is never snapped to a near one.
+    let astray = [[0.0, 0.5, 1.0], [10.0, 0.5, 1.0]];
+    let flush = "outer face is not flush with the end face";
+    for (lies, plate, bend, reason) in [
+        (
+            INTO_SHEET,
+            astray,
+            astray,
+            "does not identify exactly one rebuilt edge",
+        ),
+        (outward("along"), FRONT, FRONT, flush),
+        (outward("symmetric"), FRONT, FRONT, flush),
+        (
+            INTO_SHEET,
+            FRONT,
+            BACK,
+            "its paired bend joins other edges than the plate does",
+        ),
+    ] {
+        let (_, report) = convert(
+            &as_inventor_states_plates(&stored, lies, &[plate], &[bend]),
+            &writer,
+        );
+        assert!(
+            history_line(&report).contains(reason),
+            "{lies:?}: {}",
+            history_line(&report)
+        );
+    }
+}
+
 #[test]
 fn an_attached_plate_that_is_not_a_plain_edge_flange_is_refused() {
     let _integration_test = crate::parallel_test();
@@ -12451,6 +12784,7 @@ fn an_attached_plate_that_is_not_a_plain_edge_flange_is_refused() {
 
 /// Synthetic polygonal base and a square plate spanning its selected actual edge. The
 /// source B-rep remains the test cube; these tests inspect/replay the unverified history.
+/// The plate is thick into the sheet, whichever way its sketch normal and the winding run.
 fn polygon_attached_plate(points: &[[f64; 2]], edge: usize, top: bool) -> Model {
     let mut model = attached_plate(3.0, 2.0, false);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
@@ -12478,6 +12812,15 @@ fn polygon_attached_plate(points: &[[f64; 2]], edge: usize, top: bool) -> Model 
         "normal": point(sign * uy, -sign * ux, 0.0),
         "u_axis": point(ux, uy, 0.0),
     });
+    let [x0, y0] = points[0];
+    let area: f64 = points
+        .iter()
+        .zip(points.iter().cycle().skip(1))
+        .map(|(a, b)| (a[0] - x0) * (b[1] - y0) - (b[0] - x0) * (a[1] - y0))
+        .sum();
+    // Counterclockwise, (uy, -ux) points out of the sheet; clockwise, into it.
+    let outward = (area >= 0.0) == top;
+    set_plate_side(m, if outward { "reverse" } else { "forward" });
     for row in m["sketch_entities"].as_array_mut().unwrap() {
         if row["sketch"] == PLATE {
             for endpoint in ["start", "end"] {
@@ -12523,6 +12866,34 @@ fn polygon_attached_plate(points: &[[f64; 2]], edge: usize, top: bool) -> Model 
     }
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
+}
+
+/// The definition of the plate feature in the model rows `m`.
+fn plate_definition(m: &mut Value) -> &mut Value {
+    m["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "f3d:model:feature#4")
+        .unwrap()
+        .pointer_mut("/definition/value/value")
+        .unwrap()
+}
+
+fn set_plate_side(m: &mut Value, side: &str) {
+    plate_definition(m)["side"] = json!(side);
+}
+
+/// The same plate from a sketch one thickness further in: its thickness runs the other way.
+fn flip_plate_side(m: &mut Value) {
+    let plate = plate_definition(m);
+    let side = if plate["side"] == "forward" {
+        "reverse"
+    } else {
+        assert_eq!(plate["side"], "reverse");
+        "forward"
+    };
+    plate["side"] = json!(side);
 }
 
 /// Where the plate feature's input topology is in the arena, which cadmpeg writes in id order.
@@ -12579,6 +12950,7 @@ fn translated_attached_plates_keep_rectangular_and_concave_base_edges() {
                         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
                         wire["model"]["sketches"][1]["placement"]["frame"]["origin"]["x"] =
                             json!(translated[edge][0] - 1.0);
+                        flip_plate_side(&mut wire["model"]);
                         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
                     }
                     let (document, report) = convert(
@@ -12629,6 +13001,7 @@ fn attached_plates_use_the_actual_concave_base_edge_on_either_face_and_winding()
             let mut model = polygon_attached_plate(&points, edge, top);
             let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
             wire["model"]["sketches"][1]["placement"]["frame"]["origin"]["x"] = json!(9.0);
+            flip_plate_side(&mut wire["model"]);
             model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
             let (document, report) = convert(
                 &model,

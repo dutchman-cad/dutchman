@@ -76,6 +76,27 @@ uses the existing `sheet_flange` feature with `edges`, `height`, `angle: "90 deg
 and `position: "inside"`; a plate attached along several equal, parallel edges on one face lists
 all of them in `edges`; no new version gate or command inputs are needed.
 
+Inventor stores no body state before a plate or its bend. The source measures each edge they
+join instead: both ends, an interior point, and the tangent there. Dutchman reads the attachment
+from those measurements and proves the plate's edges against the rebuilt base sheet or flange
+tip; the bend's edges must have the same measurements as its plate's. An edge without all of
+them, one whose interior point or tangent leaves its chord (a curve), or a plate on more than
+four edges stops the history by name.
+
+The plate's thickness must lie where SolidCraft's `inside` flange builds it: outer face flush
+with the sheet's end face, one thickness inward. Its sketch plane, thickness side, and sketch
+normal together decide that; `along` is the way the sketch normal points. Inventor's own 90
+degree flanges lie there: the CC0 fixture parts S02a and S02b rebuilt with this flange and matched
+their source in Dutchman 0.3. A plate anywhere else is refused, because SolidCraft would build the
+flange in a different place.
+
+The decoder also repeats the plate, the attachment, and the bend's relief, remnant, gap, and
+transition lengths as native options. An option that differs from the operand it repeats, or any
+other option, is refused. The written flange doesn't carry those lengths, so its history is live
+only when a replay in SolidCraft matches the original. If the replay can't run, the history stays
+hidden beside the original. If it differs, only an earlier part of the history that can still be
+proven is kept, or none.
+
 The attachment proof refuses curved, open, crossing, disconnected, or collinear base edges,
 base profiles with holes or partial regions, and bases changed by earlier solid features.
 The report names the base-profile or selection limitation, and conversion keeps the geometry.
