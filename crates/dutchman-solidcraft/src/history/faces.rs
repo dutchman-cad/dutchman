@@ -286,6 +286,18 @@ pub(super) fn historical_surface<'a>(
         .as_str()
 }
 
+/// Whether the source states that the same face runs against its surface: on a cylinder, that
+/// the material is outside it, as around a bore. `None` as for [`historical_surface`].
+pub(super) fn historical_reversed(
+    ctx: &Context,
+    feature: &Value,
+    value: Option<&Value>,
+) -> Option<bool> {
+    historical_carrier(ctx, feature, value)?
+        .get("reversed")?
+        .as_bool()
+}
+
 fn historical_carrier<'a>(
     ctx: &'a Context,
     feature: &Value,

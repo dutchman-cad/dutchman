@@ -1357,6 +1357,11 @@ pub(super) fn cylinder_end(
 /// The one whole cylinder `value` selects: a point on its axis, the axis direction, its radius
 /// and the extent of the face along the axis from that point. Part of a cylinder (arcs only,
 /// with no whole circle around it) is refused, as is any other surface.
+///
+/// A straight seam edge proves the surface between the rims is a cylinder. Without one, two
+/// equal rims also bound a sphere band or a barrel, so the source has to state the surface.
+/// That statement also tells a shaft from the inside wall of a bore, whose material lies away
+/// from the axis: a hole drilled toward the axis there would start in air, so it is refused.
 pub(super) fn whole_cylinder(
     feature: &Value,
     value: &Value,
@@ -1366,9 +1371,28 @@ pub(super) fn whole_cylinder(
     let [face] = faces.as_slice() else {
         return Err("a selection without exactly one face is not supported yet".to_owned());
     };
-    let cylinder = cylinder_of(face).map_err(|_| {
-        "a hole on a face other than a plane or a whole cylinder is not mapped yet".to_owned()
-    })?;
+    let seamless = !face
+        .edges
+        .iter()
+        .any(|edge| matches!(edge, Edge::Line { .. }));
+    let cylinder = if seamless {
+        seamless_cylinder(face)
+    } else {
+        cylinder_of(face)
+    }
+    .map_err(|_| NOT_WHOLE.to_owned())?;
+    if seamless {
+        match super::faces::historical_surface(ctx, feature, Some(value)) {
+            Some("cylinder") => {}
+            None | Some("unknown" | "transformed" | "polygonal") => {
+                return Err(NO_SURFACE.to_owned())
+            }
+            Some(_) => return Err(NOT_WHOLE.to_owned()),
+        }
+        if super::faces::historical_reversed(ctx, feature, Some(value)) == Some(true) {
+            return Err(INSIDE_WALL.to_owned());
+        }
+    }
     if !cylinder.curved.iter().any(|c| c.3) {
         return Err("a hole on part of a cylinder is not mapped yet".to_owned());
     }
@@ -1378,6 +1402,31 @@ pub(super) fn whole_cylinder(
         cylinder.radius,
         (cylinder.low, cylinder.high),
     ))
+}
+
+const NOT_WHOLE: &str = "a hole on a face other than a plane or a whole cylinder is not mapped yet";
+const NO_SURFACE: &str = "a hole on a round face without a seam line is not mapped yet when the source does not state that the face is a cylinder";
+const INSIDE_WALL: &str =
+    "a hole that starts on the inside wall of a bore stored without a seam line is not mapped yet";
+
+/// A complete cylinder stored without a seam: exactly two whole circles, both square to the
+/// axis through their centers. Any further edge, such as the outline of an earlier cross
+/// hole, is refused. So is a closed curve sampled like a circle but tilted to the axis, as
+/// the rim of an oblique cut can be.
+fn seamless_cylinder(face: &Boundary) -> Result<Cylinder, String> {
+    let [Edge::Circle { axis: first, .. }, Edge::Circle { axis: second, .. }] =
+        face.edges.as_slice()
+    else {
+        return Err(NOT_ROUND.to_owned());
+    };
+    let cylinder = cylinder_carrier(face, false)?;
+    if [first, second]
+        .into_iter()
+        .any(|axis| norm(cross(*axis, cylinder.axis)) > ANGLE)
+    {
+        return Err(NOT_ROUND.to_owned());
+    }
+    Ok(cylinder)
 }
 
 /// The refusal for a selected face whose input topology states no boundary edges for it.
@@ -2718,6 +2767,173 @@ mod tests {
             .contains("0.51.2"));
     }
 
+    /// A whole circle of `radius` about `center`, square to Z, as a sampled edge.
+    fn rim(center: V3, radius: f64) -> Value {
+        let [x, y, z] = center;
+        json!({"start": {"x": x + radius, "y": y, "z": z},
+            "end": {"x": x + radius, "y": y, "z": z},
+            "interior": {"x": x - radius, "y": y, "z": z},
+            "tangent": {"x": 0.0, "y": 1.0, "z": 0.0}})
+    }
+
+    /// Half a circle of radius 5 about the Z axis, on the side of `side` (1 or -1).
+    fn half_rim(z: f64, side: f64) -> Value {
+        json!({"start": {"x": 5.0, "y": 0.0, "z": z},
+            "end": {"x": -5.0, "y": 0.0, "z": z},
+            "interior": {"x": 0.0, "y": 5.0 * side, "z": z},
+            "tangent": {"x": -1.0, "y": 0.0, "z": 0.0}})
+    }
+
+    fn seam() -> Value {
+        json!({"start": {"x": 5.0, "y": 0.0, "z": 0.0},
+            "end": {"x": 5.0, "y": 0.0, "z": 8.0},
+            "interior": {"x": 5.0, "y": 0.0, "z": 4.0},
+            "tangent": {"x": 0.0, "y": 0.0, "z": 1.0}})
+    }
+
+    /// `whole_cylinder` on one face with these edges, whose stated surface is `surface`.
+    fn whole_from_rows(
+        rows: Vec<Value>,
+        surface: Option<&str>,
+    ) -> Result<(V3, V3, f64, (f64, f64)), String> {
+        whole_from_wall(rows, surface, false)
+    }
+
+    /// [`whole_from_rows`] for a face that runs against its surface when `reversed`.
+    fn whole_from_wall(
+        mut rows: Vec<Value>,
+        surface: Option<&str>,
+        reversed: bool,
+    ) -> Result<(V3, V3, f64, (f64, f64)), String> {
+        for (k, row) in rows.iter_mut().enumerate() {
+            row["edge"] = json!(format!("edge{k}"));
+            row["faces"] = json!(["wall"]);
+        }
+        let stated: Vec<Value> = surface
+            .into_iter()
+            .map(|kind| json!({"face": "wall", "surface": {"kind": kind}, "reversed": reversed}))
+            .collect();
+        let model = json!({"feature_input_topologies": [{"id": "state", "input_of": "hole",
+            "faces": ["wall"], "edge_geometry": rows, "face_geometry": stated}]});
+        whole_cylinder(
+            &json!({"id": "hole"}),
+            &json!({"state": "state", "faces": ["wall"]}),
+            &Context::testing(&model),
+        )
+    }
+
+    #[test]
+    fn a_whole_cylinder_reads_the_same_with_and_without_a_seam() {
+        let rims = || vec![rim([0.0; 3], 5.0), rim([0.0, 0.0, 8.0], 5.0)];
+        let seamless = whole_from_rows(rims(), Some("cylinder")).unwrap();
+        assert_eq!(seamless, ([0.0; 3], [0.0, 0.0, 1.0], 5.0, (0.0, 8.0)));
+        let mut seamed = rims();
+        seamed.push(seam());
+        assert_eq!(
+            whole_from_rows(seamed.clone(), Some("cylinder")).unwrap(),
+            seamless
+        );
+        // The seam itself proves the cylinder, so that form needs no stated surface.
+        assert_eq!(whole_from_rows(seamed, None).unwrap(), seamless);
+    }
+
+    #[test]
+    fn a_seamless_face_that_is_not_a_whole_cylinder_stays_refused() {
+        let base = || rim([0.0; 3], 5.0);
+        let top = || rim([0.0, 0.0, 8.0], 5.0);
+        // The rim of an oblique cut: its short diameter samples as a circle of radius 5.
+        let mut tilted = json!({"start": {"x": 5.0, "y": 0.0, "z": 8.0},
+            "interior": {"x": -5.0, "y": 0.0, "z": 8.0},
+            "tangent": {"x": 0.0, "y": 0.8, "z": 0.6}});
+        tilted["end"] = tilted["start"].clone();
+        // The outline of an earlier cross hole, sampled as a circle beside the axis.
+        let outline = json!({"start": {"x": 5.0, "y": 0.0, "z": 3.0},
+            "end": {"x": 5.0, "y": 0.0, "z": 3.0},
+            "interior": {"x": 5.0, "y": 0.0, "z": 5.0},
+            "tangent": {"x": 0.0, "y": 1.0, "z": 0.0}});
+        for (case, rows) in [
+            ("two arcs", vec![half_rim(0.0, 1.0), half_rim(8.0, 1.0)]),
+            (
+                "rims in halves",
+                vec![
+                    half_rim(0.0, 1.0),
+                    half_rim(0.0, -1.0),
+                    half_rim(8.0, 1.0),
+                    half_rim(8.0, -1.0),
+                ],
+            ),
+            ("two radii", vec![base(), rim([0.0, 0.0, 8.0], 4.0)]),
+            ("two axes", vec![base(), rim([1.0, 0.0, 8.0], 5.0)]),
+            ("one rim", vec![base()]),
+            ("tilted rim", vec![base(), tilted]),
+            ("cross hole", vec![base(), top(), outline]),
+        ] {
+            assert_eq!(
+                whole_from_rows(rows, Some("cylinder")).unwrap_err(),
+                NOT_WHOLE,
+                "{case}"
+            );
+        }
+        // Two equal rims also bound a sphere band and a barrel.
+        for kind in ["sphere", "torus", "nurbs"] {
+            assert_eq!(
+                whole_from_rows(vec![base(), top()], Some(kind)).unwrap_err(),
+                NOT_WHOLE
+            );
+        }
+        for kind in [
+            None,
+            Some("unknown"),
+            Some("transformed"),
+            Some("polygonal"),
+        ] {
+            assert_eq!(
+                whole_from_rows(vec![base(), top()], kind).unwrap_err(),
+                NO_SURFACE
+            );
+        }
+    }
+
+    #[test]
+    fn the_inside_wall_of_a_seamless_bore_is_refused_for_a_hole() {
+        let rims = || vec![rim([0.0; 3], 5.0), rim([0.0, 0.0, 8.0], 5.0)];
+        assert_eq!(
+            whole_from_wall(rims(), Some("cylinder"), true).unwrap_err(),
+            INSIDE_WALL
+        );
+        // A wall stored with a seam keeps the result it had before.
+        let mut seamed = rims();
+        seamed.push(seam());
+        assert!(whole_from_wall(seamed, Some("cylinder"), true).is_ok());
+    }
+
+    #[test]
+    fn a_part_cylinder_and_several_faces_stay_refused_for_a_hole() {
+        let mut far = seam();
+        for key in ["start", "end", "interior"] {
+            far[key]["x"] = json!(-5.0);
+        }
+        let part = vec![half_rim(0.0, 1.0), half_rim(8.0, 1.0), seam(), far];
+        assert_eq!(
+            whole_from_rows(part, Some("cylinder")).unwrap_err(),
+            "a hole on part of a cylinder is not mapped yet"
+        );
+        let mut rows = vec![rim([0.0; 3], 5.0), rim([0.0, 0.0, 8.0], 5.0)];
+        for (k, row) in rows.iter_mut().enumerate() {
+            row["edge"] = json!(format!("edge{k}"));
+            row["faces"] = json!([format!("wall{k}")]);
+        }
+        let model = json!({"feature_input_topologies": [{"id": "state", "input_of": "hole",
+            "faces": ["wall0", "wall1"], "edge_geometry": rows}]});
+        assert!(whole_cylinder(
+            &json!({"id": "hole"}),
+            &json!({"state": "state", "faces": ["wall0", "wall1"]}),
+            &Context::testing(&model),
+        )
+        .unwrap_err()
+        .contains("exactly one face"));
+    }
+
     #[test]
     fn cylindrical_terminal_requires_unique_carrier_and_complete_boundary() {
         let mut edges: Vec<Edge> = [0.0, 8.0]
@@ -2794,6 +3010,8 @@ mod tests {
         assert!(prove(&seamless, &replay).is_ok());
         assert!(cylinder_of(&seamless.faces[0]).is_err());
         assert!(cylinder_carrier(&seamless.faces[0], false).is_ok());
+        assert!(seamless_cylinder(&seamless.faces[0]).is_ok());
+        assert!(seamless_cylinder(&proof.faces[0]).is_err());
         replay.faces[0][0].cylinder.as_mut().unwrap().radius = 6.0;
         assert!(prove(&proof, &replay).is_err());
         replay.faces[0][0].cylinder.as_mut().unwrap().radius = 5.0;
