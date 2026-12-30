@@ -296,7 +296,8 @@ pub(super) fn profile_beside_text(
             }
             // The one loop of a one-loop sketch whose other curves bound no profile: they
             // are written as construction, so the loop's curves are all the sketch has and
-            // every profile is exactly the pick. A sketch without such curves keeps its
+            // every profile is exactly the pick. That doesn't hold beside a region that another
+            // feature takes between other curves. A sketch without such curves keeps its
             // listed loop, so a written design does not change.
             if let ([only], [ring]) = (indices.as_slice(), loops.as_slice()) {
                 if only.as_u64() == Some(0)
@@ -313,7 +314,9 @@ pub(super) fn profile_beside_text(
                             ctx.arena("features"),
                             true,
                         );
-                        if !demoted.stray.is_empty() || !demoted.crossing.is_empty() {
+                        if (!demoted.stray.is_empty() || !demoted.crossing.is_empty())
+                            && !region_beside_loops(ctx, sketch)
+                        {
                             return Ok((sketch.to_owned(), json!({"type": "all"})));
                         }
                     }
@@ -351,7 +354,10 @@ pub(super) fn profile_beside_text(
                         Ok(rings) => selected.extend(rings),
                         // Preserve the existing whole-sketch mapping when every source
                         // loop is taken, including arrangements we cannot split yet.
-                        Err(_) if takes_every_loop(ctx, sketch, indices) => {
+                        Err(_)
+                            if takes_every_loop(ctx, sketch, indices)
+                                && !region_beside_loops(ctx, sketch) =>
+                        {
                             return Ok((sketch.to_owned(), json!({"type": "all"})));
                         }
                         Err(reason) => return Err(reason),
@@ -1551,6 +1557,18 @@ pub(super) fn profile_count(ctx: &Context, sketch: &str) -> usize {
         .map_or(0, Vec::len)
 }
 
+/// Whether a feature takes a region of the sketch outside all its listed loops, so that the whole
+/// sketch is more than those (see [`super::crossing::region_beside_loops`]).
+fn region_beside_loops(ctx: &Context, sketch: &str) -> bool {
+    ctx.row("sketches", sketch).is_some_and(|source| {
+        super::crossing::region_beside_loops(
+            source,
+            &sketch_entities(ctx, sketch),
+            ctx.arena("features"),
+        )
+    })
+}
+
 fn takes_every_loop(ctx: &Context, sketch: &str, indices: &[Value]) -> bool {
     (0..profile_count(ctx, sketch)).all(|wanted| {
         indices
@@ -1834,6 +1852,7 @@ fn regions(
             && profile_count(ctx, sketch) == 1
             && !source_loop(ctx, sketch, &json!(0), mapped)
                 .is_ok_and(|ring| needs_split(ctx, sketch, &json!(0), &ring))
+            && !region_beside_loops(ctx, sketch)
         {
             return Ok(json!({"type": "all"}));
         }
@@ -3724,6 +3743,71 @@ mod tests {
                 "regions": [{"kind": "loops", "outer": 0, "holes": []}]}}),
         );
         assert_eq!(two.unwrap()["type"], "whole_boundaries");
+    }
+
+    #[test]
+    fn one_loop_is_not_every_profile_beside_a_region_another_feature_takes() {
+        let line = |id: &str, [a, b, c, d]: [f64; 4]| {
+            json!({"id": id, "sketch": "s", "geometry": {"kind": "line",
+                "start": {"u": a, "v": b}, "end": {"u": c, "v": d}},
+                "endpoint_refs": [], "construction": false})
+        };
+        // Three lines that cross. No loop lists them, but another feature can take the triangle
+        // between their crossings.
+        let part = |id: &str| {
+            json!({"entity": id, "parameter_range": [0.25, 0.75],
+                "reversed": false})
+        };
+        let trimmed = json!({"kind": "sketch_regions", "value": {"sketch": "s",
+            "regions": [{"kind": "trimmed", "hole_boundaries": [],
+                "outer_boundary": [part("e3"), part("e4"), part("e5")]}]}});
+        let extrude = |id: &str, profile: &Value| {
+            json!({"id": id, "definition": {"kind": "operation",
+                "value": {"kind": "extrude", "value": {"profile": profile}}}})
+        };
+        for pick in [
+            json!({"kind": "sketch_profiles", "value": {"sketch": "s", "profiles": [0]}}),
+            json!({"kind": "sketch_regions", "value": {"sketch": "s",
+                "regions": [{"kind": "loops", "outer": 0, "holes": []}]}}),
+        ] {
+            let taken = |[u, v]: [f64; 2], both: bool| {
+                let moved = |[a, b, c, d]: [f64; 4]| [a + u, b + v, c + u, d + v];
+                let mut features = vec![extrude("first", &pick)];
+                if both {
+                    features.push(extrude("second", &trimmed));
+                }
+                let sketch = json!({"id": "s", "profiles": [[
+                    {"entity": "e0", "reversed": false}, {"entity": "e1", "reversed": false},
+                    {"entity": "e2", "reversed": false}]]});
+                let entities = json!([
+                    line("e0", [0.0, 0.0, 40.0, 0.0]),
+                    line("e1", [40.0, 0.0, 0.0, 40.0]),
+                    line("e2", [0.0, 40.0, 0.0, 0.0]),
+                    line("e3", moved([10.0, 0.0, 18.0, 0.0])),
+                    line("e4", moved([17.0, -2.0, 13.0, 6.0])),
+                    line("e5", moved([15.0, 6.0, 11.0, -2.0])),
+                    line("circle", [80.0, 0.0, 81.0, 0.0]),
+                ]);
+                // The last line bounds nothing, so it is construction in every case.
+                let rows: Vec<&Value> = entities.as_array().unwrap().iter().collect();
+                let demoted = crate::history::crossing::demoted(&sketch, &rows, &features, true);
+                assert!(demoted.stray.contains("circle"));
+                assert_eq!(demoted.stray.contains("e3"), !both);
+                let model = json!({"sketches": [sketch], "sketch_entities": entities,
+                    "features": features});
+                select(&model, pick.clone()).unwrap()
+            };
+            let all = json!({"type": "all"});
+            assert_eq!(taken([40.0, 0.0], false), all);
+            // Inside the loop, the lines only divide it, and all its parts are the loop.
+            assert_eq!(taken([0.0, 5.0], true), all);
+            let listed = taken([40.0, 0.0], true);
+            assert_ne!(listed["type"], "all", "{listed}");
+            for (id, own) in [("l1", true), ("l2", true), ("l3", true), ("l4", false)] {
+                let named = listed.to_string().contains(&format!("\"{id}\""));
+                assert_eq!(named, own, "{listed}");
+            }
+        }
     }
 
     #[test]
