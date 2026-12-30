@@ -20,7 +20,7 @@ fn feature_id(n: usize) -> String {
 }
 
 /// `geometry` with ids of its own, moved by `x` along X.
-fn moved(geometry: &Value, space: &str, x: f64) -> Value {
+pub(crate) fn moved(geometry: &Value, space: &str, x: f64) -> Value {
     fn shift(value: &mut Value, x: f64) {
         match value {
             Value::Object(fields) => {
@@ -433,7 +433,7 @@ fn plate(space: &str, body: &str, name: &str, outline: &[[f64; 2]]) -> Value {
 }
 
 /// The records of `parts` together, each arena in the order of its ids.
-fn together(parts: &[&Value]) -> Value {
+pub(crate) fn together(parts: &[&Value]) -> Value {
     let mut out = parts[0].clone();
     for (arena, rows) in out.as_object_mut().unwrap() {
         let rows = rows.as_array_mut().unwrap();
