@@ -77,6 +77,10 @@ const FAMILIES: [&str; 4] = [
     "f3d/assembly.component-body-owner",
 ];
 
+/// cadmpeg took a derived base's history by a guess, so the states it gives that step can be
+/// another history's. The loss names the step by its source record and no design scope.
+const DERIVED_BASE: &str = "f3d/history.derived-base-history-assumed";
+
 /// Every code of those families that cadmpeg 0.7.11 has (`cadmpeg-codec-f3d`, `loss.rs`; the
 /// texts are in `design_v11/states.rs`, `design_v11/mod.rs` and `f3z.rs`).
 fn reading(code: &str) -> Option<Reading> {
@@ -356,6 +360,24 @@ fn scoped(text: &str) -> Option<&str> {
         .map(|(_, text)| text)
 }
 
+/// The step a [`DERIVED_BASE`] loss with this text names by its source record, among those that
+/// `may_be` it.
+fn derived_base_step<'a>(
+    text: &str,
+    ir: &'a CadIr,
+    may_be: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    let (record, _) = text
+        .strip_prefix("scope ")?
+        .split_once(": it is taken to commit ")?;
+    ir.design
+        .features
+        .iter()
+        .filter(|feature| may_be(feature.id.as_str()))
+        .find(|feature| feature.native_ref.as_ref().map(|id| id.as_str()) == Some(record))
+        .map(|feature| feature.id.as_str())
+}
+
 /// Whether the record `id` came from a design that was merged into another: cadmpeg then writes
 /// `f3d:<its place>@` before the rest of the id.
 fn of_merged_design(id: &str) -> bool {
@@ -388,6 +410,16 @@ impl Doubts {
                 &mut read.own
             };
             unproven.take(code, text);
+            if code == DERIVED_BASE {
+                let merged = from.is_some();
+                match derived_base_step(text, ir, |step| of_merged_design(step) == merged) {
+                    Some(step) => {
+                        unproven.inferred.insert(step.to_owned());
+                    }
+                    None => unproven.all = true,
+                }
+                continue;
+            }
             let of_owners = matches!(
                 code,
                 "f3d/history.state-owner-assumed"
@@ -560,6 +592,12 @@ fn addressed(detail: &str) -> (Option<&str>, &str) {
     }
 }
 
+/// Whether a loss addressed to `from` is about the document `name`, which is the one read first
+/// when it is on `top`. Newer cadmpeg versions quote the name.
+fn addressed_to(from: Option<&str>, name: &str, top: bool) -> bool {
+    from.map_or(top, |from| from == name || from == format!("{name:?}"))
+}
+
 impl Qualifiers {
     /// Reads `losses` for the document `ir`, which was read as `name`. `top` when it is the
     /// converted design itself: a loss about a design it references carries `xref <name>: `.
@@ -580,17 +618,17 @@ impl Qualifiers {
             let Some(code) = loss.code.as_deref() else {
                 continue;
             };
+            if code == DERIVED_BASE {
+                read.derived_base(&loss.detail, ir, name, top);
+                continue;
+            }
             let how = reading(code);
             if how.is_none() && !FAMILIES.iter().any(|family| code.starts_with(family)) {
                 continue;
             }
             let (from, text) = addressed(&loss.detail);
             // Another document's loss, unless it can only be this one's.
-            let ours = match from {
-                // Newer cadmpeg versions quote the name.
-                Some(from) => from == name || from == format!("{name:?}"),
-                None => top,
-            };
+            let ours = addressed_to(from, name, top);
             let scoped = text
                 .strip_prefix("scope ")
                 .and_then(|text| text.split_once(": "))
@@ -643,6 +681,23 @@ impl Qualifiers {
             }
         }
         read
+    }
+
+    /// Marks the state after the step a [`DERIVED_BASE`] loss names as inferred, in every body.
+    fn derived_base(&mut self, detail: &str, ir: &CadIr, name: &str, top: bool) {
+        let (from, text) = addressed(detail);
+        if !addressed_to(from, name, top) {
+            return;
+        }
+        let Some(step) = derived_base_step(text, ir, |_| true) else {
+            self.unusable = true;
+            self.unreadable.push(format!("{DERIVED_BASE}: {detail}"));
+            return;
+        };
+        for scope in &ir.design.scopes {
+            let at = (step.to_owned(), None);
+            self.scope(scope.definition.as_str()).inferred.insert(at);
+        }
     }
 
     fn scope(&mut self, scope: &str) -> &mut Assumed {

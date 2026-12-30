@@ -820,6 +820,7 @@ mod history_tests {
             default_bodies: Default::default(),
             stored_bodies: Default::default(),
             stored_results: Default::default(),
+            comparable: Default::default(),
             stored_states: Default::default(),
             params: vec![json!({"name": "d1", "expr": "10 mm", "unit": "mm", "model": true})],
             features: vec![

@@ -7,6 +7,7 @@
 //! the stable contract cadmpeg publishes, rather than its Rust accessors. It knows the wire
 //! versions in [`IR_VERSIONS`] and refuses others rather than misread them.
 
+mod assumed;
 pub(crate) mod automatic;
 pub(crate) mod base;
 mod blend;
@@ -130,6 +131,9 @@ pub(crate) struct History {
     /// The bodies a Fusion design stores right after a feature whose own proof needs its result,
     /// by the id of the feature it became.
     pub(crate) stored_results: BTreeMap<u64, Vec<crate::verify::StoredBody>>,
+    /// The features after whose step a state is stored that a replay can be compared with. Filled
+    /// only when the decoder read a step on an assumption.
+    pub(crate) comparable: BTreeSet<u64>,
     /// The bodies a Fusion design stores after a source row, for the step-by-step check. Filled
     /// by [`stored_states::measure`] once a history is about to be kept in part.
     pub(crate) stored_states:
@@ -1034,6 +1038,11 @@ impl History {
                 _ => None,
             }
         })
+    }
+
+    /// Whether the decoder read one of the steps on an assumption, and nothing proved it yet.
+    pub(crate) fn has_assumed_step(&self) -> bool {
+        self.late_joins.values().any(late_join::Late::is_assumed)
     }
 
     /// The bodies the source stores after the feature `id`, where it gives all their volumes.
@@ -3325,6 +3334,7 @@ fn map_into(
 
     let mut history = History::default();
     let customs = custom_features(model, source_losses);
+    let assumed_losses = assumed::Losses::of(source_losses);
     // The source rows already reported as cut off by a custom feature's fixed body.
     let mut cut_off: BTreeSet<usize> = BTreeSet::new();
     let mut blocked: Option<String> = None;
@@ -3895,6 +3905,39 @@ fn map_into(
                         if let Some(id) = fields.get("id").and_then(Value::as_u64) {
                             history.next_ends.insert(id, describe(feature));
                         }
+                    }
+                    // An imported result is the source's own and rests on no reading.
+                    let several = ctx.unnamed_bodies || ctx.named_bodies.len() > 1;
+                    let written = assumed::Written {
+                        several,
+                        oriented: fields.contains_key("orientation"),
+                    };
+                    let reading = assumed::reading(feature, ctx.design, &assumed_losses, written)
+                        .filter(|_| frozen.is_none() && !imported_body);
+                    if let Some((reading, id)) =
+                        reading.zip(fields.get("id").and_then(Value::as_u64))
+                    {
+                        let late = late_join::Late::assumed(&describe(feature), reading);
+                        history.late_joins.insert(id, late);
+                    }
+                    if frozen.is_none()
+                        && !imported_body
+                        && assumed::k_factor(feature, ctx.design, &assumed_losses)
+                    {
+                        report.push_coded(
+                            Severity::Info,
+                            describe(feature),
+                            "history/k-factor-unchecked",
+                            "the file doesn't say for certain the K-factor of its bends. It changes only the flat pattern, so comparing the folded body can't confirm it. Check it before you use the flat pattern",
+                        );
+                    }
+                    if assumed::owner(feature, ctx.design, &assumed_losses) {
+                        report.push_coded(
+                            Severity::Info,
+                            describe(feature),
+                            "history/step-component-assumed",
+                            "the file doesn't say which component this step belongs to; it was put in this one by its place in the file or by the bodies it changes",
+                        );
                     }
                     for key in [extrude::BASE_FACE_RESULT, extrude::SHAPE_RESULT] {
                         if fields.contains_key(key) {
@@ -5016,6 +5059,21 @@ pub(crate) fn prove_blends(
     late_join::prove(mapping, &mut result);
 }
 
+/// A mapping of `history` whose step `id` waits for a comparison, as one read on an assumption.
+#[cfg(test)]
+pub(crate) fn assumed_step(mut history: History, id: u64, reading: &'static str) -> Mapping {
+    let late = late_join::Late::assumed(&format!("step {id}"), reading);
+    history.late_joins.insert(id, late);
+    Mapping {
+        notes: Report::default(),
+        result: Ok(history),
+        features: Vec::new(),
+        references: History::default(),
+        keep_sketches: false,
+        withdrawn: Vec::new(),
+    }
+}
+
 /// What the result of one step is compared for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ResultCheck {
@@ -5025,6 +5083,12 @@ pub(crate) enum ResultCheck {
     /// box of its body as it was, so this needs the volume of every body. Holds the least volume
     /// that lies between the two places.
     Place(f64),
+    /// What a step the decoder read on an assumption leaves: the number, box and volume of every
+    /// body. All such checks of a part share one allowance of time.
+    Reading,
+    /// As [`Self::Reading`], against the state a Fusion design stores right after the step, and
+    /// with the change the step makes. `Unknown` without one that is known closely enough.
+    OwnState,
     /// That an outside cut leaves nothing beyond its region.
     Outside,
     /// That a cut to the next face, written as through all, cut nothing behind that face.
@@ -5033,6 +5097,31 @@ pub(crate) enum ResultCheck {
     NextGroup,
     /// That the same cut, ended at the next face, leaves the body the cut through everything does.
     NextWitness,
+}
+
+/// Whether the feature `id` is a mirror of a single body or feature, and all that its source step
+/// wrote. It makes one copy, so no state stored for it can lack another.
+pub(crate) fn makes_one_copy(history: &History, id: u64) -> bool {
+    let is = |feature: &&Value| feature.get("id").and_then(Value::as_u64) == Some(id);
+    let Some(mirror) = history.features.iter().find(is) else {
+        return false;
+    };
+    let count = |key: &str| {
+        mirror
+            .get(key)
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len)
+    };
+    let row = history.sources.get(&id);
+    mirror.get("type").and_then(Value::as_str) == Some("mirror")
+        && count("features").saturating_add(count("bodies")) == 1
+        && row.is_some()
+        && history
+            .sources
+            .values()
+            .filter(|other| Some(*other) == row)
+            .count()
+            == 1
 }
 
 /// Why the comparison `fit` does not prove an end that `refusal` is the reason against.
@@ -5666,7 +5755,8 @@ fn prove_blend_inputs(
                 .and_then(|f| f.get("id"))
                 .and_then(Value::as_u64)
             {
-                let late = late_join::Late::new(&pending.subject, place);
+                let late = late_join::Late::new(&pending.subject, place)
+                    .after(history.late_joins.get(&id));
                 history.late_joins.insert(id, late);
             }
         }
@@ -5683,7 +5773,8 @@ fn prove_blend_inputs(
                     place.is_some() && !final_result && history.volumes_after(*id).is_none()
                 });
                 if let Some(id) = late {
-                    let late = late_join::Late::new(&pending.subject, place);
+                    let late = late_join::Late::new(&pending.subject, place)
+                        .after(history.late_joins.get(&id));
                     history.late_joins.insert(id, late);
                 }
                 let fit = id

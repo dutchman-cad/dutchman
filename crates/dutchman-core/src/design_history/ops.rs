@@ -324,6 +324,9 @@ fn project_operation(
             "move_faces" | "delete_faces" | "replace_faces" | "transform_bodies" | "split"
             | "combine" | "delete_bodies",
         ) => super::body::project(operation, feature, plan, sketches, binder),
+        Some("reverse_bodies") => {
+            Err("reversing the faces of surface bodies is not supported yet".into())
+        }
         // Other sources state a refinement or a linked part as a copy too.
         Some("extract") if super::body::pasted::is_copy(feature, operation) => {
             super::body::project(operation, feature, plan, sketches, binder)
