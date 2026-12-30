@@ -2,7 +2,8 @@
 //!
 //! The region such a join adds can also fill a hole or a gap, so only the source's bodies prove
 //! it. The first later step with stored bodies, or else the finished body, compares the join
-//! together with every step up to there.
+//! together with every step up to there. An extrude whose end only the source's bodies can prove
+//! waits in the same way.
 
 use std::collections::BTreeMap;
 
@@ -13,6 +14,29 @@ use super::{extrude, infer::Fit, next_end, shorten, History, Mapping, ResultChec
 
 const UNPROVEN: &str =
     "an open profile join is not proved against the recorded result or final solid; not supported yet";
+
+/// A step that a later comparison has to prove.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Late {
+    /// The source feature as the report names it.
+    subject: String,
+    /// Why it stops without a proof, for an extrude that ends at a stated place, and the least
+    /// volume between that place and the other one.
+    place: Option<(&'static str, f64)>,
+}
+
+impl Late {
+    pub(super) fn new(subject: &str, place: Option<(&'static str, f64)>) -> Self {
+        Self {
+            subject: subject.to_owned(),
+            place,
+        }
+    }
+
+    fn unproven(&self) -> &'static str {
+        self.place.map_or(UNPROVEN, |(refusal, _)| refusal)
+    }
+}
 
 fn id_of(feature: &Value) -> Option<u64> {
     feature.get("id").and_then(Value::as_u64)
@@ -31,18 +55,20 @@ pub(super) fn waits(history: &History, at: usize) -> bool {
     })
 }
 
-fn refusal(fit: Result<Fit, String>, place: &str) -> Option<String> {
+/// Why the comparison `fit`, made `place`, does not prove a step that `unproven` is the reason
+/// against.
+fn refusal(fit: Result<Fit, String>, place: &str, unproven: &str) -> Option<String> {
     match fit {
         Ok(Fit::Matches(_)) => None,
         Ok(Fit::Exhausted(why)) => Some(why),
-        Ok(Fit::Differs(why)) => Some(format!("{UNPROVEN}: compared {place}: {why}")),
-        Ok(Fit::Unknown) => Some(format!("{UNPROVEN}: result verification is unavailable")),
-        Err(why) => Some(format!("{UNPROVEN}: {why}")),
+        Ok(Fit::Differs(why)) => Some(format!("{unproven}: compared {place}: {why}")),
+        Ok(Fit::Unknown) => Some(format!("{unproven}: result verification is unavailable")),
+        Err(why) => Some(format!("{unproven}: {why}")),
     }
 }
 
-/// Keeps each join of [`History::late_joins`] that the bodies stored after a later step prove,
-/// or else the finished body. Joins that share a comparison stay or go together: the history
+/// Keeps each step of [`History::late_joins`] that the bodies stored after a later step prove,
+/// or else the finished body. Steps that share a comparison stay or go together: the history
 /// stops at the first of them.
 pub(super) fn prove(
     mapping: &mut Mapping,
@@ -56,38 +82,53 @@ pub(super) fn prove(
         return;
     }
     let ids: Vec<u64> = history.features.iter().filter_map(id_of).collect();
-    let waiting: Vec<(u64, String, Option<u64>)> = ids
+    let waiting: Vec<(u64, Late, Option<u64>)> = ids
         .iter()
         .enumerate()
         .filter_map(|(at, id)| {
-            let subject = joins.get(id)?.clone();
+            let late = joins.get(id)?.clone();
             let witness = ids
                 .iter()
                 .skip(at.saturating_add(1))
                 .copied()
-                .find(|later| next_end::stored_volumes(history, *later));
-            Some((*id, subject, witness))
+                .find(|later| {
+                    if late.place.is_some() {
+                        history.volumes_after(*later).is_some()
+                    } else {
+                        next_end::stored_volumes(history, *later)
+                    }
+                });
+            Some((*id, late, witness))
         })
         .collect();
-    let mut compared: BTreeMap<Option<u64>, Option<String>> = BTreeMap::new();
-    let stop = waiting.into_iter().find_map(|(id, subject, witness)| {
+    type Compared = BTreeMap<(Option<u64>, Option<(&'static str, u64)>), Option<String>>;
+    let mut compared: Compared = BTreeMap::new();
+    let stop = waiting.into_iter().find_map(|(id, late, witness)| {
+        let unproven = late.unproven();
+        let (check, finished) = match late.place {
+            Some((_, volume)) => (ResultCheck::Place(volume), ResultCheck::Place(volume)),
+            None => (ResultCheck::Shape, ResultCheck::NextCut),
+        };
+        let place = late.place.map(|(refusal, volume)| (refusal, volume.to_bits()));
         let why = compared
-            .entry(witness)
+            .entry((witness, place))
             .or_insert_with(|| match (witness, ids.last()) {
                 (Some(step), _) => refusal(
-                    result(history, step, false, ResultCheck::Shape),
+                    result(history, step, false, check),
                     "after a later step",
+                    unproven,
                 ),
                 (None, Some(last)) if history.stop.is_none() => refusal(
-                    result(history, *last, true, ResultCheck::NextCut),
+                    result(history, *last, true, finished),
                     "with the finished body",
+                    unproven,
                 ),
                 _ => Some(format!(
-                    "{UNPROVEN}: the file stores no body at this step or a later one, and the history stops at a later step"
+                    "{unproven}: the file stores no body at this step or a later one, and the history stops at a later step"
                 )),
             })
             .clone()?;
-        Some((history.sources.get(&id).copied(), subject, why))
+        Some((history.sources.get(&id).copied(), late.subject, why))
     });
     let Some((source, subject, why)) = stop else {
         return;

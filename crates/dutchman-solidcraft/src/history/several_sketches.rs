@@ -256,6 +256,8 @@ struct Proven {
     region: bool,
     /// An earlier sweep joins a region. Only the result of the whole step can prove it.
     joined: bool,
+    /// The place a sweep ends at on a curved face, as its marker holds it.
+    place: Option<Value>,
 }
 
 impl Proven {
@@ -274,6 +276,17 @@ impl Proven {
             .as_object_mut()
             .ok_or("its sweeps of several sketches are malformed")?;
         let region = fields.contains_key(extrude::OUTSIDE_RESULT);
+        if fields
+            .get(extrude::CURVED_OFFSET_RESULT)
+            .is_some_and(|kind| extrude::place_refusal(kind).is_some())
+        {
+            if let Some(place) = fields.remove(extrude::CURVED_OFFSET_RESULT) {
+                self.place = Some(extrude::both_ends(place, self.place.take()));
+            }
+            if !region {
+                fields.remove(extrude::SHAPE_RESULT);
+            }
+        }
         if fields.contains_key(extrude::BASE_FACE_RESULT)
             || (fields.contains_key(extrude::SHAPE_RESULT) && !region)
         {
@@ -289,6 +302,11 @@ impl Proven {
             // A join has no region proof to fall back on: it always needs the recorded result.
             if self.region {
                 fields.insert(extrude::SEVERAL_RESULT.to_owned(), json!(true));
+            }
+            // Only the result of the whole step proves the place.
+            if let Some(place) = self.place.take() {
+                fields.insert(extrude::SHAPE_RESULT.to_owned(), json!(true));
+                fields.insert(extrude::CURVED_OFFSET_RESULT.to_owned(), place);
             }
             return Ok(());
         }
@@ -901,6 +919,35 @@ mod tests {
         let model = block_model(&a, &b);
         let (_, last, _) = open_step(&model, &a, &b, "cut");
         assert!(last.unwrap_err().contains("closed loop"));
+    }
+
+    #[test]
+    fn a_place_on_a_curved_face_waits_for_the_result_of_the_step() {
+        let model = model();
+        let mut ctx = context(&model);
+        let mut proven = Proven::default();
+        let plain = json!({"type":"extrude","operation":"new_body"});
+        let mut placed = plain.clone();
+        placed[extrude::SHAPE_RESULT] = json!(true);
+        let marker = json!({"place": "nearest", "volume": 5.0});
+        placed[extrude::CURVED_OFFSET_RESULT] = marker.clone();
+        proven.sweep(&mut placed, &mut ctx, 0, false).unwrap();
+        assert_eq!(placed, plain);
+        // A second place that shows more leaves the first one to be proven.
+        placed[extrude::SHAPE_RESULT] = json!(true);
+        placed[extrude::CURVED_OFFSET_RESULT] = json!({"place": "farthest", "volume": 9.0});
+        proven.sweep(&mut placed, &mut ctx, 0, false).unwrap();
+        let mut last = plain.clone();
+        proven.sweep(&mut last, &mut ctx, 0, true).unwrap();
+        assert_eq!(last[extrude::SHAPE_RESULT], true);
+        assert_eq!(last[extrude::CURVED_OFFSET_RESULT], marker);
+        // An offset from a curved face is still refused here.
+        let mut moved = plain;
+        moved[extrude::SHAPE_RESULT] = json!(true);
+        moved[extrude::CURVED_OFFSET_RESULT] = json!("distance");
+        assert!(Proven::default()
+            .sweep(&mut moved, &mut ctx, 0, true)
+            .is_err());
     }
 
     #[test]
