@@ -5050,8 +5050,15 @@ impl<'a> Tree<'a> {
                 .as_ref()
                 .is_ok_and(|part| self.parts.get(*part).is_some_and(all_hidden));
             let hidden = occurrence_hidden(occurrence, part_hidden);
+            // Equal copies share the placements inside them, which say what is proven of the
+            // first copy. What isn't proven of another one is said of that whole copy.
+            let lost = part.as_ref().is_ok_and(|part| {
+                self.parts
+                    .get(*part)
+                    .is_some_and(|p| self.unsaid_inside(id, p))
+            });
             placements.push(Placement {
-                unproven: self.unproven.contains(id),
+                unproven: lost || self.unproven.contains(id),
                 hidden,
                 name: occurrence
                     .get("name")
@@ -5062,6 +5069,30 @@ impl<'a> Tree<'a> {
             });
         }
         Ok(placements)
+    }
+
+    /// Whether the place of an occurrence inside `id` isn't proven, though the placements of
+    /// `part`, which `id` places, say it is.
+    fn unsaid_inside(&self, id: &str, part: &Model) -> bool {
+        let Some(assembly) = part.assembly.as_ref().filter(|_| !self.unproven.is_empty()) else {
+            return false;
+        };
+        // A part that is left out has no placement.
+        let inner = self
+            .children
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row.get("id").and_then(Value::as_str))
+            .filter(|id| !matches!(self.external.get(*id), Some(Err(_))));
+        inner.zip(&assembly.placements).any(|(id, placement)| {
+            !placement.unproven
+                && (self.unproven.contains(id)
+                    || assembly
+                        .parts
+                        .get(placement.part)
+                        .is_some_and(|part| self.unsaid_inside(id, part)))
+        })
     }
 
     /// The identity of what occurrence `id` places: its layout, the same for every occurrence

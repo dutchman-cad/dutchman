@@ -177,6 +177,49 @@ fn a_part_grounded_in_a_design_is_held_in_every_copy_of_it() {
 }
 
 #[test]
+fn a_place_not_proven_in_the_second_of_two_equal_copies_is_counted() {
+    // A record of the finger doesn't read. The saved scene shows where the finger is in the
+    // first copy, and says nothing of the second.
+    let model = hands(None, false, finger_joint("slider"));
+    let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+    let record = "f3d:Design/BulkStream.dat:design-component-occurrence#40";
+    for row in wire["model"]["occurrences"].as_array_mut().unwrap() {
+        let native = match row["id"].as_str().unwrap() {
+            "f3d:model:occurrence#1" => "f3d:xref:reference#1",
+            "f3d:model:occurrence#2" => "f3d:xref:reference#2",
+            FINGER => record,
+            _ => continue,
+        };
+        row["native_ref"] = json!(native);
+    }
+    let [a, b, c] = compose(&first(), &at([5.0, 0.0, -7.0], 0.0));
+    wire["native"]["f3d"]["xref_references"] = json!([
+        {"id": "f3d:xref:reference#1", "placement_source": {"carrier_record_index": 173}},
+        {"id": "f3d:xref:reference#2", "placement_source": {"carrier_record_index": 288}}]);
+    wire["native"]["f3d"]["design_component_occurrences"] =
+        json!([{"id": record, "record_index": 40, "unread_pose_records": [41]}]);
+    wire["native"]["f3d"]["display_poses"] = json!([{"id": "f3d:display:pose#1", "path": [3, 173, 3, 40],
+        "transform": [a, b, c, [0.0, 0.0, 0.0, 1.0]],
+        "binding": {"state": "bound", "occurrence": FINGER}}]);
+    let model = Model {
+        ir: crate::ir_wire::from_value(wire).unwrap().into(),
+        ..model
+    };
+    let (assembly, _) = local_components_with_threads(
+        &model,
+        &BTreeMap::new(),
+        1,
+        crate::PartPositions::LastShown,
+        &mut Report::default(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(assembly.placements[0].part, assembly.placements[1].part);
+    let unproven: Vec<bool> = assembly.placements.iter().map(|p| p.unproven).collect();
+    assert_eq!(unproven, [false, true]);
+}
+
+#[test]
 fn a_copy_whose_stored_parts_do_not_hold_the_joint_says_so() {
     let model = hands(Some(lower()), false, finger_joint("fixed"));
     let (assembly, notes) = local_components(&model).unwrap().unwrap();

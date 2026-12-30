@@ -72,7 +72,12 @@ them enabled is written without limits, and the report says they can't be read.
 The joint is written without limits, and the report says why, when only one side is limited, the
 saved position lies outside them, they span a full turn or more and fit the angle in several
 turns, or the mate also has a value that can't be read yet. A mate whose parts aren't saved where
-it would hold them is left out. A mate may join parts in different subassemblies. Parts and
+it would hold them is left out. A mate may join parts in different subassemblies. Where a
+subassembly is placed more than once, a mate of the root assembly joins the copy it names. Equal
+copies are one component in SolidCraft, so the joint then holds that whole copy, and the report
+says so. It is left out when it joins two parts inside one such copy, or doesn't say which copy it
+means. A subassembly's own mate is written once for equal copies, and in each copy that differs.
+Parts and
 subassemblies that the root assembly fixes are held to the design. A part that is fixed inside a
 subassembly is not, because the subassembly may move; the report counts those, and any fixed
 instance that was left out of the assembly.

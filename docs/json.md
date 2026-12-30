@@ -3237,6 +3237,10 @@ record counts, not proof of complete toolpath decoding. No new JSON fields are a
 it doesn't state the last move, or that move states a place that is neither the part's saved position nor where the
 paste put it. The message names the parts.
 
+`f3d/displayed-position-copy-unsure`: a design is inserted more than once, and the file last showed one of its parts at
+a place where no copy of the part is written, without saying which copy that was. No copy is moved. The message names
+the part in each copy.
+
 Independent source sketch features retained outside a part’s body timeline contribute to assembly history counts. Their output links identify the emitted sketch features; suppressed or unwritten sketches do not gain mapped counts.
 
 A mapped sketch with no drawable points or curves carries a non-null

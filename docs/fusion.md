@@ -1382,7 +1382,8 @@ transform, and each component as a product definition.
   instead. A part inside a design inserted into a component, which Fusion names by its key
   alone, is found inside that component. A joint whose path ends in such keys is written when the
   keys, taken together, fit exactly one placement; else the report says that the file doesn't
-  hold the component, or doesn't say which placement of it is meant.
+  hold the component, or doesn't say which placement of it is meant. The same holds for any joint
+  that names a part of a component placed more than once without saying which copy it is in.
   A rigid group holds a part inside a linked design too,
   also where that design is inserted more than once: the joint goes to the copy the group names,
   and holds that whole copy as above when the other side is outside it. A member that no part

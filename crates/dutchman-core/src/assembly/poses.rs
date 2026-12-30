@@ -417,8 +417,8 @@ pub(super) fn select(
     let mut display = BTreeSet::<String>::new();
     let mut uses = BTreeMap::<(Option<String>, &str), Vec<&str>>::new();
     let mut counts = PartPositionCounts::default();
-    let mut displayed = if mode == PartPositions::FirstPlaced {
-        BTreeMap::new()
+    let (mut displayed, unsaid) = if mode == PartPositions::FirstPlaced {
+        (BTreeMap::new(), Vec::new())
     } else {
         displayed_poses(document)?
     };
@@ -544,6 +544,7 @@ pub(super) fn select(
             unsure.extend(unconfirmed(contradicted, &by_id, &stored, &mut worlds)?);
         }
         note_unsure_pastes(document, &by_id, &unsure, report);
+        note_unsaid_displays(document, &by_id, &unsaid, &stored, report)?;
         return Ok(Settled::default());
     }
     let mut baseline = BTreeMap::new();
@@ -616,6 +617,7 @@ pub(super) fn select(
     }
     unsure.extend(unconfirmed(contradicted, &by_id, &selected, &mut worlds)?);
     note_unsure_pastes(document, &by_id, &unsure, report);
+    note_unsaid_displays(document, &by_id, &unsaid, &selected, report)?;
     // A local placement that matches the stored one keeps it exactly, so a shared
     // component whose instances keep the same relative placement stays shared.
     let mut settled = BTreeMap::new();
@@ -905,8 +907,14 @@ fn displayed_copy<'a>(
     found.next().is_none().then_some(*id)
 }
 
-/// Only explicit decoder bindings establish a displayed pose. Older pins omit this arena.
-pub(super) fn displayed_poses(document: &Value) -> Result<BTreeMap<&str, Placement3x4>, String> {
+/// A displayed pose whose path names none of the copies it can be of: those copies, and the pose.
+type Unsaid<'a> = (Vec<&'a str>, Placement3x4);
+
+/// The displayed pose of each placed row, and those that don't say which copy they are of. Only
+/// explicit decoder bindings establish a displayed pose. Older pins omit this arena.
+fn displayed_poses(
+    document: &Value,
+) -> Result<(BTreeMap<&str, Placement3x4>, Vec<Unsaid<'_>>), String> {
     let rows = document
         .pointer("/native/f3d/display_poses")
         .and_then(Value::as_array)
@@ -914,6 +922,7 @@ pub(super) fn displayed_poses(document: &Value) -> Result<BTreeMap<&str, Placeme
     if rows.len() > MAX_PLACEMENTS {
         return Err(format!("it has over {MAX_PLACEMENTS} displayed poses"));
     }
+    let mut unsaid = Vec::new();
     let copies = if rows.is_empty() {
         BTreeMap::new()
     } else {
@@ -928,12 +937,10 @@ pub(super) fn displayed_poses(document: &Value) -> Result<BTreeMap<&str, Placeme
             continue;
         };
         // The binding names the occurrence in the inserted design, which all copies share.
-        let id = match copies.get(id) {
-            Some(copies) => match displayed_copy(copies, row.get("path")) {
-                Some(copy) => copy,
-                None => continue,
-            },
-            None => id,
+        let several = copies.get(id);
+        let id = match several {
+            Some(copies) => displayed_copy(copies, row.get("path")),
+            None => Some(id),
         };
         let Some(matrix) = row.get("transform") else {
             continue;
@@ -950,6 +957,11 @@ pub(super) fn displayed_poses(document: &Value) -> Result<BTreeMap<&str, Placeme
         let Ok((pose, false)) = crate::placement::rigid(&pose) else {
             continue;
         };
+        let Some(id) = id else {
+            let copies = several.into_iter().flatten().map(|(id, _)| *id);
+            unsaid.push((copies.collect(), pose));
+            continue;
+        };
         // Conflicting rows must not make record order choose a pose. Identical
         // duplicates still identify one pose; conflicts fall through to current.
         selected
@@ -961,10 +973,11 @@ pub(super) fn displayed_poses(document: &Value) -> Result<BTreeMap<&str, Placeme
             })
             .or_insert(Some(pose));
     }
-    Ok(selected
+    let displayed = selected
         .into_iter()
         .filter_map(|(id, pose)| Some((id, pose?)))
-        .collect())
+        .collect();
+    Ok((displayed, unsaid))
 }
 
 /// Infer missing parent worlds only from agreeing displayed children, bottom-up.
@@ -1240,6 +1253,50 @@ fn note_unsure_pastes(
             parts.join(", ")
         ),
     );
+}
+
+/// Names the parts last shown at a place where no copy of them is written, when the file doesn't
+/// say which copy stood there.
+fn note_unsaid_displays(
+    document: &Value,
+    by_id: &BTreeMap<&str, &Value>,
+    unsaid: &[Unsaid<'_>],
+    selected: &Selected<'_>,
+    report: &mut Report,
+) -> Result<(), String> {
+    let mut worlds = BTreeMap::new();
+    let mut unsure = BTreeSet::<&str>::new();
+    for (copies, shown) in unsaid {
+        let mut stands = false;
+        for id in copies {
+            stands |= same_place(&world(id, by_id, selected, &mut worlds, 0)?, shown);
+        }
+        if !stands {
+            unsure.extend(copies);
+        }
+    }
+    if unsure.is_empty() {
+        return Ok(());
+    }
+    let definitions = definitions(document);
+    let mut parts: Vec<String> = unsure
+        .iter()
+        .filter_map(|id| by_id.get(id))
+        .map(|row| part_path(document, &definitions, by_id, row, report))
+        .collect();
+    parts.sort_unstable();
+    report.push_coded(
+        Severity::Degraded,
+        "part positions",
+        "f3d/displayed-position-copy-unsure",
+        format!(
+            "these parts are in a design that is inserted more than once, and the file does not \
+             say which copy it last showed at another place, so one of them can stand in the \
+             wrong place: {}",
+            parts.join(", ")
+        ),
+    );
+    Ok(())
 }
 
 /// Whether two placements are the same for anyone looking at the design: 0.05 mm apart at most,
@@ -2215,7 +2272,7 @@ mod tests {
     #[test]
     fn a_displayed_pose_moves_the_copy_its_path_names() {
         // One design inserted twice, 26 mm apart; it was last shown with the second copy at 12.
-        let shown = |path: Value| {
+        let shown_at = |path: Value, x: f64| {
             let mut document = json!({"model": {"occurrences": [
                 occurrence("first", None, "x:first", 0.0),
                 occurrence("second", None, "x:second", 26.0),
@@ -2229,11 +2286,13 @@ mod tests {
                 "display_poses": [displayed("part", 14.0)]
             }}});
             document["native"]["f3d"]["display_poses"][0]["path"] = path;
+            document["native"]["f3d"]["display_poses"][0]["transform"][0][3] = json!(x);
+            let mut report = Report::default();
             select(
                 &empty_model(),
                 &mut document,
                 crate::PartPositions::LastShown,
-                &mut Report::default(),
+                &mut report,
             )
             .unwrap();
             let rows: Vec<_> = document["model"]["occurrences"]
@@ -2242,23 +2301,39 @@ mod tests {
                 .iter()
                 .collect();
             let worlds = world_placements(&rows).unwrap();
-            [
-                worlds["first"][0][3],
-                worlds["part"][0][3],
-                worlds["second"][0][3],
-                worlds["[\"part\",3]:part"][0][3],
-            ]
+            let unsure = report
+                .losses()
+                .iter()
+                .any(|loss| loss.code.as_deref() == Some("f3d/displayed-position-copy-unsure"));
+            (
+                [
+                    worlds["first"][0][3],
+                    worlds["part"][0][3],
+                    worlds["second"][0][3],
+                    worlds["[\"part\",3]:part"][0][3],
+                ],
+                unsure,
+            )
         };
-        assert_eq!(shown(json!([3, 288, 3, 40])), [0.0, 2.0, 12.0, 14.0]);
-        assert_eq!(shown(json!([3, 173, 3, 40])), [12.0, 14.0, 26.0, 28.0]);
-        // A path that names no copy, or none at all, moves nothing.
+        let shown = |path: Value| shown_at(path, 14.0);
+        assert_eq!(
+            shown(json!([3, 288, 3, 40])),
+            ([0.0, 2.0, 12.0, 14.0], false)
+        );
+        assert_eq!(
+            shown(json!([3, 173, 3, 40])),
+            ([12.0, 14.0, 26.0, 28.0], false)
+        );
+        // A path that names no copy, or none at all, moves nothing, and that is said.
         for path in [
             json!([3, 5, 3, 40]),
             json!([3, 40]),
             json!([3, 288, 3]),
             json!(null),
         ] {
-            assert_eq!(shown(path), [0.0, 2.0, 26.0, 28.0]);
+            assert_eq!(shown(path.clone()), ([0.0, 2.0, 26.0, 28.0], true));
+            // Where a copy stands at the shown place, nothing is lost.
+            assert_eq!(shown_at(path, 28.0), ([0.0, 2.0, 26.0, 28.0], false));
         }
     }
 
@@ -2456,11 +2531,11 @@ mod tests {
             let document = json!({"native": {"f3d": {"display_poses": rows}}});
             assert_eq!(
                 displayed_poses(&document).unwrap(),
-                BTreeMap::from([("same", at(50.0))])
+                (BTreeMap::from([("same", at(50.0))]), Vec::new())
             );
             rows.reverse();
         }
-        assert!(displayed_poses(&json!({})).unwrap().is_empty());
+        assert!(displayed_poses(&json!({})).unwrap().0.is_empty());
     }
 
     #[test]
@@ -2474,7 +2549,7 @@ mod tests {
             [0.0, 0.0, 0.0, 1.0]
         ]);
         let document = json!({"native":{"f3d":{"display_poses":[row]}}});
-        let poses = displayed_poses(&document).unwrap();
+        let (poses, _) = displayed_poses(&document).unwrap();
         let pose = poses["part"];
         assert_eq!(
             [pose[0][3], pose[1][3], pose[2][3]],
