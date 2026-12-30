@@ -2057,6 +2057,101 @@ mod tests {
         assert_eq!(datum_start(&definition, &ctx).unwrap(), definition);
     }
 
+    /// The input state of a hole into a shaft of radius 5 and height 8 about the Z axis,
+    /// stored with or without a seam edge.
+    fn shaft(seam: bool) -> Value {
+        let mut edges: Vec<Value> = [0.0, 8.0]
+            .into_iter()
+            .enumerate()
+            .map(|(k, z)| {
+                json!({"edge": format!("rim{k}"), "faces": ["wall"],
+                    "start": {"x": 5.0, "y": 0.0, "z": z},
+                    "end": {"x": 5.0, "y": 0.0, "z": z},
+                    "interior": {"x": -5.0, "y": 0.0, "z": z},
+                    "tangent": {"x": 0.0, "y": 1.0, "z": 0.0}})
+            })
+            .collect();
+        if seam {
+            edges.push(json!({"edge": "seam", "faces": ["wall"],
+                "start": {"x": 5.0, "y": 0.0, "z": 0.0},
+                "end": {"x": 5.0, "y": 0.0, "z": 8.0},
+                "interior": {"x": 5.0, "y": 0.0, "z": 4.0},
+                "tangent": {"x": 0.0, "y": 0.0, "z": 1.0}}));
+        }
+        json!({"feature_input_topologies": [{"id": "state", "input_of": "hole",
+            "faces": ["wall"], "edge_geometry": edges,
+            "face_geometry": [{"face": "wall", "surface": {"kind": "cylinder"},
+                "reversed": false}]}]})
+    }
+
+    /// The hole on that shaft at `placements`, and how many helper sketches and replay
+    /// proofs it left.
+    fn on_shaft(seam: bool, placements: Value) -> Result<(Value, usize, usize), String> {
+        let model = shaft(seam);
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = "0.60.0".parse().unwrap();
+        let definition = hole(json!({"profile": null, "placements": placements,
+            "extent": {"kind": "blind", "length": 3.0},
+            "face": {"kind": "historical", "value": {"state": "state", "faces": ["wall"]}}}));
+        let out = map(
+            &json!({"id": "hole", "name": "Hole"}),
+            &definition,
+            &mut ctx,
+            &mut Report::default(),
+        )?;
+        Ok((out, ctx.extra.len(), ctx.blends.len()))
+    }
+
+    fn drilled_at(x: f64, z: f64, toward: f64) -> Value {
+        json!({"kind": "directed", "position": {"x": x, "y": 0.0, "z": z},
+            "direction": {"x": toward, "y": 0.0, "z": 0.0}})
+    }
+
+    #[test]
+    fn a_hole_into_a_shaft_maps_the_same_with_and_without_a_seam() {
+        for seam in [false, true] {
+            let axis = json!({"kind": "axis", "origin": {"x": -9.0, "y": 0.0, "z": 4.0},
+                "axis": {"x": 1.0, "y": 0.0, "z": 0.0}});
+            for (placement, position, direction) in [
+                (
+                    drilled_at(5.0, 4.0, -1.0),
+                    [5.0, 0.0, 4.0],
+                    [-1.0, 0.0, 0.0],
+                ),
+                (axis, [-5.0, 0.0, 4.0], [1.0, 0.0, 0.0]),
+            ] {
+                let (out, _, proofs) = on_shaft(seam, json!([placement])).unwrap();
+                assert_eq!(v3_of(&out["position"]), position);
+                assert_eq!(v3_of(&out["direction"]), direction);
+                assert_eq!(out["diameter"], "5 mm");
+                assert_eq!(out["depth"], "3 mm");
+                assert_eq!(proofs, 0);
+            }
+            // Off the end of the shaft, or drilling out of it, is still no entry.
+            for placement in [drilled_at(5.0, 9.0, -1.0), drilled_at(5.0, 4.0, 1.0)] {
+                assert!(on_shaft(seam, json!([placement]))
+                    .unwrap_err()
+                    .contains("pointing inward"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_of_holes_along_a_shaft_needs_no_seam() {
+        for seam in [false, true] {
+            let row = json!([drilled_at(5.0, 2.0, -1.0), drilled_at(5.0, 6.0, -1.0)]);
+            let (out, sketches, _) = on_shaft(seam, row).unwrap();
+            assert_eq!(v3_of(&out["position"]), [5.0, 0.0, 2.0]);
+            assert_eq!(out["points"]["ids"].as_array().unwrap().len(), 2);
+            assert_eq!(sketches, 1);
+        }
+    }
+
+    /// A written triple as numbers, so that -0.0 and 0.0 compare equal.
+    fn v3_of(value: &Value) -> V3 {
+        serde_json::from_value(value.clone()).unwrap()
+    }
+
     #[test]
     fn missing_source_facts_do_not_become_through_all_holes() {
         assert_eq!(
