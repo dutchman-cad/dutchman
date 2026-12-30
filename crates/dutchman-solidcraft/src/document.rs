@@ -863,6 +863,7 @@ mod history_tests {
             sources: Default::default(),
             frozen: Vec::new(),
             frozen_losses: Vec::new(),
+            paste_notes: Vec::new(),
         }
     }
 

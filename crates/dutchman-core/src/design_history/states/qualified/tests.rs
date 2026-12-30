@@ -175,6 +175,10 @@ fn an_uncertain_owner_leaves_the_states_but_not_their_owners() {
             "f3d/assembly.component-body-owner-unresolved",
             "2 solved body bindings have no unique admitted Body-container component owner.",
         ),
+        (
+            "f3d/assembly.component-body-owner-roster-assumed",
+            "2 solved body bindings take the component of a roster as their owner.",
+        ),
         // The other text of the code that also names bodies of states, and any new one.
         (
             "f3d/assembly.component-body-owner-fallback",
@@ -188,8 +192,12 @@ fn an_uncertain_owner_leaves_the_states_but_not_their_owners() {
         // A referenced design's owners say nothing about this one's.
         let other = format!("xref Bracket: {text}");
         assert!(!read(&[(code, &other)], true).owners_unsure);
-        let own = format!("xref Synthetic: {text}");
-        assert!(read(&[(code, &own)], false).owners_unsure);
+        let quoted = format!("xref \"Bracket\": {text}");
+        assert!(!read(&[(code, &quoted)], true).owners_unsure);
+        for own in ["Synthetic", "\"Synthetic\""] {
+            let own = format!("xref {own}: {text}");
+            assert!(read(&[(code, &own)], false).owners_unsure, "{own}");
+        }
     }
     let moved = format!("scope {SCOPE}: the states after its items hand over the bodies x.");
     let found = read(
