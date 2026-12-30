@@ -187,13 +187,28 @@ pub(super) fn face_bodies(
             targets.push(owner.clone());
         }
     }
-    let chosen = json!({"kind":"bodies","value":targets});
-    super::modify::body_names(feature, &chosen, ctx).or_else(|_| {
-        let slot = json!({"value":{"bodies":targets}});
-        super::modify::slot_bodies(feature, held, &slot, ctx)
-            .map(|rows| rows.into_iter().map(|(_, name)| name).collect())
-            .ok_or_else(|| reason.to_owned())
-    })
+    input_names(feature, state, held, &targets, ctx).ok_or_else(|| reason.to_owned())
+}
+
+/// The written names of `bodies`, which `state` holds as the input of `feature` among `held`: by
+/// their final identities, by their history slots, or by the step that made each. A body that a
+/// later step uses up has only the last.
+fn input_names(
+    feature: &Value,
+    state: &Value,
+    held: &[Value],
+    bodies: &[Value],
+    ctx: &Context,
+) -> Option<Vec<String>> {
+    let chosen = json!({"kind": "bodies", "value": bodies});
+    if let Ok(names) = super::modify::body_names(feature, &chosen, ctx) {
+        return Some(names);
+    }
+    let picked = json!({"kind": "historical", "value": {"state": state.get("id"),
+        "bodies": bodies}});
+    let rows = super::modify::slot_bodies(feature, held, &picked, ctx)
+        .or_else(|| super::modify::input_state_body(feature, &picked, ctx).ok())?;
+    Some(rows.into_iter().map(|(_, name)| name).collect())
 }
 
 /// The outward unit normal of one planar face of the feature's own input topology: its stated
@@ -269,16 +284,39 @@ fn check_face_owners(
         if matches.next().is_some() || !held.contains(owner) {
             return Err(reason.to_owned());
         }
-        let chosen = json!({"kind": "bodies", "value": [owner]});
-        let names = super::modify::body_names(feature, &chosen, ctx).ok();
-        let slot = json!({"value": {"bodies": [owner]}});
-        let names = names.or_else(|| {
-            super::modify::slot_bodies(feature, held, &slot, ctx)
-                .map(|rows| rows.into_iter().map(|(_, name)| name).collect())
-        });
+        let names = input_names(feature, state, held, std::slice::from_ref(owner), ctx);
         if names.as_deref() != Some(&[target.to_owned()]) {
             return Err(reason.to_owned());
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picked_faces_find_a_body_that_a_later_step_uses_up() {
+        let model = json!({"feature_input_topologies": [{"id": "s", "input_of": "draft",
+            "bodies": ["used", "kept"], "faces": ["a", "b"],
+            "face_owners": [{"face": "a", "body": "used"}, {"face": "b", "body": "kept"}]}]});
+        let mut ctx = Context::testing(&model);
+        // Only the step that made it knows the first body: the final model does not hold it.
+        ctx.generated_bodies
+            .push((("first".into(), "used".into()), "Body 1".into()));
+        ctx.named_bodies.push(("kept".into(), "Body 6".into()));
+        let feature = json!({"id": "draft", "ordinal": 3});
+        let pick =
+            |faces: &[&str]| json!({"kind": "historical", "value": {"state": "s", "faces": faces}});
+        let bodies = |faces: &[&str]| face_bodies(&feature, &pick(faces), &ctx, "unknown");
+        assert_eq!(bodies(&["a"]).unwrap(), ["Body 1"]);
+        assert_eq!(bodies(&["b"]).unwrap(), ["Body 6"]);
+        assert_eq!(
+            check_face_owners(&feature, &pick(&["a"]), "Body 1", &ctx),
+            Ok(())
+        );
+        assert!(check_face_owners(&feature, &pick(&["a"]), "Body 6", &ctx).is_err());
+        assert!(check_face_owners(&feature, &pick(&["a", "b"]), "Body 1", &ctx).is_err());
+    }
 }
