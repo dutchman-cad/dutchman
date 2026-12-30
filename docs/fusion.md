@@ -31,8 +31,9 @@ A Move/Copy Body pick binds the same way, to a body its own input holds. Shell, 
 Offset Face picks that carry the name are still refused. The
 rule is not only Fusion's: cadmpeg's SolidWorks and FreeCAD readers also state picks this way.
 A pick with no resolved identity, or whose cached surface differs from the face's, stays a named
-loss, and so does a step whose pick cadmpeg reports as assumed, with two exceptions. An extrude of
-a face of an imported base is kept when its result matches the source's. An extrude, Delete Face,
+loss, and so does a step whose pick cadmpeg reports as assumed, with three exceptions. An extrude of
+a face of an imported base is kept when its result matches the source's. A Split Body is kept when
+[its replay](#split-body-history) makes the bodies the file stores right after it. An extrude, Delete Face,
 or Move Face is mapped like any other when the shapes the file stores right before and right after
 it confirm the assumed faces:
 
@@ -700,6 +701,41 @@ reason, and the original geometry is kept. A pattern or mirror that repeats a dr
 the history there for now. Drafts need SolidCraft 0.46.1 or newer; older
 targets keep the original geometry with a named version reason.
 
+### Patterns of faces
+
+SolidCraft repeats whole features, not faces. A Fusion pattern of faces, linear, full-turn
+circular, or mirror, keeps editable history when the picked faces were made by earlier cuts,
+holes, or extrusions and revolutions that join, such as a boss. The converted pattern repeats
+those steps. The copies may meet other faces, such as slots that run over holes. Dutchman checks
+such a pattern twice.
+
+First, cadmpeg has to resolve every picked face, and in the stored shape each face that is new
+with those steps needs a whole copy: a new face of the same body, on the surface at that place,
+with the material on the same side, that reaches all its corners. This reads planes, cylinders,
+cones, and spheres. Every other new face has to be an older face with a new outline. Every face
+that is gone has to lie in the box around one copy, which is as large as the corners and round
+edges of the copied faces. No step outside the pattern may have reshaped or removed a face of
+those steps before, since the copies would not have that change. A face of the steps can be
+missing from the picks, such as the floor of a hole whose wall is picked, as long as the stored
+shape has its copies too.
+
+Second, SolidCraft replays the history up to and including the pattern, since a repeated cut can
+do more at a copy's place than Fusion's copy did. Its bodies have to be the ones the design
+stores right after the pattern: as many, with the same boxes, volumes, centers of mass, and
+numbers of faces. As in the finished check, a very small difference in volume passes. The
+pattern is not kept when there is no SolidCraft to ask, when the replay
+fails (also at an earlier step, such as a fillet whose edges are only found later), when a stored
+body or its number of faces is not known exactly, or after four such replays, together with those
+for a [split by an assumed face](#split-body-history), while one history is mapped.
+`dutchman contents` can't run this check and says that the pattern needs it; `dutchman inspect`
+shows the pattern as blocked.
+
+Any other pattern of faces, such as faces of a fillet or an imported body, or one with more
+than 4096 copied faces or 10000 corners on them, stops the history there and the original
+geometry is kept, or the stored body stands in for the step; the message says what is missing.
+In a long history with very many such patterns, those that repeat steps from far back stop too:
+reading the old shapes again would take too long.
+
 ### Split Body history
 
 Fusion Split Body keeps editable history when its tool is one whole construction or origin
@@ -731,6 +767,15 @@ record is left out with its reason, and the features after it can keep their his
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
+
+When cadmpeg reports that it assumed a face pick, a Split Body by a face is checked while it is
+converted. The file has to store more bodies right after the Split than right before it, and
+SolidCraft replays the history up to and including the Split. Its bodies have to be the ones the
+file stores there: as many, with the same boxes, volumes, and centers of mass, and as many faces
+where both sides know the number. The Split is not kept when there is no SolidCraft to ask, when the
+replay fails (also at an earlier step, such as a fillet whose edges are only found later), when a
+stored body is known only approximately, or after four such replays while one history is mapped.
+A Split that keeps only one piece is never kept this way. The message says which of these it was.
 
 A Split that states a setting with an unknown meaning stops with a reason that names the setting.
 

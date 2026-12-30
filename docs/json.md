@@ -1804,7 +1804,7 @@ Each feature's `verdict` is one of:
 | Verdict | Means |
 |---|---|
 | `mapped` | It becomes SolidCraft features as it is. |
-| `needs_solidcraft_check` | It maps, but converting keeps it only when SolidCraft confirms it. `reason` says what is checked: a fillet's or chamfer's input edges, found on SolidCraft's replay; a profile region inferred from the sketch selection; the whole of a sketch with several profiles; or a profile region the final check compares. Without a SolidCraft CLI, converting leaves these out. |
+| `needs_solidcraft_check` | It maps, but converting keeps it only when SolidCraft confirms it. `reason` says what is checked: a fillet's or chamfer's input edges, found on SolidCraft's replay; a profile region inferred from the sketch selection; the whole of a sketch with several profiles; the copies of a pattern of faces; or a profile region the final check compares. Without a SolidCraft CLI, converting leaves these out. |
 | `not_needed` | SolidCraft needs no feature for it (a default plane, a component insert); `reason` may say why. |
 | `left_out` | Suppressed in the source, or it changes no geometry there; `reason` says which. |
 | `not_supported_yet` | Dutchman can't map it yet; `reason` says why. |

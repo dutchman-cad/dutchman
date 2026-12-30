@@ -1019,3 +1019,23 @@ fn only_steps_that_touch_no_body_leave_the_bodies_alone() {
     marked["value"]["marker"] = json!("weldment");
     assert!(leaves(marked));
 }
+
+#[test]
+fn a_moved_surface_lies_where_its_motion_puts_it() {
+    use super::{Carrier, Motion};
+    let hole = |x: f64, y: f64| Carrier::Cylinder([0.0, 0.0, 1.0], [x, y, 0.0], 1.0);
+    let wall = |at: f64| Carrier::Plane([1.0, 0.0, 0.0], at);
+    let along = Motion::translation([5.0, 0.0, 0.0]);
+    assert!(hole(2.0, 0.0).moved(&along).same(&hole(7.0, 0.0)));
+    assert!(!hole(2.0, 0.0).moved(&along).same(&hole(-3.0, 0.0)));
+    let quarter = Motion::rotation(
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        std::f64::consts::FRAC_PI_2,
+    );
+    assert!(hole(2.0, 0.0).moved(&quarter).same(&hole(1.0, 1.0)));
+    assert!(!hole(2.0, 0.0).moved(&quarter).same(&hole(1.0, -1.0)));
+    let mirror = Motion::mirror([1.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    assert!(hole(2.0, 0.0).moved(&mirror).same(&hole(0.0, 0.0)));
+    assert!(wall(3.0).moved(&mirror).same(&wall(-1.0)));
+}

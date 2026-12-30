@@ -25,6 +25,8 @@ const NEXT_END: &str = "it ends at the next face and is written as a cut through
                         SolidCraft's check confirms the result while converting";
 const SHELL_DIRECTION: &str = "its direction is not stated in the file; SolidCraft's check picks \
                                it while converting";
+const COPIES: &str = "it repeats the steps that made its picked faces; SolidCraft's replay has to \
+                      show the bodies stored after it while converting";
 const PROFILE: &str = "its profile region is not checked against the source; SolidCraft's check \
                        of the converted history compares the result";
 
@@ -74,11 +76,17 @@ pub struct PartVerdicts<'a> {
 struct AcceptEvery {
     inferred: Vec<u64>,
     shells: Vec<u64>,
+    /// Patterns of faces that only a replay can show.
+    shown: BTreeSet<String>,
 }
 
 impl history::infer::Host for AcceptEvery {
     fn assumes_match(&self) -> bool {
         true
+    }
+
+    fn assumed_step(&mut self, step: &str) {
+        self.shown.insert(step.to_owned());
     }
 
     fn recorded_fit(
@@ -254,7 +262,16 @@ impl SolidCraftWriter {
             None,
         );
         let (inferred, shells) = (host.inferred, host.shells);
-        let mut checks: BTreeMap<usize, &'static str> = BTreeMap::new();
+        let mut checks: BTreeMap<usize, &'static str> = mapping
+            .features
+            .iter()
+            .enumerate()
+            .filter(|(_, outcome)| {
+                let id = outcome.source_id.as_ref();
+                id.is_some_and(|id| host.shown.contains(id))
+            })
+            .map(|(row, _)| (row, COPIES))
+            .collect();
         if let Ok(history) = &mapping.result {
             for pending in &history.blends {
                 checks.insert(pending.outcome, BLEND);

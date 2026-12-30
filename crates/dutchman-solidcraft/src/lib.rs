@@ -1240,6 +1240,7 @@ impl SolidCraftWriter {
             rejected: None,
             choices: Default::default(),
             clock: Default::default(),
+            shown: Default::default(),
         };
         Ok(measuring.extent_fit(
             prefix.as_ref().unwrap_or(history),
@@ -3463,6 +3464,7 @@ impl SolidCraftWriter {
             rejected: None,
             choices: Default::default(),
             clock: Default::default(),
+            shown: Default::default(),
         };
         let Some((mut built, mut rejected)) =
             self.build_history_once(&mut host, None, losses, part, evaluator)?
@@ -3834,6 +3836,8 @@ pub(crate) struct Measuring<'a, 'p> {
     choices: std::collections::BTreeMap<String, history::infer::whole_sketch::Choice>,
     /// The time that measuring them has left.
     clock: history::infer::whole_sketch::Clock,
+    /// The replays that had to show a step.
+    shown: history::shown::Replays,
 }
 
 impl history::infer::Host for Measuring<'_, '_> {
@@ -3890,6 +3894,41 @@ impl history::infer::Host for Measuring<'_, '_> {
             (verify::Outcome::Differs(why), _) => Fit::Differs(why),
             _ => Fit::Unknown,
         }
+    }
+
+    fn start_history(&mut self) {
+        self.shown.start();
+    }
+
+    fn shows_step(
+        &mut self,
+        prefix: &history::History,
+        feature: &str,
+        every_face: bool,
+    ) -> Result<(), String> {
+        let (writer, model, step) = (self.writer, self.model, self.step);
+        if let Some(why) = writer.memory_refusal() {
+            return Err(why);
+        }
+        let cli = writer
+            .selected_evaluator(&writer.verification)
+            .map_err(|_| history::infer::NOT_REPLAYED.to_owned())?;
+        let stored = self
+            .stored
+            .after(model, feature)
+            .ok_or("the design stores no bodies that can be compared there")?;
+        let progress = self.progress;
+        self.shown.of(prefix, feature, || {
+            let _measuring = progress.map(|p| p.measuring());
+            // Imported steps are still without their shapes while the timeline is mapped.
+            let mut prefix = prefix.clone();
+            history::base::restate(&mut prefix, model)
+                .map_err(|_| "an earlier imported body could not be written for it".to_owned())?;
+            let design = writer
+                .history_design(model, &prefix, step, Live::History, false)
+                .map_err(|why| format!("the history up to it could not be written: {why}"))?;
+            verify::states::shows(cli.as_ref(), writer.timeout, &design, &stored, every_face)
+        })
     }
 
     fn same_solids(&mut self, one: &history::History, other: &history::History) -> Option<bool> {

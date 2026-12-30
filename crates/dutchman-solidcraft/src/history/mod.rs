@@ -59,6 +59,7 @@ mod several_holes;
 mod several_sketches;
 mod sheet;
 mod shell;
+pub(crate) mod shown;
 mod sketch;
 mod spatial;
 pub(crate) mod spline_loft;
@@ -3144,6 +3145,7 @@ fn map_into(
     let projection = model.ir.take_history();
     projection.tell(report);
     let stated = projection.stated().clone();
+    check.start_history();
     if crate::design_only_history(model) {
         return Err(DESIGN_ONLY_UNMAPPED.to_owned());
     }
@@ -3518,34 +3520,73 @@ fn map_into(
         let named_bodies = ctx.named_bodies.len();
         let unnamed_bodies = ctx.unnamed_bodies;
         let before = history.features.len();
+        let next_id = ctx.next_id;
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
         ctx.curved_end = false;
+        // A replay up to a split shows whether an assumed pick splits its body as the source did.
+        let by_replay = operation_kind(feature) == Some("split_body");
         let assumed = base::assumed_pick(feature, ctx.design, source_losses).and_then(|reason| {
+            if by_replay {
+                return Some(reason);
+            }
             let why = face_profile::settled::check(feature, &ctx).err()?;
             Some(format!("{reason}: {why}"))
         });
         let judged = operation_kind(feature) == Some("extrude");
+        // What a split renames, for one that is refused only after it is mapped.
+        let split_state = (by_replay && assumed.is_some()).then(|| {
+            (
+                ctx.named_bodies.clone(),
+                ctx.generated_bodies.clone(),
+                ctx.split_names.clone(),
+                ctx.topological_replay_required,
+            )
+        });
+        // Its notes hold only for a split that is kept.
+        let mut split_notes = Report::default();
         let split = several_sketches::one_sweep_per_chain(feature, &ctx);
         let feature = split.as_ref().unwrap_or(feature);
         let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
-            .or_else(|| assumed.clone().filter(|_| !judged))
-        {
+            .or_else(|| assumed.clone().filter(|_| !judged && !by_replay))
+            .or_else(|| {
+                let reason = assumed.as_ref().filter(|_| by_replay)?;
+                let why = shown::cuts(feature, &ctx).err()?;
+                Some(format!("{reason}: {why}"))
+            }) {
             Err(reason)
         } else {
+            let notes = if split_state.is_some() {
+                &mut split_notes
+            } else {
+                &mut *report
+            };
             let mapped = infer::map(
                 feature,
                 &mut ctx,
-                report,
+                notes,
                 &mut history,
                 &params,
                 last_builder == Some(position),
                 check,
             )
             .unwrap_or_else(|| {
-                map_feature(feature, &mut ctx, report, &mut history.features)
+                map_feature(feature, &mut ctx, notes, &mut history.features)
                     .map_err(|why| older_reason(feature, &ctx, &history.features, why))
+            });
+            let assumed = assumed.and_then(|reason| {
+                if !by_replay {
+                    return Some(reason);
+                }
+                let why = match &mapped {
+                    Ok(Mapped::Feature(built)) => {
+                        shown::split(feature, built, &ctx, &history, &params, check).err()?
+                    }
+                    Ok(_) => return Some(reason),
+                    Err(why) => why.clone(),
+                };
+                Some(format!("{reason}: {why}"))
             });
             match assumed {
                 // The step is kept only if its result is the source's, so a wrong pick
@@ -3553,6 +3594,13 @@ fn map_into(
                 Some(reason) if !mapped.as_ref().is_ok_and(judged_by_result) => {
                     ctx.builds = builds;
                     ctx.named_bodies.truncate(named_bodies);
+                    if let Some((named, generated, names, required)) = split_state {
+                        ctx.named_bodies = named;
+                        ctx.generated_bodies = generated;
+                        ctx.split_names = names;
+                        ctx.topological_replay_required = required;
+                        ctx.next_id = next_id;
+                    }
                     ctx.unnamed_bodies = unnamed_bodies;
                     ctx.extra.clear();
                     ctx.blends.truncate(blends);
@@ -3564,7 +3612,10 @@ fn map_into(
                     history.features.truncate(before);
                     Err(reason)
                 }
-                _ => mapped,
+                _ => {
+                    report.append(split_notes);
+                    mapped
+                }
             }
         };
         // The source's own end cap can show that a step doesn't take its whole sketch, before
@@ -3611,6 +3662,19 @@ fn map_into(
                     .to_owned(),
             ),
             _ => Ok(mapped),
+        });
+        let mapped = mapped.and_then(|mapped| {
+            if let Mapped::Feature(built) = &mapped {
+                if let Err(reason) = shown::pattern(feature, built, &ctx, &history, &params, check)
+                {
+                    ctx.named_bodies.truncate(named_bodies);
+                    ctx.unnamed_bodies = unnamed_bodies;
+                    // A refused pattern uses up no id, as before it could be repeated.
+                    ctx.next_id = next_id;
+                    return Err(reason);
+                }
+            }
+            Ok(mapped)
         });
         let mapped = mapped.and_then(|mapped| match base::names_any(feature, &unheld) {
             Some(id) => Err(format!(
