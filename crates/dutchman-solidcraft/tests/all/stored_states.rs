@@ -20,7 +20,7 @@ fn feature_id(n: usize) -> String {
 }
 
 /// `geometry` with ids of its own, moved by `x` along X.
-fn moved(geometry: &Value, space: &str, x: f64) -> Value {
+pub(crate) fn moved(geometry: &Value, space: &str, x: f64) -> Value {
     fn shift(value: &mut Value, x: f64) {
         match value {
             Value::Object(fields) => {
@@ -433,7 +433,7 @@ fn plate(space: &str, body: &str, name: &str, outline: &[[f64; 2]]) -> Value {
 }
 
 /// The records of `parts` together, each arena in the order of its ids.
-fn together(parts: &[&Value]) -> Value {
+pub(crate) fn together(parts: &[&Value]) -> Value {
     let mut out = parts[0].clone();
     for (arena, rows) in out.as_object_mut().unwrap() {
         let rows = rows.as_array_mut().unwrap();
@@ -589,7 +589,10 @@ fn measured(outline: &[[f64; 2]]) -> Value {
 /// Answers as SolidCraft does for [`posts_split_by_a_short_face`]: a split cuts the whole body
 /// along its plane, both posts, and a design without a live extrude holds the source's bodies.
 #[derive(Debug)]
-struct Plates;
+struct Plates {
+    /// Whether a split cuts only the post that Fusion cut.
+    like_the_source: bool,
+}
 
 impl SolidCraftEvaluator for Plates {
     fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
@@ -611,6 +614,7 @@ impl SolidCraftEvaluator for Plates {
             (0, _) => vec![ONE_CUT, LEFT_TOP, TOOL],
             (1, _) => vec![POSTS],
             (_, 0) => vec![POSTS, TOOL],
+            _ if self.like_the_source => vec![ONE_CUT, LEFT_TOP, TOOL],
             _ => vec![BOTH_CUT, LEFT_TOP, RIGHT_TOP, TOOL],
         };
         let bodies: Vec<Value> = outlines.into_iter().map(measured).collect();
@@ -632,14 +636,17 @@ fn split_posts(
     states: &[usize],
     writer: &SolidCraftWriter,
 ) -> (Vec<Value>, dutchman_core::Outcome) {
-    let (mut bytes, mut report) = (Vec::new(), Report::default());
-    writer
-        .write(
-            &posts_split_by_a_short_face(later, states),
-            &mut bytes,
-            &mut report,
-        )
-        .unwrap();
+    let model = posts_split_by_a_short_face(later, states);
+    written(&model, Report::default(), writer)
+}
+
+fn written(
+    model: &Model,
+    mut report: Report,
+    writer: &SolidCraftWriter,
+) -> (Vec<Value>, dutchman_core::Outcome) {
+    let mut bytes = Vec::new();
+    writer.write(model, &mut bytes, &mut report).unwrap();
     let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
     let document: Value =
         serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
@@ -679,7 +686,9 @@ fn assert_the_wrong_split_is_dropped(writer: &SolidCraftWriter) {
 
 fn scripted() -> SolidCraftWriter {
     SolidCraftWriter::new()
-        .evaluator(Arc::new(Plates))
+        .evaluator(Arc::new(Plates {
+            like_the_source: false,
+        }))
         .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0))
 }
 
@@ -742,5 +751,84 @@ fn an_unchecked_split_over_one_of_two_posts_stays_suppressed() {
             _ => false,
         };
         assert!(said, "later step {later}: {:?}", outcome.check);
+    }
+}
+
+/// The split of [`posts_split_by_a_short_face`] by a face that the source names in its own way,
+/// and whose decode assumed which face that is. The design stores the bodies after `states`.
+/// With `uncut`, the bodies stored after the split are those before it.
+fn split_by_an_assumed_face(
+    states: &[usize],
+    uncut: bool,
+    writer: &SolidCraftWriter,
+) -> (Vec<Value>, dutchman_core::Outcome) {
+    let mut model = posts_split_by_a_short_face(true, states);
+    let source = model.ir.source.clone();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let pick = wire
+        .pointer_mut("/design/features/2/definition/operation/value/mode/tools/tools/picks/value/0")
+        .unwrap();
+    assert_eq!(pick["resolved"][0]["kind"], "face", "{pick}");
+    pick["target"] = json!({"kind": "native", "value": {}});
+    pick["native"] = json!({"codec": "f3d", "value": {"kind": "integers", "value": [7]}});
+    if uncut {
+        let stored = wire["design"]["evaluations"].as_array_mut().unwrap();
+        assert_eq!(stored.len(), 3);
+        stored[2]["content"] = stored[1]["content"].clone();
+    }
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir.source = source;
+    let mut report = Report::default();
+    report.push_coded(
+        dutchman_core::Severity::Degraded,
+        "source",
+        "f3d/feature.face-recipe-prior-feature-assumed",
+        "Face operand synthetic:operand#7 selects a preceding face by its boundary.",
+    );
+    written(&model, report, writer)
+}
+
+#[test]
+fn a_split_by_an_assumed_face_is_kept_only_when_its_replay_shows_the_stored_bodies() {
+    let _integration_test = crate::parallel_test();
+    let writer = |like_the_source: bool| {
+        SolidCraftWriter::new()
+            .evaluator(Arc::new(Plates { like_the_source }))
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0))
+    };
+    let (features, outcome) = split_by_an_assumed_face(&[1, 2, 3], false, &writer(true));
+    let split = split_step(&outcome);
+    assert_eq!(split.status, FeatureStatus::Mapped, "{split:?}");
+    assert!(!split.body_unchecked, "{split:?}");
+    assert!(features.iter().any(|row| row["type"] == "split"));
+
+    let unread = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0));
+    for (states, uncut, writer, why) in [
+        // Cutting both posts gives another number of bodies.
+        (&[1, 2, 3][..], false, writer(false), "the replay differs"),
+        (&[1, 2][..], false, writer(true), "does not store"),
+        (
+            &[1, 2, 3][..],
+            false,
+            unread,
+            "SolidCraft did not replay it",
+        ),
+        // A split that cuts nothing would match these bodies.
+        (
+            &[1, 2, 3][..],
+            true,
+            writer(true),
+            "do not show that it cuts",
+        ),
+    ] {
+        let (features, outcome) = split_by_an_assumed_face(states, uncut, &writer);
+        let split = split_step(&outcome);
+        let reason = split.reason.as_deref().unwrap_or_default();
+        assert_eq!(split.status, FeatureStatus::Blocked, "{split:?}");
+        assert!(reason.contains("assumed which face or body"), "{reason}");
+        assert!(reason.contains(why), "{reason}");
+        assert!(!features.iter().any(|row| row["type"] == "split"));
     }
 }

@@ -240,6 +240,14 @@ pub(crate) fn literal_bool(dimension: &Value) -> Option<bool> {
 /// The stable report subject of this projection.
 const SUBJECT: &str = "design history";
 
+/// How many steps back a pattern's stored states are surely still kept: the fewest states that
+/// are, less the ones on the two sides of the pattern.
+const STEPS_AT_HAND: usize = 2;
+
+/// How many more times the patterns of faces may go through the whole timeline together, to read
+/// steps further back.
+const WALKS_BACK: usize = 16;
+
 /// Whether an Onshape reader diagnostic says only that the reader didn't replay a step's
 /// stored geometry. Sheet-metal controls are read all the same, and rebuilt geometry is
 /// checked here, so it refuses no step.
@@ -650,6 +658,8 @@ fn project_planned<'a>(
         .filter(|id| plan.may_make_no_geometry(id, &referenced, &sketch_owners))
         .cloned()
         .collect();
+    // Before the pass, which releases the stored states it has read.
+    plan.collect_copied_steps(&outputs_index);
     let state_pass::Answers {
         steps,
         result_topologies,
@@ -948,6 +958,9 @@ struct Plan<'a> {
     input_wires: BTreeMap<String, BTreeSet<String>>,
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
+    /// The steps behind each pattern of faces with what it changed in the stored shape, or why
+    /// that can't be told.
+    copied_steps: BTreeMap<String, Result<states::copied::Copied, &'static str>>,
     /// The bodies each extrude or revolve changed, for one whose target names a feature that made
     /// several bodies, or why its stored states do not show them.
     step_changes: BTreeMap<String, Result<Vec<String>, String>>,
@@ -1152,6 +1165,124 @@ impl<'a> Plan<'a> {
                 && self.owned.get(id).is_none_or(Vec::is_empty)
                 && !referenced.contains(id)
                 && !sketch_owners.contains(id)
+        })
+    }
+
+    /// Finds the steps behind each pattern of faces. It walks the timeline once from its start,
+    /// as the stored states build on each other, and notes which step made each picked face.
+    fn collect_copied_steps(&mut self, index: &states::StateIndex<'_>) {
+        let picks: BTreeMap<&str, BTreeSet<String>> = self
+            .order
+            .members
+            .iter()
+            .filter_map(|id| Some((id.as_str(), self.picked_by(id)?)))
+            .collect();
+        let wanted: BTreeSet<&str> = picks.values().flatten().map(String::as_str).collect();
+        let mut makers: BTreeMap<String, usize> = BTreeMap::new();
+        let mut found = BTreeMap::new();
+        let mut changes = BTreeMap::new();
+        // What the patterns may read again, in steps of the timeline.
+        let mut back = self.order.members.len().saturating_mul(WALKS_BACK);
+        for (at, id) in self.order.members.iter().enumerate() {
+            if found.len() == picks.len() {
+                break;
+            }
+            if let Some(faces) = picks.get(id.as_str()) {
+                let first = faces.iter().filter_map(|face| makers.get(face)).min();
+                // The states a few steps back are still at hand. For one further back, all the
+                // steps up to the pattern may have to be put together again.
+                let far = first.is_some_and(|first| at.saturating_sub(*first) > STEPS_AT_HAND);
+                let left = back.checked_sub(if far { at } else { 0 });
+                back = left.unwrap_or(back);
+                let steps = match left {
+                    Some(_) => self.steps_behind(id, faces, &makers, &mut changes, index),
+                    None => Err(pattern::TOO_FAR),
+                };
+                found.insert(id.clone(), steps);
+            }
+            let new = index.new_faces(id).unwrap_or_default().into_iter();
+            makers.extend(
+                new.filter(|face| wanted.contains(face.as_str()))
+                    .map(|face| (face, at)),
+            );
+        }
+        self.copied_steps = found;
+    }
+
+    /// The faces the pattern `id` picks. `None` for a step that is no pattern of faces, or has a
+    /// pick that is not read.
+    fn picked_by(&self, id: &str) -> Option<BTreeSet<String>> {
+        let operation = self.features.get(id)?.pointer("/definition/operation")?;
+        let seeds = operation
+            .pointer("/value/seeds")
+            .filter(|seeds| kind(operation) == Some("pattern") && kind(seeds) == Some("faces"))?;
+        pattern::picked_faces(seeds)
+    }
+
+    /// The steps that made the faces `picked` by the pattern `id`, with `makers` the place of each
+    /// one's in the timeline. SolidCraft repeats whole steps, so all that those made has to be
+    /// there still. The source can leave some of it out of the picks, such as the floor of a hole
+    /// whose wall is picked, and copy it all the same. The steps may have met other faces, but
+    /// each picked face has to be new with its step.
+    fn steps_behind(
+        &self,
+        id: &str,
+        picked: &BTreeSet<String>,
+        makers: &BTreeMap<String, usize>,
+        changes: &mut BTreeMap<usize, Option<BTreeSet<String>>>,
+        index: &states::StateIndex<'_>,
+    ) -> Result<states::copied::Copied, &'static str> {
+        use states::copied::{Copied, NO_SHAPES};
+        let changed = index.changed_faces(id).ok_or(NO_SHAPES)?;
+        let mut by_step: BTreeMap<usize, Vec<&String>> = BTreeMap::new();
+        for face in picked {
+            let maker = makers.get(face).ok_or(pattern::UNKNOWN_MAKER)?;
+            by_step.entry(*maker).or_default().push(face);
+        }
+        // Each step, and the faces that are new with it.
+        let mut found: Vec<(String, BTreeSet<String>)> = Vec::new();
+        for (at, faces) in by_step {
+            let maker = self.order.members.get(at).ok_or(NO_SHAPES)?;
+            let whole = self
+                .features
+                .get(maker)
+                .and_then(|maker| maker.pointer("/definition/operation"))
+                .is_some_and(pattern::cuts_or_joins);
+            if !whole {
+                return Err(pattern::NOT_CUT);
+            }
+            // Several patterns can repeat one step.
+            let own = changes.entry(at).or_insert_with(|| {
+                let added = index.changed_faces(maker)?.added.into_iter();
+                let own = added.filter(|(_, (_, recut))| !recut);
+                Some(own.map(|(face, _)| face).collect())
+            });
+            let own = own.clone().ok_or(NO_SHAPES)?;
+            if faces.into_iter().any(|face| !own.contains(face)) {
+                return Err(pattern::ONLY_TRIMMED);
+            }
+            found.push((maker.clone(), own));
+        }
+        // Copies of the steps are copies of these faces only where nothing else reshaped them.
+        // One of the steps may have: its own copy does the same to theirs. So from each step to
+        // the next, and from the last to the pattern, the faces made so far have to stay.
+        let mut so_far: BTreeSet<&str> = BTreeSet::new();
+        let mut faces = BTreeMap::new();
+        let users = found.iter().skip(1).map(|(step, _)| step.as_str());
+        for ((step, own), user) in found.iter().zip(users.chain([id])) {
+            so_far.extend(own.iter().map(String::as_str));
+            faces = index
+                .untouched(step, user, &so_far)
+                .ok_or(pattern::CHANGED_LATER)?;
+        }
+        let made = found
+            .iter()
+            .map(|(_, own)| own.iter().filter_map(|face| faces.remove(face)).collect())
+            .collect();
+        Ok(Copied {
+            makers: found.into_iter().map(|(step, _)| step).collect(),
+            made,
+            changed,
         })
     }
 
@@ -1385,6 +1516,7 @@ impl<'a> Plan<'a> {
             hole_changes: BTreeMap::new(),
             input_wires: BTreeMap::new(),
             target_producers: BTreeMap::new(),
+            copied_steps: BTreeMap::new(),
             step_changes: BTreeMap::new(),
             target_windows: BTreeMap::new(),
             seed_solids: BTreeMap::new(),

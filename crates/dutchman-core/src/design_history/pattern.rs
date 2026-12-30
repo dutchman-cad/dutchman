@@ -5,6 +5,7 @@
 //! radians. What the design states and the row cannot carry is refused by name, so a pattern
 //! never keeps instances the source did not have.
 
+use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 
 use serde_json::{json, Map, Value};
@@ -13,6 +14,7 @@ use super::json::{kind, payload, vector, xyz};
 use super::ops::{profile, refuse_stated};
 use super::parameters::Binder;
 use super::sketch::Sketches;
+use super::states::measures::Motion;
 use super::{native_picks, Plan};
 
 type Projection = Result<(Value, Vec<String>), String>;
@@ -23,6 +25,22 @@ const MAX_INSTANCES: u64 = 10_000;
 const COUNT_TOLERANCE: f64 = 1e-9;
 /// Smallest cosine between two statements of one line's direction.
 const SAME_LINE: f64 = 1.0 - 1e-9;
+
+/// Why a pattern of faces repeats no features, beside what [`super::states::copied`] finds.
+const UNREAD_FACES: &str = "its picked faces are not all read, or one of them is picked twice";
+const UNPLACED: &str = "its layout does not settle where each copy is";
+const SKIPS: &str = "it leaves out some of its places, which are not compared yet";
+pub(super) const NOT_CUT: &str =
+    "one of its picked faces was made by a step that is not a cut, a hole, or a join";
+pub(super) const ONLY_TRIMMED: &str =
+    "one of its picked faces lies on the surface of an older face of its body, so the step may only \
+     have trimmed that one";
+pub(super) const UNKNOWN_MAKER: &str =
+    "the stored shapes do not show which step made one of its picked faces";
+pub(super) const TOO_FAR: &str =
+    "it and other patterns of faces repeat steps from too far back in a long history";
+pub(super) const CHANGED_LATER: &str =
+    "a face that the repeated steps made was changed or removed before the pattern";
 
 const KEYS: &[&str] = &[
     "seeds",
@@ -41,10 +59,10 @@ pub(super) fn project(
     binder: &Binder<'_>,
 ) -> Projection {
     refuse_stated(operation, KEYS, &[])?;
-    let (seeds, mut dependencies) = seeds(operation.get("seeds"), feature, plan)?;
+    let (mut seeds, mut dependencies) = seeds(operation.get("seeds"), feature, plan)?;
     let omitted = instances(operation.get("instances"))?;
     let stated = operation.get("layout").ok_or("it states no layout")?;
-    let pattern = if kind(stated) == Some("points") {
+    let mut pattern = if kind(stated) == Some("points") {
         if !omitted.is_empty() {
             return Err(
                 "it skips some of its picked points, which is not projected yet".to_owned(),
@@ -64,6 +82,23 @@ pub(super) fn project(
     if let Some(producers) = producers {
         if seed_operand.and_then(|seeds| seeds.get("join")) != Some(&Value::Bool(false)) {
             copies_stay_apart(&producers, &pattern, feature, plan)?;
+        }
+    }
+    if operation.pointer("/seeds/kind").and_then(Value::as_str) == Some("faces") {
+        match copied_steps(&pattern, feature, plan) {
+            Ok(makers) => {
+                seeds = makers
+                    .iter()
+                    .map(|id| json!({"kind": "feature", "value": id}))
+                    .collect();
+                dependencies = makers.to_vec();
+                // What the steps would do beyond the stored faces shows only in a replay. The
+                // writer keeps the pattern when one makes the bodies stored right after it.
+                if let Some(fields) = pattern.as_object_mut() {
+                    fields.insert("needs_replay".into(), json!(true));
+                }
+            }
+            Err(reason) => seeds = json!([{"kind": "faces", "reason": reason}]),
         }
     }
     let mut value = json!({"seeds": seeds, "pattern": pattern});
@@ -347,6 +382,140 @@ fn instance_total(pattern: &Value) -> Option<u64> {
         }
         _ => None,
     }
+}
+
+/// The cuts and joins whose faces a pattern of faces repeats, where every changed face of the
+/// stored shape is due to a whole copy of them. The error says what is missing.
+fn copied_steps<'a>(
+    pattern: &Value,
+    feature: &str,
+    plan: &'a Plan<'_>,
+) -> Result<&'a [String], &'static str> {
+    let copied = plan.copied_steps.get(feature).ok_or(UNREAD_FACES)?;
+    let copied = copied.as_ref().map_err(|why| *why)?;
+    let skipped = pattern.get("omitted_instances").and_then(Value::as_array);
+    if skipped.is_some_and(|skipped| !skipped.is_empty()) {
+        return Err(SKIPS);
+    }
+    let copies = instance_total(pattern).and_then(|total| total.checked_sub(1));
+    let motions = copy_motions(pattern)
+        .filter(|motions| u64::try_from(motions.len()).ok() == copies)
+        .ok_or(UNPLACED)?;
+    copied.shown(&motions)?;
+    Ok(&copied.makers)
+}
+
+/// Where a layout puts each copy, the original left out. `None` for a layout whose places are
+/// not settled by the row alone.
+fn copy_motions(pattern: &Value) -> Option<Vec<Motion>> {
+    let unit = |key: &str, row: &Value| -> Option<[f64; 3]> {
+        let [x, y, z] = vector(row.get(key)?)?;
+        let length = x.hypot(y).hypot(z);
+        (length.is_finite() && length > 0.0).then(|| [x / length, y / length, z / length])
+    };
+    match kind(pattern)? {
+        "mirror" => Some(vec![Motion::mirror(
+            vector(pattern.get("plane_origin")?)?,
+            unit("plane_normal", pattern)?,
+        )]),
+        "circular" => {
+            // Only a whole turn places the same instances whichever way round it goes.
+            if (pattern.get("angle")?.as_f64()? - TAU).abs() > COUNT_TOLERANCE {
+                return None;
+            }
+            let count = pattern.get("count")?.as_u64()?;
+            let origin = vector(pattern.get("axis_origin")?)?;
+            let axis = unit("axis_dir", pattern)?;
+            (count <= MAX_INSTANCES).then(|| {
+                (1..count)
+                    .map(|at| Motion::rotation(origin, axis, TAU * at as f64 / count as f64))
+                    .collect()
+            })
+        }
+        "linear" => {
+            // The steps a run takes from the original, the original's own among them.
+            let steps = |run: &Value| -> Option<Vec<[f64; 3]>> {
+                let count = run.get("count")?.as_u64()?;
+                let spacing = run.get("spacing")?.as_f64()?;
+                let direction = unit("direction", run)?;
+                let symmetric = run.get("symmetric") == Some(&Value::Bool(true));
+                // An even count centered on the original does not say which side gets more.
+                if count == 0 || count > MAX_INSTANCES || (symmetric && count % 2 == 0) {
+                    return None;
+                }
+                let first = if symmetric { (count - 1) / 2 } else { 0 };
+                Some(
+                    (0..count)
+                        .map(|at| (at as f64 - first as f64) * spacing)
+                        .map(|far| direction.map(|part| part * far))
+                        .collect(),
+                )
+            };
+            let first = steps(pattern)?;
+            let second = match pattern.get("second") {
+                Some(second) => steps(second)?,
+                None => vec![[0.0; 3]],
+            };
+            if first.len().checked_mul(second.len())? as u64 > MAX_INSTANCES {
+                return None;
+            }
+            let mut motions = Vec::new();
+            for [a, b, c] in &first {
+                for [x, y, z] in &second {
+                    let shift = [a + x, b + y, c + z];
+                    if shift != [0.0; 3] {
+                        motions.push(Motion::translation(shift));
+                    }
+                }
+            }
+            Some(motions)
+        }
+        _ => None,
+    }
+}
+
+/// The faces a pattern of faces picks in its input state, when each pick is one read face.
+pub(super) fn picked_faces(seeds: &Value) -> Option<BTreeSet<String>> {
+    refuse_stated(seeds, &["kind", "at", "picks"], &[]).ok()?;
+    if seeds.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || seeds.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+    {
+        return None;
+    }
+    let picks = seeds.pointer("/picks/value")?.as_array()?;
+    if picks.is_empty() || picks.len() > 10_000 {
+        return None;
+    }
+    let mut faces = BTreeSet::new();
+    for pick in picks {
+        let [face] = pick.get("resolved")?.as_array()?.as_slice() else {
+            return None;
+        };
+        if kind(face) != Some("face") || !faces.insert(payload(face).as_str()?.to_owned()) {
+            return None;
+        }
+    }
+    Some(faces)
+}
+
+/// Whether an operation only takes material away: a hole, or an extrusion or revolution that
+/// cuts.
+fn only_cuts(operation: &Value) -> bool {
+    kind(operation) == Some("hole") || swept_op(operation) == Some("cut")
+}
+
+/// Whether an operation only takes material away ([`only_cuts`]) or only adds some: an
+/// extrusion or revolution that joins.
+pub(super) fn cuts_or_joins(operation: &Value) -> bool {
+    only_cuts(operation) || swept_op(operation) == Some("join")
+}
+
+/// What an extrusion or a revolution does to the bodies it meets.
+fn swept_op(operation: &Value) -> Option<&str> {
+    operation
+        .pointer("/value/output/boolean/op/kind")
+        .filter(|_| matches!(kind(operation), Some("extrude" | "revolve")))?
+        .as_str()
 }
 
 /// A producer's body identities belong to the state immediately after that producer.
@@ -1709,6 +1878,26 @@ mod tests {
         assert_eq!(value["pattern"]["direction"], xyz([1.0, 0.0, 0.0]));
         assert_eq!(value["pattern"]["second"]["count"], 2);
         assert_eq!(value["pattern"]["second"]["spacing"], 15.0);
+    }
+
+    #[test]
+    fn copies_of_a_row_stand_where_the_mapper_puts_them() {
+        let along = |count: u32, symmetric: bool| {
+            json!({"kind": "linear", "direction": xyz([2.0, 0.0, 0.0]), "spacing": 3.0,
+                "count": count, "symmetric": symmetric})
+        };
+        let places = |row: &Value| super::copy_motions(row).map(|motions| motions.len());
+        assert_eq!(places(&along(3, false)), Some(2));
+        assert_eq!(places(&along(3, true)), Some(2));
+        // Which side an even count gets more of is not settled.
+        assert_eq!(places(&along(4, true)), None);
+        let turn = |angle: f64| {
+            json!({"kind": "circular", "axis_origin": xyz([0.0; 3]),
+                "axis_dir": xyz([0.0, 0.0, 1.0]), "angle": angle, "count": 4})
+        };
+        assert_eq!(places(&turn(std::f64::consts::TAU)), Some(3));
+        assert_eq!(places(&turn(1.0)), None);
+        assert_eq!(places(&json!({"kind": "curve_driven"})), None);
     }
 
     #[test]

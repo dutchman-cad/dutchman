@@ -47878,7 +47878,8 @@ impl dutchman_solidcraft::SolidCraftEvaluator for AfterFaceEvaluator {
     }
 }
 
-fn earlier_imported_face_extrude(stored: bool) -> Model {
+/// A face extrude, the last step of the design, on a base feature that imports the cube.
+fn imported_face_extrude() -> Model {
     let mut model = face_extrude(false, |_| {});
     let mut wire = unshared_value(&model.ir).unwrap();
     let body = wire["geometry"]["bodies"][0]["id"].clone();
@@ -47890,6 +47891,13 @@ fn earlier_imported_face_extrude(stored: bool) -> Model {
     let nests = based_cube_changed_later_fixture(true).1;
     wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
     wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
+    *model.ir = common::legacy::from_value(wire).unwrap();
+    model
+}
+
+fn earlier_imported_face_extrude(stored: bool) -> Model {
+    let mut model = imported_face_extrude();
+    let mut wire = unshared_value(&model.ir).unwrap();
     // A later body-building operation makes the face extrude's final geometry unusable
     // as evidence for this earlier point in the timeline.
     let mut later = wire["model"]["features"][2].clone();
@@ -47973,6 +47981,280 @@ fn an_earlier_base_face_extrude_without_a_stored_result_takes_the_last_check() {
     // The last face extrude's check against the final shape judges it, both ways.
     check_earlier_face_result(false, false, None);
     check_earlier_face_result(false, true, Some("without a matching source result check"));
+}
+
+/// [`imported_face_extrude`] as the component "Face part" of a Fusion design with a second
+/// component. The part ends with one body more than its history makes, 50 mm along X, and the
+/// design stores a body of each component after the face extrude. With `free_form`, the top face
+/// of the part's stored body lies on a surface whose faces are not counted. With `pasted`, a last
+/// step that isn't converted makes the additional body; otherwise no step does.
+fn face_extrude_in_an_assembly(free_form: bool, pasted: bool) -> Model {
+    let mut model = imported_face_extrude();
+    let source = dutchman_core::read(
+        dutchman_core::Format::FusionArchive,
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d"),
+        &mut Report::default(),
+    )
+    .unwrap()
+    .ir
+    .source
+    .clone();
+    let (part, other) = ("f3d:model:component#face", "f3d:model:component#other");
+    let mut wire = unshared_value(&model.ir).unwrap();
+    wire["model"]["product_definitions"] = json!([]);
+    // The part owns the timeline.
+    let scope = wire["design"]["scopes"][0]["definition"].to_string();
+    let text = wire.to_string().replace(&scope, &json!(part).to_string());
+    let mut wire: Value = serde_json::from_str(&text).unwrap();
+
+    if pasted {
+        let paste = "f3d:model:feature#4";
+        let timeline = wire["design"]["scopes"][0]["roots"][0].clone();
+        let containers = wire["design"]["containers"].as_array_mut().unwrap();
+        containers
+            .iter_mut()
+            .find(|row| row["value"]["id"] == timeline)
+            .unwrap()["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind": "feature", "value": paste}));
+        wire["design"]["features"].as_array_mut().unwrap().push(
+            json!({"id": paste, "name": "Paste", "definition": {"operation": {"kind": "native",
+                "value": {"kind": "f3d:CopyPasteBodies", "native_options": {},
+                    "source_settings": {}}}}}),
+        );
+    }
+    for feature in wire["design"]["features"].as_array_mut().unwrap() {
+        feature["component"] = json!(part);
+    }
+
+    let cube = wire["geometry"].clone();
+    let copy = crate::stored_states::moved(&cube, "synthetic:pasted:", 50.0);
+    let second = crate::stored_states::moved(&cube, "synthetic:second:", 0.0);
+    wire["geometry"] = crate::stored_states::together(&[&cube, &copy, &second]);
+    let mut own = cube;
+    if free_form {
+        let top = own["surfaces"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == "synthetic:cube:surface#top")
+            .unwrap();
+        let at = |x: f64, y: f64| json!({"x": x, "y": y, "z": 10.0});
+        top["geometry"] = json!({"kind": "solved", "value": {"kind": "nurbs",
+            "u_degree": 1, "v_degree": 1, "u_knots": [0.0, 0.0, 1.0, 1.0],
+            "v_knots": [0.0, 0.0, 1.0, 1.0], "u_periodic": false, "v_periodic": false,
+            "normal_reversed": false, "poles": {"kind": "polynomial", "rows": [
+                [at(0.0, 0.0), at(0.0, 10.0)], [at(10.0, 0.0), at(10.0, 10.0)]]}}});
+    }
+    wire["design"]["evaluations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "synthetic:face:evaluation#after", "scope": part, "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after", "value": {
+                "kind": "feature", "value": "f3d:model:feature#3"}}},
+            "content": {"base": {"kind": "empty"}, "delta": {
+                "records": crate::stored_states::together(&[&own, &second]),
+                "removed": [], "names": [], "members": {}, "instance_bodies": [], "poses": [],
+                "owners": {"synthetic:cube:body#0": part, "synthetic:second:body#0": other}}}
+        }));
+
+    let definition = |id: &str, label: &str, storage: Value, bodies: Value, occurrences: Value| {
+        json!({"id": id, "label": label, "storage": storage, "bom_properties": {},
+            "bodies": bodies, "occurrences": occurrences, "instance_bodies": []})
+    };
+    let embedded = json!({"kind": "embedded"});
+    wire["model"]["product_definitions"] = json!([
+        definition(
+            part,
+            "Face part",
+            embedded.clone(),
+            json!(["synthetic:cube:body#0", "synthetic:pasted:body#0"]),
+            json!([])
+        ),
+        definition(
+            other,
+            "Other",
+            embedded,
+            json!(["synthetic:second:body#0"]),
+            json!([])
+        ),
+        definition(
+            "f3d:model:product-definition#root",
+            "Top",
+            json!({"kind": "file", "document": {}}),
+            json!([]),
+            json!(["f3d:model:occurrence#0", "f3d:model:occurrence#1"])
+        ),
+    ]);
+    let placed = |key: u32, prototype: &str, x: f64| {
+        json!({"id": format!("f3d:model:occurrence#{key}"), "prototype": prototype,
+            "overrides": [],
+            "transform": [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]})
+    };
+    wire["model"]["occurrences"] = json!([placed(0, part, 0.0), placed(1, other, 100.0)]);
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir.source = source;
+    model.assembly = dutchman_core::local_assembly(&model).unwrap();
+    model
+}
+
+/// Answers for [`face_extrude_in_an_assembly`]: a live extrude makes one box of `height` with
+/// `volume`, and a design without one holds as many cubes as its STEP file has solids. From the
+/// cube's other end, at the top, the extrude makes a box 10 mm higher, or the same one with
+/// `either_end`.
+#[derive(Debug)]
+struct AssemblyFaceEvaluator {
+    height: f64,
+    volume: f64,
+    either_end: bool,
+}
+
+impl dutchman_solidcraft::SolidCraftEvaluator for AssemblyFaceEvaluator {
+    fn evaluate(&self, design: &[u8], _: std::time::Duration, _: &str) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let mut solids = 0;
+        // The height of the plane the live extrude starts from.
+        let mut live = None;
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).unwrap();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            if entry.name().unwrap() == "document.json" {
+                let document: Value = serde_json::from_slice(&bytes).unwrap();
+                let rows = document["features"].as_array().unwrap();
+                live = rows
+                    .iter()
+                    .find(|row| row["type"] == "extrude" && row["suppressed"] != true)
+                    .map(|extrude| {
+                        let sketch = rows.iter().find(|row| row["id"] == extrude["sketch"]);
+                        let origin = &sketch.unwrap()["plane"]["plane"]["origin"];
+                        origin[2].as_f64().unwrap()
+                    });
+            }
+            solids += String::from_utf8_lossy(&bytes)
+                .matches("MANIFOLD_SOLID_BREP(")
+                .count();
+        }
+        let body = |x: f64, height: f64, volume: f64| {
+            json!({"volume_mm3": volume, "area_mm2": 600.0, "faces": 6,
+                "face_types": {"plane": 6}, "closed": true,
+                "center_of_mass": [x + 5.0, 5.0, height / 2.0],
+                "bbox": {"min": [x, 0.0, 0.0], "max": [x + 10.0, 10.0, height]}})
+        };
+        let bodies = if let Some(from) = live {
+            let more = if self.either_end { 0.0 } else { from };
+            vec![body(0.0, self.height + more, self.volume)]
+        } else {
+            [0.0, 50.0]
+                .into_iter()
+                .take(solids)
+                .map(|x| body(x, 10.0, 1000.0))
+                .collect()
+        };
+        let faces = 6 * bodies.len();
+        Ok(json!({"bodies": bodies, "timeline": [], "total": {"faces": faces}}))
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        AfterFaceEvaluator { different: false }.run(design, commands, timeout, label)
+    }
+}
+
+/// What became of the face extrude of [`face_extrude_in_an_assembly`], replayed as a box of
+/// `height` with `volume`, from either end of the cube alike with `either_end`.
+fn face_extrude_of_a_part(
+    free_form: bool,
+    pasted: bool,
+    height: f64,
+    volume: f64,
+    either_end: bool,
+) -> dutchman_core::FeatureOutcome {
+    let model = face_extrude_in_an_assembly(free_form, pasted);
+    let parts = &model.assembly.as_ref().unwrap().parts;
+    let part = parts.iter().find(|part| part.name == "Face part").unwrap();
+    assert!(part.ir.fragment);
+    assert_eq!(part.ir.geometry.bodies.len(), 2);
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().evaluator(std::sync::Arc::new(AssemblyFaceEvaluator {
+            height,
+            volume,
+            either_end,
+        })),
+    );
+    let rows = &report.outcome().unwrap().features;
+    // Cargo shows this only for a failing test.
+    eprintln!("{report:?}");
+    rows.iter()
+        .find(|row| row.source_id.as_deref() == Some("f3d:model:feature#3"))
+        .unwrap()
+        .clone()
+}
+
+/// The part's finished bodies differ from the replay, and the state after the step holds a body
+/// of another part: only the part's own body in that state can show that the step is right.
+#[test]
+fn a_face_extrude_in_a_part_is_kept_by_the_parts_own_stored_body() {
+    let _integration_test = crate::parallel_test();
+    let row = face_extrude_of_a_part(false, true, 10.0, 1000.0, false);
+    assert_eq!(row.status, dutchman_core::FeatureStatus::Mapped, "{row:?}");
+    // With no step to make the other body, the check of the whole history has its own say. The
+    // check of the face extrude itself passes all the same.
+    let row = face_extrude_of_a_part(false, false, 10.0, 1000.0, false);
+    let reason = row.reason.as_deref().unwrap_or_default();
+    assert!(!reason.contains("imported base"), "{reason}");
+}
+
+#[test]
+fn a_face_extrude_in_a_part_is_refused_where_the_parts_own_stored_body_differs() {
+    let _integration_test = crate::parallel_test();
+    for (height, volume, differs) in [(10.0, 900.0, "volume"), (12.0, 1000.0, "box")] {
+        let row = face_extrude_of_a_part(false, false, height, volume, false);
+        assert_eq!(row.status, dutchman_core::FeatureStatus::Blocked, "{row:?}");
+        let reason = row.reason.as_deref().unwrap();
+        // First how the finished bodies differ, then how the ones after the step do.
+        let (finished, own) = reason.split_once("; right after it, ").unwrap();
+        assert!(
+            finished.contains("1 bodies replayed, 2 expected"),
+            "{reason}"
+        );
+        assert!(own.contains(differs), "{reason}");
+    }
+}
+
+/// The measures can't tell the two ends of the cube apart, so they don't show that the recorded
+/// one is right.
+#[test]
+fn a_face_extrude_in_a_part_is_refused_where_both_ends_give_its_stored_body() {
+    let _integration_test = crate::parallel_test();
+    let row = face_extrude_of_a_part(false, true, 10.0, 1000.0, true);
+    assert_eq!(row.status, dutchman_core::FeatureStatus::Blocked, "{row:?}");
+    let reason = row.reason.as_deref().unwrap();
+    assert!(
+        reason.contains("more than one of them gives the bodies stored there"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_face_extrude_in_a_part_needs_the_face_count_of_the_parts_own_stored_body() {
+    let _integration_test = crate::parallel_test();
+    let row = face_extrude_of_a_part(true, false, 10.0, 1000.0, false);
+    assert_eq!(row.status, dutchman_core::FeatureStatus::Blocked, "{row:?}");
+    let reason = row.reason.as_deref().unwrap();
+    assert!(
+        reason.contains("right after it, the number of faces of a body is not known there"),
+        "{reason}"
+    );
 }
 
 #[test]

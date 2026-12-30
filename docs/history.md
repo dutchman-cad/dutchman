@@ -730,6 +730,8 @@ body or a sketch, a trim, or a split whose kept pieces the source doesn't state 
 yet. Curved or noncoplanar tools, incomplete input selections, and
 final-body face selections receive specific refusal reasons; conversion keeps the original
 geometry.
+A split by a face that cadmpeg had to assume stays editable only when SolidCraft's replay up to
+it makes the bodies the file stores right after it.
 A body kept only earlier in the timeline is imported from the source's history body before
 the Split. When a Base Feature already imported that same body, the Split reuses it.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
@@ -937,7 +939,8 @@ Composite mirror chains allow up to 32 stages; patterns are limited to 10,000 in
 including the product of the counts in a chain. For mirror chains and repeated full-turn
 endpoints, an attempted replay that cannot finish keeps the original geometry and reports
 why; turning verification off, or having no usable CLI, still writes unverified history. Nonuniform or
-skipped instances, progressive scaling, face seeds, and unresolved body or path references
+skipped instances, progressive scaling, face seeds other than
+the [Fusion patterns of faces](fusion.md#patterns-of-faces) that repeat whole steps, and unresolved body or path references
 stop editable body-building history with a specific reason. This CADIR version has no solid-pattern symmetry
 or extent fields, so Dutchman cannot recover those settings independently of the decoded
 spacing and locations.

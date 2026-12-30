@@ -881,6 +881,7 @@ impl SolidCraftWriter {
         model: &Model,
         mapping: &mut history::Mapping,
         step: &str,
+        stored: &DesignStates<'_>,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<(), Error> {
         let remaining = self.timeout;
@@ -1140,7 +1141,28 @@ impl SolidCraftWriter {
                     |history| compare(history, id, final_state, check),
                 )
             },
-            |history, id, source| self.after_feature_fit(model, history, id, source, progress),
+            |history, id, source| {
+                let fit = self.after_feature_fit(model, history, id, source, progress);
+                if !model.ir.fragment || matches!(fit, Ok(history::infer::Fit::Matches(_))) {
+                    return fit;
+                }
+                // The state stored there can hold the bodies of other parts too, which are no
+                // measure for this one. The bodies of its own are measured for the whole design.
+                match self.after_feature_shown(model, history, id, source, step, stored) {
+                    Some(Ok(())) => Ok(history::infer::Fit::Matches(history::infer::Measure {
+                        against: dutchman_core::InferredAgainst::StoredBodies,
+                        deviation: None,
+                    })),
+                    Some(Err(why)) if fit != Err(history::NO_RESULT_AFTER.to_owned()) => {
+                        if verify::states::measured_difference(&why) {
+                            Ok(history::infer::Fit::Differs(why))
+                        } else {
+                            Err(why)
+                        }
+                    }
+                    _ => fit,
+                }
+            },
             |history, id| {
                 if let Some(why) = self.memory_refusal() {
                     return Err(why);
@@ -1240,11 +1262,46 @@ impl SolidCraftWriter {
             rejected: None,
             choices: Default::default(),
             clock: Default::default(),
+            shown: Default::default(),
         };
         Ok(measuring.extent_fit(
             prefix.as_ref().unwrap_or(history),
             history::infer::MEASURE_BUDGET,
         ))
+    }
+
+    /// Whether the replay through the feature `id` makes the bodies of this part that the design
+    /// stores right after the feature `source`. `None` when none are known there.
+    fn after_feature_shown(
+        &self,
+        model: &Model,
+        history: &history::History,
+        id: u64,
+        source: &str,
+        step: &str,
+        stored: &DesignStates<'_>,
+    ) -> Option<Result<(), String>> {
+        let state = stored.after(model, source)?;
+        let prefix = through_last(history, &[id]);
+        let shown = || {
+            if let Some(why) = self.memory_refusal() {
+                return Err(why);
+            }
+            let cli = self
+                .selected_evaluator(&self.verification)
+                .map_err(|_| history::infer::NOT_REPLAYED.to_owned())?;
+            let design = self
+                .history_design(
+                    model,
+                    prefix.as_ref().unwrap_or(history),
+                    step,
+                    Live::History,
+                    false,
+                )
+                .map_err(|why| format!("the history up to it could not be written: {why}"))?;
+            verify::states::shows(cli.as_ref(), self.timeout, &design, &state, true)
+        };
+        Some(shown())
     }
 
     /// Where the extended profile of the open cut `id` meets a second part of the body, read from
@@ -3274,7 +3331,7 @@ impl SolidCraftWriter {
         stopped: &history::Mapping,
         losses: &[dutchman_core::Loss],
     ) -> Result<Option<(history::Mapping, Report, Option<verify::Outcome>)>, Error> {
-        let (model, step, progress) = (host.model, host.step, host.progress);
+        let (model, step, stored, progress) = (host.model, host.step, host.stored, host.progress);
         let whole = stopped
             .result
             .as_ref()
@@ -3305,7 +3362,7 @@ impl SolidCraftWriter {
                 mapping.result = Err(why);
             }
         }
-        self.prove_blends(model, &mut mapping, step, progress)?;
+        self.prove_blends(model, &mut mapping, step, stored, progress)?;
         let Ok(history) = &mapping.result else {
             return Ok(None);
         };
@@ -3463,6 +3520,7 @@ impl SolidCraftWriter {
             rejected: None,
             choices: Default::default(),
             clock: Default::default(),
+            shown: Default::default(),
         };
         let Some((mut built, mut rejected)) =
             self.build_history_once(&mut host, None, losses, part, evaluator)?
@@ -3537,7 +3595,7 @@ impl SolidCraftWriter {
                     mapping.result = Err(why);
                 }
             }
-            self.prove_blends(model, &mut mapping, step, progress)?;
+            self.prove_blends(model, &mut mapping, step, stored, progress)?;
             (mapping, notes)
         };
         if let (None, Ok(history)) = (&checked, &mut mapping.result) {
@@ -3834,6 +3892,8 @@ pub(crate) struct Measuring<'a, 'p> {
     choices: std::collections::BTreeMap<String, history::infer::whole_sketch::Choice>,
     /// The time that measuring them has left.
     clock: history::infer::whole_sketch::Clock,
+    /// The replays that had to show a step.
+    shown: history::shown::Replays,
 }
 
 impl history::infer::Host for Measuring<'_, '_> {
@@ -3890,6 +3950,41 @@ impl history::infer::Host for Measuring<'_, '_> {
             (verify::Outcome::Differs(why), _) => Fit::Differs(why),
             _ => Fit::Unknown,
         }
+    }
+
+    fn start_history(&mut self) {
+        self.shown.start();
+    }
+
+    fn shows_step(
+        &mut self,
+        prefix: &history::History,
+        feature: &str,
+        every_face: bool,
+    ) -> Result<(), String> {
+        let (writer, model, step) = (self.writer, self.model, self.step);
+        if let Some(why) = writer.memory_refusal() {
+            return Err(why);
+        }
+        let cli = writer
+            .selected_evaluator(&writer.verification)
+            .map_err(|_| history::infer::NOT_REPLAYED.to_owned())?;
+        let stored = self
+            .stored
+            .after(model, feature)
+            .ok_or("the design stores no bodies that can be compared there")?;
+        let progress = self.progress;
+        self.shown.of(prefix, feature, || {
+            let _measuring = progress.map(|p| p.measuring());
+            // Imported steps are still without their shapes while the timeline is mapped.
+            let mut prefix = prefix.clone();
+            history::base::restate(&mut prefix, model)
+                .map_err(|_| "an earlier imported body could not be written for it".to_owned())?;
+            let design = writer
+                .history_design(model, &prefix, step, Live::History, false)
+                .map_err(|why| format!("the history up to it could not be written: {why}"))?;
+            verify::states::shows(cli.as_ref(), writer.timeout, &design, &stored, every_face)
+        })
     }
 
     fn same_solids(&mut self, one: &history::History, other: &history::History) -> Option<bool> {

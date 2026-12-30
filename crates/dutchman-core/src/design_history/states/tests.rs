@@ -4357,3 +4357,491 @@ fn a_round_face_of_an_input_state_states_the_way_it_runs_its_edges() {
     }
     assert!(rows.iter().any(|row| row["surface"]["kind"] == "cylinder"));
 }
+
+/// Puts the surface of each face of `after` from `first` on where one copy of a `picked` face
+/// lands: moved 3 along X, then `off` along its own normal.
+fn place_copies(after: &mut Value, all: &[Value], picked: &[usize], first: usize, off: f64) {
+    for (n, (from, to)) in picked.iter().zip(first..).enumerate() {
+        if to >= after["faces"].as_array().unwrap().len() || *from == to {
+            continue;
+        }
+        let mut surface = after["surfaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|surface| surface["id"] == all[*from]["surface"])
+            .unwrap()
+            .clone();
+        let id = format!("synthetic:cube:surface#{}", 6 + n);
+        surface["id"] = json!(id);
+        let shape = &mut surface["geometry"]["value"];
+        for (axis, along) in [("x", 3.0), ("y", 0.0), ("z", 0.0)] {
+            let normal = shape["normal"][axis].as_f64().unwrap();
+            shape["origin"][axis] =
+                json!(shape["origin"][axis].as_f64().unwrap() + along + off * normal);
+        }
+        after["surfaces"].as_array_mut().unwrap().push(surface);
+        after["faces"][to]["surface"] = json!(id);
+    }
+}
+
+/// [`face_pattern_of`] whose copies are those of the picked faces.
+fn face_pattern(
+    counts: [usize; 3],
+    picked: &[usize],
+    off: f64,
+    change: impl FnOnce(&mut Value),
+) -> (Value, String) {
+    face_pattern_of(counts, picked, picked, off, change)
+}
+
+/// A block, a cut of it, and a two-instance pattern of the faces at `picked`. The stored shapes
+/// hold the first `counts` faces of the cube before the cut, after it, and after the pattern,
+/// whose last faces are copies of the ones at `copied`, `off` from their places.
+fn face_pattern_of(
+    counts: [usize; 3],
+    picked: &[usize],
+    copied: &[usize],
+    off: f64,
+    change: impl FnOnce(&mut Value),
+) -> (Value, String) {
+    let base = history(|_, _| Vec::new());
+    let mut records = serde_json::to_value(&base.geometry).unwrap();
+    let all = records["faces"].as_array().unwrap().clone();
+    let picks: Vec<Value> = picked
+        .iter()
+        .map(|at| {
+            json!({"target": {"kind": "native", "value": {}},
+            "native": {"codec": "f3d", "value": {"kind": "integers", "value": [at]}},
+            "resolved": [{"kind": "face", "value": all[*at]["id"]}]})
+        })
+        .collect();
+    let number = |value: Value| json!({"kind": "literal", "value": value});
+    let pattern = json!({"kind": "pattern", "value": {
+        "seeds": {"kind": "faces", "at": {"kind": "input"},
+            "picks": {"kind": "named", "value": picks}},
+        "layout": {"kind": "linear", "value": {"first": {
+            "direction": construction(xyz([1.0, 0.0, 0.0])),
+            "run": {"increments": [], "spacing": {"kind": "pitch", "value":
+                {"count": number(json!(2)), "pitch": number(json!(3.0))}}}}}},
+        "instances": {"kind": "implicit", "value": []},
+        "native_options": {}, "source_settings": {}}});
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Hole", extrude(2, Some(blind(2.0)), cut())),
+            feature(3, "Pattern", pattern),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let states = counts.iter().zip(1..).map(|(count, n)| {
+        records["faces"] = json!(all[..*count]);
+        let mut held = records.clone();
+        if n == 3 {
+            // Only the faces that the pattern added are copies.
+            let first = count.saturating_sub(copied.len()).max(counts[1]);
+            place_copies(&mut held, &all, copied, first, off);
+        }
+        state(n, n, &held)
+    });
+    wire["design"]["evaluations"] = states.collect();
+    change(&mut wire);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut report = crate::Report::default();
+    let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+    let row = rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Pattern")
+        .unwrap()
+        .clone();
+    (row, format!("{report:?}"))
+}
+
+/// Adds whole copies of the faces at `copied` to the shape after the pattern, 3 along X, and
+/// leaves every older face as it is.
+fn only_copies(wire: &mut Value, copied: &[usize]) {
+    let records = &mut wire["design"]["evaluations"][2]["content"]["delta"]["records"];
+    let first = records["faces"][0]["id"].clone();
+    add_whole_copies(records, copied, 3.0, 0.0);
+    records["faces"][0]["id"] = first;
+}
+
+#[test]
+fn a_pattern_of_every_face_a_cut_made_repeats_the_cut() {
+    let (row, report) = face_pattern_of([2, 4, 4], &[2, 3], &[], 0.0, |wire| {
+        only_copies(wire, &[2, 3]);
+    });
+    assert_eq!(
+        row.pointer("/definition/value/value/seeds"),
+        Some(&json!([{"kind": "feature", "value": feature_id(2)}])),
+        "{row} {report}"
+    );
+    assert_eq!(row["dependencies"], json!([feature_id(2)]));
+    // The cut may do more at a copy's place than the source's copy did, so a replay has to show
+    // the bodies.
+    let replay = row.pointer("/definition/value/value/pattern/needs_replay");
+    assert_eq!(replay, Some(&json!(true)));
+}
+
+#[test]
+fn a_cut_is_repeated_when_its_unpicked_faces_are_copied_too() {
+    let cut = json!([{"kind": "feature", "value": feature_id(2)}]);
+    // One of the cut's two faces is picked.
+    let run = |copied: &[usize], saved: bool| {
+        let (row, report) = face_pattern_of([2, 4, 4], &[2], &[], 0.0, |wire| {
+            let states = wire["design"]["evaluations"].as_array_mut().unwrap();
+            add_whole_copies(
+                &mut states[2]["content"]["delta"]["records"],
+                copied,
+                3.0,
+                0.0,
+            );
+            if saved {
+                for state in states.iter_mut().skip(1) {
+                    save_an_edge(&mut state["content"]["delta"]["records"]);
+                }
+            }
+        });
+        let value = |path: &str| {
+            let found = row.pointer(&format!("/definition/value/value/{path}"));
+            found.cloned().unwrap_or_default()
+        };
+        let (seeds, assumed) = (value("seeds"), value("pattern/needs_replay"));
+        (seeds, assumed, format!("{row} {report}"))
+    };
+    // An edge the source saves on its own after the cut is no body the cut made.
+    for saved in [false, true] {
+        let (seeds, assumed, why) = run(&[2, 3], saved);
+        assert_eq!(seeds, cut, "{saved} {why}");
+        // A replay has to show that the whole cut leaves what is stored.
+        assert_eq!(assumed, json!(true), "{saved}");
+    }
+    // The same where the pattern leaves every older face alone.
+    let (row, report) = face_pattern_of([2, 4, 4], &[2], &[], 0.0, |wire| {
+        only_copies(wire, &[2, 3]);
+    });
+    let value = |path: &str| row.pointer(&format!("/definition/value/value/{path}"));
+    assert_eq!(value("seeds"), Some(&cut), "{row} {report}");
+    assert_eq!(value("pattern/needs_replay"), Some(&json!(true)));
+    // The stored shape has no copy of the face that is not picked, or none of the picked one.
+    for copied in [[2], [3]] {
+        let (seeds, _, why) = run(&copied, false);
+        assert_eq!(seeds[0]["kind"], "faces", "{copied:?} {why}");
+    }
+}
+
+/// Adds an edge of the cube to `records` as a wire body of its own.
+fn save_an_edge(records: &mut Value) {
+    let id = |of: &str| format!("synthetic:cube:{of}#saved");
+    let edge = records["edges"][0]["id"].clone();
+    for (arena, record) in [
+        ("bodies", json!({"id": id("body"), "kind": "wire"})),
+        (
+            "regions",
+            json!({"id": id("region"), "body": id("body"), "shells": [id("shell")]}),
+        ),
+        (
+            "shells",
+            json!({"id": id("shell"), "region": id("region"),
+                "members": [{"kind": "wire_edge", "id": edge}]}),
+        ),
+    ] {
+        records[arena].as_array_mut().unwrap().push(record);
+    }
+}
+
+/// Adds the faces at `copied` of the cube to `records`, whole and `by` along X, with their corners
+/// `reshaped` further along it, and gives the first face of the cube a new id, as one that the
+/// source trims again.
+fn add_whole_copies(records: &mut Value, copied: &[usize], by: f64, reshaped: f64) {
+    let all = history(|_, _| Vec::new());
+    let all = serde_json::to_value(&all.geometry).unwrap();
+    let text = all
+        .to_string()
+        .replace("synthetic:cube:", "synthetic:copy:");
+    let more: Value = serde_json::from_str(&text).unwrap();
+    let move_x = |at: &mut Value, by: f64| *at = json!(at.as_f64().unwrap() + by);
+    for (arena, rows) in more.as_object().unwrap() {
+        let kept = ["bodies", "regions", "shells", "faces", "surfaces"];
+        let Some(rows) = rows.as_array().filter(|_| !kept.contains(&arena.as_str())) else {
+            continue;
+        };
+        let mut rows = rows.clone();
+        if arena == "points" {
+            for row in &mut rows {
+                move_x(&mut row["position"]["x"], by + reshaped);
+            }
+        }
+        if let Some(held) = records[arena].as_array_mut() {
+            held.extend(rows);
+        }
+    }
+    for at in copied {
+        let mut face = more["faces"][*at].clone();
+        face["shell"] = all["faces"][*at]["shell"].clone();
+        let surfaces = more["surfaces"].as_array().unwrap();
+        let mut surface = surfaces
+            .iter()
+            .find(|surface| surface["id"] == face["surface"])
+            .unwrap()
+            .clone();
+        move_x(&mut surface["geometry"]["value"]["origin"]["x"], by);
+        records["surfaces"].as_array_mut().unwrap().push(surface);
+        records["faces"].as_array_mut().unwrap().push(face);
+    }
+    records["faces"][0]["id"] = json!("synthetic:cube:face#trimmed");
+}
+
+#[test]
+fn a_cut_is_repeated_when_its_copies_trim_an_older_face() {
+    let run = |copied: &[usize], by: f64| {
+        let (row, report) = face_pattern_of([2, 4, 4], &[2, 3], &[], 0.0, |wire| {
+            let state = &mut wire["design"]["evaluations"][2];
+            add_whole_copies(&mut state["content"]["delta"]["records"], copied, by, 0.0);
+        });
+        let value = |path: &str| {
+            let found = row.pointer(&format!("/definition/value/value/{path}"));
+            found.cloned().unwrap_or_default()
+        };
+        let kind = value("seeds/0/kind");
+        assert!(kind == "feature" || kind == "faces", "{row} {report}");
+        (value("seeds/0"), value("pattern/needs_replay"))
+    };
+    let (seed, assumed) = run(&[2, 3], 3.0);
+    assert_eq!(seed, json!({"kind": "feature", "value": feature_id(2)}));
+    // The stored faces do not say what else the cut would do, so a replay has to.
+    assert_eq!(assumed, json!(true));
+    for (copied, by) in [(&[2, 3][..], 3.5), (&[2][..], 3.0), (&[][..], 3.0)] {
+        let (seed, assumed) = run(copied, by);
+        assert_eq!(seed["kind"], "faces");
+        let reason = seed["reason"].as_str().unwrap();
+        assert!(reason.contains("lacks a whole copy"), "{reason}");
+        assert_eq!(assumed, Value::Null);
+    }
+}
+
+/// A block, two steps that do `ops` to it, and a two-instance pattern of the faces at `picked`
+/// that also copies them whole and trims an older face. `held` are the faces of the cube stored
+/// after the block and after each step. From the second step on, the corners are `reshaped`
+/// along X. The seeds of the pattern's row, and whether it needs a replay.
+fn pattern_after_two_steps(
+    ops: [&str; 2],
+    held: [&[usize]; 3],
+    picked: &[usize],
+    reshaped: f64,
+) -> (Value, Value) {
+    let base = history(|_, _| Vec::new());
+    let pristine = serde_json::to_value(&base.geometry).unwrap();
+    let all = pristine["faces"].as_array().unwrap().clone();
+    let picks: Vec<Value> = picked
+        .iter()
+        .map(|at| {
+            json!({"target": {"kind": "native", "value": {}},
+                "native": {"codec": "test", "value": {"kind": "integers", "value": [at]}},
+                "resolved": [{"kind": "face", "value": all[*at]["id"]}]})
+        })
+        .collect();
+    let number = |value: Value| json!({"kind": "literal", "value": value});
+    let pattern = json!({"kind": "pattern", "value": {
+        "seeds": {"kind": "faces", "at": {"kind": "input"},
+            "picks": {"kind": "named", "value": picks}},
+        "layout": {"kind": "linear", "value": {"first": {
+            "direction": construction(xyz([1.0, 0.0, 0.0])),
+            "run": {"increments": [], "spacing": {"kind": "pitch", "value":
+                {"count": number(json!(2)), "pitch": number(json!(3.0))}}}}}},
+        "instances": {"kind": "implicit", "value": []},
+        "native_options": {}, "source_settings": {}}});
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "First", extrude(2, Some(blind(2.0)), cut())),
+            feature(3, "Second", extrude(3, Some(blind(2.0)), cut())),
+            feature(4, "Pattern", pattern),
+        ],
+        vec![
+            square_sketch(1, 1),
+            square_sketch(2, 2),
+            square_sketch(3, 3),
+        ],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    for (name, op) in ["First", "Second"].into_iter().zip(ops) {
+        let features = wire["design"]["features"].as_array_mut().unwrap();
+        let step = features.iter_mut().find(|f| f["name"] == name).unwrap();
+        step["definition"]["operation"]["value"]["output"]["boolean"]["op"]["kind"] = json!(op);
+    }
+    let last = held[2];
+    let states = held.into_iter().chain([last]).zip(1..).map(|(faces, n)| {
+        let mut records = pristine.clone();
+        records["faces"] = faces.iter().map(|at| all[*at].clone()).collect();
+        if n > 2 {
+            for point in records["points"].as_array_mut().unwrap() {
+                let at = point["position"]["x"].as_f64().unwrap();
+                point["position"]["x"] = json!(at + reshaped);
+            }
+        }
+        if n == 4 {
+            add_whole_copies(&mut records, picked, 3.0, reshaped);
+        }
+        state(n, n, &records)
+    });
+    wire["design"]["evaluations"] = states.collect();
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut report = crate::Report::default();
+    let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+    let rows = rows["features"].as_array().unwrap();
+    let row = rows.iter().find(|row| row["name"] == "Pattern").unwrap();
+    let value = |path: &str| {
+        let found = row.pointer(&format!("/definition/value/value/{path}"));
+        found.cloned().unwrap_or_default()
+    };
+    (value("seeds"), value("pattern/needs_replay"))
+}
+
+#[test]
+fn joins_are_repeated_where_only_steps_of_the_pattern_reshaped_them() {
+    let step = |n: u32| json!({"kind": "feature", "value": feature_id(n)});
+    let held: [&[usize]; 3] = [&[0, 1], &[0, 1, 2], &[0, 1, 2, 3]];
+    // The second step makes a face of its own, and may give the first one's another outline.
+    for ops in [["join", "join"], ["join", "cut"], ["cut", "join"]] {
+        for reshaped in [0.0, 0.5] {
+            let (seeds, assumed) = pattern_after_two_steps(ops, held, &[2, 3], reshaped);
+            assert_eq!(seeds, json!([step(2), step(3)]), "{ops:?} {reshaped}");
+            assert_eq!(assumed, json!(true));
+        }
+    }
+    // A step that left the boss alone does not matter.
+    let (seeds, _) = pattern_after_two_steps(["join", "cut"], held, &[2], 0.0);
+    assert_eq!(seeds, json!([step(2)]));
+}
+
+#[test]
+fn a_boss_that_a_step_outside_the_pattern_changed_is_not_repeated() {
+    let whole: &[usize] = &[0, 1, 2, 3];
+    for (what, held, reshaped) in [
+        // The copies would have the outline from before the cut.
+        ("reshaped", [&[0, 1][..], &[0, 1, 2][..], whole], 0.5),
+        // They would have the part of the boss that the cut took away.
+        ("partly removed", [&[0, 1][..], whole, &[0, 1, 2][..]], 0.0),
+    ] {
+        for op in ["join", "cut"] {
+            let (seeds, assumed) = pattern_after_two_steps([op, "cut"], held, &[2], reshaped);
+            assert_eq!(seeds[0]["kind"], "faces", "{what} {op}");
+            let reason = seeds[0]["reason"].as_str().unwrap();
+            assert!(
+                reason.contains("changed or removed before the pattern"),
+                "{reason}"
+            );
+            assert_eq!(assumed, Value::Null);
+        }
+    }
+}
+
+#[test]
+fn a_pattern_of_faces_that_are_not_proven_whole_cuts_keeps_its_face_seed() {
+    let refused = |reason: &str, why: &str, (row, report): (Value, String)| {
+        let seeds = row.pointer("/definition/value/value/seeds");
+        assert_eq!(
+            seeds.and_then(|seeds| seeds.pointer("/0/kind")),
+            Some(&json!("faces")),
+            "{why}: {row} {report}"
+        );
+        assert!(
+            seeds
+                .and_then(|seeds| seeds.pointer("/0/reason")?.as_str())
+                .is_some_and(|found| found.contains(reason)),
+            "{why}: {row} {report}"
+        );
+    };
+    let check = |why: &str, result: (Value, String)| {
+        refused("lacks a whole copy", why, result);
+    };
+    let unknown = "the stored shapes around it";
+    check(
+        "a copy of only the picked one of two faces",
+        face_pattern_of([2, 4, 5], &[2], &[2], 0.0, |_| {}),
+    );
+    check(
+        "a copy of another face than the cut's unpicked one",
+        face_pattern_of([2, 4, 6], &[2], &[1, 2], 0.0, |_| {}),
+    );
+    // The stored result fits, but a pick that is not resolved could be of any face.
+    refused(
+        "are not all read",
+        "an unresolved pick",
+        face_pattern([2, 4, 6], &[2, 3], 0.0, |wire| {
+            let features = wire["design"]["features"].as_array_mut().unwrap();
+            let pattern = features
+                .iter_mut()
+                .find(|f| f["name"] == "Pattern")
+                .unwrap();
+            pattern["definition"]["operation"]["value"]["seeds"]["picks"]["value"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("resolved");
+        }),
+    );
+    // The shape before the block's own step is not always stored.
+    refused(
+        "one of its picked faces",
+        "a face of the block",
+        face_pattern([2, 4, 6], &[1, 2], 0.0, |_| {}),
+    );
+    check(
+        "a copy that made fewer faces",
+        face_pattern([2, 4, 5], &[2, 3], 0.0, |_| {}),
+    );
+    check(
+        "copies that are not where the pattern puts them",
+        face_pattern([2, 4, 6], &[2, 3], 7.0, |_| {}),
+    );
+    refused(
+        unknown,
+        "a body placed by its own transform",
+        face_pattern([2, 4, 6], &[2, 3], 0.0, |wire| {
+            for state in wire["design"]["evaluations"].as_array_mut().unwrap() {
+                state["content"]["delta"]["records"]["bodies"][0]["transform"] = json!([
+                    [1.0, 0.0, 0.0, 5.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0]
+                ]);
+            }
+        }),
+    );
+    refused(
+        "the stored shape",
+        "no shape stored after the pattern",
+        face_pattern([2, 4, 6], &[2, 3], 0.0, |wire| {
+            wire["design"]["evaluations"].as_array_mut().unwrap().pop();
+        }),
+    );
+    refused(
+        unknown,
+        "a stale shape",
+        face_pattern([2, 4, 6], &[2, 3], 0.0, |wire| {
+            wire["design"]["evaluations"][1]["status"] = json!("stale");
+        }),
+    );
+    // The copies of a boss need all their corners too, and those of an intersection are neither
+    // cuts nor joins.
+    for (reason, op) in [
+        ("lacks a whole copy", "join"),
+        ("not a cut, a hole, or a join", "intersect"),
+    ] {
+        refused(
+            reason,
+            op,
+            face_pattern([2, 4, 6], &[2, 3], 0.0, |wire| {
+                let features = wire["design"]["features"].as_array_mut().unwrap();
+                let hole = features.iter_mut().find(|f| f["name"] == "Hole").unwrap();
+                hole["definition"]["operation"]["value"]["output"]["boolean"]["op"]["kind"] =
+                    json!(op);
+            }),
+        );
+    }
+}

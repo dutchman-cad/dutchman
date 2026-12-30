@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 use super::omitted::OmittedBodies;
 
 mod chains;
+pub(super) mod copied;
 mod hole_change;
 pub mod measures;
 mod motion;
