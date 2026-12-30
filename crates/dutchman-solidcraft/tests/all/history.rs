@@ -11675,6 +11675,78 @@ fn solidcraft_leaves_out_the_instances_a_pattern_skips() {
     assert_eq!(copies_at(&cli, around), [[-50, -10], [-20, -30], [0, 0]]);
 }
 
+/// The names of the copies of a pattern of the 10 mm cube's body that gives them `names`, each with
+/// the lower corner of its box, rounded.
+fn named_copies(cli: &Path, layout: Value, names: &[&str]) -> Vec<(String, [i64; 2])> {
+    let (design, _) = written(&patterned(layout));
+    let design = with_document(&design, |document| {
+        let features = document["features"].as_array_mut().unwrap();
+        let block = features.iter_mut().find(|row| row["name"] == "Block");
+        block.unwrap()["body_names"] = json!(["Seed"]);
+        let pattern = features.iter_mut().find(|row| row["type"] == "pattern");
+        let pattern = pattern.unwrap();
+        pattern["features"] = json!([]);
+        pattern["bodies"] = json!(["Seed"]);
+        pattern["body_names"] = json!(names);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (input, output) = (dir.path().join("design.sc"), dir.path().join("eval.json"));
+    std::fs::write(&input, design).unwrap();
+    let status = std::process::Command::new(cli)
+        .arg("eval")
+        .arg(&input)
+        .arg("--json-out")
+        .arg(&output)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let result: Value = serde_json::from_str(&std::fs::read_to_string(output).unwrap()).unwrap();
+    let mut copies: Vec<(String, [i64; 2])> = result["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|body| {
+            let corner = [0, 1].map(|at| body["bbox"]["min"][at].as_f64().unwrap().round() as i64);
+            (body["name"].as_str().unwrap().to_owned(), corner)
+        })
+        .filter(|(name, _)| name != "Seed")
+        .collect();
+    copies.sort_unstable();
+    copies
+}
+
+#[test]
+fn solidcraft_leaves_the_name_of_a_skipped_copy_blank() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let default = dutchman_solidcraft::SolidCraftVersion::default();
+    if !dutchman_solidcraft::VersionGate::SkippedInstances.supported(default) {
+        return;
+    }
+    let copies = |found: &[(&str, [i64; 2])]| -> Vec<(String, [i64; 2])> {
+        let own = found.iter().map(|(name, at)| ((*name).to_owned(), *at));
+        own.collect()
+    };
+    // The second direction goes first: (0, 1), (1, 0), (1, 1), (2, 0), (2, 1).
+    let grid = json!({"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+        "spacing": 20.0, "count": 3, "symmetric": false,
+        "second": {"direction": {"x": 0.0, "y": 1.0, "z": 0.0}, "spacing": 30.0, "count": 2,
+            "symmetric": false},
+        "omitted_instances": [[1, 1], [2, 0]]});
+    assert_eq!(
+        named_copies(&cli, grid, &["P", "Q", "", "", "R"]),
+        copies(&[("P", [0, 30]), ("Q", [20, 0]), ("R", [40, 30])])
+    );
+    let around = json!({"kind": "circular",
+        "axis_origin": {"x": -20.0, "y": 0.0, "z": 0.0},
+        "axis_dir": {"x": 0.0, "y": 0.0, "z": 1.0},
+        "angle": std::f64::consts::TAU, "count": 4, "omitted_instances": [[1]]});
+    assert_eq!(
+        named_copies(&cli, around, &["", "P", "Q"]),
+        copies(&[("P", [-50, -10]), ("Q", [-20, -30])])
+    );
+}
+
 /// A 10 mm cube and a pattern of it at the points of a sketch turned about Y and 20 mm up,
 /// whose copies put the seed's `reference` on each point.
 fn point_pattern(points: &[[f64; 2]], reference: [f64; 3]) -> Model {
