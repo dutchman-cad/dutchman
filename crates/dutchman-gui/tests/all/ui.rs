@@ -10882,10 +10882,8 @@ fn onshape_lifeboat_missing_screenshot() {
     h.ctx.set_theme(ThemePreference::Light);
     h.run_steps(16);
     let language = std::env::var("DUTCHMAN_LANGUAGE").unwrap_or_else(|_| "en".to_owned());
-    h.get_by_label(match language.as_str() {
-        "de" => "CAD Lifeboat installieren",
-        _ => "Install CAD Lifeboat",
-    });
+    // This panel is still English in the German app.
+    h.get_by_label("Install CAD Lifeboat");
     let path = directory.join(format!("onshape-lifeboat-missing-{language}.png"));
     h.render().unwrap().save(path).unwrap();
 }
