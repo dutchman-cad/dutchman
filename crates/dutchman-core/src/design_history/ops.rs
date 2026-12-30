@@ -1370,6 +1370,14 @@ pub(super) const OTHER_COMPONENTS: &str =
 /// Whether all steps that can build a body belong to one component. A sketch or datum
 /// of another component builds none, so it does not hide whose the saved bodies are.
 pub(super) fn one_component_builds(plan: &Plan) -> bool {
+    // A mirrored copy has bodies in a component of its own, whichever component lists the step.
+    if plan
+        .owners
+        .keys()
+        .any(|id| step_operation(id, plan).is_some_and(super::mirrored::brings_bodies))
+    {
+        return false;
+    }
     let mut builders = plan.owners.iter().filter(|(id, _)| {
         !plan.constructions.contains(*id)
             && !matches!(
