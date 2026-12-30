@@ -2260,6 +2260,73 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_moved_twice_with_a_design_inside_takes_its_last_shown_place() {
+        // A design with another design in it is inserted twice, at 0 and 26 mm. The second copy
+        // was moved to 12 mm and then to 18 mm, where it was last shown.
+        let occurrences = json!([
+            occurrence("first", None, "x:first", 0.0),
+            occurrence("second", None, "x:second", 26.0),
+            occurrence("inner", Some("first"), "x:inner", 5.0),
+            occurrence("[\"inner\",3]:inner", Some("second"), "x:inner", 5.0),
+            occurrence("part", Some("inner"), "local", 2.0),
+            occurrence(
+                "[\"part\",5]:part",
+                Some("[\"inner\",3]:inner"),
+                "local",
+                2.0
+            )
+        ]);
+        let shown = |poses: &[(Value, f64)]| {
+            let poses: Vec<Value> = poses
+                .iter()
+                .map(|(path, x)| {
+                    let mut pose = displayed("part", *x);
+                    pose["path"] = path.clone();
+                    pose
+                })
+                .collect();
+            let mut document = json!({"model": {"occurrences": occurrences.clone()},
+            "native": {"f3d": {
+                "xref_references": [
+                    {"id": "x:first", "placement_source": {"carrier_record_index": 173}},
+                    {"id": "x:second", "placement_source": {"carrier_record_index": 288},
+                        "current_pose": {"carrier_record_index": 300,
+                            "transform": at(1.2)}},
+                    {"id": "x:inner", "placement_source": {"carrier_record_index": 60}}],
+                "design_component_occurrences": [{"id": "local", "record_index": 40}],
+                "display_poses": poses
+            }}});
+            select(
+                &empty_model(),
+                &mut document,
+                crate::PartPositions::LastShown,
+                &mut Report::default(),
+            )
+            .unwrap();
+            let rows: Vec<_> = document["model"]["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .collect();
+            let worlds = world_placements(&rows).unwrap();
+            ["first", "part", "second", "[\"part\",5]:part"].map(|id| worlds[id][0][3].round())
+        };
+        let first = json!([3, 173, 3, 60, 3, 40]);
+        let second = json!([3, 288, 3, 60, 3, 40]);
+        // The last shown place wins over the earlier move.
+        assert_eq!(shown(&[(second.clone(), 25.0)]), [0.0, 7.0, 18.0, 25.0]);
+        // Without it the earlier move stays, and never reaches the first copy.
+        assert_eq!(shown(&[]), [0.0, 7.0, 12.0, 19.0]);
+        // Each copy takes its own place, whichever comes first.
+        for poses in [
+            [(first.clone(), 107.0), (second.clone(), 25.0)],
+            [(second.clone(), 25.0), (first.clone(), 107.0)],
+        ] {
+            assert_eq!(shown(&poses), [100.0, 107.0, 18.0, 25.0]);
+        }
+    }
+
+    #[test]
     fn missing_holder_worlds_are_derived_bottom_up_independent_of_record_order() {
         let mut rows = vec![
             occurrence("outer", None, "", 10.0),

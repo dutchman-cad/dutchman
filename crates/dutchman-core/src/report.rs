@@ -1727,7 +1727,7 @@ impl Report {
         if !unused.is_empty() {
             let parts: Vec<&str> = unused.iter().map(String::as_str).collect();
             self.push(Severity::Degraded, "part positions", format!(
-                "place not proven: the file holds a later position for {} parts, or for what holds them, that could not be used, so they may sit where they were first inserted: {}. See {ISSUE}",
+                "place not confirmed: the file holds a later position for {} parts, or for what holds them, that could not be used, so they may sit where they were first inserted: {}. See {ISSUE}",
                 parts.len(), names(&parts)
             ));
         }

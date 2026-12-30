@@ -1282,10 +1282,10 @@ pub(crate) fn assumed_parts(report: &Value, reason: &str) -> Option<(usize, Stri
 pub fn unconfirmed_positions_message(report: &Value) -> Option<String> {
     Some(match assumed_parts(report, "later_pose_unused")? {
         (1, name) => format!(
-            "The place of 1 part is not proven: {name}. It may sit where it was first inserted, not where it was moved later."
+            "The place of 1 part is not confirmed: {name}. It may sit where it was first inserted, not where it was moved later."
         ),
         (n, names) => format!(
-            "The places of {n} parts are not proven: {names}. They may sit where they were first inserted, not where they were moved later."
+            "The places of {n} parts are not confirmed: {names}. They may sit where they were first inserted, not where they were moved later."
         ),
     })
 }
@@ -3657,7 +3657,7 @@ mod tests {
     }
 
     #[test]
-    fn parts_whose_place_is_not_proven_are_named_in_the_result() {
+    fn parts_whose_place_is_not_confirmed_are_named_in_the_result() {
         let mut report = json!({
             "completeness": {"placed": 3, "placements": 3, "placed_empty": 0, "left_out": []},
             "part_positions": {"assumed": [
@@ -3667,12 +3667,12 @@ mod tests {
         });
         assert_eq!(
             completeness_lines(&report)[1],
-            "The place of 1 part is not proven: Door / Hinge. It may sit where it was first inserted, not where it was moved later."
+            "The place of 1 part is not confirmed: Door / Hinge. It may sit where it was first inserted, not where it was moved later."
         );
         report["part_positions"]["assumed"][1]["reason"] = json!("later_pose_unused");
         assert_eq!(
             completeness_lines(&report)[1],
-            "The places of 2 parts are not proven: Door / Hinge, Post. They may sit where they were first inserted, not where they were moved later."
+            "The places of 2 parts are not confirmed: Door / Hinge, Post. They may sit where they were first inserted, not where they were moved later."
         );
         report["part_positions"]["assumed"] = json!([]);
         assert_eq!(completeness_lines(&report).len(), 1);
