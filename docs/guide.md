@@ -1105,7 +1105,7 @@ numbered, and matching decimal inch sizes to millimeters; decimal nominal sizes 
 `feature.thread-nominal-unit-unresolved`. ISO metric table designations tolerate decimal rounding and
 floating-point unit-conversion noise. UNC/UNF values in millimeters or TPI are checked, and a Unified thread is written for
 SolidCraft 0.50 and newer; earlier targets report it. See
-[cosmetic threads](history.md) for details. Historical thread selections use the cylinder from their own input snapshot, scoped to one earlier named body. Inch threads explicitly retain the Unified form so SolidCraft rebuilds their designation.
+[cosmetic threads](history.md) for details. Historical thread selections use the cylinder from their own input snapshot, scoped to one earlier named body, or among several to the one that holds the face there. Inch threads explicitly retain the Unified form so SolidCraft rebuilds their designation.
 
 Separate modeled Thread features keep their helical shape in the imported final geometry
 and stop editable history. When reached in the timeline, a Degraded `history/modeled-thread-retained` loss

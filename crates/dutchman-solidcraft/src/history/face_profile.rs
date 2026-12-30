@@ -30,6 +30,7 @@ use super::Context;
 use crate::verify::{Replay, ReplayedEdge, ReplayedFace};
 
 pub(crate) mod carried;
+pub(super) mod flat_moves;
 pub(super) mod settled;
 mod stated;
 
@@ -336,10 +337,18 @@ pub(super) fn circular_boundary_supported(ctx: &Context) -> Result<(), String> {
     Ok(())
 }
 
+/// A face of the source's input state.
+#[derive(Clone, Debug)]
+struct SourceFace {
+    id: String,
+    /// What the history calls the body the state says it is on.
+    body: Option<String>,
+}
+
 /// The boundary of one selected face.
 #[derive(Clone, Debug)]
 struct Boundary {
-    source_id: Option<String>,
+    source_id: Option<SourceFace>,
     edges: Vec<Edge>,
     /// The area of the face: its loops with holes taken away.
     area: f64,
@@ -426,6 +435,9 @@ pub(super) fn map(
         })
         .collect();
     let (origin, normal) = plane(&faces, &points)?;
+    for face in &faces {
+        stated_flat(feature, value, face, ctx)?;
+    }
     let helper = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
         .into_iter()
         .min_by(|a, b| dot(*a, normal).abs().total_cmp(&dot(*b, normal).abs()))
@@ -715,7 +727,23 @@ pub(super) fn transform_points(
     if let Ok(points) = planar_points(feature, value, ctx) {
         return Ok(points);
     }
-    let faces = boundaries(feature, value, ctx)?;
+    let faces = boundaries(feature, value, ctx).map_err(|why| {
+        // When each face can be read alone, the faces are connected and no edge is there twice.
+        let alone = |face: &Value| {
+            let one = json!({"state": value.get("state"), "faces": [face]});
+            boundaries(feature, &one, ctx).is_ok()
+        };
+        let mut picked = value
+            .get("faces")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten();
+        if why == SHARED && picked.all(alone) {
+            flat_moves::named(flat_moves::NOT_FLAT, ctx)
+        } else {
+            why
+        }
+    })?;
     let several = faces.len() > 1;
     faces
         .iter()
@@ -894,6 +922,7 @@ pub(super) fn coplanar_faces(
             return Err("its faces have more boundary edges than the face limit".to_owned());
         }
         plane(&boundary, &samples(face))?;
+        stated_flat(feature, &one, face, ctx)?;
         faces.extend(boundary);
     }
     let points: Vec<V3> = faces.iter().flat_map(samples).collect();
@@ -912,6 +941,7 @@ pub(super) fn planar_face(
         return Err("a selection without exactly one face is not supported yet".to_owned());
     };
     let (origin, normal) = plane(std::slice::from_ref(face), &samples(face))
+        .and_then(|found| stated_flat(feature, value, face, ctx).map(|()| found))
         .map_err(|_| "an extrude face that is not planar is not supported yet".to_owned())?;
     Ok((planar_point(face, origin, normal)?, normal))
 }
@@ -921,8 +951,10 @@ const STOP: &str = "a to-shape sweep ending on multiple faces, or without a uniq
 /// Where a sweep that ends on one of several faces takes those faces from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Reach {
-    /// The faces the source names as its end.
+    /// The faces the source names as its end: the sweep ends at the first one it meets.
     Named,
+    /// The same faces, where the source ends the sweep at the last one it meets.
+    Farthest,
     /// Every face of the input: the sweep ends at the first one it meets.
     Next {
         /// It removes material, so where it meets no face it changes nothing.
@@ -931,7 +963,7 @@ pub(super) enum Reach {
 }
 
 /// Reduce a target set to the one face the sweep ends at: the face that all sampled profile
-/// rays hit first, or the one the whole swept region ends at, as [`next_coverage`] and
+/// rays hit first (last for [`Reach::Farthest`]), or the one the whole swept region ends at, as [`next_coverage`] and
 /// [`cut_end`] prove it. The caller must also demand a matching source result after replay.
 pub(super) fn sweep_target(
     feature: &Value,
@@ -947,23 +979,9 @@ pub(super) fn sweep_target(
         .filter(|v| v.len() <= FACES)
         .ok_or(STOP)?;
     let (candidates, walls, index) = match reach {
-        Reach::Named => {
-            let mut candidates = Vec::new();
-            for id in ids {
-                let one = json!({"state": value.get("state"), "faces": [id], "native": value.get("native")});
-                let face = match entry_face(feature, &one, ctx, true) {
-                    Err(why) if why.starts_with(NOT_FLAT) => {
-                        return Err(format!(
-                            "an extrude ending on several faces, one of them not planar, is not \
-                             supported yet{}",
-                            why.trim_start_matches(NOT_FLAT)
-                        ))
-                    }
-                    face => face?.ok_or(STOP)?,
-                };
-                candidates.push((one, face));
-            }
-            let index = first_hit(&candidates, origins, travel)?.0;
+        Reach::Named | Reach::Farthest => {
+            let candidates = named_ends(feature, value, ids, ctx)?;
+            let index = hit(&candidates, origins, travel, reach == Reach::Farthest)?.0;
             (candidates, Vec::new(), index)
         }
         Reach::Next { cut } => {
@@ -972,28 +990,75 @@ pub(super) fn sweep_target(
                 let (sweep, region) = cut_region(origins, travel).ok_or(STOP)?;
                 cut_end(&candidates, &walls, &sweep, &region)?.0
             } else {
-                let (index, distance) = first_hit(&candidates, origins, travel)?;
+                let (index, distance) = hit(&candidates, origins, travel, false)?;
                 next_coverage(&candidates, &walls, index, origins, travel, distance)?;
                 index
             };
             (candidates, walls, index)
         }
     };
-    let input_faces = if reach == Reach::Named {
-        Vec::new()
-    } else {
+    let input_faces = if matches!(reach, Reach::Next { .. }) {
         input_proofs(&candidates, walls)
+    } else {
+        Vec::new()
     };
     let (value, mut face) = candidates.into_iter().nth(index).ok_or(STOP)?;
     face.proof.input_faces = input_faces;
     Ok((value, face))
 }
 
-/// The one face every ray from `origins` along `travel` meets first, and how far away it is.
-fn first_hit(
+/// The faces `ids` of `value`, which a sweep can end at.
+fn named_ends(
+    feature: &Value,
+    value: &Value,
+    ids: &[Value],
+    ctx: &Context,
+) -> Result<Vec<(Value, EntryFace)>, String> {
+    let mut candidates = Vec::new();
+    for id in ids {
+        let one =
+            json!({"state": value.get("state"), "faces": [id], "native": value.get("native")});
+        let face = match entry_face(feature, &one, ctx, true) {
+            Err(why) if why.starts_with(NOT_FLAT) => {
+                return Err(format!(
+                    "an extrude ending on several faces, one of them not planar, is not \
+                     supported yet{}",
+                    why.trim_start_matches(NOT_FLAT)
+                ))
+            }
+            face => face?.ok_or(STOP)?,
+        };
+        candidates.push((one, face));
+    }
+    Ok(candidates)
+}
+
+/// How far the face that a sweep meets last lies behind the one it meets first, where each is one
+/// face for the whole outline.
+pub(super) fn ends_apart(
+    feature: &Value,
+    value: &Value,
+    ctx: &Context,
+    origins: &[V3],
+    travel: V3,
+) -> Option<f64> {
+    let ids = value
+        .get("faces")?
+        .as_array()
+        .filter(|ids| ids.len() <= FACES)?;
+    let candidates = named_ends(feature, value, ids, ctx).ok()?;
+    let (_, first) = hit(&candidates, origins, travel, false).ok()?;
+    let (_, last) = hit(&candidates, origins, travel, true).ok()?;
+    Some(last - first)
+}
+
+/// The one face every ray from `origins` along `travel` meets first, or with `last` the one every
+/// ray meets last, and how far away it is.
+fn hit(
     candidates: &[(Value, EntryFace)],
     origins: &[V3],
     travel: V3,
+    last: bool,
 ) -> Result<(usize, f64), String> {
     let mut chosen = None;
     let mut distance: Option<f64> = None;
@@ -1025,7 +1090,7 @@ fn first_hit(
                 if (t - old).abs() <= NEAR {
                     return Err(STOP.to_owned());
                 }
-                if t > old {
+                if (t > old) != last {
                     continue;
                 }
             }
@@ -1181,6 +1246,7 @@ fn input_face(feature: &Value, one: &Value, ctx: &Context) -> Result<InputFace, 
         let proof = cylinder_proof(face.clone(), &cylinder).map_err(|_| curved())?;
         return Ok(InputFace::Round(proof, cylinder));
     }
+    stated_flat(feature, one, face, ctx).map_err(|_| curved())?;
     entry_face(feature, one, ctx, true)?
         .map(InputFace::Flat)
         .ok_or_else(curved)
@@ -1466,7 +1532,9 @@ pub(super) fn planar_normal(feature: &Value, value: &Value, ctx: &Context) -> Re
     let [face] = faces.as_slice() else {
         return Err("a selection without exactly one face is not supported yet".to_owned());
     };
-    plane(std::slice::from_ref(face), &samples(face)).map(|(_, normal)| normal)
+    let (_, normal) = plane(std::slice::from_ref(face), &samples(face))?;
+    stated_flat(feature, value, face, ctx)?;
+    Ok(normal)
 }
 
 /// The unit normal of the plane of the one face `value` selects (its side is not known from
@@ -1482,6 +1550,7 @@ pub(super) fn polygon(
         return Err("a selection without exactly one face is not supported yet".to_owned());
     };
     let (_, normal) = plane(std::slice::from_ref(face), &samples(face))
+        .and_then(|found| stated_flat(feature, value, face, ctx).map(|()| found))
         .map_err(|_| "an extrude face that is not planar is not supported yet".to_owned())?;
     if face
         .edges
@@ -1614,7 +1683,9 @@ fn entry_face(
     let [face] = faces.as_mut_slice() else {
         return Err("a selection without exactly one face is not supported yet".to_owned());
     };
-    let (origin, normal) = plane(std::slice::from_ref(face), &samples(face)).map_err(|_| {
+    let flat = plane(std::slice::from_ref(face), &samples(face))
+        .and_then(|found| stated_flat(feature, value, face, ctx).map(|()| found));
+    let (origin, normal) = flat.map_err(|_| {
         let kind = super::faces::historical_surface(ctx, feature, Some(value));
         format!("{NOT_FLAT}{}", surface_named(kind))
     })?;
@@ -2361,12 +2432,14 @@ fn unique_axial_cap(caps: &[f64], agreement: &[f64]) -> Result<f64, &'static str
 }
 
 /// A cylindrical terminal face, admitted only after its complete boundary and
-/// carrier are found uniquely in the replay before the extrusion.
+/// carrier are found uniquely in the replay before the extrusion. The point lies on the half that
+/// the sweep leaves the cylinder by, or with `enters` on the one it enters by.
 pub(super) fn cylinder_end(
     feature: &Value,
     value: &Value,
     ctx: &mut Context,
     direction: V3,
+    enters: bool,
 ) -> Result<V3, String> {
     if !crate::VersionGate::CylindricalTerminalFace.supported(ctx.target_version) {
         return Err("a curved terminal face needs SolidCraft 0.51.2 or newer; not supported yet on this target".to_owned());
@@ -2389,11 +2462,39 @@ pub(super) fn cylinder_end(
             cylinder.origin,
             scale(cylinder.axis, (cylinder.low + cylinder.high) / 2.0),
         ),
-        scale(radial, cylinder.radius),
+        scale(
+            radial,
+            if enters {
+                -cylinder.radius
+            } else {
+                cylinder.radius
+            },
+        ),
     );
     face.area = TAU * cylinder.radius * (cylinder.high - cylinder.low);
     ctx.terminal_faces.push(wall_proof(point, face.clone()));
     Ok(point)
+}
+
+/// The cylinder [`cylinder_end`] ends at, as the step's input states it. It has a band only where the face is a
+/// whole one.
+pub(super) fn end_cylinder(
+    feature: &Value,
+    value: &Value,
+    ctx: &Context,
+) -> Option<super::extrude::place::Cylinder> {
+    let faces = boundaries(feature, value, ctx).ok()?;
+    let [face] = faces.as_slice() else {
+        return None;
+    };
+    let cylinder = cylinder_carrier(face, false).ok()?;
+    let whole = cylinder.curved.len() == 2 && cylinder.curved.iter().all(|curve| curve.3);
+    Some(super::extrude::place::Cylinder {
+        origin: cylinder.origin,
+        axis: cylinder.axis,
+        radius: cylinder.radius,
+        band: whole.then_some((cylinder.low, cylinder.high)),
+    })
 }
 
 /// Reduce only an axial end whose own stored cap identifies one rim plane.
@@ -2430,7 +2531,7 @@ pub(super) fn axial_end_plane(
     let (center, _, start, _) = *cylinder.curved.first()?;
     // This point only identifies the carrier for the prior-state replay; it is
     // never emitted as a To Object end or used to infer the extrusion depth.
-    cylinder_end(feature, value, ctx, unit(sub(start, center))?).ok()?;
+    cylinder_end(feature, value, ctx, unit(sub(start, center))?, false).ok()?;
     Some(add(end.origin, scale(end.normal, height)))
 }
 
@@ -2482,8 +2583,15 @@ pub(super) fn whole_cylinder(
 /// The refusal for a selected face whose input topology states no boundary edges for it.
 pub(super) const NO_EDGE_GEOMETRY: &str = "its input topology carries no edge geometry for the selected face, so the face's boundary is not known";
 
-/// Reads the boundary of every selected face from the feature's input topology.
-fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Boundary>, String> {
+/// The refusal of a selection with an edge that two of its faces have, or one has twice.
+const SHARED: &str = "its selected faces share an edge, or an edge is sampled twice";
+
+/// The input topology that `value` picks faces of, which has to be `feature`'s own.
+fn input_state<'a>(
+    feature: &Value,
+    value: &Value,
+    ctx: &Context<'a>,
+) -> Result<std::borrow::Cow<'a, Value>, String> {
     let state_id = value
         .get("state")
         .and_then(Value::as_str)
@@ -2499,7 +2607,12 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
     if states.next().is_some() || state.get("input_of") != feature.get("id") {
         return Err("its input topology does not uniquely belong to this feature".to_owned());
     }
-    let state = ctx.whole(state);
+    Ok(ctx.whole(state))
+}
+
+/// Reads the boundary of every selected face from the feature's input topology.
+fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Boundary>, String> {
+    let state = input_state(feature, value, ctx)?;
     let state: &Value = &state;
     let ids = value
         .get("faces")
@@ -2532,9 +2645,7 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
         }) {
             let name = row.get("edge").and_then(Value::as_str).ok_or(BAD)?;
             if used.contains(&name) {
-                return Err(
-                    "its selected faces share an edge, or an edge is sampled twice".to_owned(),
-                );
+                return Err(SHARED.to_owned());
             }
             used.push(name);
             edges.push(edge(row)?);
@@ -2547,12 +2658,37 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
             return Err("its faces have more boundary edges than the face limit".to_owned());
         }
         faces.push(Boundary {
-            source_id: id.as_str().map(str::to_owned),
+            source_id: id.as_str().map(|id| SourceFace {
+                id: id.to_owned(),
+                body: face_body(id, state, ctx),
+            }),
             edges,
             area: 0.0,
         });
     }
     Ok(faces)
+}
+
+/// The name of the body that the stored `state` says `face` is on. `None` unless it says one, and
+/// all steps so far that name that body call it the same.
+fn face_body(face: &str, state: &Value, ctx: &Context) -> Option<String> {
+    let mut owners = state
+        .get("face_owners")?
+        .as_array()?
+        .iter()
+        .filter(|row| row.get("face").and_then(Value::as_str) == Some(face));
+    let (Some(owner), None) = (owners.next(), owners.next()) else {
+        return None;
+    };
+    let body = owner.get("body")?.as_str()?;
+    let named = ctx.named_bodies.iter().map(|(id, name)| (id, name));
+    let made = ctx.generated_bodies.iter();
+    let mut names = named
+        .chain(made.map(|((_, id), name)| (id, name)))
+        .filter(|(id, _)| *id == body)
+        .map(|(_, name)| name);
+    let name = names.next()?;
+    names.all(|other| other == name).then(|| name.clone())
 }
 
 /// Whether edges of two different faces run along each other, whatever the source calls them.
@@ -2681,6 +2817,67 @@ fn edge(row: &Value) -> Result<Edge, String> {
         radius,
         axis: unit(w).ok_or(BAD)?,
     })
+}
+
+/// Refuses `face`, one of those `value` selects, unless the surface its input topology states for
+/// it is flat. The boundary alone can't tell: a dome and the end of a cone can have one flat circle
+/// around them. A face whose surface isn't stated, or not read, is judged by its boundary.
+fn stated_flat(
+    feature: &Value,
+    value: &Value,
+    face: &Boundary,
+    ctx: &Context,
+) -> Result<(), String> {
+    let id = face.source_id.as_ref().map(|source| &source.id);
+    let one = json!({"state": value.get("state"), "faces": [id]});
+    let Some(stated) = super::faces::historical_carrier(ctx, feature, Some(&one))
+        .and_then(|row| row.get("surface"))
+    else {
+        return Ok(());
+    };
+    // A construction can keep its solved surface, and a placed one names the surface it places.
+    // Neither changes whether that is flat.
+    let mut surface = Some(stated);
+    for _ in 0..PLACEMENTS {
+        surface = match surface {
+            Some(row) if row.get("construction").is_some() => row.get("cache"),
+            Some(row) if row.get("kind").and_then(Value::as_str) == Some("transformed") => {
+                row.get("basis")
+            }
+            _ => break,
+        };
+    }
+    let kind = surface.and_then(|surface| surface.get("kind")?.as_str());
+    let flat = match (kind, surface) {
+        (Some("plane" | "unknown"), _) => true,
+        (Some("nurbs"), Some(surface)) => flat_poles(surface),
+        _ => false,
+    };
+    if flat {
+        return Ok(());
+    }
+    Err(format!(
+        "its face boundary is planar, but the face is not planar as far as its stated surface \
+         shows{}",
+        surface_named(kind)
+    ))
+}
+
+/// The most placements and constructions around one surface that [`stated_flat`] looks through.
+const PLACEMENTS: usize = 8;
+
+/// Whether every pole of a spline surface lies on one plane: a source can state a flat face as a
+/// spline. The poles are held only against each other, because the surface doesn't have the
+/// placement of its body applied, which the boundary has.
+fn flat_poles(surface: &Value) -> bool {
+    let rows = surface.pointer("/poles/rows").and_then(Value::as_array);
+    let poles: Option<Vec<V3>> = rows
+        .into_iter()
+        .flatten()
+        .flat_map(|row| row.as_array().into_iter().flatten())
+        .map(|pole| v3(Some(pole.get("point").unwrap_or(pole))))
+        .collect();
+    poles.is_some_and(|poles| plane(&[], &poles).is_ok())
 }
 
 /// A point on the faces' plane and its unit normal, which every boundary point must lie on.
@@ -3254,13 +3451,24 @@ fn prove_selected(
                 identities.push(*identity);
             }
             [] => {
-                selected.extend(face.source_id.clone());
+                selected.extend(face.source_id.iter().map(|face| face.id.clone()));
                 return Err(not_found(face, nearest));
             }
-            _ => {
-                return Err(
-                    "its face matches several faces SolidCraft rebuilds before it".to_owned(),
-                )
+            several => {
+                // Two bodies that touch, as the halves of a split do, can have the same face. It
+                // is the one on the body the source has it on.
+                let body = face.source_id.as_ref().and_then(|face| face.body.as_ref());
+                let on_it = |(_, (at, _)): &&(bool, (usize, usize))| {
+                    replay.bodies.get(*at).map(|(name, _)| name) == body
+                };
+                let mut own = several.iter().filter(on_it);
+                let (Some((side, identity)), None) = (own.next(), own.next()) else {
+                    return Err(
+                        "its face matches several faces SolidCraft rebuilds before it".to_owned(),
+                    );
+                };
+                sides.push(*side);
+                identities.push(*identity);
             }
         }
     }
@@ -4130,6 +4338,82 @@ mod tests {
         assert!(entry_wall(&seamed, None, false, old).is_ok());
     }
 
+    /// A disc of radius 5 at z = 2, and what else can have that one circle around it.
+    #[test]
+    fn a_curved_face_with_a_flat_rim_is_not_taken_for_a_flat_one() {
+        let mut rim = ring_row(5.0, TAU, 2.0);
+        rim["edge"] = json!("rim");
+        rim["faces"] = json!(["face"]);
+        let read = |stated: Option<Value>| {
+            let rows: Vec<Value> = stated
+                .into_iter()
+                .map(|surface| json!({"face": "face", "surface": surface, "reversed": false}))
+                .collect();
+            let model = json!({"feature_input_topologies": [{"id": "state", "input_of": "cut",
+                "faces": ["face"], "edge_geometry": [&rim], "face_geometry": rows}]});
+            let mut ctx = Context::testing(&model);
+            let feature = json!({"id": "cut"});
+            let value = json!({"state": "state", "faces": ["face"]});
+            [
+                planar_face(&feature, &value, &ctx).map(|_| ()),
+                coplanar_faces(&feature, &value, &ctx).map(|_| ()),
+                planar_normal(&feature, &value, &ctx).map(|_| ()),
+                entry_face(&feature, &value, &ctx, true).map(|_| ()),
+                input_face(&feature, &value, &ctx).map(|_| ()),
+                map(&feature, &value, &mut ctx, None).map(|_| ()),
+            ]
+        };
+        // The poles lie elsewhere than the rim, as on a body that is placed.
+        let spline = |middle: f64, weighted: bool| {
+            let at = |x: f64, y: f64, z: f64| {
+                let point = json!({"x": x, "y": y, "z": z + 30.0});
+                if weighted {
+                    json!({"point": point, "weight": 1.0})
+                } else {
+                    point
+                }
+            };
+            json!({"kind": "nurbs", "poles": {"rows": [
+                [at(-5.0, -5.0, 2.0), at(-5.0, 5.0, 2.0)],
+                [at(0.0, -5.0, middle), at(0.0, 5.0, middle)],
+                [at(5.0, -5.0, 2.0), at(5.0, 5.0, 2.0)]]}})
+        };
+        let made = |cache: Value| json!({"construction": "test:surface#1", "cache": cache});
+        let placed = |basis: Value| json!({"kind": "transformed", "basis": basis});
+        for flat in [
+            None,
+            Some(json!({"kind": "unknown"})),
+            Some(json!({"kind": "plane"})),
+            Some(spline(2.0, false)),
+            Some(spline(2.0, true)),
+            Some(made(spline(2.0, false))),
+            Some(placed(json!({"kind": "plane"}))),
+        ] {
+            for found in read(flat) {
+                assert_eq!(found, Ok(()));
+            }
+        }
+        for curved in [
+            json!({"kind": "sphere"}),
+            json!({"kind": "cone"}),
+            json!({"kind": "nurbs"}),
+            spline(3.0, false),
+            spline(3.0, true),
+            made(json!({"kind": "torus"})),
+            placed(json!({"kind": "sphere"})),
+            // Nothing says what the construction gives.
+            json!({"construction": "test:surface#1"}),
+        ] {
+            for found in read(Some(curved.clone())) {
+                let why = found.unwrap_err();
+                assert!(
+                    why.contains("not planar") || why.contains("curved face"),
+                    "{curved}: {why}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_cone_takes_a_point_only_where_its_boundary_leaves_one_face() {
         // Radius 4 at z = 0, 5 at z = 2 and 7 at z = 6; the tip is at z = -8.
@@ -4640,6 +4924,52 @@ mod tests {
 
     fn patch(z: f64, [a, b]: [f64; 2], [c, d]: [f64; 2]) -> Vec<V3> {
         vec![[a, b, z], [c, b, z], [c, d, z], [a, d, z]]
+    }
+
+    #[test]
+    fn a_sweep_to_several_flat_faces_ends_at_the_first_or_at_the_last() {
+        let end = |high: [f64; 2], low: [f64; 2], reach: Reach| {
+            let model = stored(&[
+                ("high", vec![patch(5.0, [0.0, 0.0], high)]),
+                ("low", vec![patch(1.0, [0.0, 0.0], low)]),
+            ]);
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+            sweep_target(
+                &json!({"id": "cut"}),
+                &json!({"state": "state", "faces": ["high", "low"]}),
+                &ctx,
+                &patch(7.0, [1.0, 1.0], [4.0, 3.0]),
+                DOWN,
+                reach,
+            )
+            .map(|(one, _)| one["faces"].clone())
+        };
+        let apart = |high: [f64; 2], low: [f64; 2]| {
+            let model = stored(&[
+                ("high", vec![patch(5.0, [0.0, 0.0], high)]),
+                ("low", vec![patch(1.0, [0.0, 0.0], low)]),
+            ]);
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+            ends_apart(
+                &json!({"id": "cut"}),
+                &json!({"state": "state", "faces": ["high", "low"]}),
+                &ctx,
+                &patch(7.0, [1.0, 1.0], [4.0, 3.0]),
+                DOWN,
+            )
+        };
+        let (whole, part) = ([9.0, 5.0], [2.0, 5.0]);
+        assert_eq!(end(whole, whole, Reach::Named), Ok(json!(["high"])));
+        assert_eq!(end(whole, whole, Reach::Farthest), Ok(json!(["low"])));
+        // A part of the profile that misses a face leaves no one end on it.
+        assert_eq!(end(whole, part, Reach::Named), Ok(json!(["high"])));
+        assert_eq!(end(whole, part, Reach::Farthest), Err(STOP.to_owned()));
+        assert_eq!(end(part, whole, Reach::Named), Err(STOP.to_owned()));
+        assert_eq!(end(part, whole, Reach::Farthest), Ok(json!(["low"])));
+        assert!((apart(whole, whole).unwrap() - 4.0).abs() < 1e-9);
+        assert_eq!(apart(part, whole), None);
     }
 
     #[test]
@@ -5311,20 +5641,24 @@ mod tests {
         let selection = json!({"kind": "historical", "value": value});
         let mut ctx = Context::testing(&model);
         ctx.target_version = "0.51.2".parse().unwrap();
-        assert!(cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0]).is_ok());
+        assert!(cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0], false).is_ok());
         assert_eq!(ctx.terminal_faces.len(), 1);
         // Mapping a terminal must not create a blend with placeholder bookkeeping.
         assert!(ctx.blends.is_empty());
-        let positive = cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0]).unwrap();
-        let negative = cylinder_end(&feature, &value, &mut ctx, [-1.0, 0.0, 0.0]).unwrap();
+        let positive = cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0], false).unwrap();
+        let negative = cylinder_end(&feature, &value, &mut ctx, [-1.0, 0.0, 0.0], false).unwrap();
         assert!(positive[0] > 0.0 && negative[0] < 0.0);
-        assert!(cylinder_end(&feature, &value, &mut ctx, [0.6, 0.0, 0.8]).is_ok());
+        let entered = cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0], true).unwrap();
+        assert!(entered[0] < 0.0);
+        let found = end_cylinder(&feature, &value, &ctx).unwrap();
+        assert_eq!((found.radius, found.band), (5.0, Some((0.0, 8.0))));
+        assert!(cylinder_end(&feature, &value, &mut ctx, [0.6, 0.0, 0.8], false).is_ok());
         assert!(ctx.terminal_faces[0].cylindrical_terminal);
         // A generator parallel to the cylinder either never meets it or lies on it:
         // neither case supplies a unique terminal depth. Keep the named loss.
         for direction in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
             let count = ctx.terminal_faces.len();
-            let reason = cylinder_end(&feature, &value, &mut ctx, direction).unwrap_err();
+            let reason = cylinder_end(&feature, &value, &mut ctx, direction, false).unwrap_err();
             assert!(reason.starts_with("an extrude along its terminal cylinder axis"));
             assert_eq!(ctx.terminal_faces.len(), count);
             let older = axial_cylinder_end(&feature, &value, &ctx, direction).unwrap_err();
@@ -5351,9 +5685,11 @@ mod tests {
         assert!(reason.contains("not planar") && reason.contains("not supported yet"));
         assert!(!crate::VersionGate::CylindricalTerminalFace.supported("0.51.1".parse().unwrap()));
         ctx.target_version = "0.18.2".parse().unwrap();
-        assert!(cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0])
-            .unwrap_err()
-            .contains("0.51.2"));
+        assert!(
+            cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0], false)
+                .unwrap_err()
+                .contains("0.51.2")
+        );
     }
 
     #[test]
@@ -5417,7 +5753,7 @@ mod tests {
             assert_eq!(ctx.terminal_faces.len(), usize::from(expected.is_some()));
             if expected.is_none() {
                 assert!(
-                    cylinder_end(&feature, &selection, &mut ctx, [0.0, 0.0, 1.0])
+                    cylinder_end(&feature, &selection, &mut ctx, [0.0, 0.0, 1.0], false)
                         .unwrap_err()
                         .contains("along its terminal cylinder axis")
                 );
@@ -5897,6 +6233,64 @@ mod tests {
         assert!(reason.contains("several faces"), "{reason}");
     }
 
+    fn source_face(id: &str, body: Option<&str>) -> SourceFace {
+        SourceFace {
+            id: id.to_owned(),
+            body: body.map(str::to_owned),
+        }
+    }
+
+    /// The two halves of a split have the same face, looking opposite ways.
+    #[test]
+    fn a_face_two_touching_bodies_have_is_the_one_on_its_own_body() {
+        let mut edges = replay_lines(&square_boundary(false));
+        for edge in &mut edges {
+            edge.name = "face".to_owned();
+        }
+        let mut turned = flat_face("face");
+        turned.normal = Some([0.0, 0.0, -1.0]);
+        let replay = Replay {
+            bodies: vec![
+                ("low".to_owned(), edges.clone()),
+                ("high".to_owned(), edges),
+            ],
+            faces: vec![vec![flat_face("face")], vec![turned]],
+        };
+        let found = |body: Option<&str>| {
+            let mut face = square_boundary(true);
+            face.source_id = Some(source_face("picked", body));
+            prove_selected(&proof_of(face), &replay, &mut Vec::new())
+        };
+        assert_eq!(found(Some("low")), Ok((false, vec![(0, 0)])));
+        assert_eq!(found(Some("high")), Ok((true, vec![(1, 0)])));
+        for unknown in [None, Some("other")] {
+            assert!(found(unknown).unwrap_err().contains("several faces"));
+        }
+    }
+
+    #[test]
+    fn the_body_of_a_face_is_named_only_where_the_state_and_the_steps_agree() {
+        let state = json!({"face_owners": [{"face": "one", "body": "a"},
+            {"face": "two", "body": "b"}, {"face": "both", "body": "a"},
+            {"face": "both", "body": "b"}, {"face": "far", "body": "c"}]});
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        for (id, name) in [("a", "Low"), ("b", "High"), ("b", "Other")] {
+            ctx.named_bodies.push((id.to_owned(), name.to_owned()));
+        }
+        let made = |id: &str, name: &str| (("step".to_owned(), id.to_owned()), name.to_owned());
+        ctx.generated_bodies.push(made("a", "Low"));
+        for (face, body) in [
+            ("one", Some("Low")),
+            ("two", None),
+            ("both", None),
+            ("far", None),
+            ("unstated", None),
+        ] {
+            assert_eq!(face_body(face, &state, &ctx).as_deref(), body, "{face}");
+        }
+    }
+
     #[test]
     fn a_coplanar_edge_off_the_outline_is_not_taken_for_a_side() {
         let mut edges = replay_lines(&square_boundary(false));
@@ -5955,9 +6349,9 @@ mod tests {
     #[test]
     fn missing_face_pick_records_source_ids_on_the_row() {
         let mut boundary = quarter_disc();
-        boundary.source_id = Some("face-a".to_owned());
+        boundary.source_id = Some(source_face("face-a", None));
         let mut other = boundary.clone();
-        other.source_id = Some("face-b".to_owned());
+        other.source_id = Some(source_face("face-b", None));
         let proof = Proof {
             sketch: 0,
             name: String::new(),

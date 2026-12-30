@@ -343,6 +343,51 @@ fn relations_with_no_projected_form_leave_only_their_kind() {
 }
 
 #[test]
+fn a_distance_between_the_ends_of_one_line_is_its_length() {
+    let dimensioned = |ends: [[f64; 3]; 2], along: &str| {
+        let mut source = fusion_design();
+        for (id, at) in ["p", "q"].into_iter().zip(ends) {
+            source["spatial_sketch_entities"]
+                .as_array_mut()
+                .unwrap()
+                .push(
+                    json!({"id":id,"sketch":FUSION,"construction":false,"roles":[],
+                "definition":{"kind":"free","value":{"kind":"point","value":at}}}),
+                );
+        }
+        source["spatial_sketch_constraints"] = json!([{"id":"c","sketch":FUSION,
+            "relation":{"kind":"distance","value":{
+                "a":{"kind":"entity","value":"p"},"b":{"kind":"entity","value":"q"},
+                "along":{"kind":along},"value":{"kind":"parameter","value":"d"}}}}]);
+        source
+    };
+    let (start, end) = ([1.0, 2.0, 3.0], [4.0, 6.0, 9.0]);
+    let length = json!({"kind":"line_length","entity":"e","parameter":"d"});
+    for ends in [[start, end], [end, start]] {
+        let (_, _, constraints) = project(&dimensioned(ends, "aligned"), FUSION).unwrap();
+        assert_eq!(constraints[0]["definition"], length);
+    }
+    // Along an axis, or between other points, it is no line's length.
+    for source in [
+        dimensioned([start, end], "horizontal"),
+        dimensioned([start, [4.0, 6.0, 8.0]], "aligned"),
+    ] {
+        let (_, _, constraints) = project(&source, FUSION).unwrap();
+        assert_eq!(constraints[0]["definition"], json!({"kind":"distance"}));
+    }
+    // Two lines between the same points leave open which one it measures.
+    let mut twice = dimensioned([start, end], "aligned");
+    let mut other = twice["spatial_sketch_entities"][0].clone();
+    other["id"] = json!("other");
+    twice["spatial_sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .push(other);
+    let (_, _, constraints) = project(&twice, FUSION).unwrap();
+    assert_eq!(constraints[0]["definition"], json!({"kind":"distance"}));
+}
+
+#[test]
 fn options_drop_only_the_relation_that_holds_them() {
     let mut source = related();
     let mut length = json!({"id":"length","sketch":"s","relation":{"kind":"length","value":{

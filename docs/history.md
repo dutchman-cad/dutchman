@@ -148,8 +148,20 @@ expected to have a volume.
     replayed input body. This needs `solidcraft-cli`. Older targets keep the existing motion
     refusal. Several whole cylinders with parallel axes are translated one Transform Face each,
     when none comes near the ground another passes over, so that the order makes no difference;
-    each boundary is proven on the body before the first of them. Other curved faces, partial
-    cylinders, other selections of several faces, and native
+    each boundary is proven on the body before the first of them. Several flat faces of one body
+    are translated the same way for SolidCraft 0.69 or newer, also when they share edges. A face
+    that only slides in its own plane gets no step, because its neighbors give it its new
+    outline. The steps go in an order in which no edge shrinks away and no moved face runs into
+    another part of the body. Every edge of the picked faces must be straight, between two flat
+    faces, and exactly three flat faces must meet at every corner of a moved one. A sphere, torus,
+    or freeform face, or an edge that is not a line, arc, or circle, anywhere on that body refuses
+    the step, because its extent isn't known, and so do a face of the body that the stored shape
+    before the step doesn't show completely and a cone whose edges don't show where it ends. When
+    the design stores this body's shape after the step, each picked face must have exactly the
+    edges it has there. When it stores no shape there, leaves out bodies that may include this one,
+    or cadmpeg only assumed this body's shape, that comparison is skipped, and the step rests on the
+    proof of the picked faces before it and on the comparisons of the replay, as other moves do. Other
+    curved faces, partial cylinders, other selections of several faces, and native
     selections stop the history there, each with its own reason on 0.52 or newer;
   - constant-radius fillets and equal-setback chamfers, on edges proven on SolidCraft's own
     replay of the history before them (so they need `solidcraft-cli`); a Fusion fillet with a
@@ -374,7 +386,7 @@ refuses the choice rather than failing the replay):
 
 | Proof | Allowed difference |
 |---|---|
-| Fillet and chamfer input edge | Exactly one rebuilt edge passes through the edge midpoint within 1e-6 mm, with ends and length within 1e-6 (of the larger, at least 1 mm), and direction within 1e-6 of parallel. Where the two midpoints agree, each end may also miss by the linear tolerance the source states, at most 1e-5 mm; not on a sweep path. An ellipse or spline edge instead needs a rebuilt midpoint within 1e-6 mm of its curve's middle-parameter or halfway point, a length of at least 99% of the curve's, and no other edge's midpoint within 0.01 mm of the curve. A refusal says the nearest rebuilt edge is farther than 0.01 mm when the rebuilt body, not the tolerance, differs. |
+| Fillet and chamfer input edge | Exactly one rebuilt edge passes through the edge midpoint within 1e-6 mm, with ends and length within 1e-6 (of the larger, at least 1 mm), and direction within 1e-6 of parallel. Where the two midpoints agree, each end may also miss by the linear tolerance the source states, at most 1e-5 mm; not on a sweep path. An ellipse or spline edge instead needs a rebuilt midpoint within 1e-6 mm of its curve's middle-parameter or halfway point, a length of at least 99% of the curve's, and no other edge's midpoint within 0.01 mm of the curve. Where SolidCraft measures an ellipse as a circle, the whole arc lies within 0.001 mm of it. A refusal says the nearest rebuilt edge is farther than 0.01 mm when the rebuilt body, not the tolerance, differs. |
 | Inferred fillet and chamfer edges | When the midpoint proof finds no edge, each nearby straight rebuilt edge is a candidate and is picked at its own midpoint; a pick that also lies on another straight rebuilt edge is dropped, so two close parallel edges are never picked between. |
 | Profile face the source names | Positions within 1e-5 mm; directions within 1e-5 of parallel; the face's plane within 1e-4 mm of the sketch plane; area within 1e-4 (2e-2 when an edge is curved, as SolidCraft measures those from a mesh) of the face's, at least 1 mm². Its edges are covered within 1e-4 of a straight edge's length, within 1e-3 of the radius (at least 1 mm) from the circle, and within 2e-3 rad of a curved edge's turn. |
 | Extrude end cap | The swept profile's area within the larger of 1 mm² and 3% of the cap's area; a face's plane within 1e-4 mm of the end plane. |
@@ -587,6 +599,8 @@ its stored curve, and an ellipse with equal radii is a circle.
 Exactly one rebuilt edge must have those ends and a midpoint at the curve's middle parameter or
 halfway along it, with a length above the chord, at least 99% of the curve's and no more than
 it; no other rebuilt edge may reach the pick or have its midpoint within 0.01 mm of the curve.
+SolidCraft measures an ellipse that is almost round as a circle; such an edge maps when the whole
+elliptical arc lies within 0.001 mm of that circle and runs the same way round.
 The pick is the curve's point at its middle parameter. An edge SolidCraft splits, a variable
 radius, a 45-degree or offset-face chamfer and a sweep path are refused on these curves, and
 they are never inferred from the final shape. Closed input circles map for
@@ -609,12 +623,12 @@ other ends, another length, another kind of curve or another direction. Equal tw
 newer, a plane square to its axis and a coaxial cylinder of its radius; at a straight edge of a
 chamfer that also runs along a curve, or of one beside a curve,
 on 0.46.1 or newer, two square planes, with every edge SolidCraft's tangent chain carries the chamfer on to square too (older targets name the release); as SolidCraft's replay reports them. Unequal distances and other angles
-map on straight edges when the source's final body still has the chamfer's face: the face order
-that puts it there, between that face's own boundary edges along the input edge, is taken. On a
+map on straight edges when the source's body has the chamfer's face, as a Fusion design stores it
+right after the chamfer, or, where its states do not show for certain what the chamfer made of the body with its edge, as the design ends with it: the face order that puts it there, between that face's own boundary edges along the input edge, is taken. On a
 full circle between such a plane and cylinder, the order is taken that puts both of the
-chamfer's edges on circles of the source's final body. A selection on several
+chamfer's edges on circles of that body. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
-face (the one facing up most) would put the cut elsewhere on that body. A chamfer face the final body lost, an edge whose faces SolidCraft
+face (the one facing up most) would put the cut elsewhere on that body. A chamfer face that this body does not have, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
 cutting it elsewhere either way round are refused, saying which. A chamfer whose distances
 offset the faces (Onshape's offset distance) cuts differently from SolidCraft's, which run along
@@ -635,7 +649,8 @@ Edge sets of one Fusion chamfer that state
 different directions map when the sets whose cut depends on direction (unequal distances, or an
 angle other than 45 degrees) share no edge with one of another direction, and a corner only where
 straight edges between flat faces meet; each becomes
-a chamfer of its own, ordered from the source's final body. A set with one distance, two equal
+a chamfer of its own, ordered like any other one (above): from the body right after the chamfer,
+or else from the source's final body. A set with one distance, two equal
 ones or 45 degrees, at the values its parameters hold now, never counts as differing.
 Sets of different directions where one of them states a reference face are refused. Variable fillets need a stated
 chain start (below); carrier sample order alone does not establish a direction. A two-offset (asymmetric) fillet, with its
@@ -856,7 +871,8 @@ over a corner of the other) cover their union. Every region the lines divide the
 selected once, and SolidCraft makes the regions that share edges one body. When those regions
 cannot be told apart, as for loops that also run along one line, the step is refused: its
 selected profile loops overlap each other, and the area they cover together cannot be picked
-yet. Loops with arcs or circles are not tested for this.
+yet. Overlapping loops with a hole or a curved side are covered in
+[Overlapping regions](#overlapping-regions).
 
 A feature that takes a whole sketch, or a list of its profile loops, treats loops inside loops
 as holes (even-odd nesting), as Fusion does: two concentric circles are a ring, not a disc. The
@@ -933,6 +949,8 @@ Chained stages require a target of SolidCraft 0.25 patch 1 or newer; older targe
 `needs SolidCraft 0.25 patch 1 or newer` and keep the original geometry. Single-stage mirrors
 and patterns still map on every supported target.
 Full-turn circular angles that repeat the seed endpoint keep only the distinct locations.
+In an assembly, a pattern or mirror names the step it repeats by its id where another step of the
+design has the same name, because SolidCraft looks a name up in the whole design.
 Composite mirror chains allow up to 32 stages; patterns are limited to 10,000 instances,
 including the product of the counts in a chain. For mirror chains and repeated full-turn
 endpoints, an attempted replay that cannot finish keeps the original geometry and reports
@@ -1130,7 +1148,8 @@ inside bend radius, and any supplied K-factor become a separate sheet rule. A fl
 own bend radius keeps it in place of its rule's. An edge flange whose rule states a K-factor maps
 only onto a sheet with the same one, because SolidCraft's edge flange has none of its own. Flanges
 with a sharp bend (radius 0) are not supported yet; a flat sheet under a rule of sharp bends maps,
-with SolidCraft's own bend radius in its rule.
+with SolidCraft's own bend radius in its rule. The parts of an assembly share a rule only where
+all its settings are the same; otherwise the second rule gets a number after its name.
 
 A wall FreeCAD's sheet metal add-on made stands on an ordinary pad. When cadmpeg states such a
 wall as a flange and the target is SolidCraft 0.69 or newer, the pad is written as a base flange
@@ -1479,6 +1498,11 @@ A missing, later, ambiguous, or unmatched cap keeps `history/terminal-cylinder-a
 and the original geometry.
 Older targets preserve the original geometry with a named version reason.
 
+Where a split, an extrude, a sketch, a draft, or a hole needs a flat face, the face's boundary
+has to lie on one plane, and the surface its input topology states has to be flat too: a dome
+can have a flat rim. A spline surface is flat when all its poles lie on one plane. A surface
+stated only by how it was made, without its solved shape, doesn't count as flat.
+
 A planar face profile is matched to a rebuilt face by its outline, not by how its
 edges are split: consecutive collinear straight pieces are joined on both sides
 before comparing, so a source edge split where another feature once touched it
@@ -1799,6 +1823,19 @@ and is rebuilt when it is too small. If one region fails, the whole feature is r
 stored result of the feature, when the file has one, is compared after the last sweep only.
 Without one, the cuts must leave a body. Open joins then wait for a later comparison when the
 last sweep is a join, and are refused otherwise.
+
+### Overlapping regions
+
+The regions that an extrude picks in one sketch can overlap, so that their outlines cross.
+SolidCraft splits both outlines there, and neither is a profile of the sketch any more. When one
+of the picked regions has a hole, or one that overlaps another has a curved side, Dutchman
+writes one sweep for each region, takes them together, and says so in the report. Each sweep has
+its own copy of the sketch, in which the other curves are construction. The first sweep of a new
+body makes it, and the others join it. The same limits hold as for several sketches. The end
+must be blind, symmetric, or through all, and the start must not be a face. Thin walls and
+tapers are not split this way, and neither are regions of a new body that lie apart. The same
+goes for more than 32 regions, and for a list of plain loops in which one may lie inside
+another, since that one is a hole.
 
 ### Holes and open profiles
 
