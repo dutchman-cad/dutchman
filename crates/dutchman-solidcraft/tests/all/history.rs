@@ -37852,6 +37852,44 @@ fn a_fixed_plane_draft_pulls_along_its_neutral_faces_outward_normal() {
 }
 
 #[test]
+fn a_draft_pulls_along_the_normal_of_a_plane_stated_without_a_face() {
+    let _integration_test = crate::parallel_test();
+    let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+    for pull in [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]] {
+        let mut model = cube_draft(|_| {}, false);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let steps = wire["design"]["features"].as_array_mut().unwrap();
+        let draft = steps
+            .iter_mut()
+            .find(|step| step["name"] == "Draft1")
+            .unwrap();
+        let operation = &mut draft["definition"]["operation"]["value"];
+        operation["neutral"]["inputs"] = json!([{
+            "role": {"subject": "whole", "relation": {"kind": "coincident"}},
+            "reference": {"kind": "picks", "value": {"at": {"kind": "input"},
+                "picks": {"kind": "named", "value": [{"target": {"kind": "native", "value": {}},
+                    "native": {"codec": "f3d", "value": {"kind": "integers", "value": [7]}}}]}}}}]);
+        operation["neutral"]["resolved"] = json!({"origin": point([0.0, 3.0, 0.0]),
+            "normal": point([0.0, 1.0, 0.0]), "x_axis": point([1.0, 0.0, 0.0])});
+        operation["pull"]["inputs"] = operation["neutral"]["inputs"].clone();
+        operation["pull"]["resolved"] = point(pull);
+        let source = model.ir.source.clone();
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        model.ir.source = source;
+        let (document, report) = convert(&model, &draft_writer());
+        let features = document["features"].as_array().unwrap();
+        let draft = features
+            .iter()
+            .find(|f| f["type"] == "draft")
+            .unwrap_or_else(|| panic!("{}", history_line(&report)));
+        for (written, stated) in draft["pull"].as_array().unwrap().iter().zip(pull) {
+            assert_eq!(written.as_f64().unwrap(), stated);
+        }
+        assert_eq!(draft["neutral"]["plane"]["origin"], json!([0.0, 3.0, 0.0]));
+    }
+}
+
+#[test]
 fn a_flipped_draft_pulls_against_its_neutral_face_and_writes_the_angles_size() {
     let _integration_test = crate::parallel_test();
     // The source states a negative angle as a flipped draft already; the size is what remains.

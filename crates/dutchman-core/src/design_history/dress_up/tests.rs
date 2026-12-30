@@ -97,6 +97,60 @@ fn draft_keeps_neutral_face_and_angle() {
     );
 }
 #[test]
+fn a_draft_takes_the_stated_plane_where_its_neutral_face_is_not_found() {
+    let design = json!({});
+    let binder = Binder::new(&design);
+    let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+    let run = |angle: f64, pull: [f64; 3], change: &dyn Fn(&mut Value)| {
+        let mut op = operands("draft");
+        op["sets"][0]["angle"]["value"]["value"] = json!(angle);
+        op["neutral"]["inputs"][0]["reference"] = json!({"kind": "picks", "value": {
+            "at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+                {"target": {"kind": "native", "value": {}},
+                    "native": {"codec": "test", "value": {"kind": "integers", "value": [7]}}}]}}});
+        op["neutral"]["resolved"] = json!({"origin": point([0.0, 0.0, 4.0]),
+            "normal": point([0.0, 0.0, 1.0]), "x_axis": point([1.0, 0.0, 0.0])});
+        op["pull"] = json!({"inputs": [{"role": {}}], "after": [], "resolved": point(pull),
+            "resolved_in": {}});
+        change(&mut op);
+        project("draft", &op, "f", &[state()], false, None, &binder)
+    };
+    let up = [0.0, 0.0, 1.0];
+    let down = [0.0, 0.0, -1.0];
+    for (angle, pull, outward) in [
+        (0.1, up, false),
+        (0.1, down, true),
+        (-0.1, up, true),
+        (-0.1, down, false),
+    ] {
+        let (row, _) = run(angle, pull, &|_| {}).unwrap();
+        let value = &row["value"];
+        assert_eq!(value["outward"], outward, "{angle} {pull:?}");
+        assert_eq!(value["faces"]["value"]["faces"], json!(["face"]));
+        assert_eq!(
+            value["anchor"]["plane"],
+            json!({"kind": "stated", "value":
+                {"origin": point([0.0, 0.0, 4.0]), "normal": point(up)}})
+        );
+    }
+    let slanted = run(0.1, [0.0, 0.6, 0.8], &|_| {}).unwrap_err();
+    assert!(slanted.contains("pull direction of its own"), "{slanted}");
+    // Without the numbers, with those of another frame, or where the pick says more about its
+    // face, that face has to be found.
+    let changes: [&dyn Fn(&mut Value); 4] = [
+        &|op| op["neutral"]["resolved"] = Value::Null,
+        &|op| op["pull"]["resolved"] = Value::Null,
+        &|op| op["neutral"]["resolved_in"] = json!({"component": "other"}),
+        &|op| {
+            op["neutral"]["inputs"][0]["reference"]["value"]["picks"]["value"][0]["witness"] =
+                json!({"curves": []});
+        },
+    ];
+    for change in changes {
+        assert!(run(0.1, up, change).is_err());
+    }
+}
+#[test]
 fn missing_or_ambiguous_input_never_uses_final_geometry() {
     let design = json!({});
     let binder = Binder::new(&design);

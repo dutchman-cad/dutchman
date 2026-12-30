@@ -1,5 +1,5 @@
 //! Dress-up operands projected onto their own stored input topology.
-use super::json::{at_input, kind, payload, state_input_after};
+use super::json::{at_input, kind, payload, state_input_after, xyz};
 use super::ops::refuse_stated;
 use super::parameters::Binder;
 use serde_json::{json, Value};
@@ -306,7 +306,16 @@ pub(super) fn project(
             {
                 return Err("a draft with a pull direction of its own is not supported yet".into());
             }
-            let plane_row = select(Some(plane))?;
+            let found = select(Some(plane));
+            let stated = || stated_neutral(plane, neutral, pull);
+            if let Some(stated) = found.is_err().then(stated).flatten() {
+                let (plane, opposite) = stated?;
+                let row = json!({"faces": select(set.get("faces"))?, "angle": angle,
+                    "outward": opposite ^ (angle < 0.0),
+                    "anchor": {"kind": "neutral_plane", "plane": plane}});
+                return Ok((json!({"kind": "draft", "value": row}), Vec::new()));
+            }
+            let plane_row = found?;
             let faces = plane_row
                 .pointer("/value/faces")
                 .and_then(Value::as_array)
@@ -459,6 +468,53 @@ fn produced_faces(selection: &Value, producer: &Producer<'_>) -> Result<Value, S
         "reach":reach,"square_only":square_only}}),
     )
 }
+
+/// The neutral plane of a draft whose one neutral face is not found, when the source states the
+/// plane and the pull as numbers, and whether the pull runs against the plane's normal. A draft
+/// turns its faces about that plane and narrows them along that pull, whichever face the two came
+/// from. `None` when the pick says more about its face, which then has to be found.
+fn stated_neutral(
+    selection: &Value,
+    neutral: &Value,
+    pull: &Value,
+) -> Option<Result<(Value, bool), String>> {
+    let picks = selection.pointer("/picks/value")?.as_array()?;
+    let [pick] = picks.as_slice() else {
+        return None;
+    };
+    let unfound = kind(selection.get("picks")?) == Some("named")
+        && at_input(selection.get("at")?, None)
+        && kind(pick.get("target")?) == Some("native")
+        && super::ops::refuse_stated(pick, &["target", "native"], &[]).is_ok();
+    // A plane or a pull held in another frame is not the draft's own.
+    let own = |value: &Value| {
+        value
+            .get("resolved_in")
+            .is_none_or(|frame| frame.is_null() || frame == &json!({}))
+    };
+    if !unfound || !own(neutral) || !own(pull) {
+        return None;
+    }
+    let unit = |value: &Value| {
+        let [x, y, z] = super::json::vector(value)?;
+        let length = x.hypot(y).hypot(z);
+        (length.is_finite() && length > 0.0).then(|| [x / length, y / length, z / length])
+    };
+    let origin = super::json::vector(neutral.pointer("/resolved/origin")?)?;
+    let normal = unit(neutral.pointer("/resolved/normal")?)?;
+    let direction = unit(pull.get("resolved")?)?;
+    let along: f64 = normal.iter().zip(direction).map(|(a, b)| a * b).sum();
+    if 1.0 - along.abs() > 1e-9 {
+        return Some(Err(
+            "a draft with a pull direction of its own is not supported yet".into(),
+        ));
+    }
+    Some(Ok((
+        json!({"kind": "stated", "value": {"origin": xyz(origin), "normal": xyz(normal)}}),
+        along < 0.0,
+    )))
+}
+
 fn single_set(op: &Value) -> Result<&Value, String> {
     match op.get("sets").and_then(Value::as_array).map(Vec::as_slice) {
         Some([set]) => Ok(set),
