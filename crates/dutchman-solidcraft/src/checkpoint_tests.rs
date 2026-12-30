@@ -651,6 +651,102 @@ fn stated_fixture() -> (Model, String, history::History) {
     (model, step, history)
 }
 
+/// The state after an assumed step confirms it only when its change shows.
+#[test]
+fn an_assumed_step_is_compared_with_its_own_state_when_its_change_shows() {
+    use history::{infer::Fit, stored_states::Around};
+    let (model, step, history) = stated_fixture();
+    let writer = SolidCraftWriter::new()
+        .evaluator(std::sync::Arc::new(Host {
+            batch: false,
+            fault: Fault::None,
+            calls: Mutex::default(),
+        }))
+        .target_version(Some(SolidCraftVersion::default()));
+    let cube = history.stored_states[&0].clone();
+    let sized = |volume: f64| {
+        let mut state = cube.clone();
+        state.bodies[0].volume = Some((volume, 0.0));
+        state
+    };
+    let whole = writer.timeout;
+    let fit = |before: Option<StoredStep>, after: StoredStep, time: Duration| {
+        let left = ReadingTime::new(time);
+        let previous = before.is_some().then_some(2);
+        let states = || {
+            Some(Around {
+                before,
+                after,
+                previous,
+            })
+        };
+        writer.own_state_fit(&model, &history, (3, true), &step, states, &left)
+    };
+    let matches = |fit| matches!(fit, Ok(Fit::Matches(_)));
+    assert!(matches(fit(Some(sized(1500.0)), cube.clone(), whole)));
+    assert!(matches(fit(None, cube.clone(), whole)));
+    // The step changed nothing that can be seen: it may have been read either way.
+    let unseen = |fit| matches!(fit, Ok(Fit::Differs(why)) if why.contains("changes too little"));
+    assert!(unseen(fit(Some(cube.clone()), cube.clone(), whole)));
+    let other = fit(Some(sized(1500.0)), sized(2000.0), whole);
+    assert!(matches!(other, Ok(Fit::Differs(_))), "{other:?}");
+    let mut short = cube.clone();
+    short.may_be_short = true;
+    let unknown = |fit| matches!(fit, Ok(Fit::Unknown));
+    assert!(unknown(fit(None, short.clone(), whole)));
+    // A mirror of one body makes one copy, so its state lacks none.
+    let mirror = |bodies: Value, rows: [usize; 2]| {
+        let mut mirrored = history.clone();
+        let row =
+            json!({"id": 3, "type": "mirror", "name": "Mirror", "features": [], "bodies": bodies});
+        mirrored.features[2] = row;
+        mirrored.sources.insert(3, rows[0]);
+        mirrored.sources.insert(4, rows[1]);
+        let states = || {
+            Some(Around {
+                before: Some(sized(1500.0)),
+                after: short.clone(),
+                previous: Some(2),
+            })
+        };
+        let left = ReadingTime::new(whole);
+        writer.own_state_fit(&model, &mirrored, (3, true), &step, states, &left)
+    };
+    assert!(matches(mirror(json!(["Body"]), [1, 2])));
+    // One of several copies about the right plane can look like all of them about a wrong one.
+    assert!(unknown(mirror(json!(["Body", "Other"]), [1, 2])));
+    // Part of a step that writes more, as a composite pattern does.
+    assert!(unknown(mirror(json!(["Body"]), [1, 1])));
+    // Instead of a state that may be short, the replay's own bodies before the step count. Here
+    // they are the same cube.
+    let mut before = sized(1500.0);
+    before.may_be_short = true;
+    assert!(unseen(fit(Some(before), cube.clone(), whole)));
+    // Half the time stays for the comparisons with a finished body.
+    let spent = fit(None, cube.clone(), whole / 2);
+    assert!(matches!(spent, Ok(Fit::Exhausted(_))), "{spent:?}");
+    let left = ReadingTime::new(whole / 2 + Duration::from_millis(500));
+    let slow = || {
+        std::thread::sleep(Duration::from_millis(600));
+        None
+    };
+    let none = writer.own_state_fit(&model, &history, (3, true), &step, slow, &left);
+    assert!(matches!(none, Ok(Fit::Unknown)), "{none:?}");
+    // However long the states take to measure, that half stays.
+    assert_eq!(left.get(), whole / 2);
+    // Without SolidCraft no state is even looked for.
+    let mut off = writer.clone();
+    off.evaluator = None;
+    off.verification = Verification::Off;
+    let looked = std::cell::Cell::new(false);
+    let states = || {
+        looked.set(true);
+        None
+    };
+    let none = off.own_state_fit(&model, &history, (3, true), &step, states, &left);
+    assert!(none.is_err() && !looked.get());
+}
+
 fn set_volume(history: &mut history::History, row: usize, volume: Option<f64>) {
     let step = history.stored_states.get_mut(&row).unwrap();
     step.bodies[0].volume = volume.map(|volume| (volume, 0.0));
@@ -1318,6 +1414,87 @@ fn a_result_agrees_with_a_stored_state_in_box_volume_and_number() {
 }
 
 #[test]
+fn a_place_is_not_proven_by_an_unchanged_box() {
+    use history::infer::Fit;
+    let (model, step, mut history) = fixture();
+    let host = std::sync::Arc::new(Host {
+        batch: false,
+        fault: Fault::None,
+        calls: Mutex::default(),
+    });
+    let writer = SolidCraftWriter::new()
+        .evaluator(host.clone())
+        .target_version(Some(SolidCraftVersion::default()));
+    let mut fit = |volume: Option<f64>| {
+        // The box is the replay's own each time, as after a pocket of another depth.
+        let stored = verify::StoredBody {
+            lengths: Some([10.0; 3]),
+            center: [5.0; 3],
+            exact: true,
+            volume,
+            faces: None,
+        };
+        history.stored_bodies.insert(4, vec![stored]);
+        writer.place_fit(&model, &history, 4, &step, host.as_ref())
+    };
+    assert!(matches!(fit(Some(1000.0)), Ok(Fit::Matches(_))));
+    assert!(matches!(fit(Some(900.0)), Ok(Fit::Differs(_))));
+    assert!(fit(None).is_err());
+    // The comparison lets 0.1 mm³ of this 1000 mm³ body pass.
+    let shows = |volume: f64| writer.place_shows(&model, &history, 4, &step, host.as_ref(), volume);
+    assert!(shows(50.0).is_ok());
+    assert!(shows(0.2).unwrap_err().contains("too close together"));
+    assert!(shows(0.0).unwrap_err().contains("not known"));
+}
+
+/// The replay keeps its box in every case, as after a pocket of another depth. Only the volume
+/// tells a step that was read wrong.
+#[test]
+fn an_assumed_step_needs_the_volume_and_not_only_the_box() {
+    let host = std::sync::Arc::new(Host {
+        batch: false,
+        fault: Fault::None,
+        calls: Mutex::default(),
+    });
+    let time = Duration::from_secs(60);
+    let writer = SolidCraftWriter::new()
+        .evaluator(host)
+        .target_version(Some(SolidCraftVersion::default()))
+        // The time that the steps below get is all of it, as in a conversion.
+        .timeout(time);
+    let steps = |volume: f64, budget: Duration| {
+        let (model, step, mut history) = fixture();
+        for id in [3, 4] {
+            let stored = verify::StoredBody {
+                lengths: Some([10.0; 3]),
+                center: [5.0; 3],
+                exact: true,
+                volume: Some(volume),
+                faces: None,
+            };
+            history.stored_bodies.insert(id, vec![stored]);
+        }
+        let mut mapping = history::assumed_step(history, 3, "in which direction it runs");
+        let left = ReadingTime::new(budget);
+        let stored = DesignStates::new(&model, &[], true);
+        writer
+            .prove_blends(&model, &mut mapping, &step, None, (&left, &stored))
+            .unwrap();
+        assert!(left.get() <= budget);
+        let history = mapping.result.unwrap();
+        (history.features.len(), history.stop)
+    };
+    assert_eq!(steps(1000.0, time), (4, None));
+    let (kept, stop) = steps(900.0, time);
+    assert_eq!(kept, 2);
+    assert!(stop.unwrap().contains("in which direction it runs"));
+    // Without time left nothing is confirmed.
+    let (kept, stop) = steps(1000.0, Duration::ZERO);
+    assert_eq!(kept, 2);
+    assert!(stop.unwrap().contains("ran out"));
+}
+
+#[test]
 fn a_step_that_differs_from_a_state_that_may_be_short_stays_unchecked() {
     let history = history::History {
         features: [1, 2, 3].map(|id| json!({"id": id})).into(),
@@ -1423,6 +1600,7 @@ fn a_flange_search_evaluates_the_original_once() {
         rejected: None,
         choices: Default::default(),
         clock: Default::default(),
+        readings: Default::default(),
     };
     // With no time left for sketch profiles, nothing more is measured.
     measuring.clock.budget = Duration::ZERO;

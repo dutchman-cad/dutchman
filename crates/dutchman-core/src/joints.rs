@@ -224,14 +224,25 @@ fn feature_rows(
     };
     let operation = field(definition, "operation")?;
     match text(operation, "kind")? {
-        "joint" => out.push(project_or_leave_out(
-            id,
-            feature.get("name"),
-            suppressed,
-            field(operation, "value")?,
-            occurrences,
-            export,
-        )?),
+        "joint" => {
+            let mut row = project_or_leave_out(
+                id,
+                feature.get("name"),
+                suppressed,
+                field(operation, "value")?,
+                occurrences,
+                export,
+            )?;
+            // A joint of a component picks that component's origin without a context.
+            let owner = feature.get("component").and_then(Value::as_str);
+            if let Some(owner) = owner.filter(|owner| export && *owner != definition_id) {
+                if !root_in_component(&mut row, owner, occurrences) {
+                    row = json!({"id":id,"name":feature.get("name"),"suppressed":suppressed,
+                        "frame_projection_error":"it joins the origin of a component the design places several times, which can't be told apart yet"});
+                }
+            }
+            out.push(row);
+        }
         "place" => {
             let place = field(operation, "value")?;
             let occurrence = text(place, "occurrence")?;
@@ -261,6 +272,43 @@ fn feature_rows(
         }
     }
     Ok(())
+}
+
+/// The container of the origin of the definition `owner`: its one occurrence, or the document
+/// when nothing places it. `None` when several occurrences do.
+fn origin_of(owner: &str, occurrences: &BTreeMap<&str, &Value>) -> Option<Value> {
+    let mut holders = occurrences
+        .iter()
+        .filter(|(_, row)| row.get("prototype").and_then(Value::as_str) == Some(owner));
+    match (holders.next(), holders.next()) {
+        (Some((holder, _)), None) => Some(json!({"kind":"occurrence","occurrence":holder})),
+        (None, _) => Some(json!({"kind":"root"})),
+        _ => None,
+    }
+}
+
+/// Puts the connectors of `row` that name no occurrence at the origin of the component `owner`,
+/// whose joint it is. False when such a connector can't be placed.
+fn root_in_component(row: &mut Value, owner: &str, occurrences: &BTreeMap<&str, &Value>) -> bool {
+    let Some(connectors) = row
+        .pointer_mut("/operands/value/connectors")
+        .and_then(Value::as_array_mut)
+    else {
+        return true;
+    };
+    for connector in connectors {
+        let Some(container) = connector
+            .pointer_mut("/operand/container")
+            .filter(|container| container.get("kind").and_then(Value::as_str) == Some("root"))
+        else {
+            continue;
+        };
+        let Some(origin) = origin_of(owner, occurrences) else {
+            return false;
+        };
+        *container = origin;
+    }
+    true
 }
 
 /// A joint the source states and the assembly can't hold, with the reason it reports.
@@ -388,15 +436,8 @@ fn rigid_group(
         .pointer("/suppressed/value")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    // The empty path is the owning definition's origin: its one occurrence, or the document.
-    let mut holders = occurrences
-        .iter()
-        .filter(|(_, row)| row.get("prototype").and_then(Value::as_str) == Some(owner));
-    let origin = match (holders.next(), holders.next()) {
-        (Some((holder, _)), None) => Some(json!({"kind":"occurrence","occurrence":holder})),
-        (None, _) => Some(json!({"kind":"root"})),
-        _ => None,
-    };
+    // The empty path is the owning definition's origin.
+    let origin = origin_of(owner, occurrences);
     let mut connectors = Vec::new();
     let mut unread = definition.get("unstated").is_some_and(nonempty);
     let Ordered {
