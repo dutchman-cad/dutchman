@@ -2,7 +2,8 @@
 //!
 //! A solid or surface sweep of one sketch profile along planar sketch curves maps with
 //! rotation-minimizing, fixed or fixed-binormal orientation, optional twist and end scale,
-//! or one guide rail. A whole-sketch path or rail maps when it has one curve. Taper, explicit
+//! or one guide rail. A circular section stated by its diameter is drawn in a helper sketch
+//! at an end of its open path. A whole-sketch path or rail maps when it has one curve. Taper, explicit
 //! corner transitions, several sections, partial paths, tangent extension, simplification
 //! and other orientation or profile interpolation laws are not mapped.
 
@@ -32,13 +33,11 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         return Err("sweeps through several sections are not mapped yet".to_owned());
     }
     let section = shape.get("section").unwrap_or(&Value::Null);
-    match section.get("kind").and_then(Value::as_str) {
-        Some("profile") => {}
-        Some("generated") => {
-            return Err("sweeps with generated circular sections are not mapped yet".to_owned())
-        }
+    let generated = match section.get("kind").and_then(Value::as_str) {
+        Some("profile") => false,
+        Some("generated") => true,
         _ => return Err("its sweep section is not resolved".to_owned()),
-    }
+    };
     if definition.get("path_tangent").and_then(Value::as_bool) == Some(true) {
         return Err(
             "sweeps that extend the path through tangent-connected edges are not mapped yet"
@@ -50,15 +49,27 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             "sweeps that simplify linear edges and planar faces are not mapped yet".to_owned(),
         );
     }
-    let (sketch_id, profiles) = profile(section.get("value"), ctx)?;
-    let sketch = ctx
-        .sketches
-        .get(&sketch_id)
-        .ok_or("its sketch is not an earlier mapped sketch")?
-        .feature;
+    // A section the source states by size alone is drawn once the path places it.
+    let drawn = if generated {
+        None
+    } else {
+        let (sketch_id, profiles) = profile(section.get("value"), ctx)?;
+        let sketch = ctx
+            .sketches
+            .get(&sketch_id)
+            .ok_or("its sketch is not an earlier mapped sketch")?
+            .feature;
+        Some((sketch, profiles))
+    };
 
     let topological =
         definition.pointer("/path/kind").and_then(Value::as_str) == Some("historical_edges");
+    if generated && topological {
+        return Err(
+            "a circular section along input edges is not mapped yet; draw the path in a sketch"
+                .to_owned(),
+        );
+    }
     let (path_sketch, path, edges) = if topological {
         if !crate::VersionGate::TopologicalEdges.supported(ctx.target_version) {
             return Err("sweep paths of input edges need SolidCraft 0.44 or newer; choose a newer target to keep this feature editable".to_owned());
@@ -76,6 +87,12 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         (Some(sketch), path, None)
     };
     whole(definition.get("path_extent"), "path")?;
+    let placed = generated
+        .then(|| {
+            let path = definition.get("path").unwrap_or(&Value::Null);
+            super::circular_section::place(section, path, ctx)
+        })
+        .transpose()?;
 
     let mut extra = Map::new();
     match definition
@@ -140,7 +157,9 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         }
         extra.insert("scale".to_owned(), json!(scale.to_string()));
     }
-    if let Some(twist) = number(definition.get("twist")).filter(|twist| *twist != 0.0) {
+    // A twist turns a circular section onto itself, and SolidCraft would fit splines to the tube.
+    let twist = number(definition.get("twist")).filter(|twist| *twist != 0.0 && !generated);
+    if let Some(twist) = twist {
         if twist.abs() > 4.0 * std::f64::consts::TAU {
             return Err("sweep twists beyond four turns are not mapped yet".to_owned());
         }
@@ -166,6 +185,17 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             json!([{"sketch": rail_sketch, "curves": rail_curves}]),
         );
     }
+    // Each of these shapes the sweep from the end it starts at.
+    if generated
+        && ["orientation", "scale", "rails"]
+            .iter()
+            .any(|key| extra.contains_key(*key))
+    {
+        return Err(
+            "a circular section with a fixed direction, an end scale, or a guide rail is not mapped yet: the source does not state at which end it starts"
+                .to_owned(),
+        );
+    }
     let operation = if surface {
         "new_body"
     } else {
@@ -188,6 +218,11 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         );
     }
     let body_names = body_names(feature, ctx, operation);
+    let (sketch, profiles) = match (drawn, placed) {
+        (Some(drawn), _) => drawn,
+        (None, Some(section)) => section.draw(feature, ctx)?,
+        (None, None) => return Err("its sweep section is not resolved".to_owned()),
+    };
 
     ctx.topological_replay_required |= topological;
     let id = ctx.id();
@@ -258,23 +293,8 @@ pub(super) fn curves(
             .sketches
             .get(sketch)
             .ok_or_else(|| format!("its {what} sketch is not an earlier mapped sketch"))?;
-        let mut entities = ctx.arena("sketch_entities").iter().filter(|entity| {
-            entity.get("sketch").and_then(Value::as_str) == Some(sketch)
-                && entity.get("construction").and_then(Value::as_bool) != Some(true)
-                && entity.pointer("/geometry/kind").and_then(Value::as_str) != Some("point")
-        });
-        let entity = entities
-            .next()
-            .ok_or_else(|| format!("its {what} sketch has no path curves"))?;
-        if entities.next().is_some() {
-            return Err(format!(
-                "a whole-sketch {what} with several curves has no resolved traversal order"
-            ));
-        }
-        let curve = entity
-            .get("id")
-            .and_then(Value::as_str)
-            .and_then(|id| mapped.curve(id))
+        let curve = mapped
+            .curve(only_curve(sketch, ctx, what)?)
             .ok_or_else(|| format!("its {what} uses a curve the sketch does not carry"))?;
         return Ok((mapped.feature, curve.ids()));
     }
@@ -326,6 +346,31 @@ pub(super) fn curves(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((mapped.feature, ids.into_iter().flatten().collect()))
+}
+
+/// The one curve of a sketch picked whole as a path, by its source id.
+pub(super) fn only_curve<'a>(
+    sketch: &str,
+    ctx: &'a Context,
+    what: &str,
+) -> Result<&'a str, String> {
+    let mut entities = ctx.arena("sketch_entities").iter().filter(|entity| {
+        entity.get("sketch").and_then(Value::as_str) == Some(sketch)
+            && entity.get("construction").and_then(Value::as_bool) != Some(true)
+            && entity.pointer("/geometry/kind").and_then(Value::as_str) != Some("point")
+    });
+    let entity = entities
+        .next()
+        .ok_or_else(|| format!("its {what} sketch has no path curves"))?;
+    if entities.next().is_some() {
+        return Err(format!(
+            "a whole-sketch {what} with several curves has no resolved traversal order"
+        ));
+    }
+    entity
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("its {what} uses a curve the sketch does not carry"))
 }
 
 /// The SolidCraft sketch feature and wire ids of curves picked in a 3D sketch.
