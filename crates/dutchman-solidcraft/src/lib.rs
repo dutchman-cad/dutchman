@@ -5839,6 +5839,7 @@ const SKETCHES_ONLY_NOTE: &str =
 /// What makes a body in the source of a design that is written as sketches alone
 /// ([`sketches_only`]): a step that is switched off or not converted, or a stored solid.
 fn no_solid_causes(model: &Model, features: &[FeatureOutcome]) -> Vec<NoSolidCause> {
+    use cadmpeg_ir::design::feature::FeatureOperation;
     let makes_none = |kind: &str| {
         kind.contains("sketch")
             || kind.starts_with("datum")
@@ -5862,13 +5863,26 @@ fn no_solid_causes(model: &Model, features: &[FeatureOutcome]) -> Vec<NoSolidCau
                     | "place_set"
             )
     };
+    // A curve whose construction is not read is reported as a native step, but it is a curve.
+    let curves: std::collections::BTreeSet<&str> = model
+        .ir
+        .design
+        .features
+        .iter()
+        .filter(|feature| matches!(feature.definition.operation, FeatureOperation::Curve(_)))
+        .map(|feature| feature.id.as_str())
+        .collect();
+    let curve = |feature: &FeatureOutcome| {
+        let id = feature.source_id.as_deref();
+        id.is_some_and(|id| curves.contains(id))
+    };
     let stored = match solid_bodies(model) {
         0 => None,
         solids => Some(NoSolidCause::StoredSolids(solids)),
     };
     features
         .iter()
-        .filter(|feature| !makes_none(&feature.kind))
+        .filter(|feature| !makes_none(&feature.kind) && !curve(feature))
         .filter_map(|feature| {
             let name = feature.name.as_deref().unwrap_or(&feature.kind).to_owned();
             match feature.status {

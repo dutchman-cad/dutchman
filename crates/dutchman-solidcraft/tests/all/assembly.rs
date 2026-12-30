@@ -3937,62 +3937,66 @@ fn placing_sketches_only(drawn: &Model) -> Model {
 #[test]
 fn a_part_of_sketches_and_a_curve_keeps_its_sketches_and_names_the_curve() {
     let _integration_test = crate::parallel_test();
-    let drawn = with_sketches();
-    let mut wire = dutchman_core::ir_wire::to_value(&drawn.ir).unwrap();
-    let curve = "f3d:model:feature#900";
     let picked = |key: u32| {
         serde_json::json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
             {"target": {"kind": "sketch", "value": format!("f3d:model:sketch#{key}")}}]}})
     };
-    wire["design"]["features"].as_array_mut().unwrap().push(
-        serde_json::json!({"id": curve, "name": "Joined", "definition": {"operation": {
-            "kind": "curve", "value": {
-                "definition": {"kind": "intersection",
-                    "value": {"first": picked(1), "second": picked(2)}},
-                "native_options": {}, "source_settings": {}}}}}),
-    );
-    for container in wire["design"]["containers"].as_array_mut().unwrap() {
-        if let Some(members) = container
-            .pointer_mut("/value/members")
-            .and_then(Value::as_array_mut)
-        {
-            members.push(serde_json::json!({"kind": "feature", "value": curve}));
-            break;
+    // The second is a curve whose construction the reader does not know.
+    for definition in [
+        json!({"kind": "intersection", "value": {"first": picked(1), "second": picked(2)}}),
+        json!({"kind": "native", "value": "sldprt:composite-curve"}),
+    ] {
+        let mut wire = dutchman_core::ir_wire::to_value(&with_sketches().ir).unwrap();
+        let curve = "f3d:model:feature#900";
+        wire["design"]["features"].as_array_mut().unwrap().push(
+            serde_json::json!({"id": curve, "name": "Joined", "definition": {"operation": {
+                "kind": "curve", "value": {
+                    "definition": definition,
+                    "native_options": {}, "source_settings": {}}}}}),
+        );
+        for container in wire["design"]["containers"].as_array_mut().unwrap() {
+            if let Some(members) = container
+                .pointer_mut("/value/members")
+                .and_then(Value::as_array_mut)
+            {
+                members.push(serde_json::json!({"kind": "feature", "value": curve}));
+                break;
+            }
         }
-    }
-    let mut model = Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string())
+        let mut model = Model {
+            ir: dutchman_core::ir_wire::from_str(&wire.to_string())
+                .unwrap()
+                .into(),
+            assembly: None,
+            source_step: None,
+            ..with_sketches()
+        };
+        model.ir.geometry.bodies.clear();
+        model.ir.model.occurrences.clear();
+        let mut bytes = Vec::new();
+        let mut report = Report::default();
+        SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .write(&model, &mut bytes, &mut report)
+            .unwrap();
+        let kinds: Vec<_> = document(&bytes)["features"]
+            .as_array()
             .unwrap()
-            .into(),
-        assembly: None,
-        source_step: None,
-        ..drawn
-    };
-    model.ir.geometry.bodies.clear();
-    model.ir.model.occurrences.clear();
-    let mut bytes = Vec::new();
-    let mut report = Report::default();
-    SolidCraftWriter::new()
-        .verification(Verification::Off)
-        .write(&model, &mut bytes, &mut report)
-        .unwrap();
-    let kinds: Vec<_> = document(&bytes)["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| row["type"].clone())
-        .collect();
-    assert!(kinds.contains(&serde_json::json!("sketch")), "{kinds:?}");
-    // The curve is said to be missing, and is no reason to expect a solid.
-    let outcome = report.outcome().unwrap();
-    assert!(
-        outcome
-            .features
             .iter()
-            .any(|step| step.name.as_deref() == Some("Joined") && step.reason.is_some()),
-        "{outcome:?}"
-    );
-    assert_eq!(report.incomplete_message(), None);
+            .map(|row| row["type"].clone())
+            .collect();
+        assert!(kinds.contains(&serde_json::json!("sketch")), "{kinds:?}");
+        // The curve is said to be missing, and is no reason to expect a solid.
+        let outcome = report.outcome().unwrap();
+        assert!(
+            outcome
+                .features
+                .iter()
+                .any(|step| step.name.as_deref() == Some("Joined") && step.reason.is_some()),
+            "{outcome:?}"
+        );
+        assert_eq!(report.incomplete_message(), None);
+    }
 }
 
 #[test]
