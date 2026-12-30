@@ -5004,6 +5004,15 @@ fn historical_entry(round: bool) -> impl FnOnce(&mut Value) {
 /// `holed_cube` with the entry face `historical_entry` describes and the hole `placed` by
 /// its placement.
 fn historical_hole(round: bool, placement: Value) -> Model {
+    historical_hole_with(round, placement, |_| {})
+}
+
+/// `historical_hole` after `edit` has changed the entry face's sampled edges.
+fn historical_hole_with(
+    round: bool,
+    placement: Value,
+    edit: impl FnOnce(&mut Vec<Value>),
+) -> Model {
     let mut input = Value::Null;
     let model = holed_cube(4.0, |hole| {
         directed_hole(hole);
@@ -5015,6 +5024,7 @@ fn historical_hole(round: bool, placement: Value) -> Model {
             .remove("feature_input")
             .unwrap();
     });
+    edit(input["edge_geometry"].as_array_mut().unwrap());
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["feature_input_topologies"] = json!([{"id": HOLE_INPUT, "input_of": "f3d:model:feature#4", "edges": input["edge_geometry"].as_array().unwrap().iter().map(|e| e["edge"].clone()).collect::<Vec<_>>(), "faces": [HOLE_FACE], "edge_geometry": input["edge_geometry"], "bodies": [], "face_owners": [], "face_geometry": [], "body_writers": [], "vertices": []}]);
     Model {
@@ -5524,6 +5534,24 @@ fn a_radial_hole_on_a_historical_cylinder_starts_where_its_placement_says() {
         .unwrap();
         assert_eq!(hole["position"], json!(position));
         assert_eq!(hole["direction"], json!(direction));
+    }
+}
+
+#[test]
+fn a_radial_hole_on_a_historical_cylinder_needs_no_seam_edge() {
+    let _integration_test = crate::parallel_test();
+    for placement in [
+        directed([7.0, 5.0, 5.0], [-1.0, 0.0, 0.0]),
+        axis_through([9.0, 5.0, 5.0], [1.0, 0.0, 0.0]),
+    ] {
+        let seamed = mapped_hole(&historical_hole(true, placement.clone())).unwrap();
+        // The two whole rims come first; the third edge is the seam.
+        let seamless = mapped_hole(&historical_hole_with(true, placement, |edges| {
+            edges.truncate(2);
+        }))
+        .unwrap();
+        assert_eq!(seamless, seamed);
+        assert_eq!(seamless["position"], json!([7.0, 5.0, 5.0]));
     }
 }
 
