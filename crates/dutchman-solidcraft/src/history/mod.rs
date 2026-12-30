@@ -5766,10 +5766,14 @@ fn prove_blend_inputs(
             // The finished bodies can differ for a reason that is not this feature's, such as a body
             // pasted later that the history leaves out. The result right after it still judges it.
             if final_state && matches!(fit, Ok(infer::Fit::Differs(_))) {
-                if let Ok(own @ (infer::Fit::Matches(_) | infer::Fit::Differs(_))) =
-                    at_step(history)
-                {
-                    fit = Ok(own);
+                match (at_step(history), &fit) {
+                    (Ok(own @ (infer::Fit::Matches(_) | infer::Fit::Differs(_))), _) => {
+                        fit = Ok(own);
+                    }
+                    (Err(own), Ok(infer::Fit::Differs(why))) if own != NO_RESULT_AFTER => {
+                        fit = Err(format!("{why}; {own}"));
+                    }
+                    _ => {}
                 }
             }
             if result_proof == Some(false) && matches!(&fit, Err(why) if why == NO_RESULT_AFTER) {
@@ -5842,6 +5846,8 @@ fn base_face_refusal(fit: Result<infer::Fit, String>) -> Option<String> {
         Ok(infer::Fit::Matches(measure)) => match measure.deviation {
             Some(deviation) if deviation.within() => return None,
             Some(deviation) => Some(format!("surfaces differ by {:.6} mm", deviation.max)),
+            // Each body has the box, volume, center and number of faces stored after the step.
+            None if measure.against == dutchman_core::InferredAgainst::StoredBodies => return None,
             None => None,
         },
         Ok(infer::Fit::Differs(why)) | Err(why) => Some(why),
@@ -7714,6 +7720,15 @@ mod tests {
             })
         };
         assert_eq!(super::base_face_refusal(Ok(fit(0.0))), None);
+        // Bodies compared with those stored after the step have no distance between surfaces.
+        let without = |against| {
+            super::base_face_refusal(Ok(infer::Fit::Matches(infer::Measure {
+                against,
+                deviation: None,
+            })))
+        };
+        assert_eq!(without(dutchman_core::InferredAgainst::StoredBodies), None);
+        assert!(without(dutchman_core::InferredAgainst::OriginalShape).is_some());
         let differs = super::base_face_refusal(Ok(fit(1.5))).unwrap();
         assert!(
             differs.ends_with("surfaces differ by 1.500000 mm"),

@@ -881,6 +881,7 @@ impl SolidCraftWriter {
         model: &Model,
         mapping: &mut history::Mapping,
         step: &str,
+        stored: &DesignStates<'_>,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<(), Error> {
         let remaining = self.timeout;
@@ -1140,7 +1141,24 @@ impl SolidCraftWriter {
                     |history| compare(history, id, final_state, check),
                 )
             },
-            |history, id, source| self.after_feature_fit(model, history, id, source, progress),
+            |history, id, source| {
+                let fit = self.after_feature_fit(model, history, id, source, progress);
+                match &fit {
+                    Ok(history::infer::Fit::Matches(_)) => return fit,
+                    Ok(history::infer::Fit::Differs(_)) if !model.ir.fragment => return fit,
+                    _ => {}
+                }
+                // The state stored there can hold the bodies of other parts too, which are no
+                // measure for this one. The bodies of its own are measured for the whole design.
+                match self.after_feature_shown(model, history, id, source, step, stored) {
+                    Some(Ok(())) => Ok(history::infer::Fit::Matches(history::infer::Measure {
+                        against: dutchman_core::InferredAgainst::StoredBodies,
+                        deviation: None,
+                    })),
+                    Some(Err(why)) if fit != Err(history::NO_RESULT_AFTER.to_owned()) => Err(why),
+                    _ => fit,
+                }
+            },
             |history, id| {
                 if let Some(why) = self.memory_refusal() {
                     return Err(why);
@@ -1246,6 +1264,40 @@ impl SolidCraftWriter {
             prefix.as_ref().unwrap_or(history),
             history::infer::MEASURE_BUDGET,
         ))
+    }
+
+    /// Whether the replay through the feature `id` makes the bodies of this part that the design
+    /// stores right after the feature `source`. `None` when none are known there.
+    fn after_feature_shown(
+        &self,
+        model: &Model,
+        history: &history::History,
+        id: u64,
+        source: &str,
+        step: &str,
+        stored: &DesignStates<'_>,
+    ) -> Option<Result<(), String>> {
+        let state = stored.after(model, source)?;
+        let prefix = through_last(history, &[id]);
+        let shown = || {
+            if let Some(why) = self.memory_refusal() {
+                return Err(why);
+            }
+            let cli = self
+                .selected_evaluator(&self.verification)
+                .map_err(|_| history::infer::NOT_REPLAYED.to_owned())?;
+            let design = self
+                .history_design(
+                    model,
+                    prefix.as_ref().unwrap_or(history),
+                    step,
+                    Live::History,
+                    false,
+                )
+                .map_err(|why| format!("the history up to it could not be written: {why}"))?;
+            verify::states::shows(cli.as_ref(), self.timeout, &design, &state, true)
+        };
+        Some(shown().map_err(|why| format!("right after it, {why}")))
     }
 
     /// Where the extended profile of the open cut `id` meets a second part of the body, read from
@@ -3275,7 +3327,7 @@ impl SolidCraftWriter {
         stopped: &history::Mapping,
         losses: &[dutchman_core::Loss],
     ) -> Result<Option<(history::Mapping, Report, Option<verify::Outcome>)>, Error> {
-        let (model, step, progress) = (host.model, host.step, host.progress);
+        let (model, step, stored, progress) = (host.model, host.step, host.stored, host.progress);
         let whole = stopped
             .result
             .as_ref()
@@ -3306,7 +3358,7 @@ impl SolidCraftWriter {
                 mapping.result = Err(why);
             }
         }
-        self.prove_blends(model, &mut mapping, step, progress)?;
+        self.prove_blends(model, &mut mapping, step, stored, progress)?;
         let Ok(history) = &mapping.result else {
             return Ok(None);
         };
@@ -3539,7 +3591,7 @@ impl SolidCraftWriter {
                     mapping.result = Err(why);
                 }
             }
-            self.prove_blends(model, &mut mapping, step, progress)?;
+            self.prove_blends(model, &mut mapping, step, stored, progress)?;
             (mapping, notes)
         };
         if let (None, Ok(history)) = (&checked, &mut mapping.result) {
