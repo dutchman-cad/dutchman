@@ -139,22 +139,27 @@ generated in another component binds them to the feature that made them. A Combi
 when its input holds several bodies, as long as each body it selects is one an earlier feature
 named. The first body feature of a component is read against the bodies the model already held,
 so its new body keeps a name that a later cut or join of only some bodies can pick. An extrude,
-revolve, loft, or sweep that made several bodies at once does not say which is which. A later
-Combine that takes all the bodies of one extrude or revolve needs no such answer and maps: a join
-of all of them, or a cut, join, or intersection that uses all of them as tools. When a later step
-picks one of them, SolidCraft's replay up to the step that made them has to show it. Dutchman looks
-for up to eight of the flat faces stored for that body, those whose whole boundary it can read:
-exactly one rebuilt body has to have all of them. One that no rebuilt body has, as where SolidCraft
-leaves a flat face divided, is passed over when at least three others are found for it. The name
-then goes to that solid, also when the step already named its bodies in another order. A body the replay does not show keeps the name its
-step gives it now, or has none. When the replay shows that the step's names are on the wrong solids
-and more than one body is not shown, or SolidCraft makes more or fewer solids, those bodies lose
-their names. The history stops at a step that picks a body without a name, and the reason names the
-step that made it and why no replay showed it. Tools that a Combine of all the bodies keeps get
-their own names and colors only when a replay shows them; otherwise they are numbered, and the
-Combine stays editable. This needs a SolidCraft CLI and verification left on. Each history gets up to 16 such replays,
-which share 240 SolidCraft calls and two minutes; bodies made by later steps stay as they are.
-The pieces of cuts and splits have an allowance of their own, which they share: 8 replays, 120 calls
+revolve, loft, or sweep that made several bodies at once does not say which is which, and neither
+does a pattern of bodies. A later Combine that takes all the bodies of one extrude or revolve, or
+all the copies of one pattern, needs no such answer and maps: a join of all of them, or a cut,
+join, or intersection that uses all of them as tools. For a pattern of bodies, SolidCraft has to
+make as many copies as the source stores, in rows or on a circle, also with places left out, and
+it needs SolidCraft 0.69 or newer; an only copy that a later step picks keeps its own name, or is
+called "Body N" where SolidCraft could have given that name to an earlier body. When a later step
+picks one of several, SolidCraft's replay up to the step that made them has to show it. Dutchman
+looks for up to eight of the flat faces stored for that body, those whose whole boundary it can
+read: exactly one rebuilt body has to have all of them. One that no rebuilt body has, as where
+SolidCraft leaves a flat face divided, is passed over when at least three others are found for
+it. The name then goes to that solid, also when the step already named its bodies in another
+order. A body the replay does not show keeps the name its step gives it now, or has none. When
+the replay shows that the step's names are on the wrong solids and more than one body is not
+shown, or SolidCraft makes more or fewer solids, those bodies lose their names. The history stops
+at a step that picks a body without a name, and the reason names the step that made it and why no
+replay showed it. Tools that a Combine of all the bodies keeps get their own names and colors
+only when a replay shows them; otherwise they are numbered, and the Combine stays editable. This
+needs a SolidCraft CLI and verification left on. Each history gets up to 16 such replays, which
+share 240 SolidCraft calls and two minutes; bodies made by later steps stay as they are. The
+pieces of cuts and splits have an allowance of their own, which they share: 8 replays, 120 calls
 and one minute.
 Both pieces of a body split by a plane can be picked too, also one that a later step removes: the
 shapes stored before and after the split show the side each piece is on. Where a split leaves
@@ -828,6 +833,11 @@ facing the piece that the source treats as the split body: the one with its id, 
 Where several pieces lie on one side, SolidCraft's replay has to show each of them when a later step
 picks one. The plane is turned to face the split body then too, when that shows it in front. A piece whose body
 has a placement of its own is placed by it first, so a piece of a moved body is named too.
+A Split Body that cuts several bodies by one plane and keeps every piece is written as one split for
+each body, named after the source's (`Split1 (body 1)`, …, and `Split1` for the last). The shapes stored
+before and after it have to show two pieces of each body, one on each side of the plane, and earlier
+steps must have built each body; otherwise it stops with a named reason. This needs SolidCraft 0.69 or
+newer.
 A Split Body by a plane needs only the list of bodies right before it, so it also works when that
 model is too large to read face by face. A Split Face whose tool is picked as a body by Fusion's own
 record is left out with its reason, and the features after it can keep their history.
