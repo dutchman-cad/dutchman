@@ -2117,6 +2117,59 @@ fn fusion_component_markers_and_positions_preserve_body_history() {
     assert!(!codes(&report).contains(&CODE_FEATURE.to_owned()));
 }
 
+/// Two extrudes with `between` and the second one's profile between them.
+fn two_extrudes_around(between: Value) -> CadIr {
+    design_only(
+        vec![
+            feature(1, "First body", extrude(1, Some(blind(3.0)), new_body())),
+            feature(2, "Between", between),
+            feature(3, "Later body", extrude(2, Some(blind(5.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 3)],
+        None,
+    )
+}
+
+#[test]
+fn a_native_step_passes_where_its_marker_says_it_changes_no_body() {
+    for (marker, row) in [
+        ("grounding", Some("tree_node")),
+        ("reference_image", Some("reference_image")),
+        ("component_creation", Some("insert_component")),
+        ("position_capture", None),
+    ] {
+        // The marker decides, not the kind.
+        for native_kind in ["f3d:Ground", "test:renamed"] {
+            let mut step = native(native_kind);
+            step["value"]["marker"] = json!(marker);
+            let mut ir = two_extrudes_around(step);
+            let mut report = Report::default();
+            let written = project(&mut ir, &mut report).unwrap();
+            assert_eq!(written.unprojected, 0, "{marker}: {report:?}");
+            let kinds: Vec<_> = rows(&ir).iter().map(row_operation_kind).collect();
+            let mut expected = vec!["sketch", "extrude"];
+            expected.extend(row);
+            expected.extend(["sketch", "extrude"]);
+            assert_eq!(kinds, expected, "{marker} {native_kind}");
+            assert!(!codes(&report).contains(&CODE_FEATURE.to_owned()));
+        }
+    }
+}
+
+#[test]
+fn a_native_step_without_a_marker_still_stops_the_history() {
+    for native_kind in ["f3d:Ground", "f3d:BodyToComponent", "f3d:Canvas"] {
+        let mut ir = two_extrudes_around(native(native_kind));
+        let mut report = Report::default();
+        let written = project(&mut ir, &mut report).unwrap();
+        assert_eq!(written.unprojected, 1, "{native_kind}");
+        assert!(codes(&report).contains(&CODE_FEATURE.to_owned()));
+        let step = &rows(&ir)[2];
+        assert_eq!(operation(step)["value"]["kind"], native_kind);
+        assert!(operation(step)["value"]["projection_reason"].is_string());
+    }
+}
+
 #[test]
 fn only_exact_fusion_timeline_native_kinds_are_non_geometric() {
     for kind in [

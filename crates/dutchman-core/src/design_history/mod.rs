@@ -66,6 +66,7 @@ pub(crate) mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cadmpeg_ir::design::feature::TimelineMarker;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
@@ -1061,6 +1062,9 @@ impl Plan {
                     return;
                 }
                 Some("f3d:Position") => return,
+                _ if ops::timeline_marker(operation) == Some(TimelineMarker::PositionCapture) => {
+                    return;
+                }
                 _ => {}
             }
         }

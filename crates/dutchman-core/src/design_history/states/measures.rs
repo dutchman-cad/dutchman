@@ -614,19 +614,23 @@ fn only_occurrences(operation: &FeatureOperation) -> bool {
                 | OperationFamily::MirrorComponents
                 | OperationFamily::RigidGroup
         ),
-        FeatureOperation::Native { kind, .. } => OCCURRENCE_ITEMS.contains(&kind.as_str()),
+        FeatureOperation::Native { kind, marker, .. } => {
+            marker.is_some() || OCCURRENCE_ITEMS.contains(&kind.as_str())
+        }
         _ => false,
     }
 }
 
 /// Whether an operation may move an existing body to another component. Such an item stores no
 /// state of its own, and cadmpeg then gives the body its final owner at every earlier step
-/// without saying so. Only native items can: a body-to-component item, or one whose kind isn't
-/// known to do something else.
+/// without saying so. Only native items without a marker can: a body-to-component item, or one
+/// whose kind isn't known to do something else.
 fn gives_bodies(operation: &FeatureOperation) -> bool {
     match operation {
-        FeatureOperation::Native { kind, .. } => {
-            !OCCURRENCE_ITEMS.contains(&kind.as_str()) && !BODY_ITEMS.contains(&kind.as_str())
+        FeatureOperation::Native { kind, marker, .. } => {
+            marker.is_none()
+                && !OCCURRENCE_ITEMS.contains(&kind.as_str())
+                && !BODY_ITEMS.contains(&kind.as_str())
         }
         _ => false,
     }
