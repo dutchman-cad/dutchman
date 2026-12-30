@@ -302,10 +302,13 @@ fn project_operation(
                 }
                 None => json!({"kind":"unresolved"}),
             };
-            Ok((
-                json!({"kind":"base_feature","value":{"bodies":bodies}}),
-                Vec::new(),
-            ))
+            let mut held = json!({"bodies":bodies});
+            if let (Some(why), Some(fields)) =
+                (super::body::pasted::note(operation), held.as_object_mut())
+            {
+                fields.insert("unsourced".into(), json!(why));
+            }
+            Ok((json!({"kind":"base_feature","value":held}), Vec::new()))
         }
         Some("primitive") => {
             let value = payload(operation);

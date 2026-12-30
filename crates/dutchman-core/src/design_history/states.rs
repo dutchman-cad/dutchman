@@ -129,7 +129,7 @@ const KEPT_RECORDS: usize = 600_000;
 const FEWEST_KEPT_STATES: usize = 4;
 
 pub(super) use hole_change::{HoleChange, NoChange};
-pub(super) use pasted::Paste;
+pub(super) use pasted::{Paste, SEVERAL};
 pub(crate) use qualified::Doubts;
 
 /// A body only a stored state of the history holds.
