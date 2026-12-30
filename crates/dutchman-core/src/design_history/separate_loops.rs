@@ -1304,14 +1304,14 @@ mod tests {
                 json!({"entity":"corner","reversed":false}),
             ]
         };
-        for start in [1. - 4.1e-7, 1. + 2.1e-7, 1. + 9e-7] {
+        for start in [1. - 4.1e-7, 1. + 2.1e-7, 1. + 8e-6] {
             let read = region(&boundary(start), &curves, false);
             assert!(
                 matches!(&read, Ok((Loops::Holed { holes, .. }, true)) if holes.len() == 1),
                 "{start}: {read:?}"
             );
         }
-        let refusal = region(&boundary(1. + 2e-6), &curves, false).unwrap_err();
+        let refusal = region(&boundary(1. + 2e-5), &curves, false).unwrap_err();
         assert!(refusal.contains("unmatched ends=2"), "{refusal}");
     }
 

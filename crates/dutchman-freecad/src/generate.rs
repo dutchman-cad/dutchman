@@ -140,6 +140,8 @@ fn unsupported(kind: &str, row: &Value) -> Option<String> {
             let layout = row.get("pattern")?;
             if text(layout, "type") == Some("path") {
                 "patterns along a path"
+            } else if layout.get("skip").is_some() {
+                "patterns that leave out some of their copies"
             } else {
                 layout
                     .get("alignment")
