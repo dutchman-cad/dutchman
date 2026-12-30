@@ -2119,6 +2119,18 @@ impl<'a> Plan<'a> {
                     "the zero helix taper is kept as its resolved angle; later changes to its parameter do not carry over",
                 );
             }
+            if normalized
+                .pointer("/value/helix/hand/kind")
+                .and_then(Value::as_str)
+                == Some("parameter")
+            {
+                report.push_coded(
+                    Severity::Degraded,
+                    &header.name,
+                    "design-history/helix-hand-resolved",
+                    "the helix keeps its resolved turning direction; later changes to its parameter do not carry over",
+                );
+            }
             if kind(&normalized) == Some("sweep") {
                 for what in sweep::fixed_dimensions(&normalized) {
                     report.push_coded(

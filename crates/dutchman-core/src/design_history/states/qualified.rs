@@ -465,7 +465,8 @@ impl Qualifiers {
             let (from, text) = addressed(&loss.detail);
             // Another document's loss, unless it can only be this one's.
             let ours = match from {
-                Some(from) => from == name,
+                // Newer cadmpeg versions quote the name.
+                Some(from) => from == name || from == format!("{name:?}"),
                 None => top,
             };
             let scoped = text
