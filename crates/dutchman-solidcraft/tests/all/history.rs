@@ -14786,6 +14786,42 @@ fn flanged_cube(thickness: f64, side: &str) -> Model {
 }
 
 #[test]
+fn sheet_parts_of_an_assembly_keep_their_own_gap() {
+    let _integration_test = crate::parallel_test();
+    // Both sheets are 10 mm thick, and only the second one states another gap.
+    let mut model = assembly_of_histories();
+    for (part, gap) in model
+        .assembly
+        .as_mut()
+        .unwrap()
+        .parts
+        .iter_mut()
+        .zip([1.0, 3.0])
+    {
+        let mut wire = unshared_value(&flanged_cube(10.0, "forward").ir).unwrap();
+        wire["model"]["parameters"].as_array_mut().unwrap().push(
+            json!({"id": "f3d:model:parameter#90", "owner": null, "ordinal": 90,
+                "name": "GapSize", "expression": format!("{gap} mm"),
+                "value": {"kind": "length", "value": gap}, "dependencies": [], "properties": {}}),
+        );
+        *part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    }
+    let (document, _) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let rules = document["sheet"]["rules"].as_array().unwrap();
+    let gaps: Vec<_> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|feature| feature.get("rule"))
+        .map(|name| &rules.iter().find(|rule| &rule["name"] == name).unwrap()["gap"])
+        .collect();
+    assert_eq!(gaps, ["1 mm", "3 mm"]);
+}
+
+#[test]
 fn a_base_flange_becomes_a_solidcraft_sheet_under_a_rule_of_its_thickness() {
     let _integration_test = crate::parallel_test();
     let (document, report) = convert(

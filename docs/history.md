@@ -1126,7 +1126,8 @@ inside bend radius, and any supplied K-factor become a separate sheet rule. A fl
 own bend radius keeps it in place of its rule's. An edge flange whose rule states a K-factor maps
 only onto a sheet with the same one, because SolidCraft's edge flange has none of its own. Flanges
 with a sharp bend (radius 0) are not supported yet; a flat sheet under a rule of sharp bends maps,
-with SolidCraft's own bend radius in its rule.
+with SolidCraft's own bend radius in its rule. The parts of an assembly share a rule only where
+all its settings are the same; otherwise the second rule gets a number after its name.
 
 A wall FreeCAD's sheet metal add-on made stands on an ordinary pad. When cadmpeg states such a
 wall as a flange and the target is SolidCraft 0.69 or newer, the pad is written as a base flange

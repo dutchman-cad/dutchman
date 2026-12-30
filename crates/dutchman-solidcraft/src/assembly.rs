@@ -2262,6 +2262,7 @@ impl Builder<'_> {
             None,
             "a step is written before what it uses"
         );
+        history.share_sheet_rules(&mut self.sheet_rules);
         self.features.append(&mut history.features);
         if let Some(bodies) = history
             .replayed_bodies
@@ -2279,15 +2280,6 @@ impl Builder<'_> {
             }));
         }
         self.params.append(&mut history.params);
-        for rule in history.sheet_rules.drain(..) {
-            if !self
-                .sheet_rules
-                .iter()
-                .any(|known| known.get("name") == rule.get("name"))
-            {
-                self.sheet_rules.push(rule);
-            }
-        }
         self.looks.append(&mut history.looks);
         self.face_looks.append(&mut history.face_looks);
         self.report
