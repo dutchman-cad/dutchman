@@ -83,6 +83,14 @@ impl Curve {
         self.length
     }
 
+    /// Whether `edge`, which has the curve's ends, runs along it: its point halfway lies on the
+    /// curve, as far as the stored curve itself is exact, and its polyline is as long.
+    pub(super) fn is_rebuilt_as(&self, edge: &ReplayedEdge) -> bool {
+        self.gap(edge.mid) <= END
+            && edge.length >= LEAST * self.length
+            && edge.length <= self.length + END
+    }
+
     /// How far `point` is from the curve.
     fn gap(&self, point: V3) -> f64 {
         self.path
@@ -321,6 +329,97 @@ mod tests {
         let spline = spline();
         let half = spline.curve.as_ref().unwrap().half;
         assert!(!super::near(half, spline.point));
+    }
+
+    #[test]
+    fn a_result_sample_matches_the_edge_that_runs_along_its_curve() {
+        let ends = ([0.0; 3], [10.0, 0.0, 0.0]);
+        let point = [3.5, 3.0, 0.0];
+        let mut sample = xyz(point);
+        sample[super::super::RESULT_EDGE] = json!({"start": xyz(ends.0), "end": xyz(ends.1),
+            "carrier": {"curve": spline_carrier(), "range": [0.0, 1.0]}});
+        let input = spline();
+        let half = input.curve.as_ref().unwrap().half;
+        let matches = |edge: ReplayedEdge, left: &mut usize| {
+            let bodies = vec![("Part".to_owned(), vec![edge])];
+            super::super::result_curve_matches(&sample, point, &bodies, left)
+        };
+        let mut left = 9;
+        // Halfway along the edge, which is not the stored sample.
+        assert!(!super::super::result_sample_matches(
+            point,
+            &vec![("Part".to_owned(), vec![rebuilt(&input, half)])]
+        ));
+        assert!(matches(rebuilt(&input, half), &mut left));
+        let turned = ReplayedEdge {
+            start: ends.1,
+            end: ends.0,
+            ..rebuilt(&input, half)
+        };
+        assert!(matches(turned, &mut left));
+        assert_eq!(left, 7);
+        // Off the curve, bent the other way, much shorter, or with another end.
+        let off = [half[0], half[1] + 0.01, half[2]];
+        assert!(!matches(rebuilt(&input, off), &mut left));
+        assert!(!matches(
+            rebuilt(&input, [half[0], -half[1], half[2]]),
+            &mut left
+        ));
+        let short = ReplayedEdge {
+            length: input.length * 0.9,
+            ..rebuilt(&input, half)
+        };
+        assert!(!matches(short, &mut left));
+        let moved = ReplayedEdge {
+            end: [10.0, 0.0, 0.5],
+            ..rebuilt(&input, half)
+        };
+        assert!(!matches(moved, &mut left));
+        // An edge with other ends needs no look at the curve, and there is an end to those.
+        assert_eq!(left, 4);
+        assert!(!matches(rebuilt(&input, half), &mut 0));
+    }
+
+    #[test]
+    fn a_shallow_result_curve_is_compared_too() {
+        // It rises 0.05 mm over 100 mm, which adds less to its length than counts as bent.
+        let ends = ([0.0; 3], [100.0, 0.0, 0.0]);
+        let point = [35.0, 0.05, 0.0];
+        let mut sample = xyz(point);
+        let poles = [xyz([0.0; 3]), xyz([20.0, 0.1, 0.0]), xyz([100.0, 0.0, 0.0])];
+        sample[super::super::RESULT_EDGE] = json!({"start": xyz(ends.0), "end": xyz(ends.1),
+            "carrier": {"range": [0.0, 1.0], "curve": {"kind": "nurbs", "degree": 2,
+                "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], "periodic": false,
+                "poles": {"kind": "polynomial", "points": poles}}}});
+        for (mid, runs) in [([50.0, 0.04616, 0.0], true), ([50.0, 0.0, 0.0], false)] {
+            let edge = ReplayedEdge {
+                start: ends.0,
+                end: ends.1,
+                mid,
+                length: 100.0 + 8.6e-5,
+                name: String::new(),
+                index: None,
+                circle: None,
+            };
+            assert!(super::super::straight(&edge));
+            let bodies = vec![("Part".to_owned(), vec![edge])];
+            assert_eq!(
+                super::super::result_curve_matches(&sample, point, &bodies, &mut 1),
+                runs,
+                "{mid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn long_splines_and_other_curves_are_left_out() {
+        let carrier = |kind: &str, count: usize| json!({"curve": {"kind": kind, "poles": {"points": vec![0; count]}}});
+        let mut left = 1500;
+        let mut takes =
+            |kind, count| super::super::takes_result_curve(&carrier(kind, count), &mut left);
+        assert!(takes("ellipse", 0) && takes("nurbs", 900));
+        assert!(!takes("nurbs", 1001) && !takes("nurbs", 900) && !takes("circle", 0));
+        assert_eq!(left, 599);
     }
 
     #[test]
