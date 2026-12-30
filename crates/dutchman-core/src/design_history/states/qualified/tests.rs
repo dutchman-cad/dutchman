@@ -390,6 +390,55 @@ fn a_derived_base_whose_history_was_assumed_gives_no_evidence_at_its_step() {
         assert_eq!(found.of(SCOPE, |_| true), None);
         assert_eq!(found.unreadable().len(), 1);
     }
+    // A use that needs the state proven finds that step in doubt, and no other.
+    let doubts = |detail: &str| {
+        let mut report = Report::default();
+        report.push_coded(Severity::Info, code, code, detail);
+        Doubts::read(report.losses(), &design)
+    };
+    let inserted = "f3d:Bracket/1@design:feature#1";
+    let own = doubts(&text(record));
+    let unproven = own.unproven(&feature_id(1));
+    assert_eq!(unproven.inferred, BTreeSet::from([feature_id(1)]));
+    assert!(!unproven.all && *own.unproven(inserted) == Default::default());
+    // No step of a merged design has that record here, so it can be any of them.
+    let merged = doubts(&other);
+    assert!(merged.unproven(inserted).all);
+    assert_eq!(*merged.unproven(&feature_id(1)), Default::default());
+    assert!(doubts(&text("f3d:other#1")).unproven(&feature_id(1)).all);
+}
+
+#[test]
+fn only_an_assumed_owner_puts_the_component_of_a_body_in_doubt() {
+    let read = |code: &str, detail: &str| {
+        let mut report = Report::default();
+        report.push_coded(Severity::Info, code, code, detail);
+        Doubts::read(report.losses(), &block(None))
+    };
+    let assumed = read(
+        "f3d/history.state-owner-assumed",
+        &format!("scope {SCOPE}: the states after its timeline items give the bodies test:model:body#1 of {STREAM} the owner {SCOPE} of the current bodies of that history; the file states no owner for them."),
+    );
+    // The shapes of the states are as sure as before.
+    assert!(assumed.doubts_no_body());
+    assert!(assumed.owner_assumed(&feature_id(1), "test:model:body#1"));
+    assert!(!assumed.owner_assumed(&feature_id(1), "test:model:body#2"));
+    // A loss that only counts bodies can mean any of them.
+    let code = "f3d/assembly.component-body-owner-unresolved";
+    let text = "2 solved body binding(s) have no unique admitted Body-container component owner.";
+    let counted = read(code, text);
+    let body = "test:model:body#2";
+    let own = "f3d:design:feature#1";
+    let inserted = "f3d:Bracket/1@design:feature#1";
+    assert!(counted.doubts_no_body() && counted.owner_assumed(own, body));
+    assert!(!counted.owner_assumed(inserted, body));
+    // The same in a design merged into this one is about the steps of that one.
+    let other = read(code, &format!("xref Bracket: {text}"));
+    assert!(!other.owner_assumed(own, body));
+    assert!(other.owner_assumed(inserted, body));
+    let mut both = Doubts::default();
+    both.add(counted);
+    assert!(both.owner_assumed(own, body));
 }
 
 #[test]

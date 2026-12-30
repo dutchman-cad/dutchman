@@ -1212,19 +1212,320 @@ fn displaced_start_checkpoint_crosses_only_bodyless_steps() {
         .is_none());
 }
 
+/// Gives the first body of `records` the name `name` and stands it elsewhere.
+fn change(records: &mut Value, name: &str) {
+    records["bodies"][0]["name"] = json!(name);
+    records["bodies"][0]["transform"] = json!([
+        [1.0, 0.0, 0.0, 5.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0]
+    ]);
+}
+
 #[test]
-fn pattern_result_inventory_uses_its_exact_state_even_for_existing_bodies() {
-    let ir = history(|earlier, _| vec![state(1, 1, earlier), state(2, 2, earlier)]);
-    let index = super::StateIndex::new(&ir);
-    let result = index.result_bodies(&feature_id(2)).unwrap();
-    assert_eq!(result.len(), 1);
-    assert_eq!(result[0].evaluation, "test:design:evaluation#2");
-    assert_eq!(result[0].id, "synthetic:earlier:body#0");
-    assert!(index.made_by(&feature_id(2)).is_empty());
-    let missing = history(|earlier, _| vec![state(1, 1, earlier)]);
-    assert!(super::StateIndex::new(&missing)
-        .result_bodies(&feature_id(2))
-        .is_none());
+fn a_rewrite_lists_the_changed_bodies_and_leaves_the_others_and_the_wires_out() {
+    let named = |records: &Value, name: &str| -> Value {
+        let text = serde_json::to_string(records).unwrap();
+        serde_json::from_str(&text.replace("synthetic:earlier:", name)).unwrap()
+    };
+    let add = |records: &mut Value, more: &Value| {
+        for (arena, rows) in more.as_object().unwrap() {
+            let rows = rows.as_array().unwrap().iter().cloned();
+            records[arena].as_array_mut().unwrap().extend(rows);
+        }
+    };
+    let wired = |mut records: Value| {
+        let wire = json!({"id": "synthetic:saved:body#0", "kind": "wire"});
+        records["bodies"].as_array_mut().unwrap().push(wire);
+        records
+    };
+    let ir = history(|earlier, _| {
+        let other = named(earlier, "synthetic:other:");
+        let mut before = earlier.clone();
+        add(&mut before, &other);
+        let mut after = before.clone();
+        change(&mut after, "Grid");
+        // Another name and color are no change of the shape.
+        after["bodies"][1]["name"] = json!("Lid");
+        after["bodies"][1]["visible"] = json!(false);
+        add(&mut after, &named(earlier, "synthetic:made:"));
+        vec![state(1, 1, &wired(before)), state(2, 2, &wired(after))]
+    });
+    let rewritten = super::StateIndex::new(&ir)
+        .rewritten(&feature_id(2))
+        .unwrap();
+    let (earlier, other) = ("synthetic:earlier:body#0", "synthetic:other:body#0");
+    assert_eq!(rewritten.held, [earlier, other]);
+    assert_eq!(rewritten.replaced, [earlier]);
+    // Its edges are known by the body that held them; those of the other one are not there.
+    assert_eq!(rewritten.edges.len(), 12);
+    assert!(rewritten
+        .edges
+        .iter()
+        .all(|(edge, body)| { edge.starts_with("synthetic:earlier:") && body == earlier }));
+    let made = "synthetic:made:body#0";
+    assert_eq!(
+        rewritten.results,
+        [
+            (earlier.to_owned(), Some("Grid".to_owned())),
+            // The copy keeps the name of the cube it was made from.
+            (made.to_owned(), Some("unit cube".to_owned()))
+        ]
+    );
+}
+
+#[test]
+fn a_rewritten_body_of_another_component_is_refused() {
+    let ir = history(|_, _| Vec::new());
+    let other = ir
+        .model
+        .product_definitions
+        .iter()
+        .map(|definition| definition.id.as_str())
+        .find(|id| *id != SCOPE)
+        .unwrap()
+        .to_owned();
+    for (owner, own) in [(None, true), (Some(other), false)] {
+        let ir = history(|earlier, _| {
+            let mut after = earlier.clone();
+            change(&mut after, "Grid");
+            let mut second = state(2, 2, &after);
+            if let Some(owner) = &owner {
+                second["content"]["delta"]["owners"] = json!({"synthetic:earlier:body#0": owner});
+            }
+            vec![state(1, 1, earlier), second]
+        });
+        let index = super::StateIndex::new(&ir);
+        let change = index.rewritten(&feature_id(2)).unwrap();
+        let stays = index.stays_in_component(&feature_id(2), &change);
+        assert_eq!(stays.is_ok(), own, "{stays:?}");
+    }
+}
+
+/// The states of a body that the second of three steps changes, each a step by its number.
+fn three_steps(third: Value) -> CadIr {
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Hole", extrude(2, Some(blind(2.0)), cut())),
+            feature(3, "Third", third),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let before = elsewhere(&ir);
+    let mut after = before.clone();
+    change(&mut after, "Grid");
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, 1, &before), state(2, 2, &after)]);
+    crate::ir_wire::from_str(&wire.to_string()).unwrap()
+}
+
+fn doubts(ir: &CadIr, code: &str, detail: &str) -> super::Doubts {
+    let mut report = crate::Report::default();
+    report.push_coded(crate::Severity::Info, "history", code, detail);
+    super::Doubts::read(report.losses(), ir)
+}
+
+#[test]
+fn a_rewrite_needs_states_the_file_itself_places() {
+    const STREAM: &str = "Asset[Active]/Breps.BlobParts/BREP.1.smbh";
+    let ir = three_steps(extrude(2, Some(blind(1.0)), cut()));
+    let timeline = ir.design.scopes[0].roots[0].as_str().to_owned();
+    let inferred = |step: u32| {
+        (
+            "f3d/history.state-inferred",
+            format!("scope {SCOPE}: the state after feature {} is taken to be state 7 of {STREAM}: its parameter scope binds none of them.", feature_id(step)),
+        )
+    };
+    let short = |step: u32| {
+        (
+            "f3d/history.state-tail-assumed",
+            format!("scope {SCOPE}: no timeline position joins the states 8, 9 of {STREAM}, which it stores after state 7 of feature {}. They are the states of scopes that the timeline does not list.", feature_id(step)),
+        )
+    };
+    let damaged = "An ASM history span remains opaque because record framing failed: x.";
+    for ((code, detail), usable) in [
+        // The state before the step, the one after it, and a later one.
+        (inferred(1), false),
+        (inferred(2), false),
+        (inferred(3), true),
+        (short(1), false),
+        (short(2), false),
+        (short(3), true),
+        (
+            (
+                "f3d/history.state-inferred",
+                format!("scope {SCOPE}: worded in another way."),
+            ),
+            false,
+        ),
+        (
+            ("f3d/history.record-framing-failed", damaged.to_owned()),
+            false,
+        ),
+        (
+            (
+                "f3d/history.record-framing-failed",
+                format!("xref Bracket: {damaged}"),
+            ),
+            true,
+        ),
+        (
+            (
+                "f3d/history.rollback-unread",
+                format!("timeline {timeline}: rollback marker not read"),
+            ),
+            false,
+        ),
+        (
+            (
+                "f3d/history.rollback-bound-unread",
+                "timeline test:other: the item is unread".to_owned(),
+            ),
+            false,
+        ),
+    ] {
+        let mut index = super::StateIndex::new(&ir);
+        assert!(index.rewritten(&feature_id(2)).is_ok());
+        index.doubt(doubts(&ir, code, &detail));
+        let read = index.rewritten(&feature_id(2));
+        assert_eq!(read.is_ok(), usable, "{detail}");
+        // The readings that ask less keep what they had.
+        assert!(!index.rests_on_assumed(&feature_id(2)), "{detail}");
+        assert!(index.touched_bodies(&feature_id(2)).is_ok());
+    }
+}
+
+#[test]
+fn a_later_step_that_may_give_the_body_away_leaves_its_owner_unknown() {
+    let body_to_component = || crate::design_history::tests::native("f3d:BodyToComponent");
+    let stays = |ir: &CadIr| {
+        let index = super::StateIndex::new(ir);
+        let change = index.rewritten(&feature_id(2)).unwrap();
+        index.stays_in_component(&feature_id(2), &change).is_ok()
+    };
+    assert!(stays(&three_steps(extrude(2, Some(blind(1.0)), cut()))));
+    let given = three_steps(body_to_component());
+    assert!(!stays(&given));
+    // With one component there is no other to give it to.
+    let mut single = given.clone();
+    single
+        .model
+        .product_definitions
+        .retain(|definition| definition.id.as_str() == SCOPE);
+    assert!(stays(&single));
+    // A body that is gone before that step is not the one it moves.
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Hole", extrude(2, Some(blind(2.0)), cut())),
+            feature(3, "Join", extrude(2, Some(blind(1.0)), cut())),
+            feature(4, "Give", body_to_component()),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let before = elsewhere(&ir);
+    let mut after = before.clone();
+    change(&mut after, "Grid");
+    let other = named_body(&before, "other");
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([
+        state(1, 1, &before),
+        state(2, 2, &after),
+        state(3, 3, &other)
+    ]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    assert!(stays(&ir));
+}
+
+#[test]
+fn an_assumed_owner_is_a_doubt_only_beside_another_component() {
+    let body = "synthetic:earlier:body#0";
+    let several = three_steps(extrude(2, Some(blind(1.0)), cut()));
+    let mut single = several.clone();
+    single
+        .model
+        .product_definitions
+        .retain(|definition| definition.id.as_str() == SCOPE);
+    let named = format!("scope {SCOPE}: the states after its timeline items give the consumed bodies {body} of x/BREP.1.smbh the owner {SCOPE} that their entity cluster places them in, because their body-map pairs state no Body-container component owner.");
+    let counted =
+        "2 solved body binding(s) have no unique admitted Body-container component owner.";
+    let code = "f3d/assembly.component-body-owner-fallback";
+    let unresolved = "f3d/assembly.component-body-owner-unresolved";
+    for (code, detail, sure) in [
+        (code, named, false),
+        (unresolved, counted.to_owned(), false),
+        // The owners of an inserted design say nothing about this one's.
+        (unresolved, format!("xref Bracket: {counted}"), true),
+    ] {
+        for (ir, expected) in [(&several, sure), (&single, true)] {
+            let mut index = super::StateIndex::new(ir);
+            index.doubt(doubts(ir, code, &detail));
+            let change = index.rewritten(&feature_id(2)).unwrap();
+            let stays = index.stays_in_component(&feature_id(2), &change);
+            assert_eq!(stays.is_ok(), expected, "{detail}");
+        }
+    }
+}
+
+#[test]
+fn a_part_slice_rewrites_only_bodies_the_part_ends_with() {
+    let whole = history(|_, _| Vec::new());
+    let cube = crate::ir_wire::to_value(&whole).unwrap()["geometry"].clone();
+    let hole = || extrude(2, Some(blind(1.0)), cut());
+    let given = || crate::design_history::tests::native("f3d:BodyToComponent");
+    for (own, last, foreign) in [
+        (true, hole(), false),
+        (false, hole(), true),
+        // The part ends with the body because a later step gave it to the part.
+        (true, given(), true),
+    ] {
+        let mut wire = crate::ir_wire::to_value(&three_steps(last)).unwrap();
+        let earlier = elsewhere(&whole);
+        let before = if own { &cube } else { &earlier };
+        let mut after = before.clone();
+        change(&mut after, "Grid");
+        wire["design"]["evaluations"] = json!([state(1, 1, before), state(2, 2, &after)]);
+        let timeline = wire["design"]["containers"][0]["value"]["id"].to_string();
+        let text = wire
+            .to_string()
+            .replace(&timeline, "\"dutchman:slice:container#timeline\"");
+        let ir = crate::ir_wire::from_str(&text).unwrap();
+        assert!(crate::assembly::is_slice(&ir.design));
+        let index = super::StateIndex::new(&ir);
+        let change = index.rewritten(&feature_id(2)).unwrap();
+        let stays = index.stays_in_component(&feature_id(2), &change);
+        assert_eq!(stays.is_err(), foreign, "{stays:?}");
+    }
+}
+
+#[test]
+fn a_rewrite_by_the_last_step_leaves_the_finished_design() {
+    let ir = history(|_, _| Vec::new());
+    let geometry = crate::ir_wire::to_value(&ir).unwrap()["geometry"].clone();
+    let ir = history(|_, _| {
+        let mut before = geometry.clone();
+        change(&mut before, "Seed");
+        vec![state(1, 1, &before)]
+    });
+    // Nothing says that the finished design is what the last step left.
+    assert!(super::StateIndex::new(&ir)
+        .rewritten(&feature_id(2))
+        .is_err());
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let cube = "synthetic:cube:body#0";
+    wire["design"]["scopes"][0]["current"] = json!([{"status": "current",
+        "at": {"kind": "after", "value": {"kind": "feature", "value": feature_id(2)}},
+        "bodies": [cube], "poses": []}]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let rewritten = super::StateIndex::new(&ir)
+        .rewritten(&feature_id(2))
+        .unwrap();
+    assert_eq!(rewritten.replaced, [cube]);
+    assert_eq!(rewritten.results.len(), 1);
+    assert_eq!(rewritten.results[0].0, cube);
 }
 
 #[test]
