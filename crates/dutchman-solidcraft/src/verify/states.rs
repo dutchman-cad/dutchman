@@ -862,7 +862,7 @@ mod tests {
         refused(&same, |step| step.complete = false, "closely enough");
         // Half of a bar, cut by a tilted plane where the source's cut is square: the volume and
         // the number of faces are the same, and the center is off by less than its allowance.
-        let half = |step: &mut StoredStep, inner: f64| {
+        fn half(step: &mut StoredStep, inner: f64) {
             let body = &mut step.bodies[0];
             let to = |x: f64| ([0.0; 3], [x, 50.0, 50.0]);
             body.bounds = Some(StoredBox {
@@ -871,7 +871,7 @@ mod tests {
             });
             body.volume = Some((1_250_000.0, 0.1));
             body.centroid = Some(([250.0, 25.0, 25.0], 1e-6));
-        };
+        }
         let bar = |end: f64, center: f64| {
             let row = serde_json::json!({"volume_mm3": 1_250_000.0, "area_mm2": 105_045.0,
                 "faces": 6, "center_of_mass": [center, 25, 25],
