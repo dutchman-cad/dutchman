@@ -1,8 +1,8 @@
 # Modules
 
 The included electronics module reads Altium boards (`.PcbDoc`) and projects (`.PrjPcb`),
-KiCad 4 to 10 boards (`.kicad_pcb`), Eagle boards (`.brd`, also from Fusion Electronics), and IPC-2581
-revision C files (`.xml`) and ODB++ jobs as a ZIP, both in millimeters. It also reads tscircuit boards (see
+KiCad 4 to 10 boards (`.kicad_pcb`), Eagle boards (`.brd`, also from Fusion Electronics), IPC-2581
+files (`.xml`, revisions B to C), and ODB++ jobs as a ZIP. It also reads tscircuit boards (see
 [tscircuit boards](#tscircuit-boards)).
 
 ## Infrastructure status and scope
@@ -56,7 +56,7 @@ A Dutchman release candidate may bundle a release candidate of the module (for e
 a final Dutchman release bundles a final module. A candidate module sorts below its final version,
 so the final module replaces it when it is published.
 The version a download bundles is pinned in `packaging/electronics.lock`: electronics module 0.3.0 in
-Dutchman 0.5.2 to 0.6.5, and 0.5.0 after that.
+Dutchman 0.5.2 to 0.6.5, 0.5.0 in 0.6.6, and 0.6.1 after that.
 A copy whose info fails or whose version is not SemVer is skipped with a report note, allowing the
 other copy to run. PATH is used only when neither copy exists, even if both copies fail info.
 Non-module companion programs keep the order: beside the program, per-user folder, then PATH.
