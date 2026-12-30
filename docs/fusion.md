@@ -5,7 +5,7 @@ cadmpeg's most complete native reader. This page says what Dutchman makes of wha
 gives and which upstream gaps remain. Improvements land in cadmpeg and reach Dutchman when the
 pin is bumped.
 
-State at the cadmpeg commit pinned in `Cargo.toml` (`dff3e1bcd7`, cadmpeg 0.7.8 with fixes from our fork):
+State at the cadmpeg commit pinned in `Cargo.toml` (`386d235a08`, cadmpeg 0.7.8 with fixes from our fork):
 tagged Fusion-history fork stack.
 More thread and hole forms, healed Delete Face operations, shell wall selections, loft
 sections and rails, circular pipes, and pattern placements decode for history mapping.
@@ -923,6 +923,9 @@ known, the font's nominal height is used with a degraded note, and a step that t
 letters is refused. See [Feature by feature](history.md#feature-by-feature) for the steps that
 can take letters.
 
+A text whose height or words follow a parameter is kept with the values it has now. Words that
+follow a parameter stay fixed in SolidCraft, and the report says so.
+
 Where a design's own history doesn't state the place of a text, the text is left out of its
 sketch with a degraded note that names what is missing, and the other curves stay. A step that
 takes the letters is not converted. An extrude of a region picked beside the text still is.
@@ -1360,7 +1363,9 @@ transform, and each component as a product definition.
   a contained pose inside an inserted design when that design has no current pose of its own. An inserted design's own current
   pose holds the design; its children still use their own poses or joints. A contained pose is
   matched within that design instance and its stored owner chain, so an
-  unrelated component or mirrored sibling does not inherit the pose. A part two joints would
+  unrelated component or mirrored sibling does not inherit the pose. A design can also state the
+  place of a part several insertions down. The part takes that place, and what holds it stays,
+  unless a later move of the insertion makes the statement older. A part two joints would
   place differently is reported, and the joint that cannot hold it is written suppressed:
   SolidCraft solves the joints when it opens a design, and the part stays where the file places
   it. Earlier internal joints are checked again after outer joints place their holders,
