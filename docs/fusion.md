@@ -153,9 +153,20 @@ step that made it and why no replay showed it. Tools that a Combine of all the b
 their own names and colors only when a replay shows them; otherwise they are numbered, and the
 Combine stays editable. This needs a SolidCraft CLI and verification left on. Each history gets up to 16 such replays,
 which share 240 SolidCraft calls and two minutes; bodies made by later steps stay as they are.
+The pieces of cuts and splits have an allowance of their own, which they share: 8 replays, 120 calls
+and one minute.
 Both pieces of a body split by a plane can be picked too, also one that a later step removes: the
-shapes stored before and after the split show the side each piece is on. Picking one body or one
-piece needs SolidCraft 0.69 or newer. Selecting the same body twice, or a native body reference
+shapes stored before and after the split show the side each piece is on. A cut can leave a body in
+several pieces too. When a later step picks a new one, the same kind of replay has to show every
+new piece. Where SolidCraft leaves the cut body's name on another piece than Fusion, the names change
+places, unless Fusion has a name of its own for one of the two. Picking one body or one piece needs
+SolidCraft 0.69 or newer. When a later step picks the body that is left of several a join makes into one, the join names them as its
+targets, that body first: SolidCraft keeps the first target the join meets, or the oldest body when
+none is named. Dutchman does so where SolidCraft would keep another body, or where the order it
+would take them in isn't known. The finished body then has the name and color Fusion keeps. This
+needs SolidCraft 0.69, and a join written as several features is left as it is. A stored body that
+the finished design no longer holds, such as a pasted body that a Combine uses up, gets a name when
+a later step can only be written with it. Selecting the same body twice, or a native body reference
 that resolves to no body, is
 not supported yet; Dutchman keeps the final geometry and reports the reason. Bodies a definition
 holds without being placed (stored frames) are placed with the occurrence that inserts them,
