@@ -5545,7 +5545,8 @@ fn a_radial_hole_on_a_historical_cylinder_needs_no_seam_edge() {
         axis_through([9.0, 5.0, 5.0], [1.0, 0.0, 0.0]),
     ] {
         let seamed = mapped_hole(&historical_hole(true, placement.clone())).unwrap();
-        // The two whole rims come first; the third edge is the seam.
+        // The two whole rims come first; the third edge is the seam. The fixture states the
+        // cylinder that the two equal rims share.
         let seamless = mapped_hole(&historical_hole_with(true, placement, |edges| {
             edges.truncate(2);
         }))

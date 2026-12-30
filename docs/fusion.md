@@ -463,12 +463,14 @@ axis takes its drilling side from the proven face. Non-planar faces other than t
 whole-cylinder radial-hole case remain refused with a specific reason. Without replay,
 conversion keeps the original geometry and reports why the hole history cannot map.
 Previously mapped straight-cap holes keep their existing output.
-A radial hole into a round shaft maps whether or not the file stores a seam line along the
-shaft. Without a seam, the face must have exactly two whole, equal end circles square to one
-axis, and the file must state that it is a cylinder. A shaft face that an earlier cross hole
-already opened keeps its refusal when it has no seam.
 This extension requires a target of SolidCraft 0.40.0 or newer; older targets retain the
 original geometry with a named reason.
+
+A radial hole into a round shaft maps whether or not the file stores a seam line along the
+shaft. Without a seam, the face must have exactly two whole, equal end circles square to one
+axis, and the file must state that it is a cylinder with its material inside. The inside wall
+of a bore without a seam, and a shaft without a seam that an earlier cross hole already
+opened, are not mapped yet.
 
 A straight-edged entry face that is no earlier extrusion cap, such as an extrusion's side
 wall, or a cap with another feature in between, is proven the same way: SolidCraft must

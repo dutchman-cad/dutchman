@@ -489,8 +489,9 @@ the source's own extrusion just before the hole proves (its cap), or a whole cyl
 with an explicit entry point and inward drilling direction, including oblique directions:
 the hole starts where the source places it on the cylinder. An unsigned axis still needs a
 radial intersection whose nearer end uniquely identifies the entry. The cylinder may be stored
-without a seam edge when it has exactly two whole rims and the source states its surface. A hole on part of a cylinder, or on any other surface, is not mapped
-yet, and the report says which.
+without a seam edge when it has exactly two whole rims and the source states that it is a
+cylinder with its material inside. A hole on part of a cylinder, on the inside wall of a bore
+without a seam edge, or on any other surface, is not mapped yet, and the report says which.
 
 
 3D sketches (Fusion spatial sketches) become SolidCraft sketches with 3D Sketch on, written at

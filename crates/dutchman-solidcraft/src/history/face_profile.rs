@@ -1360,6 +1360,8 @@ pub(super) fn cylinder_end(
 ///
 /// A straight seam edge proves the surface between the rims is a cylinder. Without one, two
 /// equal rims also bound a sphere band or a barrel, so the source has to state the surface.
+/// That statement also tells a shaft from the inside wall of a bore, whose material lies away
+/// from the axis: a hole drilled toward the axis there would start in air, so it is refused.
 pub(super) fn whole_cylinder(
     feature: &Value,
     value: &Value,
@@ -1382,8 +1384,13 @@ pub(super) fn whole_cylinder(
     if seamless {
         match super::faces::historical_surface(ctx, feature, Some(value)) {
             Some("cylinder") => {}
-            None | Some("unknown") => return Err(NO_SURFACE.to_owned()),
+            None | Some("unknown" | "transformed" | "polygonal") => {
+                return Err(NO_SURFACE.to_owned())
+            }
             Some(_) => return Err(NOT_WHOLE.to_owned()),
+        }
+        if super::faces::historical_reversed(ctx, feature, Some(value)) == Some(true) {
+            return Err(INSIDE_WALL.to_owned());
         }
     }
     if !cylinder.curved.iter().any(|c| c.3) {
@@ -1399,6 +1406,8 @@ pub(super) fn whole_cylinder(
 
 const NOT_WHOLE: &str = "a hole on a face other than a plane or a whole cylinder is not mapped yet";
 const NO_SURFACE: &str = "a hole on a round face without a seam line is not mapped yet when the source does not state that the face is a cylinder";
+const INSIDE_WALL: &str =
+    "a hole that starts on the inside wall of a bore stored without a seam line is not mapped yet";
 
 /// A complete cylinder stored without a seam: exactly two whole circles, both square to the
 /// axis through their centers. Any further edge, such as the outline of an earlier cross
@@ -2784,8 +2793,17 @@ mod tests {
 
     /// `whole_cylinder` on one face with these edges, whose stated surface is `surface`.
     fn whole_from_rows(
+        rows: Vec<Value>,
+        surface: Option<&str>,
+    ) -> Result<(V3, V3, f64, (f64, f64)), String> {
+        whole_from_wall(rows, surface, false)
+    }
+
+    /// [`whole_from_rows`] for a face that runs against its surface when `reversed`.
+    fn whole_from_wall(
         mut rows: Vec<Value>,
         surface: Option<&str>,
+        reversed: bool,
     ) -> Result<(V3, V3, f64, (f64, f64)), String> {
         for (k, row) in rows.iter_mut().enumerate() {
             row["edge"] = json!(format!("edge{k}"));
@@ -2793,7 +2811,7 @@ mod tests {
         }
         let stated: Vec<Value> = surface
             .into_iter()
-            .map(|kind| json!({"face": "wall", "surface": {"kind": kind}, "reversed": false}))
+            .map(|kind| json!({"face": "wall", "surface": {"kind": kind}, "reversed": reversed}))
             .collect();
         let model = json!({"feature_input_topologies": [{"id": "state", "input_of": "hole",
             "faces": ["wall"], "edge_geometry": rows, "face_geometry": stated}]});
@@ -2863,12 +2881,30 @@ mod tests {
                 NOT_WHOLE
             );
         }
-        for kind in [None, Some("unknown")] {
+        for kind in [
+            None,
+            Some("unknown"),
+            Some("transformed"),
+            Some("polygonal"),
+        ] {
             assert_eq!(
                 whole_from_rows(vec![base(), top()], kind).unwrap_err(),
                 NO_SURFACE
             );
         }
+    }
+
+    #[test]
+    fn the_inside_wall_of_a_seamless_bore_is_refused_for_a_hole() {
+        let rims = || vec![rim([0.0; 3], 5.0), rim([0.0, 0.0, 8.0], 5.0)];
+        assert_eq!(
+            whole_from_wall(rims(), Some("cylinder"), true).unwrap_err(),
+            INSIDE_WALL
+        );
+        // A wall stored with a seam keeps the result it had before.
+        let mut seamed = rims();
+        seamed.push(seam());
+        assert!(whole_from_wall(seamed, Some("cylinder"), true).is_ok());
     }
 
     #[test]
