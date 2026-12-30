@@ -68,18 +68,20 @@ feature history to bring over”. A part made only of stored geometry is geometr
 history, with no flattened-history warning.
 
 A Fusion Base Feature is imported as its body stood right after it, when a later step moved
-faces of the body. Such a step keeps the identities of the faces, so their surfaces are compared.
+the body or faces of it. Such a step keeps the identities of the faces, so their surfaces are compared.
 When no stored state shows the body before a step that moves it or its faces, the Base Feature
 is refused by name instead of importing the finished body. A pasted copy and a stored solid
 follow the same rule.
 
 A Fusion Base Feature holding several bodies becomes one Import at its timeline
-position when every body has a distinct, proven stored state, and later features
-can select each body. When the source stores no state of any of them, the bodies
-are imported as the design ends, under the same rules as one body. States of only
-some of them, conflicting topology ids, a body that would import open or without
-some faces, and bodies without one imported shape each are refused by name; no
-subset is imported.
+position, and later features can select each body. A body comes from the nearest stored
+state that shows it as the Base Feature left it. One without such a state is imported as
+the design ends, in a second Import when others have one, unless a later feature changes
+it in a way that would apply twice, or a stored state that is too uncertain to import shows
+its faces elsewhere. Conflicting topology ids, a stored body that would import
+open or without some faces, and stored bodies without one imported shape each are refused
+by name. Only a body that an earlier step made, and that the Base Feature leaves as it was,
+is left out, with a note.
 
 A solid with cavities is imported as one solid. Its outer shell is written first, wherever
 the source stores it: a shell is taken as a cavity only when another shell of the solid
@@ -312,10 +314,37 @@ A step that differs stops the history after the last step that was compared and 
 later step that agrees doesn't excuse it: a wrong depth can be trimmed away and still be wrong.
 Fusion can store a pattern, a mirror, or an import of several bodies without its last changes, so
 a difference there counts only if the next step compared differs too. Otherwise the step stays,
-marked `body_unchecked`, and the reason states the measured difference. A stored volume whose own
-error is above 1e-4 can show a difference but can't confirm a shape. When only the whole replay
+marked `body_unchecked`, and the reason states the measured difference. A stored volume that can't
+be computed to 1e-4 can show a difference but can't confirm a shape. The same goes for one that the
+file leaves open by more than 1e-3, through the tolerances it declares or gaps between its faces and
+edges. Below that the shape is compared as it is stored. When only the whole replay
 differs, the history stops after the last confirmed step. If that is the last step of all, it is
 given up, and the history stops after the confirmed one before it.
+
+SolidCraft's join keeps what it adds in one body, also where the pieces don't touch. Fusion stores a
+body for each. When one replayed body stands for several stored ones, it is compared with those taken
+together: their common box, the sum of their volumes, and their common center of mass, within the
+allowances of the table. Each must be known closely, and no two of their boxes may overlap. If that
+doesn't agree, the history stops there. If it does, the step alone doesn't stop the history, and the
+reason says so. This step and every later one are marked `body_unchecked`: material on the wrong piece
+hardly shows in a common volume and center. When the finished bodies differ then, or the kept steps
+do, the history stops before that step after all. So a complete history whose pieces stay apart to the
+end stops there, and one that joins them later goes on. Bodies are only counted, and not taken
+together, where the stored state can lack its last changes or a stored body has several pieces.
+
+Sometimes the file stores a state after at least one of the steps, but no state confirms a step, or
+only the last one, and none differs. When the whole replay then differs, the last steps are given up
+one by one. The steps before them stay once all of this holds:
+
+- The whole history makes as many bodies as the original.
+- The steps given up only added bodies.
+- Every body that is left matches a finished body of the original, each its own.
+
+This confirms none of the steps, so each is marked `body_unchecked`: a body can stand where its equal
+twin belongs, and a later step can cut away what an earlier one got wrong. Otherwise no edit is kept.
+A state of one solid with only flat faces and straight edges is used before all this: the history
+then stops at the first step that has no such state or differs from it. A file that stores no body
+states is checked as in [Steps before an assumed one](#steps-before-an-assumed-one).
 
 A join, cut, intersection, or hole can be given the wrong body and change nothing, by less than the
 table can show. So the states on both sides of such a step are compared with each other too. When
@@ -582,12 +611,12 @@ other ends, another length, another kind of curve or another direction. Equal tw
 newer, a plane square to its axis and a coaxial cylinder of its radius; at a straight edge of a
 chamfer that also runs along a curve, or of one beside a curve,
 on 0.46.1 or newer, two square planes, with every edge SolidCraft's tangent chain carries the chamfer on to square too (older targets name the release); as SolidCraft's replay reports them. Unequal distances and other angles
-map on straight edges when the source's final body still has the chamfer's face: the face order
-that puts it there, between that face's own boundary edges along the input edge, is taken. On a
+map on straight edges when the source's body has the chamfer's face, as a Fusion design stores it
+right after the chamfer, or, where its states do not show for certain what the chamfer made of the body with its edge, as the design ends with it: the face order that puts it there, between that face's own boundary edges along the input edge, is taken. On a
 full circle between such a plane and cylinder, the order is taken that puts both of the
-chamfer's edges on circles of the source's final body. A selection on several
+chamfer's edges on circles of that body. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
-face (the one facing up most) would put the cut elsewhere on that body. A chamfer face the final body lost, an edge whose faces SolidCraft
+face (the one facing up most) would put the cut elsewhere on that body. A chamfer face that this body does not have, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
 cutting it elsewhere either way round are refused, saying which. A chamfer whose distances
 offset the faces (Onshape's offset distance) cuts differently from SolidCraft's, which run along
@@ -608,7 +637,8 @@ Edge sets of one Fusion chamfer that state
 different directions map when the sets whose cut depends on direction (unequal distances, or an
 angle other than 45 degrees) share no edge with one of another direction, and a corner only where
 straight edges between flat faces meet; each becomes
-a chamfer of its own, ordered from the source's final body. A set with one distance, two equal
+a chamfer of its own, ordered like any other one (above): from the body right after the chamfer,
+or else from the source's final body. A set with one distance, two equal
 ones or 45 degrees, at the values its parameters hold now, never counts as differing.
 Sets of different directions where one of them states a reference face are refused. Variable fillets need a stated
 chain start (below); carrier sample order alone does not establish a direction. A two-offset (asymmetric) fillet, with its
@@ -829,7 +859,8 @@ over a corner of the other) cover their union. Every region the lines divide the
 selected once, and SolidCraft makes the regions that share edges one body. When those regions
 cannot be told apart, as for loops that also run along one line, the step is refused: its
 selected profile loops overlap each other, and the area they cover together cannot be picked
-yet. Loops with arcs or circles are not tested for this.
+yet. Overlapping loops with a hole or a curved side are covered in
+[Overlapping regions](#overlapping-regions).
 
 A feature that takes a whole sketch, or a list of its profile loops, treats loops inside loops
 as holes (even-odd nesting), as Fusion does: two concentric circles are a ring, not a disc. The
@@ -906,6 +937,8 @@ Chained stages require a target of SolidCraft 0.25 patch 1 or newer; older targe
 `needs SolidCraft 0.25 patch 1 or newer` and keep the original geometry. Single-stage mirrors
 and patterns still map on every supported target.
 Full-turn circular angles that repeat the seed endpoint keep only the distinct locations.
+In an assembly, a pattern or mirror names the step it repeats by its id where another step of the
+design has the same name, because SolidCraft looks a name up in the whole design.
 Composite mirror chains allow up to 32 stages; patterns are limited to 10,000 instances,
 including the product of the counts in a chain. For mirror chains and repeated full-turn
 endpoints, an attempted replay that cannot finish keeps the original geometry and reports
@@ -925,6 +958,10 @@ instances keep fixed distances instead and do not follow the sketch. These patte
 SolidCraft 0.69 or newer and take up to 256 points. A reference point without a stated position
 (the seed's centroid, for example), a pick that is not a point of its sketch, points of several
 sketches, and skipped instances stop the history there with a reason that names them.
+
+A Fusion pattern can leave out instances that cadmpeg cannot name yet, for example in a symmetric
+circular pattern. The history stops at such a pattern with that reason, because it would
+otherwise add a copy where the design has none.
 
 Sketches retain bounded parabolas and hyperbolas, elliptical arcs up to one turn,
 and rational quadratic Béziers as editable conics. Equal-weight rational splines become
@@ -1095,7 +1132,8 @@ inside bend radius, and any supplied K-factor become a separate sheet rule. A fl
 own bend radius keeps it in place of its rule's. An edge flange whose rule states a K-factor maps
 only onto a sheet with the same one, because SolidCraft's edge flange has none of its own. Flanges
 with a sharp bend (radius 0) are not supported yet; a flat sheet under a rule of sharp bends maps,
-with SolidCraft's own bend radius in its rule.
+with SolidCraft's own bend radius in its rule. The parts of an assembly share a rule only where
+all its settings are the same; otherwise the second rule gets a number after its name.
 
 A wall FreeCAD's sheet metal add-on made stands on an ordinary pad. When cadmpeg states such a
 wall as a flange and the target is SolidCraft 0.69 or newer, the pad is written as a base flange
@@ -1156,18 +1194,8 @@ All of these must hold, and otherwise the history stops at the step as described
 Only one step per part is frozen. The part counts as partly converted: the frozen step is not
 counted as rebuilt.
 
-A custom Onshape feature follows wider rules, because the file never says how one is built:
-
-- Every custom feature of a part can be frozen, not only one, and the finished part may have
-  several bodies.
-- A later step that can't be rebuilt stops the history at that step; the custom feature's fixed
-  body and the steps up to there are kept.
-- When the replay could not run, or differs from the original, the original shape stays the
-  visible model and the history is not reported as verified.
-- Each earlier step whose body the fixed body replaces is named in a Degraded
-  `history/cut-off-by-custom-feature` loss.
-- Without a complete stored body right after it, the history stops there and the reason says
-  whether that state is missing or incomplete. See [Onshape](onshape.md).
+Custom Onshape features are not supported yet. The history stops at one and the original shape
+is kept. See [Onshape](onshape.md).
 
 ## Partial history
 
@@ -1453,6 +1481,11 @@ Input-state ownership alone does not establish that the face existed before the 
 A missing, later, ambiguous, or unmatched cap keeps `history/terminal-cylinder-axis`
 and the original geometry.
 Older targets preserve the original geometry with a named version reason.
+
+Where a split, an extrude, a sketch, a draft, or a hole needs a flat face, the face's boundary
+has to lie on one plane, and the surface its input topology states has to be flat too: a dome
+can have a flat rim. A spline surface is flat when all its poles lie on one plane. A surface
+stated only by how it was made, without its solved shape, doesn't count as flat.
 
 A planar face profile is matched to a rebuilt face by its outline, not by how its
 edges are split: consecutive collinear straight pieces are joined on both sides
@@ -1774,6 +1807,19 @@ and is rebuilt when it is too small. If one region fails, the whole feature is r
 stored result of the feature, when the file has one, is compared after the last sweep only.
 Without one, the cuts must leave a body. Open joins then wait for a later comparison when the
 last sweep is a join, and are refused otherwise.
+
+### Overlapping regions
+
+The regions that an extrude picks in one sketch can overlap, so that their outlines cross.
+SolidCraft splits both outlines there, and neither is a profile of the sketch any more. When one
+of the picked regions has a hole, or one that overlaps another has a curved side, Dutchman
+writes one sweep for each region, takes them together, and says so in the report. Each sweep has
+its own copy of the sketch, in which the other curves are construction. The first sweep of a new
+body makes it, and the others join it. The same limits hold as for several sketches. The end
+must be blind, symmetric, or through all, and the start must not be a face. Thin walls and
+tapers are not split this way, and neither are regions of a new body that lie apart. The same
+goes for more than 32 regions, and for a list of plain loops in which one may lie inside
+another, since that one is a hole.
 
 ### Holes and open profiles
 

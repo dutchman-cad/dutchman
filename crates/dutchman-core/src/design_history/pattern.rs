@@ -182,14 +182,10 @@ fn seeds(
                     return Err("its input topology is ambiguous".into());
                 }
                 let bodies = super::body::input_body_list(selection, feature, plan)?;
-                // The state says which body it is only when it holds one. Among several,
-                // the ids themselves name the bodies, as they do for a body move.
-                let held = state.get("bodies").and_then(Value::as_array);
-                let value = if held.is_some_and(|held| held.len() == 1) {
-                    json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}})
-                } else {
-                    json!({"kind":"bodies","value":bodies})
-                };
+                // With its state, a body the design no longer ends with still has a name: the
+                // one of the step that made it.
+                let value =
+                    json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}});
                 return Ok((json!([{"kind":"bodies","value":value}]), Vec::new()));
             }
             if let Some(producers) = result_picks(selection) {
@@ -1101,7 +1097,7 @@ fn full_turn(run: &Value, binder: &Binder<'_>) -> bool {
     kind(spacing) == Some("span")
         && payload(spacing)
             .get("span")
-            .and_then(|span| binder.number(span).ok())
+            .and_then(|span| binder.angle(span).ok())
             .is_some_and(|span| (span.abs() - TAU).abs() <= 1e-9)
 }
 
@@ -1763,6 +1759,36 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_turn_stated_only_as_an_expression_spreads_its_instances_over_it() {
+        use super::super::parameters::Binder;
+        // The parameter stores no value, so its expression is worked out.
+        let design = json!({
+            "scopes": [{"definition": "part", "roots": ["root"]}],
+            "containers": [{"kind": "ordered", "value":
+                {"id": "root", "kind": "timeline", "members": []}}],
+            "parameters": [{"id": "turn", "name": "turn", "scope": "part",
+                "kind": {"kind": "quantity",
+                    "value": {"length": 0, "mass": 0, "angle": 1, "time": 0}},
+                "unit": [{"symbol": "rad", "power": 1}],
+                "definition": {"kind": "expression", "value": {"kind": "neutral",
+                    "value": {"text": "360[deg]", "refs": [], "measures": []}}}}]});
+        let plan = super::Plan::new(&design).unwrap();
+        let binder = Binder::new(&design);
+        let axis =
+            construction(json!({"origin": xyz([0.0; 3]), "direction": xyz([0.0, 0.0, 1.0])}));
+        let span = json!({"kind": "span", "value": {"count": whole(6.0),
+            "span": {"kind": "parameter", "value": "turn"}}});
+        let layout = json!({"kind": "circular", "value": {"axis": axis, "angular": run(span)}});
+        let sketches = super::Sketches::new(&design);
+        let row = super::layout(&layout, Vec::new(), "pattern", &plan, &sketches, &binder).unwrap();
+        // Six at 60 degrees, not five at 72.
+        assert_eq!(row["kind"], "circular");
+        assert_eq!(row["count"], 6);
+        assert_eq!(row["angle"], std::f64::consts::TAU);
+        assert_eq!(binder.take(), ["turn"]);
+    }
+
+    #[test]
     fn circular_runs_state_their_angles_or_a_full_turn() {
         let axis =
             construction(json!({"origin": xyz([0.0; 3]), "direction": xyz([0.0, 0.0, 1.0])}));
@@ -2224,12 +2250,13 @@ mod native_reason_tests {
             json!([{"kind":"bodies","value":{"kind":"historical",
                 "value":{"state":"input","bodies":["test:model:body#1"]}}}])
         );
-        // Beside another body the state proves nothing about names: the id itself does.
+        // Beside another body too: the earlier steps may name one the design doesn't end with.
         plan.input_topologies[0]["bodies"] = json!(["test:model:body#0", "test:model:body#1"]);
         let (rows, _) = seeds(Some(&value), "consumer", &plan).unwrap();
         assert_eq!(
             rows,
-            json!([{"kind":"bodies","value":{"kind":"bodies","value":["test:model:body#1"]}}])
+            json!([{"kind":"bodies","value":{"kind":"historical",
+                "value":{"state":"input","bodies":["test:model:body#1"]}}}])
         );
         value["bodies"]["picks"]["value"][0]["resolved"][0]["value"] = json!("test:model:body#2");
         assert!(seeds(Some(&value), "consumer", &plan)

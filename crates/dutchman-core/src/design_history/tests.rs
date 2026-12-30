@@ -2873,10 +2873,13 @@ fn a_mesh_step_that_nothing_later_uses_is_left_without_a_row() {
     for (later, rows_left) in [(None, 0), (Some("f3d:Convert Mesh"), 2)] {
         let mut features = vec![feature(1, "Mesh", native("f3d:Mesh"))];
         features.extend(later.map(|kind| feature(2, "Later", native(kind))));
-        let mut ir = design_only(features, Vec::new(), None);
+        let ir = design_only(features, Vec::new(), None);
         let mut report = Report::default();
-        project(&mut ir, &mut report).unwrap();
-        assert_eq!(rows(&ir).len(), rows_left, "{later:?}");
+        let rows = match super::project(&ir, &mut report) {
+            Some((rows, _)) => rows["features"].as_array().unwrap().len(),
+            None => 0,
+        };
+        assert_eq!(rows, rows_left, "{later:?}");
     }
 }
 
@@ -4599,7 +4602,8 @@ fn fragment_closure_uses_only_the_uniquely_selected_cadir_boundary() {
             true,
         ),
         ("sub-tolerance gap", square(5e-8), four.clone(), true),
-        ("above-tolerance gap", square(2e-7), four.clone(), false),
+        ("near gap", square(8e-6), four.clone(), true),
+        ("above-tolerance gap", square(2e-5), four.clone(), false),
         ("unselected T branch", junction.clone(), four.clone(), true),
         ("selected T branch", junction, ambiguous, false),
         (
@@ -7274,7 +7278,7 @@ fn extrude_face_rules_read_their_stated_result_from_face_to_face() {
             .find(|surface| surface["id"] == face["surface"])
             .unwrap()["geometry"]["value"]
             .clone();
-        let pick = json!({"target":{"kind":"native"},"witness":{"surface":surface}});
+        let pick = json!({"target":{"kind":"native"},"witness":{"curves":[],"surface":surface}});
         let selection = json!({"at":{"kind":"pinned","value":{"kind":"after",
                 "value":{"kind":"feature","value":feature_id(1)}}},
             "picks":{"kind":"rule","value":{

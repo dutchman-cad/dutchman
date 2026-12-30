@@ -141,9 +141,10 @@ pub(super) fn project(
         .and_then(Value::as_str)
         .ok_or("its section position is not stated")?;
     // A right-hand helix turns clockwise seen from its base, along its axis.
-    let clockwise = match helix.pointer("/hand/value").and_then(Value::as_str) {
-        Some("right") => true,
-        Some("left") => false,
+    let hand = helix.get("hand").ok_or("its turning sense is not stated")?;
+    let clockwise = match binder.text(hand).as_deref() {
+        Ok("right") => true,
+        Ok("left") => false,
         _ => return Err("its turning sense is not stated".into()),
     };
 

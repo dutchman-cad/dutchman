@@ -19,6 +19,8 @@ use serde_json::{json, Value};
 
 use super::sketch::{number, P2};
 
+pub(super) mod parts;
+
 /// Points sampled along a full circle.
 const CIRCLE_SAMPLES: usize = 64;
 
@@ -167,9 +169,9 @@ pub(super) fn shares_an_edge(
         })
 }
 
-/// The source curves that bound a trimmed profile region some feature selects from `sketch`.
-pub(super) fn trimmed_region_curves(sketch: &Value, features: &[Value]) -> BTreeSet<String> {
-    fn walk(value: &Value, sketch: &str, found: &mut BTreeSet<String>, depth: usize) {
+/// The trimmed profile regions that features select from `sketch`.
+fn trimmed_regions<'a>(sketch: &Value, features: &'a [Value]) -> Vec<&'a Value> {
+    fn walk<'a>(value: &'a Value, sketch: &str, found: &mut Vec<&'a Value>, depth: usize) {
         if depth > 32 {
             return;
         }
@@ -178,34 +180,16 @@ pub(super) fn trimmed_region_curves(sketch: &Value, features: &[Value]) -> BTree
                 if fields.get("kind").and_then(Value::as_str) == Some("sketch_regions")
                     && value.pointer("/value/sketch").and_then(Value::as_str) == Some(sketch)
                 {
-                    for region in value
-                        .pointer("/value/regions")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter(|region| {
-                            region.get("kind").and_then(Value::as_str) == Some("trimmed")
-                        })
-                    {
-                        let rings = region
-                            .get("outer_boundary")
+                    found.extend(
+                        value
+                            .pointer("/value/regions")
+                            .and_then(Value::as_array)
                             .into_iter()
-                            .chain(
-                                region
-                                    .get("hole_boundaries")
-                                    .and_then(Value::as_array)
-                                    .into_iter()
-                                    .flatten(),
-                            )
-                            .filter_map(Value::as_array);
-                        for ring in rings {
-                            found.extend(
-                                ring.iter()
-                                    .filter_map(|use_| use_.get("entity")?.as_str())
-                                    .map(str::to_owned),
-                            );
-                        }
-                    }
+                            .flatten()
+                            .filter(|region| {
+                                region.get("kind").and_then(Value::as_str) == Some("trimmed")
+                            }),
+                    );
                     return;
                 }
                 for child in fields.values() {
@@ -220,13 +204,59 @@ pub(super) fn trimmed_region_curves(sketch: &Value, features: &[Value]) -> BTree
             _ => {}
         }
     }
-    let mut found = BTreeSet::new();
+    let mut found = Vec::new();
     if let Some(id) = sketch.get("id").and_then(Value::as_str) {
         for feature in features {
             walk(super::operation(feature), id, &mut found, 0);
         }
     }
     found
+}
+
+/// The source curves that bound a trimmed profile region some feature selects from `sketch`.
+pub(super) fn trimmed_region_curves(sketch: &Value, features: &[Value]) -> BTreeSet<String> {
+    trimmed_regions(sketch, features)
+        .into_iter()
+        .flat_map(|region| {
+            region.get("outer_boundary").into_iter().chain(
+                region
+                    .get("hole_boundaries")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten(),
+            )
+        })
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|use_| use_.get("entity")?.as_str())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether a trimmed region that some feature selects from `sketch` reaches outside all loops of
+/// its profile table. The curves of such a region stay solid ([`demoted`]), so the sketch has
+/// more regions than its loops hold. A region or loop that cannot be followed doesn't count.
+pub(super) fn region_beside_loops(sketch: &Value, entities: &[&Value], features: &[Value]) -> bool {
+    let regions = trimmed_regions(sketch, features);
+    if regions.is_empty() {
+        return false;
+    }
+    let Some(polygons) = loops(sketch)
+        .into_iter()
+        .map(|members| polygon(members, entities))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    let polygons: Vec<&[P2]> = polygons.iter().map(Vec::as_slice).collect();
+    regions
+        .iter()
+        .filter_map(|region| region.get("outer_boundary")?.as_array())
+        .filter_map(|ring| {
+            sampled_trimmed_rings(&[ring.as_slice()], entities, false, &[Rim::Plain], false)
+        })
+        .flat_map(|(rings, _)| rings)
+        .any(|ring| interior_point(&ring, &polygons, 0.0).is_some())
 }
 
 /// The curves that the sketch's consumers (every feature naming it) select whole-loop regions
@@ -1727,7 +1757,13 @@ pub(super) fn interior_point(ring: &[P2], others: &[&[P2]], minimum: f64) -> Opt
 /// A finer bounded search for narrow regions. Crossings from holes and other selected
 /// regions split every scan interval, so even a thin strip beside a hole has a candidate.
 /// Membership is still proved by the same even-odd test, with room beyond the sampling error.
-pub(super) fn narrow_interior_point(ring: &[P2], others: &[&[P2]], error: f64) -> Option<P2> {
+/// `budget` is how many edges the searches of one step may still be compared with.
+pub(super) fn narrow_interior_point(
+    ring: &[P2],
+    others: &[&[P2]],
+    error: f64,
+    budget: &mut usize,
+) -> Option<P2> {
     const ROWS: usize = 384;
     if !error.is_finite() || error < 0.0 {
         return None;
@@ -1735,7 +1771,7 @@ pub(super) fn narrow_interior_point(ring: &[P2], others: &[&[P2]], error: f64) -
     let edge_count = std::iter::once(ring)
         .chain(others.iter().copied())
         .try_fold(0usize, |count, ring| count.checked_add(ring.len()))?;
-    if edge_count > MAX_POINTS {
+    if edge_count > MAX_NARROW_POINTS {
         return None;
     }
     let mut best: Option<(f64, P2)> = None;
@@ -1771,14 +1807,25 @@ pub(super) fn narrow_interior_point(ring: &[P2], others: &[&[P2]], error: f64) -
                 } else {
                     [scan, middle]
                 };
+                *budget = budget.checked_sub(edge_count)?;
                 if !inside(point, ring) || others.iter().any(|other| inside(point, other)) {
                     continue;
                 }
-                let room = std::iter::once(ring)
+                // A point with no more room than one found before need not be measured further.
+                let known = best.map_or(error, |(known, _)| known);
+                let mut room = f64::INFINITY;
+                let mut compared = 0usize;
+                for (a, b) in std::iter::once(ring)
                     .chain(others.iter().copied())
                     .flat_map(edges)
-                    .map(|(a, b)| distance_to_edge(point, a, b))
-                    .fold(f64::INFINITY, f64::min);
+                {
+                    compared = compared.saturating_add(1);
+                    room = room.min(distance_to_edge(point, a, b));
+                    if room <= known {
+                        break;
+                    }
+                }
+                *budget = budget.checked_sub(compared)?;
                 // Half the measured inscribed radius, capped at the existing clearance.
                 // Never let that size-dependent preference undercut the geometric proof.
                 let preferred = (room * 0.5).min(CLEARANCE);
@@ -1851,32 +1898,147 @@ pub(super) fn inside(p: P2, polygon: &[P2]) -> bool {
 /// one of them, cut where the other meets it, runs both inside and outside it. Outlines that
 /// only touch, and one within another, do not.
 pub(super) fn areas_overlap(a: &[P2], b: &[P2]) -> bool {
-    let straddles = |a: &[P2], b: &[P2]| {
-        let tolerance = tolerance(b);
-        let (mut within, mut outside) = (false, false);
-        for (p, q) in edges(a) {
-            let mut cuts = vec![0.0, 1.0];
-            cuts.extend(
-                edges(b).filter_map(|(r, s)| Some(intersection(p, q, r, s).ok().flatten()?.0)),
-            );
-            cuts.sort_by(f64::total_cmp);
-            for (from, to) in cuts.iter().zip(cuts.iter().skip(1)) {
-                if to - from <= EPS {
-                    continue;
-                }
-                let middle = along(p, q, (from + to) / 2.0);
-                if !on_boundary(middle, b, tolerance) {
-                    if inside(middle, b) {
-                        within = true;
-                    } else {
-                        outside = true;
-                    }
+    let both = |a: &[P2], b: &[P2]| {
+        straddles(a, b, tolerance(b), &mut { usize::MAX }) == Some((true, true))
+    };
+    both(a, b) || both(b, a)
+}
+
+/// Whether `a`, cut where `b` meets it, runs inside `b` and whether it runs outside it, by more
+/// than `clear`. `None` once it has compared more than `left` pairs of edges.
+fn straddles(a: &[P2], b: &[P2], clear: f64, left: &mut usize) -> Option<(bool, bool)> {
+    let (mut within, mut outside) = (false, false);
+    for (p, q) in edges(a) {
+        *left = left.checked_sub(b.len())?;
+        let mut cuts = vec![0.0, 1.0];
+        cuts.extend(edges(b).filter_map(|(r, s)| Some(intersection(p, q, r, s).ok().flatten()?.0)));
+        cuts.sort_by(f64::total_cmp);
+        for (from, to) in cuts.iter().zip(cuts.iter().skip(1)) {
+            if to - from <= EPS {
+                continue;
+            }
+            *left = left.checked_sub(b.len())?;
+            let middle = along(p, q, (from + to) / 2.0);
+            if !on_boundary(middle, b, clear) {
+                if inside(middle, b) {
+                    within = true;
+                } else {
+                    outside = true;
                 }
             }
         }
-        within && outside
-    };
-    straddles(a, b) || straddles(b, a)
+        if within && outside {
+            break;
+        }
+    }
+    Some((within, outside))
+}
+
+/// How far the chords of a spline or a conic may lie from it (mm) where only the overlap of
+/// outlines matters.
+const OUTLINE_CHORD: f64 = 1e-2;
+
+/// A closed outline as points along it.
+pub(super) struct Outline {
+    pub points: Vec<P2>,
+    /// How far the outline can lie from the lines between them.
+    error: f64,
+}
+
+/// How two outlines lie to each other. Where they come closer than their points show, they count
+/// as touching.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Relation {
+    /// They share no area.
+    Apart,
+    /// They share some area, and neither holds the other.
+    Overlap,
+    /// One holds the other.
+    Holds,
+    /// One of them stays so close to the other that it can lie on either side, or be the same.
+    Unclear,
+}
+
+/// The outline of a whole source loop of lines, circles, arcs, ellipses, other conics, and
+/// splines.
+pub(super) fn outline(members: &[Value], entities: &[&Value]) -> Option<Outline> {
+    if members.len() > MAX_CURVES {
+        return None;
+    }
+    let mut ring: Vec<P2> = Vec::new();
+    let mut error = 0.0_f64;
+    for member in members {
+        let entity = entity_named(entities, member.get("entity")?.as_str()?)?;
+        let geometry = entity.get("geometry")?;
+        let kind = geometry.get("kind")?.as_str()?;
+        let (mut points, bound) = if kind == "nurbs" {
+            super::sketch::spline_outline(geometry.get("curve"), OUTLINE_CHORD)
+                .or_else(|| super::sketch::conic_outline(geometry, OUTLINE_CHORD))?
+        } else if matches!(kind, "parabola" | "hyperbola") {
+            super::sketch::conic_outline(geometry, OUTLINE_CHORD)?
+        } else {
+            let points = samples_at(entity, false)?;
+            let sweep = if kind == "arc" {
+                (number(geometry.get("end_angle"))? - number(geometry.get("start_angle"))?).abs()
+            } else {
+                std::f64::consts::TAU
+            };
+            let bound = if kind == "ellipse" {
+                // An ellipse is a circle drawn out to its longer radius, sampled as finely.
+                number(geometry.get("major_radius"))?
+                    * (1.0 - (std::f64::consts::PI / CIRCLE_SAMPLES as f64).cos())
+            } else {
+                chord_error(geometry, sweep, points.len())?
+            };
+            (points, bound)
+        };
+        error = error.max(bound);
+        if member.get("reversed").and_then(Value::as_bool) == Some(true) {
+            points.reverse();
+        }
+        if let (Some(&last), Some(&first)) = (ring.last(), points.first()) {
+            if super::sketch::distance(last, first) > JOINED {
+                return None;
+            }
+        }
+        ring.extend(points);
+        if ring.len() > MAX_POINTS {
+            return None;
+        }
+    }
+    if super::sketch::distance(*ring.first()?, *ring.last()?) > JOINED
+        || !ring.iter().flatten().all(|value| value.is_finite())
+    {
+        return None;
+    }
+    ring.dedup_by(|a, b| super::sketch::distance(*a, *b) <= JOINED);
+    ring.pop();
+    (ring.len() >= 3).then_some(Outline {
+        points: ring,
+        error: error + 2.0 * JOINED,
+    })
+}
+
+/// How two outlines lie to each other. `None` once it has compared more than `left` pairs of
+/// their edges.
+pub(super) fn relation(a: &Outline, b: &Outline, left: &mut usize) -> Option<Relation> {
+    let clear = a.error + b.error + tolerance(&a.points).max(tolerance(&b.points));
+    if disjoint(&a.points, &b.points, clear) {
+        return Some(Relation::Apart);
+    }
+    let sides = [
+        straddles(&a.points, &b.points, clear, left)?,
+        straddles(&b.points, &a.points, clear, left)?,
+    ];
+    Some(if sides.contains(&(true, true)) {
+        Relation::Overlap
+    } else if sides.contains(&(true, false)) {
+        Relation::Holds
+    } else if sides.contains(&(false, false)) {
+        Relation::Unclear
+    } else {
+        Relation::Apart
+    })
 }
 
 /// A line arrangement is deliberately bounded: intersections and directed edges grow
@@ -1885,6 +2047,12 @@ pub(super) const MAX_LINES: usize = 128;
 const MAX_SELECTION_DEPTH: usize = 64;
 const MAX_EDGES: usize = 16_384;
 const MAX_POINTS: usize = 2048;
+/// The most points of a region and those beside it that [`narrow_interior_point`] searches. Its
+/// callers sample curves up to eight times as densely as others.
+const MAX_NARROW_POINTS: usize = 8192;
+/// The most edges that the searches of [`narrow_interior_point`] for one step compare points
+/// with: a few seconds of work.
+pub(super) const NARROW_WORK: usize = 1_000_000_000;
 const EPS: f64 = 1e-8;
 /// The largest distance between two curve ends of one ring, in the sketch's unit (mm).
 const RING_JOIN: f64 = 1e-6;
@@ -3081,7 +3249,7 @@ pub(super) fn split(members: &[Value], entities: &[&Value]) -> Option<Vec<Vec<St
     (!out.is_empty()).then_some(out)
 }
 
-fn disjoint(a: &[P2], b: &[P2], padding: f64) -> bool {
+pub(super) fn disjoint(a: &[P2], b: &[P2], padding: f64) -> bool {
     (0..2).any(|axis| {
         let bounds = |points: &[P2]| {
             points
@@ -3587,7 +3755,11 @@ fn follow(entity: &Value) -> Option<Followed<'_>> {
     let geometry = entity.get("geometry")?;
     let kind = geometry.get("kind")?.as_str()?;
     let (mut points, error, chords) = if kind == "nurbs" {
-        let (points, error) = super::sketch::spline_boundary(geometry.get("curve"))?;
+        let (points, error) = super::sketch::spline_boundary(geometry.get("curve"))
+            .or_else(|| super::sketch::conic_boundary(geometry))?;
+        (points, error, false)
+    } else if matches!(kind, "parabola" | "hyperbola") {
+        let (points, error) = super::sketch::conic_boundary(geometry)?;
         (points, error, false)
     } else {
         let points = samples_at(entity, false)?;
@@ -3740,7 +3912,8 @@ const MAX_SEGMENTS: usize = 4096;
 /// Whether every region the curves bound borders the outside along a curve and no curve ends
 /// buried among them, as for loops that touch but lie beside each other, or an outline cut up by
 /// dividing lines: none of those can be a hole. Curves are taken apart where they cross and
-/// where one ends on another, so each region is one the curves really bound.
+/// where one ends on another, so each region is one the curves really bound. Round curves are
+/// taken as their chords, so a border has to lie clear of the other curves to count.
 fn beside(curves: &[Followed<'_>]) -> bool {
     let near = |a: P2, b: P2| super::sketch::distance(a, b) <= JOINED;
     // A side two loops each draw in full is one line.
@@ -3775,14 +3948,17 @@ fn beside(curves: &[Followed<'_>]) -> bool {
                 at.len() - 1
             })
     };
-    let mut drawn: BTreeSet<(usize, usize)> = BTreeSet::new();
+    // Each segment with the curve it is from.
+    let mut drawn: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     let mut ends: Vec<usize> = Vec::new();
-    for curve in &unique {
+    for (index, curve) in unique.iter().enumerate() {
         let mut last: Option<usize> = None;
         for &point in &curve.points {
             let next = place(point);
             if let Some(last) = last.filter(|&last| last != next) {
-                drawn.insert((last.min(next), last.max(next)));
+                drawn
+                    .entry((last.min(next), last.max(next)))
+                    .or_insert(index);
             }
             last = Some(next);
         }
@@ -3792,9 +3968,9 @@ fn beside(curves: &[Followed<'_>]) -> bool {
             }
         }
     }
-    let segments: Vec<(usize, usize, P2, P2)> = drawn
+    let segments: Vec<(usize, usize, P2, P2, usize)> = drawn
         .into_iter()
-        .filter_map(|(a, b)| Some((a, b, *at.get(a)?, *at.get(b)?)))
+        .filter_map(|((a, b), curve)| Some((a, b, *at.get(a)?, *at.get(b)?, curve)))
         .collect();
     // Whether `r` and `s` lie on opposite sides of the line through `p` and `q`.
     let straddles = |p: P2, q: P2, r: P2, s: P2| {
@@ -3802,8 +3978,8 @@ fn beside(curves: &[Followed<'_>]) -> bool {
         determinant(along, subtract(r, p)) * determinant(along, subtract(s, p)) < 0.0
     };
     // A vertex where two segments cross.
-    for (index, &(a, b, p, q)) in segments.iter().enumerate() {
-        for &(c, d, r, s) in segments.iter().skip(index + 1) {
+    for (index, &(a, b, p, q, _)) in segments.iter().enumerate() {
+        for &(c, d, r, s, _) in segments.iter().skip(index + 1) {
             if c == a || c == b || d == a || d == b {
                 continue;
             }
@@ -3826,8 +4002,8 @@ fn beside(curves: &[Followed<'_>]) -> bool {
         }
     }
     // Each segment in the pieces the vertices on it cut it into.
-    let mut pieces: BTreeSet<(usize, usize)> = BTreeSet::new();
-    for &(a, b, p, q) in &segments {
+    let mut pieces: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for &(a, b, p, q, curve) in &segments {
         let side = subtract(q, p);
         let mut on: Vec<(f64, usize)> = at
             .iter()
@@ -3841,14 +4017,16 @@ fn beside(curves: &[Followed<'_>]) -> bool {
         on.sort_by(|first, second| first.0.total_cmp(&second.0));
         let mut last = a;
         for next in on.into_iter().map(|(_, v)| v).chain([b]) {
-            pieces.insert((last.min(next), last.max(next)));
+            pieces
+                .entry((last.min(next), last.max(next)))
+                .or_insert(curve);
             last = next;
         }
         if pieces.len() > 2 * MAX_SEGMENTS {
             return false;
         }
     }
-    let segments: Vec<(usize, usize)> = pieces.into_iter().collect();
+    let segments: Vec<(usize, usize)> = pieces.keys().copied().collect();
     // Walk round each region: from each segment, on along the next one clockwise.
     let mut around: Vec<Vec<usize>> = vec![Vec::new(); at.len()];
     for &(a, b) in &segments {
@@ -3895,6 +4073,42 @@ fn beside(curves: &[Followed<'_>]) -> bool {
             }
         }
     }
+    // Whether the piece from `a` to `b` lies clear of every other curve. Where a round curve
+    // touches another from inside, their sampled chords can cross or run together, so the inner
+    // one seems to border the outside there. A piece that close to another curve shows nothing.
+    let slack = |curve: &Followed<'_>| {
+        if curve.error > 0.0 || curve.points.len() <= 2 {
+            return curve.error;
+        }
+        // An ellipse states no error. Its chords leave it by less than an eightieth of the
+        // longest one.
+        let longest = curve
+            .points
+            .iter()
+            .zip(curve.points.iter().skip(1))
+            .map(|(&r, &s)| super::sketch::distance(r, s))
+            .fold(0.0, f64::max);
+        longest / 40.0
+    };
+    let clear = |a: usize, b: usize| {
+        let (Some(&p), Some(&q), Some(&owner)) =
+            (at.get(a), at.get(b), pieces.get(&(a.min(b), a.max(b))))
+        else {
+            return false;
+        };
+        let own = unique.get(owner).map_or(0.0, |curve| slack(curve));
+        let middle = along(p, q, 0.5);
+        unique.iter().enumerate().all(|(index, other)| {
+            let error = own + slack(other);
+            index == owner
+                || error <= 0.0
+                || other
+                    .points
+                    .iter()
+                    .zip(other.points.iter().skip(1))
+                    .all(|(&r, &s)| distance_to_edge(middle, r, s) > JOINED + error)
+        })
+    };
     ends.iter()
         .all(|&end| outside.iter().any(|&(a, _)| a == end))
         && regions.iter().all(|region| {
@@ -3902,7 +4116,9 @@ fn beside(curves: &[Followed<'_>]) -> bool {
                 .iter()
                 .filter_map(|&(a, _)| at.get(a).copied())
                 .collect();
-            region.iter().any(|&(a, b)| outside.contains(&(b, a)))
+            region
+                .iter()
+                .any(|&(a, b)| outside.contains(&(b, a)) && clear(a, b))
                 && at
                     .iter()
                     .enumerate()
@@ -4044,6 +4260,123 @@ fn simple_loops(curves: &[Followed<'_>], vertices: usize) -> Option<SimpleLoops>
 mod tests {
     use serde_json::json;
 
+    /// The relation of the loops `a` and `b`, each a list of geometries that follow each other.
+    fn relate(a: &[serde_json::Value], b: &[serde_json::Value]) -> super::Relation {
+        let [first, second] = [("a", a), ("b", b)].map(|(name, curves)| {
+            let rows: Vec<_> = curves
+                .iter()
+                .enumerate()
+                .map(|(n, geometry)| json!({"id":format!("{name}{n}"),"geometry":geometry}))
+                .collect();
+            let members: Vec<_> = rows
+                .iter()
+                .map(|row| json!({"entity":row["id"],"reversed":false}))
+                .collect();
+            super::outline(&members, &rows.iter().collect::<Vec<_>>()).unwrap()
+        });
+        let relation = |a, b| super::relation(a, b, &mut 1_000_000).unwrap();
+        let found = relation(&first, &second);
+        assert_eq!(found, relation(&second, &first));
+        if found != super::Relation::Apart {
+            assert_eq!(super::relation(&first, &second, &mut 10), None);
+        }
+        found
+    }
+
+    #[test]
+    fn outlines_that_only_touch_do_not_overlap() {
+        let circle = |u: f64, v: f64, radius: f64| {
+            [json!({"kind":"circle","center":{"u":u,"v":v},"radius":radius})]
+        };
+        // From inside, at angles where neither circle has a sample at the point they share.
+        for degrees in [0.0_f64, 10.0, 45.0, 50.0] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let inner = circle(40.0 * cos, 40.0 * sin, 10.0);
+            let outer = circle(0.0, 0.0, 50.0);
+            assert_eq!(relate(&inner, &outer), super::Relation::Holds, "{degrees}");
+            let beside = circle(60.0 * cos, 60.0 * sin, 10.0);
+            assert_eq!(relate(&beside, &outer), super::Relation::Apart, "{degrees}");
+            let across = circle(45.0 * cos, 45.0 * sin, 10.0);
+            assert_eq!(
+                relate(&across, &outer),
+                super::Relation::Overlap,
+                "{degrees}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_circle_that_touches_an_ellipse_from_inside_does_not_overlap_it() {
+        let ellipse = [
+            json!({"kind":"ellipse","center":{"u":0.0,"v":0.0},"major_radius":50.0,
+            "minor_radius":30.0,"major_angle":0.0}),
+        ];
+        // At angles where the ellipse has no sample.
+        for degrees in [10.0_f64, 40.0, 50.0, 80.0] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let (x, y) = (cos / 50.0, sin / 30.0);
+            let length = x.hypot(y);
+            let at = |depth: f64| {
+                let (u, v) = (
+                    50.0 * cos - depth * x / length,
+                    30.0 * sin - depth * y / length,
+                );
+                [json!({"kind":"circle","center":{"u":u,"v":v},"radius":5.0})]
+            };
+            assert_eq!(
+                relate(&at(5.0), &ellipse),
+                super::Relation::Holds,
+                "{degrees}"
+            );
+            assert_eq!(
+                relate(&at(3.0), &ellipse),
+                super::Relation::Overlap,
+                "{degrees}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_ring_thinner_than_the_points_show_is_unclear() {
+        let circle =
+            |radius: f64| [json!({"kind":"circle","center":{"u":0.0,"v":0.0},"radius":radius})];
+        assert_eq!(
+            relate(&circle(99.8), &circle(100.0)),
+            super::Relation::Unclear
+        );
+        assert_eq!(
+            relate(&circle(90.0), &circle(100.0)),
+            super::Relation::Holds
+        );
+    }
+
+    #[test]
+    fn a_spline_side_is_followed() {
+        let line = |a: [f64; 2], b: [f64; 2]| json!({"kind":"line","start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}});
+        let pole = |[u, v]: [f64; 2]| json!({"u":u,"v":v});
+        // Its poles reach 4, the curve itself only 2.
+        let arch = [
+            json!({"kind":"nurbs","curve":{"degree":2,"knots":[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                "periodic":false,"poles":{"kind":"polynomial","points":[
+                    pole([0.0, 0.0]), pole([4.0, 4.0]), pole([8.0, 0.0])]}}}),
+            line([8.0, 0.0], [0.0, 0.0]),
+        ];
+        let block = |low: f64| {
+            let corners = [[3.0, low], [5.0, low], [5.0, low + 5.0], [3.0, low + 5.0]];
+            [0, 1, 2, 3].map(|k| line(corners[k], corners[(k + 1) % 4]))
+        };
+        assert_eq!(relate(&arch, &block(1.0)), super::Relation::Overlap);
+        assert_eq!(relate(&arch, &block(2.5)), super::Relation::Apart);
+        // With a weight of 3 at its middle pole, the same arch reaches 3.
+        let mut weighted = arch.clone();
+        weighted[0]["curve"]["poles"] = json!({"kind":"rational","points":[
+            {"point":pole([0.0, 0.0]),"weight":1.0},
+            {"point":pole([4.0, 4.0]),"weight":3.0},
+            {"point":pole([8.0, 0.0]),"weight":1.0}]});
+        assert_eq!(relate(&weighted, &block(2.5)), super::Relation::Overlap);
+        assert_eq!(relate(&weighted, &block(3.5)), super::Relation::Apart);
+    }
+
     #[test]
     fn a_circle_inside_an_unstated_outline_is_stated_as_its_hole() {
         let line = |id: &str, a: [f64; 2], b: [f64; 2]| {
@@ -4104,6 +4437,72 @@ mod tests {
         }
     }
 
+    /// A bounded parabola, a branch of a hyperbola, and a quarter ellipse as a weighted spline,
+    /// each with the line that closes it, a point inside, and one beside it.
+    #[test]
+    fn a_loop_of_a_conic_and_its_chord_holds_what_lies_inside_it() {
+        let uv = |p: P2| json!({"u": p[0], "v": p[1]});
+        let (c, s) = (0.5_f64.cosh(), 0.5_f64.sinh());
+        let weight = std::f64::consts::FRAC_1_SQRT_2;
+        let quarter = json!({"kind": "nurbs", "curve": {"degree": 2, "periodic": false,
+            "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], "poles": {"kind": "rational", "points": [
+                {"point": uv([4.0, 0.0]), "weight": 1.0},
+                {"point": uv([4.0, 2.0]), "weight": weight},
+                {"point": uv([0.0, 2.0]), "weight": 1.0}]}}});
+        let cases = [
+            (
+                json!({"kind": "parabola", "vertex": uv([0.0, 0.0]), "axis_angle": 0.0,
+                    "focal_length": 1.0, "bounds": [-2.0, 2.0]}),
+                ([1.0, -2.0], [1.0, 2.0]),
+                [0.6, 0.0],
+            ),
+            (
+                json!({"kind": "hyperbola", "center": uv([0.0, 0.0]), "major_angle": 0.0,
+                    "major_radius": 4.0, "minor_radius": 2.0, "bounds": [-0.5, 0.5]}),
+                ([4.0 * c, -2.0 * s], [4.0 * c, 2.0 * s]),
+                [4.3, 0.0],
+            ),
+            (quarter, ([4.0, 0.0], [0.0, 2.0]), [2.6, 1.1]),
+        ];
+        for (conic, (from, to), inside) in cases {
+            let read = |circle: Option<P2>| {
+                let mut entities = vec![
+                    json!({"id": "curve", "geometry": conic}),
+                    json!({"id": "chord", "geometry":
+                        {"kind": "line", "start": uv(to), "end": uv(from)}}),
+                ];
+                entities.extend(circle.map(|center| {
+                    json!({"id": "circle", "geometry":
+                        {"kind": "circle", "center": uv(center), "radius": 0.05}})
+                }));
+                holes(&entities.iter().collect::<Vec<_>>())
+            };
+            assert!(matches!(read(None), Holes::Solid), "{conic}");
+            assert!(
+                matches!(read(Some(inside)), Holes::Nested { nesting, .. }
+                    if nesting.len() == 1 && nesting.iter().all(|(_, holes)| holes.len() == 1)),
+                "{conic}"
+            );
+            assert!(matches!(read(Some([9.0, 9.0])), Holes::Solid), "{conic}");
+            // On the conic itself: neither inside nor beside it.
+            let across = match conic["kind"].as_str() {
+                Some("parabola") => [0.0, 0.0],
+                Some("hyperbola") => [4.0, 0.0],
+                _ => [4.0 * weight, 2.0 * weight],
+            };
+            assert!(
+                !matches!(read(Some(across)), Holes::Nested { .. }),
+                "{conic}"
+            );
+        }
+        // An unbounded conic can't be followed.
+        let open = json!({"id": "curve", "geometry": {"kind": "parabola",
+            "vertex": uv([0.0, 0.0]), "axis_angle": 0.0, "focal_length": 1.0}});
+        let line = json!({"id": "chord", "geometry":
+            {"kind": "line", "start": uv([1.0, 2.0]), "end": uv([1.0, -2.0])}});
+        assert!(matches!(holes(&[&open, &line]), Holes::Unknown));
+    }
+
     #[test]
     fn holes_are_read_from_the_curves_only_where_the_loops_are_clear() {
         let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
@@ -4124,6 +4523,30 @@ mod tests {
         assert_eq!(held(&[&square], &[([2.0, 5.0], 2.0)], |_| {}), None);
         let inner: &[([f64; 2], f64)] = &[([5.0, 5.0], 4.0), ([3.0, 5.0], 2.0)];
         assert_eq!(held(&[], inner, |_| {}), None);
+        // It doesn't matter where they touch, or how small the inner one is.
+        for turn in [0.0, 0.3, 1.0, 1.5, 2.0, 4.0_f64] {
+            for radius in [0.5, 2.0, 3.9] {
+                let away = 4.0 - radius;
+                let center = [5.0 + away * turn.cos(), 5.0 + away * turn.sin()];
+                let inner: &[([f64; 2], f64)] = &[([5.0, 5.0], 4.0), (center, radius)];
+                assert_eq!(held(&[], inner, |_| {}), None, "{turn} {radius}");
+                // Touching from outside, neither can be a hole.
+                let away = 4.0 + radius;
+                let center = [5.0 + away * turn.cos(), 5.0 + away * turn.sin()];
+                let outer: &[([f64; 2], f64)] = &[([5.0, 5.0], 4.0), (center, radius)];
+                assert_eq!(held(&[], outer, |_| {}), solid, "{turn} {radius}");
+            }
+        }
+        let ellipse = |u: f64| {
+            let circle = json!({"id": "c", "geometry":
+                {"kind": "circle", "center": {"u": 5.0, "v": 5.0}, "radius": 4.0}});
+            let ellipse = json!({"id": "e", "geometry": {"kind": "ellipse",
+                "center": {"u": u, "v": 5.0}, "major_radius": 2.0, "minor_radius": 1.0,
+                "major_angle": 0.0}});
+            holes(&[&circle, &ellipse])
+        };
+        assert!(matches!(ellipse(7.0), Holes::Unknown));
+        assert!(matches!(ellipse(11.0), Holes::Solid));
         // Loops that touch beside each other can't, however their common side is drawn.
         assert_eq!(held(&[&square, &adjoining], &[], |_| {}), solid);
         assert_eq!(
@@ -4539,6 +4962,11 @@ mod tests {
         assert!(hits.first().unwrap()[1] < 0.0);
     }
 
+    fn narrow_interior_point(ring: &[P2], others: &[&[P2]], error: f64) -> Option<P2> {
+        let mut left = NARROW_WORK;
+        super::narrow_interior_point(ring, others, error, &mut left)
+    }
+
     #[test]
     fn narrow_gap_points_stay_strictly_inside_in_both_scan_directions() {
         for ring in [
@@ -4590,8 +5018,23 @@ mod tests {
         let square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
         assert!(narrow_interior_point(&square, &[&square], 0.0).is_none());
         assert!(narrow_interior_point(&square, &[], f64::NAN).is_none());
-        let excessive = vec![[0.0, 0.0]; MAX_POINTS + 1];
+        let excessive = vec![[0.0, 0.0]; MAX_NARROW_POINTS + 1];
         assert!(narrow_interior_point(&excessive, &[], 0.0).is_none());
+        // A densely sampled ring within the limit has a point, beside a hole that leaves little.
+        let circle = |radius: f64, count: usize| -> Vec<P2> {
+            (0..count)
+                .map(|n| n as f64 / count as f64 * std::f64::consts::TAU)
+                .map(|angle| [radius * angle.cos(), radius * angle.sin()])
+                .collect()
+        };
+        let (ring, hole) = (circle(20.0, 3000), circle(19.8, 3000));
+        let point = narrow_interior_point(&ring, &[&hole], 0.001).unwrap();
+        assert!(inside(point, &ring) && !inside(point, &hole));
+        // Without work left there is none.
+        let within = |mut left: usize| {
+            super::narrow_interior_point(&ring, &[&hole], 0.001, &mut left).is_some()
+        };
+        assert!(!within(100_000) && within(NARROW_WORK / 10));
     }
 
     #[test]
@@ -5038,7 +5481,7 @@ mod tests {
                 assert!(point[1] > 0.75 && point[1] < top);
             }
             let (low, high) = trimmed_bounds(&uses, &entities, |p| p[1]).unwrap();
-            assert!(low <= 0.75 && low > 0.7499 && high >= 1.0 && high < 1.0003);
+            assert!(low <= 0.75 && low > 0.7499 && (1.0..1.0003).contains(&high));
         }
         let outside = [
             json!({"entity":"hill","parameter_range":[0.25,1.5],"reversed":false}),

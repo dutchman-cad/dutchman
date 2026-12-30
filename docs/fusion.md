@@ -45,6 +45,34 @@ fits. The refusal says whether the shapes point to another face, fit several, or
 face, or which of the two shapes is not stored whole. Drafted extrudes, extrudes that start away
 from the face, and outlines with curves other than lines, arcs, and circles can't be confirmed
 this way.
+Newer cadmpeg versions read more kinds of steps, and say where they only assumed how: which region
+of its sketch a step uses, which way an extrude or revolve runs, where it ends or how it tapers,
+the side of a rib, the settings of a loft or of a pattern along a path, or the bend values of a
+sheet-metal rule. Such a step is mapped, and kept only when the result confirms it.
+First, SolidCraft's replay up to the step is compared with the bodies the file stores right
+after it. There have to be as many, and their volume and center of mass may be off by no more
+than a thousandth of what the step itself changes, or a hundredth where faces aren't flat. So a
+small cut in the wrong place shows on a large body too. An error that is the same on two
+opposite sides doesn't show in that. A step that changes too little to be seen is not
+confirmed. A stored state that may lack a step's last changes, as after a pattern, says
+nothing. A mirror of a single body or feature has only one copy to store, so its state counts.
+These checks use at most half of the time limit below.
+When the file stores nothing after the step that is known closely enough, the bodies it stores
+after a later step count, or the finished body. These prove the steps up to there together, not
+each one: a wrong step whose effect a later one removes again is not noticed there. A design
+with more than eight such steps compares neighbors together first, and tells them apart when
+that fails.
+Without a match, or without SolidCraft to compare with, the history stops at the step and says
+what was assumed. All these comparisons of one part share the time limit of one, and nothing
+else uses it up; when it runs out, the history stops at the first step not confirmed yet. A
+reading that cadmpeg always gave stays as it was, also where it now says that it is assumed. A
+thread is kept as stated, because its position doesn't show in the body. A K-factor changes
+only the flat pattern, so the report names it as not checked (`history/k-factor-unchecked`).
+When the file doesn't say which component a step belongs to, and cadmpeg took it from the step's
+place in the file or the bodies it changes, the report names the step
+(`history/step-component-assumed`).
+The stored state of a derived base whose history cadmpeg assumed
+(`history.derived-base-history-assumed`) proves nothing at that step.
 Sketch names follow their timeline sketch features.
 Extrudes ending on a historical whole cylindrical face require SolidCraft 0.51.2
 or newer and a unique replay match of the carrier, area, and boundary. Curved
@@ -128,6 +156,9 @@ the stated surface; otherwise the step stops with that reason. When a Split Body
 Face, Replace Face, or Delete Face pick states its surface and the picked point, and several input
 faces lie on that surface, the one face whose boundary holds the point is taken. A point in no face
 or in two, or a face whose boundary is not read, stops the step with the same reason.
+A Shell states only the faces it removes. When the part has several bodies, the shell works on the
+body that holds all of those faces in the model right before it. That body needs a name of its own
+from an earlier step; otherwise the step stops with that reason.
 
 The reader also retains more box, Pipe, unequal-wall Shell, and UnStitch definitions in
 neutral history. These still need the operands and feature forms Dutchman supports;
@@ -436,7 +467,10 @@ for it.
 As-built joints build no geometry and do not stop the part's feature history. Typed
 assembly-joint timeline rows also need no part feature, and neither do rows that copy a
 component or move it into another component (Copy/Paste and Cut/Paste of components): the
-placed occurrences carry them. Unresolved connector context and
+placed occurrences carry them. A pasted component stops the history when the stored states
+around it show that it added or removed a body of that part. Paste New, whose body is the new
+component's, doesn't stop it. A later step that uses a face, an edge or a body of a pasted component
+is refused itself when that component doesn't lie where the part does. Unresolved connector context and
 assumed motion bindings are reported separately.
 
 A joint or rigid group that Dutchman can't read yet does not stop the history either,
@@ -453,9 +487,11 @@ Fusion's own STEP export leaves hidden bodies out, so a STEP you export from Fus
 |---|---|
 | The design's B-rep, with body transforms applied. | Converts it: restated as STEP, written as SolidCraft's import. |
 | A design saved while Fusion was offline, which records no cloud lineage. | Reads it like any other design. |
-| A Base Feature that holds a stored solid (no recipe), typed as a base body. | Writes it as a SolidCraft Import at its place in the timeline; later features keep their history. When cadmpeg keeps the Base Feature's own body (a history body, as it stood when the Base Feature ended, kept when a later feature changes it), that body is imported and the later features rebuild on it; the replay right after it is compared with the bodies the source stores there. When the file stores several bodies for one Base Feature, only a stored state that belongs to its own body is used; a state of another body never stands in for it. If no later active feature changes the body, its final stored geometry is imported at the Base Feature's position. Otherwise cadmpeg gives a base body only as the design ends: later joins and cuts on it re-apply without changing the shape, so they are kept but counted as re-applied, not rebuilt; a Base Feature whose body any other later feature changes (a Move, a blend, a deleted face) is refused, naming that feature. We require a unique stored state of each body for this replay; several matching states of one body are not supported yet, unless the Base Feature's own captured result settles which one it is. For a Base Feature that holds several bodies, see [history](history.md). When it is unavailable, the refusal explains that we need the body from the end of the Base Feature. A Base Feature proven to hold no bodies is not needed. |
-| A Copy/Paste Bodies that pastes copies into another component (`insert_bodies`). | Writes the copies as a SolidCraft Import at the paste's place in the timeline, using their final bodies. Later joins and cuts re-apply without changing the shape and are counted as re-applied; other later changes are refused, naming the feature. |
-| A thin extrude with a decoded typed wall definition. | On SolidCraft 0.44 and newer, writes a thin-wall Extrude with its symmetric, one-sided, or two-sided wall thickness. Supported spans and joins come from that typed record; a start away from the profile plane maps as it does for a solid extrude. A wall along a picked sketch region follows every boundary of the region, holes included, on the side the source states. A one-sided or uneven wall around a hole is kept only when the stored bodies prove the result, because the source states one side for all boundaries. Regions that share an edge (the source doesn't say how their walls join), picks that don't match the resolved regions one for one, a boundary that uses only part of a curve, an unstated side, unsupported options and unresolved selections stop the history with a named reason; older targets keep the final geometry. Target bodies are settled as for a solid extrude: the model history reads the picks against the bodies the file stores before the step, and writes either every body or a list of only those picked (the list needs SolidCraft 0.69). Where the picks don't name bodies proven to be there, the step stops and says what is missing. A sweep from one side of the sketch plane to the other that states a different wall on each side is refused. |
+| A Base Feature that holds a stored solid (no recipe), typed as a base body. | Writes it as a SolidCraft Import at its place in the timeline; later features keep their history. Each body it lists is judged on its own. (1) A stored state shows the body as the Base Feature left it: that shape is imported and the later features rebuild on it; the replay right after it is compared with the bodies the source stores there. The state is the one right after the Base Feature, or the nearest one before the first step that may change the body, when only steps that cannot change it stand between: sketches, construction geometry, joints, component inserts, other Base Features, features that make a body of their own, and moves of other bodies. Only a state of the body itself is used, never that of another body. The Base Feature's own captured result decides before any state, unless it shows the body with the faces the design ends with: it can be a copy of the finished body, so it proves nothing. Several states at one place must agree in every record, and a state there that lacks the body ends the search. A state is no evidence when cadmpeg gave the body to every state as the design ends with it, when it filled a gap in the body's own history, or when it could not read the states of the timeline. (2) No such state, and no later feature changes or moves the body: it is imported as the design ends, unless a state that is no evidence shows its faces elsewhere: then the Base Feature is refused. (3) No such state, and only joins, cuts, intersections, and holes change it later, and no step moves it or its faces: it is imported as the design ends, and those features re-apply without changing the shape, so they are kept but counted as re-applied, not rebuilt. (4) Otherwise the Base Feature is refused, naming the later feature. A move, face offset, or draft whose body cannot be told counts as one that moves every body. Bodies of both kinds give two Imports; a feature of (3) that also changes a body of (1) refuses the Base Feature. A body an earlier step already made is left out with a note when the states right before and after the Base Feature hold it unchanged; without that proof the Base Feature is refused, because importing the body again would double it. A Base Feature that holds no bodies, or none but such, is not needed. |
+| A Copy/Paste Bodies that copies one body within its component (`extract`). | Writes a SolidCraft Move that copies the source body in place, on SolidCraft 0.45 and newer. cadmpeg finds the source by the names of the finished design and says that this is an assumption (`feature.body-design-link-assumed`), so the step is kept only when the stored states around it prove it: the source is in the state before, the paste adds one body and changes no other, and that body has the source's corners, curves, and surfaces at the source's place. Otherwise, as when another body with the same shape lies there too, when one paste copies several bodies, or when cadmpeg doesn't resolve the source, the copies come over as a SolidCraft Import of the bodies the file stores after the paste. The same goes, on SolidCraft 0.45 and newer, when the file gives the source body only as the design ends. The Info note `history/pasted-body-stored` then gives the reason. This needs stored states that show exactly the pasted bodies as new, none gone, and none of the others in another shape. They also have to show the copies' component for certain, or the copies must end where the paste put them; else the history stops at the paste. It also stops there when a later step changes only some of the copies of one paste. |
+| A Copy/Paste Bodies that pastes copies into another component (`insert_bodies`, or `extract` with other owners in the stored states). | Writes the copies as a SolidCraft Import at the paste's place in the timeline, like the bodies of a Base Feature. It keeps no link to the source, which is in another part. When the stored states don't show the component of the source and of the copy, or cadmpeg only assumed it (`history.state-owner-assumed`, `assembly.component-body-owner-*`), or a later step can move a body to another component (cadmpeg then gives the body its last component at every step), the source is not proven, and the rule for such copies in the row above decides. |
+| A Cut/Paste Bodies: stored bodies with a `linked` origin and `f3d:source_removed`, or any stored-body step of a Fusion design that the stored states show taking another body away. | In the component the body goes to, the same Import. With `f3d:source_removed` only when the stored states show that the source went and only the stated bodies came; else that step is refused. In the component it leaves, the step is refused when an earlier step there works on the body: the history stops at the paste and the final shape stands, so the body is never there twice. The same goes for a step that takes a body away and puts one in within one component; in Fusion, use Move instead. A body whose faces go on in another one only changed its name and stops nothing. When neither the paste nor the states say which body goes, the component it leaves is not stopped. |
+| A thin extrude with a decoded typed wall definition. | On SolidCraft 0.44 and newer, writes a thin-wall Extrude with its symmetric, one-sided, or two-sided wall thickness. Supported spans and joins come from that typed record; a start away from the profile plane maps as it does for a solid extrude. A wall along a picked sketch region follows every boundary of the region, holes included, on the side the source states. A one-sided or uneven wall around a hole is kept only when the stored bodies prove the result, because the source states one side for all boundaries. Regions that share an edge (the source doesn't say how their walls join), picks that don't match the resolved regions one for one, a boundary that uses only part of a curve, an unstated side, unsupported options, and unresolved selections stop the history with a named reason; older targets keep the final geometry. Target bodies are settled as for a solid extrude: the model history reads the picks against the bodies the file stores before the step, and writes either every body or a list of only those picked (the list needs SolidCraft 0.69). Where the picks don't name bodies proven to be there, the step stops and says what is missing. A sweep from one side of the sketch plane to the other that states a different wall on each side is refused. |
 | A thin extrude whose wall thickness is still undecoded (its loss `f3d/feature.extrude-wall-thickness-native` names the extrude). | Stops the history at that extrude with "its wall thickness is not decoded yet, so this thin extrude is not supported yet", keeping the final geometry. |
 | A Canvas: a reference image placed in the design, including a native `Canvas` operation retained by older decoders. | Needs no feature: it builds no geometry, so it is counted as not needed and doesn't stop the history. |
 | Stored geometry from any format (`stored_geometry`) with output bodies, solids, and sheets. | The same Import, holding exactly the bodies it outputs. |
@@ -465,7 +501,7 @@ Fusion's own STEP export leaves hidden bodies out, so a STEP you export from Fus
 | A sketch whose plane or 3D curves cadmpeg does not state, or a Sketch item with no plane or curves that could be read. | Left out with the Degraded loss `history/sketch-unresolved`; it no longer stops the history. A Sketch item with nothing readable leaves later features no curves of its own. Otherwise, a later extrude, sweep, or other feature that names the sketch's planar or 3D curves directly still maps with them, and on SolidCraft 0.44 and newer a 3D sketch it names is written just before it. When reference sketches are kept, 3D sketches nothing uses are kept as reference geometry on 0.44 and newer. An unresolved planar attachment no longer blocks independently resolved features; its spatial curves are retained even when the source also has a planar record without a usable plane. Older targets keep the original geometry for a feature that needs a 3D sketch, with its reason. |
 | Cosmetic thread annotations with diameter, pitch, extent, and a resolved cylindrical face. | Writes a cosmetic ISO metric thread, including a blind length or the whole face. The designation supplies the nominal size (a Unified numbered size such as 2-56 UNC or #10-32 UNF is read by its gauge diameter, 0.060 + 0.013 x N inches); secondary diameter and pitch may agree at their stated decimal precision. An absent designation is derived exactly from diameter and pitch. Contradictions name both sizes; UNC/UNF cosmetic Thread output (written only on a SolidCraft release with Unified thread support, none yet), modeled threads, and unresolved faces remain reported losses. A thread whose stored face is slightly smaller than the nominal-size sketch circle or revolved profile line that made it (the thread class's diameter, such as Ø9.85 for M10) is rebuilt as an offset-face feature that sets the cylinder to the stored size, then the cosmetic thread: a SolidCraft cosmetic thread cannot change the size itself. Unspecified construction keeps the annotation with a Degraded note. Historical face IDs without input surface geometry remain reported losses. |
 | Body Mirror and Remove steps. | A Mirror of bodies maps when its bodies are named by earlier features, are a body the final model leaves out that cadmpeg names by the extrude that made it, or are the only body in the Mirror's own input; it joins its copy to the body when Fusion did, also when only the stored states before and after the Mirror show that. A mirror plane given as a picked flat face is read from that face in the Mirror's input, when the source's own point and normal agree with it. A Remove of such bodies maps as a SolidCraft Remove on SolidCraft 0.40 and newer. |
-| Typed extrudes, revolves, fillets, chamfers, and more, with selections often native. | Extrudes, revolves, lofts, sweeps, spheres, tori, coils, and whole cylinders map and whole cones on SolidCraft 0.24.1 and newer (see ARCHITECTURE.md for the cases); boxes map when their frame lies along the model axes; simple, counterbore, and countersink holes drilled at a sketch's points map, on a face of the extrusion or box made just before them; constant-radius fillets and equal-setback chamfers map from proven feature input edge geometry, including on full circles such as a boss's top edge or a hole's rim, and 45-degree distance-and-angle chamfers along a round's arc, the edges beside it, or only those edges, when SolidCraft's replay shows their faces, and those of the edges its tangent chain carries the chamfer on to, meeting square, and unequal chamfers on straight edges and full circles with the face their distance runs along proven on the source's final body, matched on SolidCraft's own replay of the history before them; an edge that a later group of the same size repeats (for example through a selected face) is blended once; groups of the same size whose edges run on smoothly into each other (an edge, then a round's arc beside it) become one blend, since SolidCraft's first blend would otherwise take the next group's edges along; selections on several bodies become one independent blend per body, with one mapped source outcome (a fillet with a tangency weight of exactly 1 maps as a circular fillet, with an Info note; any other weight is refused, curvature-continuous (G2) fillets map on SolidCraft 0.54.1 and newer only along straight edges between planar faces with planar end faces, when replay verification passes; older targets and unproven or unsupported geometry stop the history there; a fillet or chamfer set with its tangent chain off blends only its listed edges; a chord-length fillet maps as SolidCraft's chord fillet, with the same width between its contact lines; a fillet or chamfer that states non-default or unknown corner options, vertex setbacks, overflow options, or a second size value beside its radius or distance is refused by name rather than mapped with the wrong shape); a fillet with an edge cadmpeg picked as the likeliest of several possible edges (its loss `history.fillet-edge-ambiguous`) stops the history there with the Degraded loss `history/fillet-edge-ambiguous`, since a mirror-image edge would round to the same size and can pass the final check; other blends and holes placed on unresolved faces wait on input geometry (see guide.md). |
+| Typed extrudes, revolves, fillets, chamfers, and more, with selections often native. | Extrudes, revolves, lofts, sweeps, spheres, tori, coils, and whole cylinders map and whole cones on SolidCraft 0.24.1 and newer (see ARCHITECTURE.md for the cases); boxes map when their frame lies along the model axes; simple, counterbore, and countersink holes drilled at a sketch's points map, on a face of the extrusion or box made just before them; constant-radius fillets and equal-setback chamfers map from proven feature input edge geometry, including on full circles such as a boss's top edge or a hole's rim, and 45-degree distance-and-angle chamfers along a round's arc, the edges beside it, or only those edges, when SolidCraft's replay shows their faces, and those of the edges its tangent chain carries the chamfer on to, meeting square, and unequal chamfers on straight edges and full circles with the face their distance runs along proven on the source's body as stored right after the chamfer (its final body where the states do not show for certain what the chamfer made of it), matched on SolidCraft's own replay of the history before them; an edge that a later group of the same size repeats (for example through a selected face) is blended once; groups of the same size whose edges run on smoothly into each other (an edge, then a round's arc beside it) become one blend, since SolidCraft's first blend would otherwise take the next group's edges along; selections on several bodies become one independent blend per body, with one mapped source outcome (a fillet with a tangency weight of exactly 1 maps as a circular fillet, with an Info note; any other weight is refused, curvature-continuous (G2) fillets map on SolidCraft 0.54.1 and newer only along straight edges between planar faces with planar end faces, when replay verification passes; older targets and unproven or unsupported geometry stop the history there; a fillet or chamfer set with its tangent chain off blends only its listed edges; a chord-length fillet maps as SolidCraft's chord fillet, with the same width between its contact lines; a fillet or chamfer that states non-default or unknown corner options, vertex setbacks, overflow options, or a second size value beside its radius or distance is refused by name rather than mapped with the wrong shape); a fillet with an edge cadmpeg picked as the likeliest of several possible edges (its loss `history.fillet-edge-ambiguous`) stops the history there with the Degraded loss `history/fillet-edge-ambiguous`, since a mirror-image edge would round to the same size and can pass the final check; other blends and holes placed on unresolved faces wait on input geometry (see guide.md). |
 
 Typed fillets accept an explicit rolling-ball corner style or no corner style. Setback
 fillet corners and other native corner styles are not supported yet and receive named refusals.
@@ -507,7 +543,11 @@ also map; curved starts, unresolved trims and planar faces with holes retain nam
 blockers. A recovered circular starting face reports `history/extent-face-inferred`;
 review that inferred face in SolidCraft. Replay still compares the result with the
 source checkpoint. Older targets preserve the original geometry with a named
-version reason.
+version reason. Where the design states whether an extrude ends at the nearest or the farthest
+place on a curved face, the extrude is kept when the geometry settles the place, or when the
+volumes of the source's bodies at that step, a later one, or the end match SolidCraft's. An end
+stated as the nearest place is also kept where the volume between the two places isn't known, as
+on a cone or a torus, because the design states that of a plain end too.
 
 Through-all holes omit the drill-point angle because no bottom forms, for every entry form and
 every target down to SolidCraft 0.18.2. This preserves the geometry without a loss note. Blind
@@ -590,12 +630,22 @@ layout lines through hole centers without splitting the circular holes during re
 another active consumer needs the whole sketch or a different selection form, those lines
 stay solid.
 
+A feature that picks every loop of a sketch takes the whole sketch when its other curves bound
+nothing. When another feature takes a region between other lines, outside those loops, the
+picked loops are listed instead, so the first feature doesn't take that region too.
+
 When a complete-loop extrusion needs a region that solid curves it does not use subdivide
 (those lines, or a notch drawn from the loop's edge that another feature's region keeps
 solid), it uses an editable profile copy of the sketch. The copy retains its points, curves,
-constraints, and parameter expressions, with every unused curve that touches, enters or
-crosses a selected loop as construction geometry. Trimmed selections
-continue to use the shared sketch. Each selected boundary must still match exactly one
+constraints, and parameter expressions, with every unused curve that touches, enters, or crosses
+a selected loop as construction geometry. Trimmed selections, which take parts of curves,
+continue to use the shared sketch. SolidCraft takes only the undivided area around a point, so
+a trimmed region that solid curves divide is named by a point in each part. A part that a
+smaller picked region covers is left to that region, but what lies in its holes isn't covered.
+Lofts and sweeps take the parts as one section. A helix takes one area only and is refused
+then. One point stays for a region when a curve of the sketch that can reach it cannot be
+followed, when the region holds too much to compare (some 50 to 100 round holes), or when a
+part is too narrow to hold a point. Each selected boundary must still match exactly one
 SolidCraft region; unavailable or ambiguous boundaries remain history blockers.
 
 Resolved `to_plane` extrude ends map before any body-building feature when the terminating
@@ -605,7 +655,8 @@ end on a face's surface maps as a pick of that face; other plane ends (a constru
 or point) map as a blind distance from the extrude's start to the plane, on SolidCraft 0.46
 or newer, on either side of a two-sided extrude whose other side is blind. Older targets keep
 the stored geometry and name the release. Tilted plane ends and native,
-generated, or historical vertex selections are not supported yet. Symmetric To Object ends
+generated, or historical vertex selections are not supported yet. An end at a point with an offset is
+refused, because the file doesn't say on which side of the point the extrude ends. Symmetric To Object ends
 remain unsupported. A two-sided extrude whose end against the sketch normal reaches a face or
 plane, with a blind other side, runs against the normal to that end with the blind side as its
 second distance. On SolidCraft 0.52 and newer targets, two-sided extrudes with two non-blind ends, or through all against the normal,
@@ -640,6 +691,11 @@ without edge geometry for the face, a direction of its own, unresolved object en
 an extrude that re-applies to a base body cadmpeg gives only as the design ends (where the
 face's outward side is not the one it had) leave the extrude unmapped with the reason. Faces that share an edge are refused. Without a
 SolidCraft CLI to replay the history, the extrude waits for one like a blend does.
+
+An extrude profile can also be picked by a rule, such as a group of faces. Dutchman takes the faces
+cadmpeg says the rule came to. Where cadmpeg notes that it inferred or assumed them, the shapes
+stored around the extrude have to confirm them, or the extrude isn't mapped. A rule that removes
+picks or extends past them isn't read yet.
 
 On SolidCraft 0.69 and newer, face profiles can end at a resolved face or parallel work plane
 and start from a resolved face. A start at a parallel plane is a start offset, on every target.
@@ -721,6 +777,9 @@ source's bodies with the result of the Split itself, not with the import placed 
 Each piece is told apart by which side of the plane its vertices lie on, and the plane is written
 facing the piece that the source treats as the split body: the one with its id, or else its name. A piece whose body
 has a placement of its own is placed by it first, so a piece of a moved body is named too.
+A Split Body by a plane needs only the list of bodies right before it, so it also works when that
+model is too large to read face by face. A Split Face whose tool is picked as a body by Fusion's own
+record is left out with its reason, and the features after it can keep their history.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
@@ -858,11 +917,18 @@ sketches is not projected yet, and the design keeps its final geometry with a na
 
 ## Sketches on construction planes
 
-A Fusion sketch starts at the model origin projected onto its plane. When the decoder gives a
-sketch on a construction plane that plane's own anchor point as its origin, it is written at the
-projected origin instead, so a cut sketched on it removes material where Fusion does. A sketch moved
-in Fusion keeps its own origin. This rule is for Fusion only: a sketch of any other source keeps the
-origin that the source states.
+Most Fusion sketches start at the model origin projected onto their plane, and some start at a point
+of their own. When the decoder states which, the sketch is written there. When it doesn't, and the
+sketch lies exactly on the anchor point of a construction plane, the stored bodies can show it: if
+the faces that an extrude or revolve of the sketch made lie along its curves at the point the file
+stores, and no step of the sketch has its sides at the projected origin, the sketch starts at that
+point. The step has to start on the sketch's plane, with a face there, or at a face, and to have no
+taper, profile offset, or thin wall. Without such a step, the sketch is written at the projected
+origin instead, and the report says to check it. A sketch that is stated to start at the anchor
+point stays there, but when the faces its steps made lie only at the projected origin, the report
+says to check it. The stored bodies are not read for this in models of more than 20,000 faces, or
+when more than 256 steps would have to be compared. A sketch moved in Fusion keeps its own origin.
+This rule is for Fusion only: a sketch of any other source keeps the origin that the source states.
 
 ## A design whose timeline did not decode
 
@@ -884,6 +950,29 @@ including across a closed curve's seam. Dutchman checks that both ends lie on th
 carrier and preserves a stated traversal direction. Without ends, the sketch
 arrangement must still prove the fragment numbering. Coincident ends remain
 unsupported because they do not distinguish an empty span from a complete turn.
+
+A line that stops beside another line or an arc is stated with its own end, while the piece it
+cuts off ends on its own curve, less than 0.000009 mm away. Where a line runs
+into an arc without a corner, rounding can put the line's cut as far from the arc's end. When
+an outline of such pieces doesn't close exactly, Dutchman joins two ends up to 0.000009 mm
+apart, but only when no other end of the outline lies within 0.00002 mm of either, and only
+when the closed outline is wider than the gaps. An end that stops this close beside a curve
+also divides it when the source counts the piece. The curves are not moved: SolidCraft joins
+curves this close itself. An outline that closes exactly is read as before, and one with a
+wider gap, a second end nearby, or a spline is still refused with "fragment boundary is not
+uniquely closed". When the pieces have no stated ends and the count still doesn't fit, the
+refusal says "the source divides this curve at". Picks that run along each other are
+divided where they do, and keep their "coincident" refusal when that doesn't close the outline.
+Only when they run past each other by no more than 0.000009 mm at their ends are those ends
+joined like the two sides of a gap. The same reading applies to outlines of curve pieces from
+every format; the distances were measured on Fusion designs only.
+
+A hole that touches the region's outline in a point, such as a circle tangent to a side of its
+plate or a rectangle that meets a notch corner to corner, is stated by Fusion as part of the outer
+boundary. Dutchman reads the outline and its holes from it when the exact lines, arcs, and circles
+prove that they touch only there. A circle or ellipse that touches the outline can be stated in
+pieces or as one use of the whole curve; both give the same region. Two areas that are joined only
+in a point, and a hole that cuts the region in two by touching it twice, are refused.
 
 Splines take part in this too. Dutchman computes where a spline crosses the lines, circles,
 arcs, ellipses, and other splines of the sketch, and numbers the pieces of a spline along its
@@ -1470,8 +1559,9 @@ carrier, keeps its ordinary refusal.
 Fusion thread construction records carry a designation, nominal-size text, profile/type,
 physical pitch, and, in extended records, class and hand controls. The cosmetic mapper reads
 the designation, numeric `diameter`, string `standard`, pitch, and extent from CADIR, or
-the nominal size and standard from an extended ThreadSpec. It does not reproduce the
-class annotation, hand, or pitch diameter;
+the nominal size and standard from an extended ThreadSpec. A length that a parameter
+drives is written as the number the parameter has in the file. The mapper
+does not reproduce the class annotation, hand, or pitch diameter;
 modeled operations stop before that mapping. Their presence alone does not prove an exact
 target groove profile.
 Dutchman uses only that neutral operation. The table designation supplies the nominal size;
@@ -1591,6 +1681,14 @@ that edge; spline and elliptical edges can only be read this way. Otherwise the 
 blocked, and the reason gives the number of candidates. A face beside the edge that cannot be read
 afterward proves nothing, and nothing is read without both states.
 
+Two bodies can have an edge or a full circle each in one place: a body and its copy, or bodies
+that touch along an edge. The point that finds the picked edge then finds both. Dutchman takes the
+edge on the body that holds the picked edge in the stored state, when the history makes that body
+under a name of its own, and looks for all other edges of the feature on their own bodies too. The
+feature stays blocked when one of those bodies is not known, has two edges there itself, or no
+longer has the whole edge because an earlier group of the feature shortened it. A sweep path, a
+variable fillet, and a fillet or chamfer with two different setbacks stay blocked too.
+
 When the stored state before a fillet or chamfer does not describe a picked edge, the edge can
 come from an earlier stored state. Every state in between must record that nothing changed; a
 changed body, name, or placement ends the search, and an ambiguous match is still refused.
@@ -1677,7 +1775,8 @@ Missing, ambiguous, and forward identities remain refused; native expressions
 are not interpreted. This fallback preserves join, cut, intersection, and tool retention.
 Several picks of one body in a Combine, Move, or Boolean target count as that one body;
 a repeat that names one body and resolves to another, and a repeated pattern seed, stay unsupported.
-A body pattern takes its picked body also when its input holds several bodies. A circular
+A body pattern takes its picked body also when its input holds several bodies, and when a later
+step uses that body up: it then has the name of the one step that made it. A circular
 pattern over a whole turn spaces its copies evenly around the circle; over any other span the
 last copy stands at the end of the span.
 
@@ -1749,7 +1848,13 @@ credited with bodies that were already there.
 A grounding, a motion link, a geometric relationship, and a cut or copy of a component change
 no body's shape. Dutchman reports such a step as not needed, and it doesn't count it between two
 stored states, so the difference can still belong to the one step that builds something there.
+A joint, a rigid group, and a placement, pattern, or mirror of components don't count there
+either, unless cadmpeg couldn't read the state after such a step or no other step lies between.
 A cut or copy of bodies is a different kind of step and is not treated this way.
+
+The removal of a component gives no body to another component, so it leaves no doubt which component
+the bodies of the earlier steps belong to. That doesn't show that it changes no body. Between two
+stored states it counts as a step that may have.
 
 A box, cylinder, cone, sphere, or torus can also go to a part that sits elsewhere or is placed
 several times. Every face of the one body it made must then lie exactly where the step's own
@@ -1796,11 +1901,20 @@ after another body-changing feature cannot prove the extrusion result; missing o
 checkpoints keep the original geometry with a named reason.
 
 Fusion feature patterns using Adjust compute retain their stored result when identical
-copies cannot be proven. The import replaces the resolved input bodies at that point in
-the timeline, and later history continues on the retained bodies. This requires SolidCraft
-0.69 or newer and complete stored input and output states. A rectangular pattern with
-only its original slot keeps the native pattern because it makes no adjusted copies.
-Patterns using identical compute keep their existing output.
+copies cannot be proven. The import replaces only the bodies that the stored states show the
+pattern change, at that point in the timeline; the other bodies stay as the history built them,
+and later history continues on both. This requires SolidCraft 0.69 or newer, a complete stored
+state before the pattern, and one after it. When the pattern is the design's last step, the
+finished bodies are that second state. States that the reader only inferred, or that can lack
+changes, are not used. A body that the states do not show to be this component's, also because a
+later step may have moved it to this component, stops the history there. In a part of an assembly,
+a body the part does not end with counts as its own only when the states of the whole design give
+every body the pattern changes or adds to that component, and the pattern is a step of it too. A rectangular pattern with only its original slot
+keeps the native pattern because it makes no adjusted copies.
+A pattern or mirror is written as its stored result in the same way, whatever it computes, when
+SolidCraft can't repeat what it repeats: a pattern imported as its stored result, a step all of whose
+bodies such a pattern replaced, or a pattern of one of these. Other patterns using identical
+compute keep their existing output.
 
 Lofts through explicitly selected sketch regions can retain inner loops on SolidCraft
 0.69 and newer when every section has one material region and the same hole count.
