@@ -175,6 +175,10 @@ fn an_uncertain_owner_leaves_the_states_but_not_their_owners() {
             "f3d/assembly.component-body-owner-unresolved",
             "2 solved body bindings have no unique admitted Body-container component owner.",
         ),
+        (
+            "f3d/assembly.component-body-owner-roster-assumed",
+            "2 solved body bindings take the component of a roster as their owner.",
+        ),
         // The other text of the code that also names bodies of states, and any new one.
         (
             "f3d/assembly.component-body-owner-fallback",

@@ -34,6 +34,7 @@ mod chains;
 mod hole_change;
 pub mod measures;
 mod motion;
+mod pasted;
 mod qualified;
 pub mod solid;
 
@@ -128,6 +129,7 @@ const KEPT_RECORDS: usize = 600_000;
 const FEWEST_KEPT_STATES: usize = 4;
 
 pub(super) use hole_change::{HoleChange, NoChange};
+pub(super) use pasted::Paste;
 pub(crate) use qualified::Doubts;
 
 /// A body only a stored state of the history holds.
