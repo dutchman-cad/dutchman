@@ -4772,7 +4772,7 @@ fn a_pattern_of_faces_that_are_not_proven_whole_cuts_keeps_its_face_seed() {
     );
     // The stored result fits, but a pick that is not resolved could be of any face.
     refused(
-        "does not resolve all",
+        "are not all read",
         "an unresolved pick",
         face_pattern([2, 4, 6], &[2, 3], 0.0, |wire| {
             let features = wire["design"]["features"].as_array_mut().unwrap();
