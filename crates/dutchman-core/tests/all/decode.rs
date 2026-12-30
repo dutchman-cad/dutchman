@@ -336,6 +336,11 @@ fn recognizes_all_format_extensions_and_shared_part_contents() {
         ("x.sab", b"ACIS BinaryFile", Format::Acis),
         ("x.smt", b"700 0 0 0\n", Format::Acis),
         ("x.smb", b"ASM BinaryFile", Format::Acis),
+        ("x.x_t", b"**ABCDEFG", Format::Parasolid),
+        ("x.x_b", b"**ABCDEFG", Format::Parasolid),
+        ("x.xmt_txt", b"**ABCDEFG", Format::Parasolid),
+        // Without the header lines, the extension alone names the format.
+        ("x.xmt_bin", b"PS\x00\x00", Format::Parasolid),
         ("x.step", b"ISO-10303-21;", Format::Step),
         ("x.stp", b"ISO-10303-21;", Format::Step),
         (
@@ -418,6 +423,7 @@ fn published_headlines_are_independent_of_codec_availability() {
         Some("L5")
     );
     assert_eq!(Format::Iges.headline_level().as_deref(), Some("L9"));
+    assert_eq!(Format::Parasolid.headline_level().as_deref(), Some("L0"));
     assert_eq!(
         Format::SolidWorksAssembly.headline_level(),
         Format::SolidWorksPart.headline_level()
@@ -500,6 +506,230 @@ fn catpart_damaged_headers_offer_recovery() {
         let mut bytes = CATIA_HEADER.to_vec();
         bytes[offset] = 0;
         assert_incomplete_catpart(&bytes);
+    }
+}
+
+/// The volume (mm3) and the box sizes (mm) of the only body of `ir`.
+fn measured_body(ir: &cadmpeg_ir::CadIr) -> (f64, [f64; 3]) {
+    use cadmpeg_core::decode::{DecodeArena, DecodeContext, DecodePolicy};
+    use cadmpeg_measure::value::Quantity;
+    use cadmpeg_measure::{MeasureInput, MeasureOptions, Measurer, Selection};
+
+    let arena = DecodeArena::new();
+    let context = DecodeContext::for_loaded_input(&arena, &DecodePolicy::default(), 0).unwrap();
+    let input = MeasureInput {
+        ir,
+        fidelity: None,
+        geometry_transferred: true,
+    };
+    let report = Measurer::new(input, MeasureOptions::default())
+        .measure(&context, &Selection::default())
+        .unwrap();
+    assert_eq!(report.bodies().len(), 1);
+    let row = report.bodies().first().unwrap();
+    let volume = row
+        .volume()
+        .as_ref()
+        .and_then(Quantity::measured)
+        .unwrap()
+        .value()
+        .value
+        .get();
+    let bounds = row.bbox().measured().unwrap().value();
+    let (min, max) = (bounds.min.get(), bounds.max.get());
+    (volume, [max.x - min.x, max.y - min.y, max.z - min.z])
+}
+
+fn assert_parasolid_cylinder(name: &str) {
+    let path = fixture(name);
+    assert_eq!(Format::from_path(&path), Some(Format::Parasolid));
+    let model = read(Format::Parasolid, &path, &mut Report::default()).unwrap();
+    let geometry = &model.ir.geometry;
+    assert_eq!(geometry.bodies.len(), 1, "{name}");
+    let body = geometry.bodies.first().unwrap();
+    assert_eq!(body.kind, cadmpeg_ir::topology::BodyKind::Solid, "{name}");
+    assert_eq!(geometry.faces.len(), 3, "{name}");
+    assert!(model.ir.design.features.is_empty(), "{name}");
+    // 50 mm across and 50 mm high. The file states meters.
+    let (volume, sizes) = measured_body(&model.ir);
+    let expected = std::f64::consts::PI * 25.0 * 25.0 * 50.0;
+    assert!((volume - expected).abs() < 0.5, "{name}: {volume}");
+    // An enclosing box may be a little larger than the body, never smaller.
+    for size in sizes {
+        assert!((49.999..51.0).contains(&size), "{name}: {sizes:?}");
+    }
+}
+
+// Needs a cadmpeg that reads files from Parasolid 34 (cadmpeg #5996).
+#[test]
+fn a_parasolid_text_file_reads_as_one_closed_body_of_the_right_size() {
+    assert_parasolid_cylinder("cylinder.x_t");
+}
+
+#[test]
+fn a_parasolid_binary_file_reads_as_one_closed_body_of_the_right_size() {
+    assert_parasolid_cylinder("cylinder.x_b");
+}
+
+/// Where each part with its own body stands in `model`, in millimeters, through every level of
+/// its assembly. Only for assemblies that turn nothing.
+#[cfg(feature = "parasolid")]
+#[allow(clippy::indexing_slicing)]
+fn standing_parts(model: &dutchman_core::Model, at: [f64; 3], found: &mut Vec<[f64; 3]>) {
+    let Some(assembly) = &model.assembly else {
+        assert_eq!(model.ir.geometry.bodies.len(), 1);
+        found.push(at);
+        return;
+    };
+    assert!(assembly.left_out.is_empty());
+    for placement in &assembly.placements {
+        assert!(!placement.unproven);
+        let [x, y, z] = placement.transform;
+        let part = assembly.parts.get(placement.part).unwrap();
+        standing_parts(part, [at[0] + x[3], at[1] + y[3], at[2] + z[3]], found);
+    }
+}
+
+/// A Parasolid file can hold an assembly: one body, placed twice.
+#[cfg(feature = "parasolid")]
+#[test]
+fn a_parasolid_assembly_keeps_each_part_where_it_stands() {
+    use cadmpeg_ir::codec::write::{target::TargetRequest, EncodeInput};
+    use cadmpeg_ir::ids::{OccurrenceId, ProductDefinitionId};
+    use cadmpeg_ir::products::{
+        ExternalDocument, Occurrence, ProductDefinition, ProductDefinitionKind, Storage,
+    };
+    use cadmpeg_ir::transform::Transform;
+    use cadmpeg_registry::{build_encoder, Format as CodecFormat};
+
+    let mut ir = cadmpeg_ir::examples::unit_cube().unwrap();
+    // The example lists its cube in a root of its own; this file gets another root.
+    ir.model.product_definitions.clear();
+    let definition = |id: &str, kind| {
+        let id = ProductDefinitionId::mint(id).unwrap();
+        let mut definition = ProductDefinition::new(id, Storage::Embedded);
+        definition.kind = Some(kind);
+        definition
+    };
+    let mut cube = definition("test:model:product#cube", ProductDefinitionKind::Part);
+    cube.bodies = vec![ir.geometry.bodies[0].id.clone()];
+    let mut pair = definition("test:model:product#pair", ProductDefinitionKind::Assembly);
+    let mut root = ProductDefinition::root(
+        ProductDefinitionId::mint("test:model:product#file").unwrap(),
+        ExternalDocument::default(),
+    );
+    let expected = [[10.0, 0.0, 0.0], [100.0, -20.0, 5.0]];
+    for (index, [x, y, z]) in expected.into_iter().enumerate() {
+        let id = OccurrenceId::mint(format!("test:model:occurrence#{index}")).unwrap();
+        let transform =
+            Transform::affine([[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, y], [0.0, 0.0, 1.0, z]])
+                .unwrap();
+        pair.occurrences.push(id.clone());
+        let placed = Occurrence::new(id, cube.id.clone(), Some(transform));
+        ir.model.occurrences.push(placed);
+    }
+    let top = OccurrenceId::mint("test:model:occurrence#top").unwrap();
+    root.occurrences.push(top.clone());
+    let placed = Occurrence::new(top, pair.id.clone(), Some(Transform::identity()));
+    ir.model.occurrences.push(placed);
+    ir.model.product_definitions.extend([root, pair, cube]);
+    ir.finalize();
+
+    let encoder = build_encoder(CodecFormat::Xt);
+    let (_, target) = encoder.targets().default().unwrap();
+    let plan = encoder
+        .plan(EncodeInput::new(&ir, None).with_target(TargetRequest::Explicit(target.id.as_str())))
+        .unwrap();
+    let mut bytes = Vec::new();
+    plan.write_to(&mut bytes).unwrap();
+
+    let path = Path::new("pair.x_b");
+    let model = read_bytes(Format::Parasolid, path, &bytes, &mut Report::default()).unwrap();
+    assert!(model.assembly.is_some());
+    let mut found = Vec::new();
+    standing_parts(&model, [0.0; 3], &mut found);
+    found.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    assert_eq!(found.len(), expected.len(), "{found:?}");
+    for (found, expected) in found.iter().flatten().zip(expected.iter().flatten()) {
+        assert!((found - expected).abs() < 1e-6, "{found} != {expected}");
+    }
+}
+
+fn parasolid_refusal(name: &str, bytes: &[u8]) -> String {
+    let error = read_bytes(
+        Format::Parasolid,
+        Path::new(name),
+        bytes,
+        &mut Report::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(error, Error::Decode(_)), "{name}: {error}");
+    let message = error.to_string();
+    let advice = message.split("Reader detail:").next().unwrap();
+    for word in ["invalid", "corrupt", "panic", "unexpectedly"] {
+        assert!(!advice.to_lowercase().contains(word), "{name}: {message}");
+    }
+    assert!(advice.contains("STEP"), "{name}: {message}");
+    message
+}
+
+#[test]
+fn a_parasolid_version_the_reader_does_not_know_is_refused_plainly() {
+    // A made-up version 99, in the header of the shape data.
+    let text = std::fs::read_to_string(fixture("cylinder.x_t")).unwrap();
+    let unknown = text.replacen("SCH_3400000_34001", "SCH_9900000_99001", 1);
+    assert_ne!(unknown, text);
+    let message = parasolid_refusal("unknown.x_t", unknown.as_bytes());
+    assert!(
+        message.contains("this file's Parasolid version can't be read yet"),
+        "{message}"
+    );
+    assert!(message.contains("older Parasolid version"), "{message}");
+}
+
+#[test]
+fn a_parasolid_text_file_cut_off_in_the_middle_is_refused() {
+    let bytes = std::fs::read(fixture("cylinder.x_t")).unwrap();
+    // The preamble is shorter than this, so the cut is inside the shape data.
+    parasolid_refusal("cut.x_t", &bytes[..bytes.len() / 2]);
+}
+
+#[test]
+fn a_parasolid_binary_file_cut_off_in_the_middle_is_refused() {
+    let bytes = std::fs::read(fixture("cylinder.x_b")).unwrap();
+    parasolid_refusal("cut.x_b", &bytes[..bytes.len() / 2]);
+}
+
+/// The four bytes after the version name give the size of each record's user fields. The reader
+/// follows only files without any; past that it guesses at records, so no design may come of it.
+#[test]
+fn a_parasolid_binary_file_with_an_unreadable_header_is_refused() {
+    let mut bytes = std::fs::read(fixture("cylinder.x_b")).unwrap();
+    // The first match is in the header lines, the last one in the shape data.
+    let version = b"SCH_999_13006";
+    let at = bytes
+        .windows(version.len())
+        .rposition(|window| window == version)
+        .unwrap();
+    let count = at + version.len();
+    assert_eq!(&bytes[count..count + 4], &[0; 4]);
+    bytes[count + 3] = 1;
+    parasolid_refusal("user_fields.x_b", &bytes);
+}
+
+#[test]
+fn parasolid_files_without_whole_header_lines_offer_a_recovery_step() {
+    let bytes = std::fs::read(fixture("cylinder.x_t")).unwrap();
+    for (name, bytes) in [
+        ("header_cut.x_t", &bytes[..300]),
+        ("banner_cut.x_t", &bytes[..40]),
+        ("no_header.x_b", b"PS\x00\x00".as_slice()),
+    ] {
+        let message = parasolid_refusal(name, bytes);
+        assert!(
+            message.contains("This Parasolid file looks incomplete"),
+            "{name}: {message}"
+        );
     }
 }
 

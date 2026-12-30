@@ -157,9 +157,14 @@ fn source_app(source_format: &str) -> &'static str {
         })
         .or_else(|| Format::from_codec_id(source_format));
     match format {
-        None | Some(Format::Step | Format::Iges | Format::Acis | Format::UnclassifiedPart) => {
-            "unknown"
-        }
+        None
+        | Some(
+            Format::Step
+            | Format::Iges
+            | Format::Acis
+            | Format::Parasolid
+            | Format::UnclassifiedPart,
+        ) => "unknown",
         Some(format) => format.family(),
     }
 }

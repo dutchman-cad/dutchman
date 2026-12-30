@@ -107,7 +107,7 @@ All three SolidWorks fixtures use cadmpeg's public synthetic sources under Apach
 
 Format detection tests also construct short byte signatures in Rust: ZIP/OLE markers,
 Creo `#UGC:1`/`#UGC:2`, NX `SPLMSSTR`, CATIA `V5_CFV2`, Rhino's archive header,
-ACIS text/binary markers, STEP Part 21 and an IGES start record. They contain no design
+ACIS text/binary markers, the start of a Parasolid header line, STEP Part 21 and an IGES start record. They contain no design
 data and are generated only in temporary test folders. Creo and NX signatures are passed
 to cadmpeg's detector; all other suffixes identify the format without reading the contents.
 IGES refusal tests use synthetic text and missing files to check that no decoding occurs.
@@ -516,6 +516,14 @@ are worked out by hand in `crates/dutchman-solidcraft/tests/all/openscad.rs`.
 | `nested_difference.scad` | A `difference` whose tool is itself a `difference`. |
 | `linear_pattern.scad` | Four cubes made by a `for` loop that translates by 8 mm. |
 | `cones.scad` | Two cones, one pointed at the top and one at the base. |
+
+The Parasolid tests read two files beside this one. They also change the version named in a copy, or
+cut a copy short, to check the refusals; those copies exist only in memory or in temporary folders.
+
+| File | What it is | Origin |
+|---|---|---|
+| `cylinder.x_t` | A Parasolid text file with one cylinder, 50 mm across and 50 mm high (one body, three faces). | Copied unchanged from cadmpeg `main` at `d5f50c3441cd`, `corpus/ironcad/Cylinder_50x50.x_t`, a CC0-1.0 donation. |
+| `cylinder.x_b` | The same cylinder as a Parasolid binary file. | Written from `cylinder.x_t` by cadmpeg's own Parasolid writer. |
 
 The CLI fixture `crates/dutchman/tests/fixtures/mech-layer-kinds.layers.json` is the
 electronics module's layer report (after 0.3.0, with its 3D body counts) for our CC0 `mech-layer-kinds.PcbDoc`

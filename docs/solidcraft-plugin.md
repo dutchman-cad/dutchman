@@ -33,7 +33,7 @@ The plugin opens one Fusion, Inventor, SolidWorks, Solid Edge, FreeCAD, or downl
 | Open a folder, a zip, or a batch of files at once | No (one file at a time) | Yes |
 | Keep converted designs up to date when the source changes (Sync) | No | Yes |
 | Electronics boards (KiCad, Altium, tscircuit) | No | Yes |
-| Other formats (STEP, CATIA, Creo, NX, Rhino, drawings) | No | Yes |
+| Other formats (STEP, Parasolid, CATIA, Creo, NX, Rhino, drawings) | No | Yes |
 | An assembly whose linked or missing parts must be found or downloaded | Only parts already in the folder you give it | Yes: folders, zips, share links, export from Fusion |
 | A very large assembly or long history | Up to what SolidCraft allows a plugin (see below) | Yes |
 | A full failure report file and the problem-report steps | Report text in the message | Yes |

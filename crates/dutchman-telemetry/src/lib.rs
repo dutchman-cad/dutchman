@@ -774,6 +774,7 @@ pub const FORMATS: &[&str] = &[
     "onshape",
     "onshape_bundle",
     "openscad",
+    "parasolid",
     "rhino",
     "solid_edge_assembly",
     "solid_edge_drawing",

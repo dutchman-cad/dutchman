@@ -26,6 +26,7 @@ The **Designs** input row shows only the plain reader status.
 | Alibre Design assembly | `.AD_ASM` | Reads geometry | L4 | Placed components with their grounding, constraints as joints and configurations, read from the part files beside the assembly; the parts' feature history isn't written yet |
 | Rhino | `.3dm` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | ACIS | `.sat`, `.sab`, `.smt`, `.smb` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| Parasolid | `.x_t`, `.x_b`, `.xmt_txt`, `.xmt_bin` | Reads geometry | L0 | Exact solids and surfaces; Parasolid files hold no feature history |
 | STEP | `.step`, `.stp` | Reads geometry | L8 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; mates are not supported yet |
 | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
@@ -73,6 +74,12 @@ the outline. An outline with unsolved curves, or a sketch with text, stops that 
 - Inputs without a geometry reader are refused with exit 1. IGES (`.igs`, `.iges`) is
   refused before decoding, in single files and folders alike: "Dutchman doesn't convert
   IGES yet: open it in SolidCraft directly (File > Import)."
+- Parasolid files are read as text (`.x_t`, `.xmt_txt`) or binary (`.x_b`, `.xmt_bin`). They
+  hold exact shapes and no feature history, so the design has solids and surfaces only. The
+  file must start with the usual Parasolid header lines. A file of a Parasolid version that
+  can't be read yet, or one that is cut off, is refused with exit 1 and no design is written:
+  export it as an older Parasolid version, or as STEP. An assembly keeps each part where it
+  stands; the report counts placed parts that could not be read.
 - OpenSCAD scripts (`.scad`) are evaluated by a built-in reader and written as SolidCraft
   parameters and features, not through STEP. See [OpenSCAD](openscad.md).
 - Circuit boards are read by `dutchman-electronics`, included beside the program in every

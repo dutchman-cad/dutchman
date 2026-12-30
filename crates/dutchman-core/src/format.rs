@@ -22,6 +22,8 @@ pub enum Format {
     AlibreAssembly,
     Rhino,
     Acis,
+    /// A standalone Parasolid file, text or binary: exact bodies without feature history.
+    Parasolid,
     Step,
     OnshapeBundle,
     Iges,
@@ -53,7 +55,7 @@ pub enum Format {
 
 impl Format {
     /// Every recognized format.
-    pub const ALL: [Format; 32] = [
+    pub const ALL: [Format; 33] = [
         Self::FusionArchive,
         Self::FusionMultiDocument,
         Self::InventorPart,
@@ -71,6 +73,7 @@ impl Format {
         Self::AlibreAssembly,
         Self::Rhino,
         Self::Acis,
+        Self::Parasolid,
         Self::Step,
         Self::OnshapeBundle,
         Self::Iges,
@@ -152,6 +155,12 @@ impl Format {
             ),
             Self::Rhino => ("rhino", "3dm", "Rhino (.3dm)", "Rhino"),
             Self::Acis => ("acis", "sat", "ACIS (.sat, .sab, .smt, .smb)", "ACIS"),
+            Self::Parasolid => (
+                "parasolid",
+                "x_t",
+                "Parasolid (.x_t, .x_b, .xmt_txt, .xmt_bin)",
+                "Parasolid",
+            ),
             Self::Step => ("step", "step", "STEP (.step, .stp)", "STEP"),
             Self::OnshapeBundle => (
                 "onshape_bundle",
@@ -248,6 +257,7 @@ impl Format {
             Self::AlibreAssembly => &["AD_ASM"],
             Self::Rhino => &["3dm"],
             Self::Acis => &["sat", "sab", "smt", "smb"],
+            Self::Parasolid => &["x_t", "x_b", "xmt_txt", "xmt_bin"],
             Self::Step => &["step", "stp"],
             Self::OnshapeBundle => &["onshape-bundle", "onshapebundle"],
             Self::Iges => &["igs", "iges"],
@@ -298,6 +308,7 @@ impl Format {
             Self::AlibrePart | Self::AlibreAssembly => Some("alibre"),
             Self::Rhino => Some("rhino"),
             Self::Acis => Some("sat"),
+            Self::Parasolid => Some("xt"),
             Self::Step => Some("step"),
             Self::OnshapeBundle => Some("onshape"),
             Self::Iges => Some("iges"),

@@ -218,6 +218,21 @@
       "words": "reads geometry"
     },
     {
+      "converts": "exact solids and surfaces; Parasolid files hold no feature history",
+      "extension": "x_t",
+      "extensions": [
+        "x_t",
+        "x_b",
+        "xmt_txt",
+        "xmt_bin"
+      ],
+      "id": "parasolid",
+      "level": "L0",
+      "name": "Parasolid (.x_t, .x_b, .xmt_txt, .xmt_bin)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
       "converts": "geometry through STEP; solids and surfaces SolidCraft can import",
       "extension": "step",
       "extensions": [

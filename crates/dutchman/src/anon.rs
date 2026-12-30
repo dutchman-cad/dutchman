@@ -30,7 +30,7 @@ const MAX_MESSAGE: usize = 400;
 
 /// File extensions whose names are replaced in messages, besides those of the formats
 /// Dutchman knows.
-const EXTENSIONS: [&str; 24] = [
+const EXTENSIONS: [&str; 26] = [
     "f3d",
     "f3z",
     "ipt",
@@ -50,6 +50,8 @@ const EXTENSIONS: [&str; 24] = [
     "smbh",
     "x_t",
     "x_b",
+    "xmt_txt",
+    "xmt_bin",
     "fcstd",
     "3dm",
     "prt",

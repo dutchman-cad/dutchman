@@ -119,6 +119,12 @@ files = 4
 largest = 1
 
 [[format]]
+name = "Parasolid"
+globs = ["*.x_t", "*.x_b", "*.xmt_txt", "*.xmt_bin"]
+files = 4
+largest = 1
+
+[[format]]
 name = "Onshape bundle"
 globs = ["*.onshape-bundle"]
 files = 3
