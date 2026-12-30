@@ -439,6 +439,9 @@ pub(crate) enum Before<'a> {
     Replayed(&'a [Replayed]),
 }
 
+/// The volume of a body and its center.
+type Solid = (f64, [f64; 3]);
+
 /// Several bodies taken together: their volume, that times the distance of their center from a
 /// fixed point, and how far the volume may be off by the way it was computed.
 #[derive(Clone, Copy)]
@@ -448,7 +451,7 @@ struct Sums {
     loose: f64,
 }
 
-fn sums(bodies: &[(f64, [f64; 3])], loose: f64, from: [f64; 3]) -> Sums {
+fn sums(bodies: &[Solid], loose: f64, from: [f64; 3]) -> Sums {
     let mut all = Sums {
         volume: 0.0,
         moment: [0.0; 3],
@@ -465,7 +468,7 @@ fn sums(bodies: &[(f64, [f64; 3])], loose: f64, from: [f64; 3]) -> Sums {
 
 /// The volume and the center of every body of a state that is certain to be whole, and how far
 /// the volumes may be off by the way they were computed. `None` when one isn't known closely.
-fn known(step: &StoredStep) -> Option<(Vec<(f64, [f64; 3])>, f64)> {
+fn known(step: &StoredStep) -> Option<(Vec<Solid>, f64)> {
     if !step.complete || step.may_be_short || step.bodies.len() > MAX_BODIES {
         return None;
     }
@@ -491,7 +494,7 @@ pub(crate) fn usable(step: &StoredStep) -> bool {
     !step.bodies.is_empty() && known(step).is_some()
 }
 
-fn measured(replayed: &[Replayed]) -> Option<Vec<(f64, [f64; 3])>> {
+fn measured(replayed: &[Replayed]) -> Option<Vec<Solid>> {
     replayed
         .iter()
         .map(|body| Some((body.volume, body.centroid?)))
@@ -1113,7 +1116,12 @@ mod tests {
             unmeasured.bodies[0].volume = None;
             let mut open = before.clone();
             open.bodies[0].centroid = None;
-            let got = [pocketed(volume * 2.0, 100.0).1];
+            // Wrong for the change, and yet within what is allowed for the whole body.
+            let got = [pocketed(volume * 1.01, 100.0).1];
+            assert!(matches!(
+                judge(&Before::Stored(&before), &after, &got),
+                Verdict::Refutes(_)
+            ));
             assert_eq!(
                 judge(&Before::Stored(&before), &unmeasured, &got),
                 Verdict::Silent

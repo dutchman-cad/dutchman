@@ -1456,9 +1456,12 @@ fn an_assumed_step_needs_the_volume_and_not_only_the_box() {
         fault: Fault::None,
         calls: Mutex::default(),
     });
+    let time = Duration::from_secs(60);
     let writer = SolidCraftWriter::new()
         .evaluator(host)
-        .target_version(Some(SolidCraftVersion::default()));
+        .target_version(Some(SolidCraftVersion::default()))
+        // The time that the steps below get is all of it, as in a conversion.
+        .timeout(time);
     let steps = |volume: f64, budget: Duration| {
         let (model, step, mut history) = fixture();
         for id in [3, 4] {
@@ -1481,7 +1484,6 @@ fn an_assumed_step_needs_the_volume_and_not_only_the_box() {
         let history = mapping.result.unwrap();
         (history.features.len(), history.stop)
     };
-    let time = Duration::from_secs(60);
     assert_eq!(steps(1000.0, time), (4, None));
     let (kept, stop) = steps(900.0, time);
     assert_eq!(kept, 2);
