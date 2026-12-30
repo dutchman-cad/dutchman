@@ -681,25 +681,27 @@ when that body has a sphere, torus, or freeform face, or an elliptical or freefo
 since Dutchman can't tell how far those reach (see docs/history.md).
 
 An extrude whose profile is a face of the model as it was earlier in the timeline
-(`historical_faces`, "extrude this face") is rebuilt from that face's boundary. CADIR carries
-no surface for such a face, but it keeps the ends, midpoint, and tangent of every edge around a
+(`historical_faces`, "extrude this face") is rebuilt from that face's boundary. CADIR carries no
+surface for such a face, but it keeps the ends, midpoint, and tangent of every edge around a
 selected face in the feature's own input topology. Dutchman reads those edges as straight lines,
-circular arcs and full circles in one plane, chains them into closed loops (a loop inside a loop
-is a hole) and writes a sketch of them on that plane, ahead of the extrude, taking every
-profile. The extrude runs along the face's outward normal, which only the body knows: after
-SolidCraft has replayed the history before the extrude, Dutchman finds the face among the
-rebuilt faces (same plane, same area, every boundary edge on it and named for it; SolidCraft reports
-a curved edge from its mesh, so an arc counts as found when the pieces it reports, a single chord
-for a small rounded corner, span the arc's whole turn about its center) and mirrors the
-sketch if it was written on the inner side; fillets and chamfers after a mirrored sketch are then
-proven on a fresh replay that has the extrude on its outward side. An extrude that starts at a
-plane parallel to the face starts on that plane whichever side the sketch was first written on:
-its start offset is restated along the outward normal. A face it cannot find exactly once, an edge that is
+circular arcs and full circles in one plane, chains them into closed loops (a loop inside a loop is
+a hole) and writes a sketch of them on that plane, ahead of the extrude, taking every profile. The
+extrude runs along the face's outward normal, which only the body knows: after SolidCraft has
+replayed the history before the extrude, Dutchman finds the face among the rebuilt faces (same
+plane, same area, every boundary edge on it and named for it; SolidCraft reports a curved edge from
+its mesh, so an arc counts as found when the pieces it reports, a single chord for a small rounded
+corner, span the arc's whole turn about its center) and mirrors the sketch if it was written on the
+inner side; fillets and chamfers after a mirrored sketch are then proven on a fresh replay that has
+the extrude on its outward side. An extrude that starts at a plane parallel to the face starts on
+that plane whichever side the sketch was first written on: its start offset is restated along the
+outward normal. When two bodies that touch both have the face, as the halves of a split do, it is
+the one on the body the source has it on. A face it still cannot find exactly once, an edge that is
 not a line or circular arc, a boundary that does not close or is not flat, an input topology
 without edge geometry for the face, a direction of its own, unresolved object ends or starts, and
-an extrude that re-applies to a base body cadmpeg gives only as the design ends (where the
-face's outward side is not the one it had) leave the extrude unmapped with the reason. Faces that share an edge are refused. Without a
-SolidCraft CLI to replay the history, the extrude waits for one like a blend does.
+an extrude that re-applies to a base body cadmpeg gives only as the design ends (where the face's
+outward side is not the one it had) leave the extrude unmapped with the reason. Faces that share an
+edge are refused. Without a SolidCraft CLI to replay the history, the extrude waits for one like a
+blend does.
 
 An extrude profile can also be picked by a rule, such as a group of faces. Dutchman takes the faces
 cadmpeg says the rule came to. Where cadmpeg notes that it inferred or assumed them, the shapes
