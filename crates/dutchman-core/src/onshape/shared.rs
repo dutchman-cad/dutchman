@@ -163,6 +163,32 @@ pub(crate) fn unsupported_steps(bytes: &[u8]) -> Result<Vec<UnsupportedStep>, Er
     Ok(steps)
 }
 
+/// The first step of the design's own studios whose list says it is off while its state depends on
+/// the configuration. The list keeps the state of the last edit, which can be the one of another
+/// configuration than the saved one.
+pub(crate) fn step_off_by_last_edit(bytes: &[u8]) -> Result<Option<String>, Error> {
+    let configured = |feature: &Value| {
+        feature
+            .pointer("/suppressionState/btType")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind.starts_with("BTMSuppressionStateConfigured-"))
+    };
+    Ok(feature_lists(bytes)?
+        .0
+        .iter()
+        .filter(|(list, _)| list.starts_with("partstudios/"))
+        .filter_map(|(_, response)| response.get("features")?.as_array())
+        .flatten()
+        .find(|feature| configured(feature) && super::suppression(feature) == Ok(true))
+        .map(|feature| {
+            let text = |key| feature.get(key).and_then(Value::as_str);
+            text("name")
+                .or_else(|| text("featureId"))
+                .unwrap_or_default()
+                .to_owned()
+        }))
+}
+
 /// The unsuppressed steps of Part Studio `eid` with an option that cadmpeg's history leaves
 /// out while it still states the step.
 pub(crate) fn options_left_out(bytes: &[u8], eid: &str) -> Result<Vec<LeftOutOption>, Error> {

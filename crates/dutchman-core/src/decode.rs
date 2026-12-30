@@ -1185,6 +1185,24 @@ fn refuse_unsupported_steps(
     Ok(())
 }
 
+/// Refuse a studio without its final shape when a step may be off only because of the last edit:
+/// nothing in the bundle can show that the design without that step is the saved one.
+#[cfg(feature = "onshape")]
+fn refuse_unchecked_states(bytes: &[u8], depth: DecodeDepth, model: &Model) -> Result<(), Error> {
+    if depth != DecodeDepth::Design
+        || !model.ir.geometry.bodies.is_empty()
+        || crate::onshape::is_assembly(bytes)
+    {
+        return Ok(());
+    }
+    match crate::onshape::shared::step_off_by_last_edit(bytes)? {
+        None => Ok(()),
+        Some(step) => Err(Error::Decode(format!(
+            "whether step \"{step}\" is on depends on the configuration, and this bundle has no final shape to check that against. Fetch the Part Studio again with its STEP export, then convert the new bundle"
+        ))),
+    }
+}
+
 /// A step of the design layer to refuse, as its source names it.
 #[cfg(feature = "onshape")]
 struct RefusedStep<'a> {
@@ -1326,9 +1344,11 @@ fn decode_unguarded(
 ) -> Result<Model, Error> {
     #[cfg(feature = "onshape")]
     if !drawings && format == Format::OnshapeBundle {
-        return decode_onshape(
+        let model = decode_onshape(
             format, codec_id, path, bytes, depth, policy, planning, report, progress,
-        );
+        )?;
+        refuse_unchecked_states(bytes, depth, &model)?;
+        return Ok(model);
     }
     decode_native(
         format, codec_id, path, bytes, depth, policy, planning, drawings, report, progress,

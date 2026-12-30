@@ -250,6 +250,61 @@ fn changed(bytes: &[u8], mut edit: impl FnMut(&str, &mut Value)) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
+/// The bundle without its final STEP export.
+fn without_step(bytes: &[u8]) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        let mut member = archive.by_index(i).unwrap();
+        let name = member.name().unwrap().into_owned();
+        if name.ends_with("export.step") {
+            continue;
+        }
+        let mut data = Vec::new();
+        member.read_to_end(&mut data).unwrap();
+        zip.start_file(&name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&data).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_step_that_is_off_by_the_last_edit_needs_a_final_shape() {
+    // Both body steps are off in the list. `configured` makes that state one of several.
+    let off = |configured: bool| {
+        changed(&fixture("plate-fillet"), |name, value| {
+            if !name.ends_with("/features.json") {
+                return;
+            }
+            for feature in &mut value["features"].as_array_mut().unwrap()[1..] {
+                feature["suppressed"] = json!(true);
+                if configured {
+                    let row = |option: &str, off: bool| {
+                        json!({"btType": "BTMConfiguredValueByEnum-1923", "enumValue": option,
+                            "value": {"btType": "BTMParameterBoolean-144", "value": off}})
+                    };
+                    feature["suppressionState"] = json!({
+                        "btType": "BTMSuppressionStateConfigured-2598",
+                        "configurationParameterId": "List_size",
+                        "values": [row("Default", false), row("Other", true)]
+                    });
+                }
+            }
+        })
+    };
+    let refused = |bytes: &[u8]| match read(bytes).0 {
+        Ok(_) => None,
+        Err(error) => Some(error.to_string()),
+    };
+    // Without a final shape nothing shows that the empty design is the saved one.
+    let why = refused(&without_step(&off(true))).expect("refused");
+    assert!(why.contains("\"Plate\""), "{why}");
+    // A state of its own needs no check, and a final shape is one.
+    assert_eq!(refused(&without_step(&off(false))), None);
+    assert_eq!(refused(&off(true)), None);
+}
+
 /// Build an assembly entirely from the public synthetic Part Studio fixture.
 /// Each studio deliberately uses the same STEP bytes and history IDs: file scopes,
 /// rather than global body names, must distinguish them.

@@ -1720,25 +1720,10 @@ fn an_open_divider_is_refused_before_writing_even_without_verification() {
 #[test]
 fn a_reference_image_beside_sketches_keeps_a_design_sketch_only() {
     let _integration_test = crate::parallel_test();
-    let (mut model, mut report) = model("plate-fillet");
-    model.source_step = None;
-    model.ir.geometry = Default::default();
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let features = wire["model"]["features"].as_array_mut().unwrap();
-    features.retain(|feature| feature["ordinal"] == 0);
-    let mut image = features[0].clone();
-    image["id"] = json!("synthetic:test:feature#image");
-    image["ordinal"] = json!(1);
-    image["name"] = json!("Image");
-    image["dependencies"] = json!([]);
-    image["outputs"] = json!([]);
-    image["definition"] = json!({"kind": "operation", "value": {"kind": "reference_image", "value": {
-        "asset": "synthetic:test:asset#image", "visible": true, "mirror_u": false, "mirror_v": false,
-        "frame": {"origin": {"x": 0.0, "y": 0.0, "z": 0.0},
-            "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}, "v_axis": {"x": 0.0, "y": 1.0, "z": 0.0}},
-        "bounds": [{"u": 10.0, "v": 10.0}, {"u": -10.0, "v": -10.0}]}}});
-    features.push(image);
-    *model.ir = common::legacy::from_value(wire).unwrap();
+    // As the readers state a picture: a step of the source's own kind, marked as one.
+    let mut image = common::native(2, "Image", "picture");
+    image["definition"]["operation"]["value"]["marker"] = json!("reference_image");
+    let (model, mut report) = model_without_bodies(vec![image]);
     let writer = SolidCraftWriter::new().verification(Verification::Off);
     writer.write(&model, &mut Vec::new(), &mut report).unwrap();
     assert!(
@@ -1801,6 +1786,86 @@ fn sketch_only_designs_are_checked_by_a_clean_replay_without_bodies() {
             _ => assert!(matches!(check, Check::Differs(_)), "{check:?}"),
         }
     }
+}
+
+/// A design written without a body is a success only when its source has nothing that makes one.
+#[test]
+fn a_design_without_a_body_is_never_verified_when_a_step_makes_one() {
+    let _integration_test = crate::parallel_test();
+    #[derive(Debug)]
+    struct NoBodies;
+    impl SolidCraftEvaluator for NoBodies {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            Ok(json!({"bodies": [], "timeline": []}))
+        }
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            Err("not used".to_owned())
+        }
+    }
+    let off = |mut step: Value| {
+        step["suppressed"] = common::lit(json!(true));
+        step
+    };
+    let block = common::feature(
+        2,
+        "Block",
+        json!({"kind": "extrude", "value": {
+            "profile": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+                {"target": {"kind": "sketch", "value": common::sketch_id(1)}}]}},
+            "direction": {"kind": "profile_normal"}, "origin": {"kind": "profile_plane"},
+            "span": {"kind": "between", "start": {"kind": "at_origin"},
+                "end": {"kind": "amount", "value": common::lit(json!(10.0))}},
+            "output": {"body": {"kind": "solid"}, "boolean": {"kind": "new_body"}},
+            "native_options": {}, "source_settings": {}}}),
+    );
+    let plane = common::datum(2, "Plane");
+    let mystery = common::native(2, "Mystery", "mystery");
+    for (steps, named) in [
+        (vec![], None),
+        (vec![plane.clone()], None),
+        (vec![off(plane)], None),
+        (vec![off(block)], Some("\"Block\" is switched off")),
+        (
+            vec![off(mystery.clone())],
+            Some("\"Mystery\" is switched off"),
+        ),
+        (vec![mystery], Some("\"Mystery\" isn't converted")),
+    ] {
+        let (model, mut report) = model_without_bodies(steps);
+        let writer = SolidCraftWriter::new().evaluator(Arc::new(NoBodies));
+        writer.write(&model, &mut Vec::new(), &mut report).unwrap();
+        let check = &report.outcome().unwrap().check;
+        let note = report.result_note().unwrap_or_default();
+        match named {
+            None => {
+                assert_eq!(check, &Check::Verified);
+                assert!(note.starts_with("No solid in this file."), "{note}");
+                assert_eq!(report.incomplete_message(), None);
+            }
+            Some(cause) => {
+                assert!(
+                    matches!(check, Check::Partial(why) if why.contains(cause)),
+                    "{check:?}"
+                );
+                assert_eq!(note, "");
+                // What the command line turns into exit code 3.
+                assert!(report.missing_geometry_message().is_some());
+            }
+        }
+    }
+}
+
+/// A document with nothing in it is refused, as before.
+#[test]
+fn an_empty_document_is_refused() {
+    let _integration_test = crate::parallel_test();
+    let (mut model, mut report) = sketch_only_model();
+    model.ir.design = Default::default();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    assert!(matches!(
+        writer.write(&model, &mut Vec::new(), &mut report),
+        Err(dutchman_core::Error::NoGeometry(_))
+    ));
 }
 
 #[test]
@@ -2178,6 +2243,11 @@ fn unresolved_onshape_thin_walls_keep_final_geometry_with_verification_off() {
 
 /// Writer-only sketch fixture: its input is the design layer, not native reader rows.
 fn sketch_only_model() -> (Model, Report) {
+    model_without_bodies(Vec::new())
+}
+
+/// One sketch and the steps `after` it, in a design that stores no body.
+fn model_without_bodies(after: Vec<Value>) -> (Model, Report) {
     let mut ir = cadmpeg_ir::examples::unit_cube().unwrap();
     ir.geometry = Default::default();
     ir.design = Default::default();
@@ -2196,11 +2266,13 @@ fn sketch_only_model() -> (Model, Report) {
     };
     let model = common::with_design(
         base,
-        vec![common::feature(
+        std::iter::once(common::feature(
             1,
             "Sketch",
             json!({"kind":"sketch","value":common::sketch_id(1)}),
-        )],
+        ))
+        .chain(after)
+        .collect(),
         vec![common::square_sketch(1, 1, 10.0)],
         vec![],
     );

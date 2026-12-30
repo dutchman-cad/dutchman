@@ -395,6 +395,7 @@ its nearest existing parent. Write access can still change after this check.
 
 - **Exit code:** `0` when the design was written; `3` when it was written but linked parts
   are missing, parts couldn't be placed, or geometry is missing (the report says which);
+  this includes a design without any solid whose source has a step that makes one;
   `1` when it was not written (missing or
   unreadable file, a format Dutchman cannot read, a decode refusal). Check the exit code first.
 - **stdout:** exactly one JSON line, schema `dutchman.convert/1` (see
