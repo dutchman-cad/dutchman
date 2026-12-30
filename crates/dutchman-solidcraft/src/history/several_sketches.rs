@@ -1,5 +1,5 @@
-//! One source sweep over several whole sketches, or a cut from several open chains of one
-//! sketch, written as one sweep for each sketch or chain.
+//! One source sweep over several whole sketches, a cut from several open chains of one sketch, or
+//! an extrude of regions that overlap, written as one sweep for each sketch, chain, or region.
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
@@ -9,22 +9,31 @@ use super::{
 };
 
 const MAX_SWEEPS: usize = 256;
+/// The most overlapping regions one step may take here: each is compared with every other one,
+/// and each gets a sketch and a sweep of its own.
+const MAX_REGIONS: usize = 32;
+const EACH_REGION: &str = "its profile holds regions that overlap: Dutchman sweeps each one, and the sweeps are taken together";
 const ONE_SIDE: &str = "it states one material side for all its sketches; Dutchman used that side for each open sketch, and the areas of all sketches are taken together";
 const EACH_CHAIN: &str = "its profile holds separate open lines or chains: Dutchman cuts each one along its own extension on the stated side, and the cuts are taken together";
 const AREAS_ADDED: &str = "its profile is several whole sketches: Dutchman sweeps each one and adds their areas together, also where one sketch lies inside another";
 
 /// `feature` with one sweep for each open chain, when it is a cut whose one sketch holds
-/// several. Each chain cuts along its own extensions, so the chains share no region.
-pub(super) fn one_sweep_per_chain(feature: &Value, ctx: &Context) -> Option<Value> {
+/// several, or for each picked region, when regions overlap. Each chain cuts along its own
+/// extensions, so the chains share no region.
+pub(super) fn one_sweep_per_part(feature: &Value, ctx: &Context) -> Option<Value> {
     let source = feature.pointer("/definition/value")?;
     if feature.pointer("/definition/kind").and_then(Value::as_str) != Some("operation")
         || source.pointer("/value/additional_sweeps").is_some()
     {
         return None;
     }
-    let mut chains = by_chain(source, ctx).into_iter();
-    let mut first = chains.next()?;
-    let more: Vec<Value> = chains.collect();
+    let mut parts = by_region(source, ctx)
+        // The walls of a thin result follow all picked outlines at once.
+        .filter(|_| !super::thin::stated(feature, ctx))
+        .unwrap_or_else(|| by_chain(source, ctx))
+        .into_iter();
+    let mut first = parts.next()?;
+    let more: Vec<Value> = parts.collect();
     if more.is_empty() {
         return None;
     }
@@ -65,6 +74,72 @@ fn by_chain(recipe: &Value, ctx: &Context) -> Vec<Value> {
     } else {
         split
     }
+}
+
+/// The recipe of each picked region of an extrude, when the outlines of two of them overlap.
+/// SolidCraft splits both outlines where they cross, so neither is a profile of the sketch.
+/// Swept alone, each region gets a copy of the sketch in which the others are helper lines.
+/// `None` for any other recipe, and when the regions could make more than one new body.
+fn by_region(recipe: &Value, ctx: &Context) -> Option<Vec<Value>> {
+    let definition = recipe
+        .get("value")
+        .filter(|_| recipe.get("kind").and_then(Value::as_str) == Some("extrude"))?;
+    let new_body = match definition.get("op").and_then(Value::as_str)? {
+        "new_body" => true,
+        "join" | "cut" => false,
+        // An intersection with each region in turn is not the one with all of them.
+        _ => return None,
+    };
+    let extent = definition.get("extent")?;
+    // A taper, or a start or an end at a face, can differ between one sweep and several.
+    let plain = definition.get("solid").and_then(Value::as_bool) != Some(false)
+        && definition.get("open_side").is_none()
+        && !extrude::cuts_outside(definition)
+        && !matches!(
+            definition.pointer("/start/kind").and_then(Value::as_str),
+            Some("from_face" | "unresolved")
+        )
+        && matches!(
+            extent.get("kind").and_then(Value::as_str),
+            Some("one_sided" | "symmetric")
+        )
+        && matches!(
+            extent
+                .pointer("/side/termination/kind")
+                .and_then(Value::as_str),
+            Some("blind" | "through_all")
+        )
+        && [extent.get("draft"), extent.pointer("/side/draft")]
+            .into_iter()
+            .flatten()
+            .all(|draft| draft.is_null() || draft.as_f64() == Some(0.0));
+    let order = plain
+        .then(|| profile::overlapping_regions(definition.get("profile")?, ctx, MAX_REGIONS))
+        .flatten()?;
+    // Regions that lie apart would each make a body.
+    if new_body && !order.connected {
+        return None;
+    }
+    order
+        .picks
+        .into_iter()
+        .enumerate()
+        .map(|(index, pick)| {
+            let mut recipe = recipe.clone();
+            let definition = recipe.get_mut("value")?;
+            let profile = definition.get_mut("profile")?;
+            let planar = if profile.get("kind").and_then(Value::as_str) == Some("planar") {
+                profile.get_mut("value")?
+            } else {
+                profile
+            };
+            *planar.get_mut("value")?.get_mut(order.list)? = json!([pick]);
+            if new_body && index > 0 {
+                *definition.get_mut("op")? = json!("join");
+            }
+            Some(recipe)
+        })
+        .collect()
 }
 
 /// Maps the row and each of its `additional_sweeps`. The last sweep is returned and keeps the
@@ -173,7 +248,17 @@ fn sweeps(
     let chained = recipes
         .iter()
         .any(|recipe| recipe.pointer("/value/open_chain").is_some());
-    let part = if chained { "profile" } else { "sketch" };
+    // One sketch holds every region of a step that takes overlapping ones.
+    let mut sources = recipes
+        .iter()
+        .map(|recipe| recipe.pointer("/value/profile").and_then(profile::source));
+    let first = sources.next().flatten();
+    let overlapping = !chained && first.is_some() && sources.all(|sketch| sketch == first);
+    let part = match (chained, overlapping) {
+        (true, _) => "profile",
+        (false, true) => "region",
+        (false, false) => "sketch",
+    };
     let earlier_bodies = ctx.builds;
     let mut prefix = preceding.to_vec();
     // The names of the body that the first sweep makes: `None` when it makes no body.
@@ -210,7 +295,7 @@ fn sweeps(
             let names = names
                 .clone()
                 .filter(|_| family == "extrude")
-                .ok_or("a new body from several sketches beside earlier bodies is not supported yet: its later sweeps cannot name the body they join")?;
+                .ok_or("a new body from several sketches or from overlapping regions beside earlier bodies is not supported yet: its later sweeps cannot name the body they join")?;
             if let Some(fields) = sweep.as_object_mut() {
                 fields.insert("targets".to_owned(), names);
             }
@@ -229,6 +314,7 @@ fn sweeps(
                 Severity::Info,
                 describe(feature),
                 match (chained, sided) {
+                    _ if overlapping => EACH_REGION,
                     (true, _) => EACH_CHAIN,
                     (false, true) => ONE_SIDE,
                     (false, false) => AREAS_ADDED,
@@ -256,6 +342,8 @@ struct Proven {
     region: bool,
     /// An earlier sweep joins a region. Only the result of the whole step can prove it.
     joined: bool,
+    /// The place a sweep ends at on a curved face, as its marker holds it.
+    place: Option<Value>,
 }
 
 impl Proven {
@@ -274,6 +362,17 @@ impl Proven {
             .as_object_mut()
             .ok_or("its sweeps of several sketches are malformed")?;
         let region = fields.contains_key(extrude::OUTSIDE_RESULT);
+        if fields
+            .get(extrude::CURVED_OFFSET_RESULT)
+            .is_some_and(|kind| extrude::place_refusal(kind).is_some())
+        {
+            if let Some(place) = fields.remove(extrude::CURVED_OFFSET_RESULT) {
+                self.place = Some(extrude::both_ends(place, self.place.take()));
+            }
+            if !region {
+                fields.remove(extrude::SHAPE_RESULT);
+            }
+        }
         if fields.contains_key(extrude::BASE_FACE_RESULT)
             || (fields.contains_key(extrude::SHAPE_RESULT) && !region)
         {
@@ -289,6 +388,11 @@ impl Proven {
             // A join has no region proof to fall back on: it always needs the recorded result.
             if self.region {
                 fields.insert(extrude::SEVERAL_RESULT.to_owned(), json!(true));
+            }
+            // Only the result of the whole step proves the place.
+            if let Some(place) = self.place.take() {
+                fields.insert(extrude::SHAPE_RESULT.to_owned(), json!(true));
+                fields.insert(extrude::CURVED_OFFSET_RESULT.to_owned(), place);
             }
             return Ok(());
         }
@@ -332,7 +436,7 @@ pub(super) fn refuse_dependent(feature: &Value, ctx: &Context) -> Result<(), Str
         return Ok(());
     }
     if names_one(operation(feature), ctx) {
-        return Err("a step that uses a feature made from several sketches is not supported yet; only patterns and mirrors of the whole feature are".into());
+        return Err("a step that uses a feature made from several sketches or from overlapping regions is not supported yet; only patterns and mirrors of the whole feature are".into());
     }
     Ok(())
 }
@@ -406,6 +510,201 @@ mod tests {
 
     fn map_quietly(step: &Value, ctx: &mut Context) -> Result<Value, String> {
         map(step, ctx, &mut Report::default(), &[])
+    }
+
+    /// An extrude of regions of one sketch that holds the rectangles from 0 to 6, from 4 to 10,
+    /// and from 20 to 22, and a small one in the first: each region is an outer loop and holes.
+    fn overlapping(op: &str, regions: Value) -> (Value, Value) {
+        let mut entities = Vec::new();
+        let mut profiles = Vec::new();
+        for (n, [left, low, right, high]) in [
+            [0.0, 0.0, 6.0, 4.0],
+            [4.0, 2.0, 10.0, 6.0],
+            [20.0, 0.0, 22.0, 2.0],
+            [1.0, 1.0, 2.0, 2.0],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let corners = [[left, low], [right, low], [right, high], [left, high]];
+            let mut ring = Vec::new();
+            for k in 0..4 {
+                let ([u, v], [x, y]) = (corners[k], corners[(k + 1) % 4]);
+                let id = format!("{n}-{k}");
+                ring.push(json!({"entity":id,"reversed":false}));
+                entities.push(json!({"id":id,"sketch":"a","construction":false,
+                    "geometry":{"kind":"line","start":{"u":u,"v":v},"end":{"u":x,"v":y}}}));
+            }
+            profiles.push(json!(ring));
+        }
+        let mut model = model();
+        model["sketches"][0]["profiles"] = json!(profiles);
+        model["sketch_entities"] = json!(entities);
+        let mut step = sweep([op, op]);
+        let value = &mut step["definition"]["value"]["value"];
+        value.as_object_mut().unwrap().remove("additional_sweeps");
+        value["profile"]["value"] =
+            json!({"kind":"sketch_regions","value":{"sketch":"a","regions":regions}});
+        (model, step)
+    }
+
+    fn region(outer: usize, holes: &[usize]) -> Value {
+        json!({"kind":"loops","outer":outer,"holes":holes})
+    }
+
+    #[test]
+    fn overlapping_regions_get_a_sweep_each() {
+        for (op, ops) in [
+            ("new_body", ["new_body", "join"]),
+            ("cut", ["cut", "cut"]),
+            ("join", ["join", "join"]),
+        ] {
+            let (model, step) = overlapping(op, json!([region(0, &[3]), region(1, &[])]));
+            let split = one_sweep_per_part(&step, &Context::testing(&model)).unwrap();
+            let first = &split["definition"]["value"];
+            let more = first["value"]["additional_sweeps"].as_array().unwrap();
+            assert_eq!(more.len(), 1);
+            for (recipe, (op, region)) in [first, &more[0]]
+                .into_iter()
+                .zip(ops.into_iter().zip([region(0, &[3]), region(1, &[])]))
+            {
+                assert_eq!(recipe["value"]["op"], op);
+                assert_eq!(
+                    recipe["value"]["profile"]["value"]["value"],
+                    json!({"sketch":"a","regions":[region]})
+                );
+                assert_eq!(
+                    recipe["value"]["extent"],
+                    step["definition"]["value"]["value"]["extent"]
+                );
+            }
+        }
+    }
+
+    /// `step` with the sketch of `model` holding only these closed curves, each a loop.
+    fn with_curves(model: &mut Value, step: &mut Value, curves: &[Value], picks: &[usize]) {
+        model["sketch_entities"] = curves
+            .iter()
+            .enumerate()
+            .map(|(n, geometry)| {
+                json!({"id":format!("c{n}"),"sketch":"a","construction":false,
+                    "geometry":geometry})
+            })
+            .collect();
+        model["sketches"][0]["profiles"] = (0..curves.len())
+            .map(|n| json!([{"entity":format!("c{n}"),"reversed":false}]))
+            .collect();
+        step["definition"]["value"]["value"]["profile"]["value"] =
+            json!({"kind":"sketch_profiles","value":{"sketch":"a","profiles":picks}});
+    }
+
+    fn circle(u: f64, radius: f64) -> Value {
+        json!({"kind":"circle","center":{"u":u,"v":0.0},"radius":radius})
+    }
+
+    #[test]
+    fn overlapping_curved_loops_get_a_sweep_each() {
+        let (mut model, mut step) = overlapping("cut", json!([]));
+        let curves = [circle(0.0, 5.0), circle(6.0, 5.0), circle(0.0, 1.0)];
+        with_curves(&mut model, &mut step, &curves, &[0, 1]);
+        let split = one_sweep_per_part(&step, &Context::testing(&model)).unwrap();
+        let first = &split["definition"]["value"]["value"];
+        assert_eq!(first["profile"]["value"]["value"]["profiles"], json!([0]));
+        assert_eq!(
+            first["additional_sweeps"][0]["value"]["profile"]["value"]["value"]["profiles"],
+            json!([1])
+        );
+        // A listed loop inside another is a hole, which one sweep for each would fill.
+        with_curves(&mut model, &mut step, &curves, &[0, 1, 2]);
+        assert!(one_sweep_per_part(&step, &Context::testing(&model)).is_none());
+        // Neither is one too close to the other to tell, beside a pair that overlaps.
+        let curves = [circle(0.0, 100.0), circle(0.0, 99.8), circle(120.0, 50.0)];
+        with_curves(&mut model, &mut step, &curves, &[0, 1, 2]);
+        assert!(one_sweep_per_part(&step, &Context::testing(&model)).is_none());
+        with_curves(&mut model, &mut step, &curves, &[0, 2]);
+        assert!(one_sweep_per_part(&step, &Context::testing(&model)).is_some());
+        // Circles that only touch.
+        let curves = [circle(0.0, 5.0), circle(10.0, 5.0)];
+        with_curves(&mut model, &mut step, &curves, &[0, 1]);
+        assert!(one_sweep_per_part(&step, &Context::testing(&model)).is_none());
+    }
+
+    #[test]
+    fn a_thin_wall_or_a_start_at_a_face_stays_one_sweep() {
+        let (model, mut step) = overlapping("cut", json!([region(0, &[3]), region(1, &[])]));
+        let design = |body: &str| {
+            json!({"features":[{"id":"source","definition":{"operation":{"kind":"extrude",
+                "value":{"output":{"body":{"kind":body}}}}}}]})
+        };
+        for (body, splits) in [("solid", true), ("thin", false)] {
+            let design = design(body);
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            assert_eq!(one_sweep_per_part(&step, &ctx).is_some(), splits, "{body}");
+        }
+        step["definition"]["value"]["value"]["start"] = json!({"kind":"from_face"});
+        assert!(one_sweep_per_part(&step, &Context::testing(&model)).is_none());
+    }
+
+    #[test]
+    fn a_hole_in_a_region_apart_splits_the_straight_ones_that_overlap() {
+        let (mut model, _) = overlapping("cut", json!([]));
+        // The third rectangle moves around the small one, away from the other two.
+        for entity in model["sketch_entities"].as_array_mut().unwrap() {
+            let id = entity["id"].as_str().unwrap().to_string();
+            if id.starts_with("3-") {
+                for end in ["start", "end"] {
+                    let u = entity["geometry"][end]["u"].as_f64().unwrap();
+                    entity["geometry"][end]["u"] = json!(20.5 + (u - 1.0) / 2.0);
+                    let v = entity["geometry"][end]["v"].as_f64().unwrap();
+                    entity["geometry"][end]["v"] = json!(0.5 + (v - 1.0) / 2.0);
+                }
+            }
+        }
+        let regions = json!([region(0, &[]), region(1, &[]), region(2, &[3])]);
+        let (_, step) = overlapping("cut", regions);
+        let split = one_sweep_per_part(&step, &Context::testing(&model)).unwrap();
+        let more = &split["definition"]["value"]["value"]["additional_sweeps"];
+        assert_eq!(more.as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn regions_that_need_no_split_or_prove_no_union_stay_one_sweep() {
+        let split = |model: &Value, step: &Value| {
+            one_sweep_per_part(step, &Context::testing(model)).is_some()
+        };
+        for (op, regions) in [
+            // Apart from each other.
+            ("cut", json!([region(0, &[3]), region(2, &[])])),
+            // One inside the other.
+            ("cut", json!([region(0, &[]), region(3, &[])])),
+            // Straight loops without holes are picked together in one sweep.
+            ("cut", json!([region(0, &[]), region(1, &[])])),
+            // The third region lies apart and would make a body of its own.
+            (
+                "new_body",
+                json!([region(0, &[3]), region(1, &[]), region(2, &[])]),
+            ),
+            ("intersect", json!([region(0, &[3]), region(1, &[])])),
+            ("cut", json!([region(0, &[3])])),
+            ("cut", json!([region(0, &[3]), region(9, &[])])),
+        ] {
+            let (model, step) = overlapping(op, regions);
+            assert!(!split(&model, &step), "{step}");
+        }
+        for (field, value) in [
+            ("/extent/side/draft", json!(0.1)),
+            ("/extent/side/termination/kind", json!("through_next")),
+        ] {
+            let (model, mut step) = overlapping("cut", json!([region(0, &[3]), region(1, &[])]));
+            let recipe = &mut step["definition"]["value"]["value"];
+            recipe["extent"]["side"]["draft"] = json!(0.0);
+            assert!(split(&model, &step));
+            *step["definition"]["value"]["value"]
+                .pointer_mut(field)
+                .unwrap() = value;
+            assert!(!split(&model, &step), "{field}");
+        }
     }
 
     #[test]
@@ -713,8 +1012,8 @@ mod tests {
         recipe.remove("additional_sweeps");
         recipe.insert("open_side".to_owned(), json!(side));
         recipe.insert("extent".to_owned(), extent.clone());
-        let split = one_sweep_per_chain(&step, &ctx).unwrap();
-        assert!(one_sweep_per_chain(&split, &ctx).is_none());
+        let split = one_sweep_per_part(&step, &ctx).unwrap();
+        assert!(one_sweep_per_part(&split, &ctx).is_none());
         let mut report = Report::default();
         let last = map(&split, &mut ctx, &mut report, &[]).unwrap();
         let mut rows = std::mem::take(&mut ctx.extra);
@@ -771,16 +1070,16 @@ mod tests {
             .unwrap();
         recipe.remove("additional_sweeps");
         recipe.insert("open_side".to_owned(), json!("left"));
-        assert!(one_sweep_per_chain(&step, &ctx).is_none());
+        assert!(one_sweep_per_part(&step, &ctx).is_none());
         let mut second = segment("a", [-1.0, 1.0], [1.0, 1.0]);
         second[0]["id"] = json!("a-1");
         lines.extend(second);
         let model = block_model(&lines, &[]);
         let ctx = Context::testing(&model);
-        assert!(one_sweep_per_chain(&step, &ctx).is_some());
+        assert!(one_sweep_per_part(&step, &ctx).is_some());
         let mut join = step.clone();
         join["definition"]["value"]["value"]["op"] = json!("join");
-        assert!(one_sweep_per_chain(&join, &ctx).is_none());
+        assert!(one_sweep_per_part(&join, &ctx).is_none());
     }
 
     #[test]
@@ -901,6 +1200,35 @@ mod tests {
         let model = block_model(&a, &b);
         let (_, last, _) = open_step(&model, &a, &b, "cut");
         assert!(last.unwrap_err().contains("closed loop"));
+    }
+
+    #[test]
+    fn a_place_on_a_curved_face_waits_for_the_result_of_the_step() {
+        let model = model();
+        let mut ctx = context(&model);
+        let mut proven = Proven::default();
+        let plain = json!({"type":"extrude","operation":"new_body"});
+        let mut placed = plain.clone();
+        placed[extrude::SHAPE_RESULT] = json!(true);
+        let marker = json!({"place": "nearest", "volume": 5.0});
+        placed[extrude::CURVED_OFFSET_RESULT] = marker.clone();
+        proven.sweep(&mut placed, &mut ctx, 0, false).unwrap();
+        assert_eq!(placed, plain);
+        // A second place that shows more leaves the first one to be proven.
+        placed[extrude::SHAPE_RESULT] = json!(true);
+        placed[extrude::CURVED_OFFSET_RESULT] = json!({"place": "farthest", "volume": 9.0});
+        proven.sweep(&mut placed, &mut ctx, 0, false).unwrap();
+        let mut last = plain.clone();
+        proven.sweep(&mut last, &mut ctx, 0, true).unwrap();
+        assert_eq!(last[extrude::SHAPE_RESULT], true);
+        assert_eq!(last[extrude::CURVED_OFFSET_RESULT], marker);
+        // An offset from a curved face is still refused here.
+        let mut moved = plain;
+        moved[extrude::SHAPE_RESULT] = json!(true);
+        moved[extrude::CURVED_OFFSET_RESULT] = json!("distance");
+        assert!(Proven::default()
+            .sweep(&mut moved, &mut ctx, 0, true)
+            .is_err());
     }
 
     #[test]

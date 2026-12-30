@@ -857,6 +857,50 @@ impl<E: SolidCraftEvaluator + ?Sized> SolidCraftEvaluator for Counted<'_, E> {
     }
 }
 
+/// Gives every call only the time left until one shared end.
+#[derive(Debug)]
+pub(crate) struct Until<'a, E: ?Sized> {
+    pub(crate) evaluator: &'a E,
+    pub(crate) started: dutchman_core::time::Instant,
+    pub(crate) time: Duration,
+}
+
+impl<E: ?Sized> Until<'_, E> {
+    fn left(&self, timeout: Duration) -> Result<Duration, String> {
+        let left = self.time.saturating_sub(self.started.elapsed());
+        if left.is_zero() {
+            return Err("its time is used up".to_owned());
+        }
+        Ok(timeout.min(left))
+    }
+}
+
+impl<E: SolidCraftEvaluator + ?Sized> SolidCraftEvaluator for Until<'_, E> {
+    fn supports_measured_rollbacks(&self) -> bool {
+        self.evaluator.supports_measured_rollbacks()
+    }
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        self.evaluator.evaluate(design, self.left(timeout)?, label)
+    }
+    fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        self.evaluator.measure(design, self.left(timeout)?, label)
+    }
+    fn import_warnings(&self, step: &[u8], timeout: Duration, label: &str) -> Option<Vec<String>> {
+        let left = self.left(timeout).ok()?;
+        self.evaluator.import_warnings(step, left, label)
+    }
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.evaluator
+            .run(design, commands, self.left(timeout)?, label)
+    }
+}
+
 #[cfg(all(test, not(target_family = "wasm")))]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod deadline_tests {

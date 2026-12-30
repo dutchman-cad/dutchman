@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::assembly::consumed::StepBodies;
 use crate::design_history::states::Doubts;
 use crate::design_history::StatedFeature;
-use crate::Report;
+use crate::{Loss, Report};
 
 /// The arenas of the model-history view that mapping a reference sketch reads.
 pub const SKETCH_ARENAS: &[&str] = &[
@@ -175,6 +175,13 @@ impl ModelIr {
             self.release_history();
         }
         Arc::try_unwrap(history).unwrap_or_else(|shared| (*shared).clone())
+    }
+
+    /// Reads what `losses`, as the reader of the document reported them, say that it only assumed
+    /// in the stored states.
+    pub fn read_doubts(&mut self, losses: &[Loss]) {
+        let doubts = Doubts::read(losses, &self.document);
+        self.doubt(Arc::new(doubts));
     }
 
     /// Takes what the reader of the document reported as assumed in its stored states.
