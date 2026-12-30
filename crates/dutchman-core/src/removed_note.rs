@@ -17,7 +17,8 @@ const READ: &str = "assembly.removed-occurrence-";
 /// Of those: parts that a removal takes out and that are still shown. The message starts with
 /// their number.
 const KEPT: &str = "assembly.removed-occurrence-kept";
-/// Of those: one removal that takes nothing out, because its record or its part is not read.
+/// Of those: one removal that takes nothing out, because its record or its part is not read. A
+/// message for several starts with their number.
 const UNREAD: &str = "assembly.removed-occurrence-native";
 
 /// The archive member a decoded id belongs to: `f3d:<member>@...`. The main design's ids have
@@ -64,10 +65,7 @@ fn left_by_the_reader(report: &Report) -> BTreeMap<Option<String>, u64> {
             None => (None, loss.detail.as_str()),
         };
         let digits = text.split(|c: char| !c.is_ascii_digit()).next();
-        let count = digits
-            .filter(|_| kept)
-            .and_then(|digits| digits.parse().ok())
-            .unwrap_or(1);
+        let count = digits.and_then(|digits| digits.parse().ok()).unwrap_or(1);
         let sum = left.entry(name).or_default();
         *sum = sum.saturating_add(count);
     }
@@ -254,6 +252,13 @@ mod tests {
             (
                 vec![("native", "Remove 7: its part is not read")],
                 vec![main],
+            ),
+            (
+                vec![
+                    ("native", "Remove 7: its part is not read"),
+                    ("native", "4 more Remove records: the first is 9"),
+                ],
+                vec!["5 parts that were removed from the design can still be here"],
             ),
             (
                 vec![
