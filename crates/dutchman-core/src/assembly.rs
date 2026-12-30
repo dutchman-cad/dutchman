@@ -37,6 +37,7 @@ mod visiting;
 mod worlds;
 
 pub(crate) use missing_parts::refuse_without_parts;
+pub use missing_parts::unread_content;
 pub use part_list::Parts;
 
 pub(crate) use export::placed_files;
@@ -710,8 +711,7 @@ fn read_cached(
             freecad::resolve(&model, input, report, decode, finder, open)
         } else if format == Format::SolidWorksAssembly {
             solidworks::resolve(&model, input, report, decode, finder, open, reads)
-        } else if model.ir.model.occurrences.is_empty() && !model.ir.geometry.bodies.is_empty() {
-            // Its own bodies are all it holds: it is written as a part.
+        } else if holds_only_its_own_shapes(&model, report) {
             Ok(None)
         } else {
             resolve(&model, input, report, decode, finder, open).map(Some)
@@ -720,6 +720,17 @@ fn read_cached(
         Rc::make_mut(&mut model).assembly = resolved?;
     }
     Ok(model)
+}
+
+/// Whether the assembly file `model` places nothing and has bodies or meshes of its own: it is
+/// then written as a part. One whose pattern copies were left out does place something.
+fn holds_only_its_own_shapes(model: &Model, report: &Report) -> bool {
+    model.ir.model.occurrences.is_empty()
+        && (!model.ir.geometry.bodies.is_empty() || !model.ir.model.tessellations.is_empty())
+        && !report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some(EXCLUDED_COPY_CODE))
 }
 
 /// Preserve a Solid Edge link whose file is unavailable, including its source pose.
@@ -8604,6 +8615,9 @@ mod tests {
         // Its own sketches would be left out.
         *project.cube.ir = design_only(Vec::new(), vec![square_sketch(1, 1)], None);
         project.cube.ir.geometry.bodies.clear();
+        for definition in &mut project.cube.ir.model.product_definitions {
+            definition.bodies.clear();
+        }
         let said = project
             .read("own.iam", &mut Report::default())
             .unwrap_err()
@@ -8622,6 +8636,57 @@ mod tests {
             said.contains("not be read: a record is damaged. Dutchman"),
             "{said}"
         );
+    }
+
+    #[test]
+    fn an_assembly_of_its_own_meshes_is_written_as_a_part() {
+        use cadmpeg_ir::math::Point3;
+        use cadmpeg_ir::tessellation::{Tessellation, TessellationId, TessellationMesh};
+        let mut project = Project::new(&[("scan.iam", vec![])]);
+        *project.cube.ir = cadmpeg_ir::CadIr::empty();
+        let point = |x: f64, y: f64| Point3 { x, y, z: 0.0 };
+        project.cube.ir.model.tessellations.push(
+            Tessellation::new(
+                TessellationId::mint("synthetic:model:tessellation#scan").unwrap(),
+                TessellationMesh::List {
+                    vertices: vec![point(0.0, 0.0), point(10.0, 0.0), point(0.0, 10.0)],
+                    triangles: vec![[0, 1, 2]],
+                },
+                Vec::new(),
+            )
+            .unwrap(),
+        );
+        let model = project.read("scan.iam", &mut Report::default()).unwrap();
+        assert!(model.assembly.is_none());
+        assert_eq!(model.ir.model.tessellations.len(), 1);
+    }
+
+    #[test]
+    fn own_bodies_do_not_hide_pattern_copies_that_were_left_out() {
+        let project = Project::new(&[("own.asm", vec![])]);
+        let read = |copies: bool| {
+            let decode = |_: Format, _: &Path, report: &mut Report| {
+                if copies {
+                    let detail = "a pattern copy is not stated";
+                    report.push_coded(Severity::Dropped, "pattern", EXCLUDED_COPY_CODE, detail);
+                }
+                let mut model = project.cube.clone();
+                model.assembly = None;
+                model.ir.model.occurrences.clear();
+                Ok(model)
+            };
+            read(
+                Format::SolidEdgeAssembly,
+                &project.dir.path().join("own.asm"),
+                &mut Report::default(),
+                &decode,
+                &Finder::new(&PartSearch::default()),
+                &mut Vec::new(),
+            )
+        };
+        assert!(read(false).unwrap().assembly.is_none());
+        let said = read(true).unwrap_err().to_string();
+        assert!(said.contains("a pattern copy is not stated"), "{said}");
     }
 
     #[test]

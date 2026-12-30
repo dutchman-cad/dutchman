@@ -169,8 +169,19 @@ pub(crate) fn left_behind(
     version: crate::SolidCraftVersion,
 ) -> Option<String> {
     use dutchman_core::parts::EmptyCause;
-    if model.source_step.is_some() {
-        return Some(crate::NO_STEP_SHAPES.to_owned());
+    // The parts of a parts package are STEP files too.
+    if any_model(model, &|part: &Model| part.source_step.is_some()) {
+        let named = |part: &Model| {
+            part.source_step
+                .as_deref()
+                .is_some_and(crate::step_names_shapes)
+        };
+        let why = if any_model(model, &named) {
+            crate::STEP_SHAPES_UNREAD
+        } else {
+            crate::NO_STEP_SHAPES
+        };
+        return Some(why.to_owned());
     }
     let empty = dutchman_core::parts::empty_parts(model);
     let because = |cause| empty.iter().any(|part| part.cause == cause);
@@ -216,6 +227,9 @@ pub(crate) fn write(
     report: &mut Report,
     progress: Option<&dutchman_core::Progress<'_>>,
 ) -> Result<Vec<u8>, Error> {
+    // Before anything of the writer's own is reported.
+    let unread = dutchman_core::unread_content(model, report)
+        .map(|loss| loss.detail.trim().trim_end_matches('.').to_owned());
     // Use the source catalog before mirrored definitions are added or repeats shared.
     let named: Vec<String> = report
         .missing_geometry()
@@ -372,7 +386,12 @@ pub(crate) fn write(
     hidden.append(&mut builder.unused_sketches);
     if bodiless {
         if !builder.features.is_empty() {
-            builder.report.record_no_solid(bodiless_steps(model));
+            let mut causes = bodiless_steps(model);
+            // A missing linked design is said in a sentence of its own.
+            if causes.is_empty() && builder.report.missing_links().is_none() {
+                causes.extend(unread.map(NoSolidCause::Unread));
+            }
+            builder.report.record_no_solid(causes);
         } else if builder.report.missing_links().is_none() {
             if let Some(why) = left_behind(writer, model, version) {
                 return Err(Error::NoGeometry(why));

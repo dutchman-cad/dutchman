@@ -171,8 +171,8 @@ maps (see the parts table above for what blocks Inventor history today):
   are taken from the sub-assembly files instead.
 - An assembly whose list of components can't be read is refused with the reason, also when its
   origin planes, sketches, or own bodies were read. An assembly without components is written as
-  a part when it holds bodies of its own, and refused when it holds only its own sketches or
-  steps. Only an assembly that is empty in Inventor too becomes an empty design.
+  a part when it holds bodies or meshes of its own, and refused when it holds only its own
+  sketches or steps. Only an assembly that is empty in Inventor too becomes an empty design.
 - Left out and reported as Dropped: parts or sub-assemblies that cannot be found or read,
   scaled placements, and occurrences whose part is not a separate file.
 - Suppressed occurrences are placed hidden at their position, not dropped; an Info

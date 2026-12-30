@@ -14,6 +14,8 @@ pub enum NoSolidCause {
     NotConverted(String),
     /// Solids that the source stores and whose shape was not read.
     StoredSolids(usize),
+    /// Something else that was not read, in the words of the report.
+    Unread(String),
 }
 
 impl NoSolidCause {
@@ -24,6 +26,7 @@ impl NoSolidCause {
             Self::NotConverted(step) => format!("step \"{step}\" isn't converted"),
             Self::StoredSolids(1) => "the shape of 1 stored solid can't be read".to_owned(),
             Self::StoredSolids(n) => format!("the shapes of {n} stored solids can't be read"),
+            Self::Unread(what) => format!("part of the source was not read ({what})"),
         }
     }
 }
@@ -70,6 +73,7 @@ mod tests {
         report.record_no_solid(vec![
             NoSolidCause::SwitchedOff("Block".to_owned()),
             NoSolidCause::StoredSolids(2),
+            NoSolidCause::Unread("a record is damaged".to_owned()),
         ]);
         report.set_outcome(Outcome {
             mode: Mode::History,
@@ -79,6 +83,7 @@ mod tests {
         let said = report.missing_geometry_message().unwrap();
         assert!(said.contains("\"Block\" is switched off"), "{said}");
         assert!(said.contains("2 stored solids"), "{said}");
+        assert!(said.contains("not read (a record is damaged)"), "{said}");
         assert_eq!(report.outcome().unwrap().check, Check::Partial(said));
         report.record_no_solid(Vec::new());
         assert_eq!(report.outcome().unwrap().check, Check::Verified);

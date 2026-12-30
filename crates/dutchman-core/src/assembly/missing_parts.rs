@@ -24,10 +24,25 @@ pub(super) fn none_found(missing: &BTreeSet<&str>) -> Error {
     ))
 }
 
-/// Whether `loss` can mean that a body or a component of the source was not read. An assembly
-/// file that keeps its parts in other files can say that it holds no geometry of its own, so
-/// there only what was dropped counts.
-fn may_hide_content(format: Format, loss: &Loss) -> bool {
+/// What `report` says of a body, a component, or a history in the source of `model` that was not
+/// read. It holds only for a design without any shape: in others, the loss can be of anything.
+#[must_use]
+pub fn unread_content<'a>(model: &Model, report: &'a Report) -> Option<&'a Loss> {
+    let format = model
+        .source_file
+        .as_deref()
+        .and_then(|file| Format::from_path(std::path::Path::new(file)));
+    let assembly = format.is_none_or(Format::is_assembly);
+    report
+        .losses()
+        .iter()
+        .find(|loss| may_hide_content(assembly, loss))
+}
+
+/// Whether `loss` can mean that a body or a component of the source was not read. An `assembly`
+/// file, which keeps its parts in other files, can say that it holds no geometry of its own, so
+/// there only what was dropped counts, and a history that failed its checks.
+fn may_hide_content(assembly: bool, loss: &Loss) -> bool {
     let code = loss.code.as_deref().unwrap_or_default();
     // These are about spreadsheets, expressions and machining, not about a shape.
     if code != crate::report::SHAPE_MISSING
@@ -39,7 +54,8 @@ fn may_hide_content(format: Format, loss: &Loss) -> bool {
         .split_once('/')
         .is_some_and(|(_, kind)| kind.starts_with("geometry.") || kind.starts_with("topology."));
     loss.severity == Severity::Dropped
-        || (loss.severity == Severity::Degraded && shape && !format.is_assembly())
+        || code == crate::report::HISTORY_LEFT_OUT
+        || (loss.severity == Severity::Degraded && shape && !assembly)
 }
 
 /// Refuses `model`, read with the parts it places, when nothing is left to write and a part is
@@ -87,7 +103,7 @@ pub(crate) fn refuse_without_parts(
     match report
         .losses()
         .iter()
-        .find(|loss| may_hide_content(format, loss))
+        .find(|loss| may_hide_content(format.is_assembly(), loss))
     {
         Some(loss) => Err(Error::Assembly(format!(
             "nothing in it could be converted, and part of it could not be read: {}. Dutchman \
@@ -252,6 +268,9 @@ mod tests {
         // An assembly file has no geometry of its own to read.
         let own = "sldprt/geometry.other";
         assert!(with(Format::SolidWorksAssembly, Severity::Degraded, own).is_ok());
+        // The sketches and steps of a part are gone with its history.
+        let history = crate::report::HISTORY_LEFT_OUT;
+        assert!(with(Format::InventorAssembly, Severity::Degraded, history).is_err());
         // Neither notes about other things nor smaller ones say that a shape is missing.
         for (severity, code) in [
             (Severity::Dropped, "freecad/spreadsheet-layout"),
@@ -264,6 +283,25 @@ mod tests {
                 "{code}"
             );
         }
+    }
+
+    #[test]
+    fn unread_content_follows_the_kind_of_the_source_file() {
+        let mut report = Report::default();
+        let face = "sldprt/geometry.other";
+        report.push_coded(Severity::Degraded, "decode", face, "a face");
+        let mut model = empty();
+        for (file, unread) in [
+            (Some("block.sldprt"), true),
+            (Some("pair.sldasm"), false),
+            (None, false),
+        ] {
+            model.source_file = file.map(str::to_owned);
+            let found = unread_content(&model, &report).is_some();
+            assert_eq!(found, unread, "{file:?}");
+        }
+        report.push(Severity::Dropped, "decode", "a record");
+        assert_eq!(unread_content(&model, &report).unwrap().detail, "a record");
     }
 
     #[test]

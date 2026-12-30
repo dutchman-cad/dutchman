@@ -620,7 +620,7 @@ impl SolidCraftWriter {
             Some(_) if geometry_free_assembly(model) => {
                 let version = self.resolved_version();
                 if (self.sketches && !model.ir.design.sketches.is_empty())
-                    || !model.ir.model.tessellations.is_empty()
+                    || !mesh::bodies(model, version).is_empty()
                 {
                     return Ok(());
                 }
@@ -5773,6 +5773,11 @@ fn geometry_free_assembly(model: &Model) -> bool {
 /// Why a STEP file that would leave nothing to see in the design is refused.
 const NO_STEP_SHAPES: &str = "no solids or surfaces were found in this STEP file. Export solid \
     bodies or surfaces from the source CAD program, then convert the new STEP file";
+
+/// Why a STEP file is refused that names shapes of which none could be read for its parts.
+const STEP_SHAPES_UNREAD: &str = "none of the shapes in this STEP file could be read, so nothing \
+    would be left of the design. Export solid bodies from the source CAD program again, then \
+    convert the new STEP file";
 
 /// Whether STEP `text` names a solid, a surface body or a tessellated shape. Text that only
 /// mentions one, in a name for example, counts too: SolidCraft then decides.

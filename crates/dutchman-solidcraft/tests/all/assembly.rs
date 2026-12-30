@@ -3957,10 +3957,6 @@ fn an_assembly_whose_parts_have_only_sketches_is_refused_instead_of_written_empt
 fn an_assembly_with_its_own_sketches_and_a_lost_solid_step_is_partial() {
     let _integration_test = crate::parallel_test();
     let mut model = with_sketches();
-    model.ir.geometry.bodies.clear();
-    for part in &mut model.assembly.as_mut().unwrap().parts {
-        part.ir.geometry.bodies.clear();
-    }
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let boss = "f3d:design:feature#90";
     let row = json!({"id": boss, "name": "Boss",
@@ -3975,11 +3971,69 @@ fn an_assembly_with_its_own_sketches_and_a_lost_solid_step_is_partial() {
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string())
         .unwrap()
         .into();
+    model.ir.geometry.bodies.clear();
+    for part in &mut model.assembly.as_mut().unwrap().parts {
+        part.ir.geometry.bodies.clear();
+    }
     let (bytes, report) = written(&model);
     let features = document(&bytes)["features"].clone();
     assert!(!features.as_array().unwrap().is_empty());
     let why = report.incomplete_message().unwrap();
     assert!(why.contains("\"Boss\" isn't converted"), "{why}");
+}
+
+#[test]
+fn an_assembly_with_its_own_sketches_and_an_unread_shape_is_partial() {
+    let _integration_test = crate::parallel_test();
+    let mut model = with_sketches();
+    model.ir.geometry.bodies.clear();
+    for part in &mut model.assembly.as_mut().unwrap().parts {
+        part.ir.geometry.bodies.clear();
+        part.ir.design.features.clear();
+    }
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    for unread in [false, true] {
+        let mut report = Report::default();
+        if unread {
+            let severity = dutchman_core::Severity::Dropped;
+            report.push(severity, "decode", "a shape is damaged.");
+        }
+        let mut bytes = Vec::new();
+        writer.write(&model, &mut bytes, &mut report).unwrap();
+        assert!(!document(&bytes)["features"].as_array().unwrap().is_empty());
+        let said = report.incomplete_message().unwrap_or_default();
+        assert_eq!(said.contains("(a shape is damaged)"), unread, "{said}");
+    }
+}
+
+/// The parts of a parts package are STEP files, each with its own text.
+#[test]
+fn placed_step_files_without_a_shape_are_refused_instead_of_written_empty() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    for (entity, said) in [
+        ("LINE('',#2,#3)", "no solids or surfaces were found"),
+        (
+            "CLOSED_SHELL('',(#2))",
+            "none of the shapes in this STEP file",
+        ),
+    ] {
+        let mut model = placed_twice();
+        model.ir.geometry.bodies.clear();
+        let part = &mut model.assembly.as_mut().unwrap().parts[0];
+        part.ir.geometry.bodies.clear();
+        part.source_step = Some(format!(
+            "ISO-10303-21;DATA;#1={entity};ENDSEC;END-ISO-10303-21;"
+        ));
+        assert!(writer.convertible(&model).unwrap_err().contains(said));
+        let mut bytes = Vec::new();
+        let why = writer
+            .write(&model, &mut bytes, &mut Report::default())
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains(said), "{why}");
+        assert!(bytes.is_empty());
+    }
 }
 
 #[test]

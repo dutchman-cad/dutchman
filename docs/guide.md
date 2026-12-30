@@ -534,9 +534,10 @@ assembly's parts could be found or read", which names the missing files. No outp
 
 A design is also refused, with exit code 1, when it would come out empty although its file holds
 something: a shape that couldn't be read, a step that makes a body and isn't converted, or parts
-with only sketches or only meshes that can't be kept in the assembly. The message says which, and
-what to do next. When the assembly's own sketches are written but such a step is missing, the
-result is Incomplete (exit code 3). A design whose components are all empty in its
+with only sketches or only meshes that can't be kept in the assembly. The same goes for a parts
+package whose STEP files hold only curves or points. The message says which, and what to do next.
+When the assembly's own sketches are written but such a step or shape is missing, the result is
+Incomplete (exit code 3). A design whose components are all empty in its
 own program is still written with them.
 
 If an Inventor `.ipt` file is truncated or its compound-file header cannot be read,
