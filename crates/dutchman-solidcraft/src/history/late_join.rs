@@ -21,6 +21,10 @@ const READINGS: usize = 8;
 const UNPROVEN: &str =
     "an open profile join is not proved against the recorded result or final solid; not supported yet";
 
+/// Why nothing speaks for a step of a history that stops later.
+const NOTHING_STORED: &str =
+    "the history stops at a later step, and the bodies the file stores around this one are missing or not known closely enough to compare";
+
 /// A step that a later comparison has to prove.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Late {
@@ -124,6 +128,15 @@ impl Unproven {
     }
 }
 
+/// What the state stored right after a step says of how the decoder read it.
+enum Own {
+    Confirms,
+    /// None is stored, or it isn't known closely enough to compare.
+    Silent,
+    /// The step left something else, or nothing that could be told from another reading.
+    Refutes(Unproven),
+}
+
 type Compared = BTreeMap<(Option<u64>, Option<(&'static str, u64)>, bool), Option<Unproven>>;
 
 /// The comparisons made so far, each once.
@@ -159,16 +172,17 @@ impl<R: FnMut(&mut History, u64, bool, ResultCheck) -> Result<Fit, String>> Comp
             .or_insert_with(|| match (witness, last) {
                 (Some(step), _) => Unproven::of(
                     result(history, step, false, check),
-                    if step == id { "after the step" } else { "after a later step" },
+                    if step == id {
+                        "after the step"
+                    } else {
+                        "after a later step"
+                    },
                 ),
                 (None, Some(last)) if history.stop.is_none() => Unproven::of(
                     result(history, *last, true, finished),
                     "with the finished body",
                 ),
-                _ => Some(Unproven::Because(
-                    "the file stores no body at this step or a later one, and the history stops at a later step"
-                        .to_owned(),
-                )),
+                _ => Some(Unproven::Because(NOTHING_STORED.to_owned())),
             })
             .clone()
     }
@@ -204,6 +218,14 @@ impl<R: FnMut(&mut History, u64, bool, ResultCheck) -> Result<Fit, String>> Comp
         Some((id, late, why))
     }
 
+    /// What the state stored right after the step `id` says of how it was read.
+    fn own_state(&mut self, history: &mut History, id: u64) -> Own {
+        match (self.result)(history, id, false, ResultCheck::OwnState) {
+            Ok(Fit::Unknown) => Own::Silent,
+            fit => Unproven::of(fit, "after the step").map_or(Own::Confirms, Own::Refutes),
+        }
+    }
+
     /// The first step from `id` on whose bodies the source stores with their volumes.
     fn witness(&self, history: &History, id: u64) -> Option<u64> {
         self.ids
@@ -230,15 +252,34 @@ pub(super) fn prove(
     }
     let ids: Vec<u64> = history.features.iter().filter_map(id_of).collect();
     type Steps = Vec<(u64, Late)>;
-    let (read, waiting): (Steps, Steps) = ids
+    let waiting: Steps = ids
         .iter()
-        .filter_map(|id| Some((*id, joins.get(id)?.clone())))
-        .partition(|(_, late)| late.only_read);
+        .filter_map(|id| Some((*id, joins.get(id).filter(|late| !late.only_read)?.clone())))
+        .collect();
     let mut comparisons = Comparisons {
         ids: &ids,
         result,
         made: BTreeMap::new(),
     };
+    // What a step did shows best right after it: a later one can remove a mistake again. Only a
+    // step whose own state says nothing is left to the bodies after later steps, or at the end.
+    let mut refuted = None;
+    let mut silent = Steps::new();
+    for id in &ids {
+        let Some(late) = joins.get(id).filter(|late| late.reading.is_some()) else {
+            continue;
+        };
+        match comparisons.own_state(history, *id) {
+            Own::Confirms => {}
+            Own::Silent if late.only_read => silent.push((*id, late.clone())),
+            // The proof it needs anyway decides below.
+            Own::Silent => {}
+            Own::Refutes(why) => {
+                refuted = Some((*id, late.clone(), why.reason(&late.unproven())));
+                break;
+            }
+        }
+    }
     let stop = waiting.into_iter().find_map(|(id, late)| {
         let witness = ids
             .iter()
@@ -257,12 +298,16 @@ pub(super) fn prove(
             .reason(&late.unproven());
         Some((id, late, why))
     });
-    let unconfirmed = read
-        .chunks(read.len().div_ceil(READINGS).max(1))
+    let unconfirmed = silent
+        .chunks(silent.len().div_ceil(READINGS).max(1))
         .find_map(|group| comparisons.first_unconfirmed(history, group));
-    // The history stops at the first of both.
+    // The history stops at the first of them.
     let at = |stop: &(u64, Late, String)| ids.iter().position(|id| *id == stop.0);
-    let Some((id, late, why)) = [stop, unconfirmed].into_iter().flatten().min_by_key(at) else {
+    let Some((id, late, why)) = [refuted, stop, unconfirmed]
+        .into_iter()
+        .flatten()
+        .min_by_key(at)
+    else {
         return;
     };
     let source = history.sources.get(&id).copied();

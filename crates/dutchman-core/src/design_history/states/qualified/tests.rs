@@ -380,6 +380,11 @@ fn a_derived_base_whose_history_was_assumed_gives_no_evidence_at_its_step() {
     // Another design's says nothing here. One that names no step here could mean any.
     let other = format!("xref Bracket: {}", text(record));
     assert_eq!(read(&other).of(SCOPE, |_| true), Some(Assumed::default()));
+    // This design's own name counts with and without quotes.
+    for name in ["Synthetic", "\"Synthetic\""] {
+        let named = read(&format!("xref {name}: {}", text(record)));
+        assert_eq!(named.of(SCOPE, |_| true), found.of(SCOPE, |_| true));
+    }
     for unknown in [text("f3d:other#1"), "worded in another way.".to_owned()] {
         let found = read(&unknown);
         assert_eq!(found.of(SCOPE, |_| true), None);

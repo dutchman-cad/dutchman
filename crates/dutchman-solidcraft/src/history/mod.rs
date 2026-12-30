@@ -3309,6 +3309,7 @@ fn map_into(
 
     let mut history = History::default();
     let customs = custom_features(model, source_losses);
+    let assumed_losses = assumed::Losses::of(source_losses);
     // The source rows already reported as cut off by a custom feature's fixed body.
     let mut cut_off: BTreeSet<usize> = BTreeSet::new();
     let mut blocked: Option<String> = None;
@@ -3886,7 +3887,7 @@ fn map_into(
                         several,
                         oriented: fields.contains_key("orientation"),
                     };
-                    let reading = assumed::reading(feature, ctx.design, source_losses, written)
+                    let reading = assumed::reading(feature, ctx.design, &assumed_losses, written)
                         .filter(|_| frozen.is_none() && !imported_body);
                     if let Some((reading, id)) =
                         reading.zip(fields.get("id").and_then(Value::as_u64))
@@ -3894,7 +3895,18 @@ fn map_into(
                         let late = late_join::Late::assumed(&describe(feature), reading);
                         history.late_joins.insert(id, late);
                     }
-                    if assumed::owner(feature, ctx.design, source_losses) {
+                    if frozen.is_none()
+                        && !imported_body
+                        && assumed::k_factor(feature, ctx.design, &assumed_losses)
+                    {
+                        report.push_coded(
+                            Severity::Info,
+                            describe(feature),
+                            "history/k-factor-unchecked",
+                            "the file doesn't say for certain the K-factor of its bends. It changes only the flat pattern, so comparing the folded body can't confirm it. Check it before you use the flat pattern",
+                        );
+                    }
+                    if assumed::owner(feature, ctx.design, &assumed_losses) {
                         report.push_coded(
                             Severity::Info,
                             describe(feature),
@@ -5049,6 +5061,9 @@ pub(crate) enum ResultCheck {
     /// What a step the decoder read on an assumption leaves: the number, box and volume of every
     /// body. All such checks of a part share one allowance of time.
     Reading,
+    /// As [`Self::Reading`], against the state a Fusion design stores right after the step, and
+    /// with the change the step makes. `Unknown` without one that is known closely enough.
+    OwnState,
     /// That an outside cut leaves nothing beyond its region.
     Outside,
     /// That a cut to the next face, written as through all, cut nothing behind that face.
@@ -5057,6 +5072,31 @@ pub(crate) enum ResultCheck {
     NextGroup,
     /// That the same cut, ended at the next face, leaves the body the cut through everything does.
     NextWitness,
+}
+
+/// Whether the feature `id` is a mirror of a single body or feature, and all that its source step
+/// wrote. It makes one copy, so no state stored for it can lack another.
+pub(crate) fn makes_one_copy(history: &History, id: u64) -> bool {
+    let is = |feature: &&Value| feature.get("id").and_then(Value::as_u64) == Some(id);
+    let Some(mirror) = history.features.iter().find(is) else {
+        return false;
+    };
+    let count = |key: &str| {
+        mirror
+            .get(key)
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len)
+    };
+    let row = history.sources.get(&id);
+    mirror.get("type").and_then(Value::as_str) == Some("mirror")
+        && count("features").saturating_add(count("bodies")) == 1
+        && row.is_some()
+        && history
+            .sources
+            .values()
+            .filter(|other| Some(*other) == row)
+            .count()
+            == 1
 }
 
 /// Why the comparison `fit` does not prove an end that `refusal` is the reason against.

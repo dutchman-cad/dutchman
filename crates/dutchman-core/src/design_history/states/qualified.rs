@@ -466,6 +466,12 @@ fn addressed(detail: &str) -> (Option<&str>, &str) {
     }
 }
 
+/// Whether a loss addressed to `from` is about the document `name`, which is the one read first
+/// when it is on `top`. Newer cadmpeg versions quote the name.
+fn addressed_to(from: Option<&str>, name: &str, top: bool) -> bool {
+    from.map_or(top, |from| from == name || from == format!("{name:?}"))
+}
+
 impl Qualifiers {
     /// Reads `losses` for the document `ir`, which was read as `name`. `top` when it is the
     /// converted design itself: a loss about a design it references carries `xref <name>: `.
@@ -496,11 +502,7 @@ impl Qualifiers {
             }
             let (from, text) = addressed(&loss.detail);
             // Another document's loss, unless it can only be this one's.
-            let ours = match from {
-                // Newer cadmpeg versions quote the name.
-                Some(from) => from == name || from == format!("{name:?}"),
-                None => top,
-            };
+            let ours = addressed_to(from, name, top);
             let scoped = text
                 .strip_prefix("scope ")
                 .and_then(|text| text.split_once(": "))
@@ -558,7 +560,7 @@ impl Qualifiers {
     /// Marks the state after the step a [`DERIVED_BASE`] loss names as inferred, in every body.
     fn derived_base(&mut self, detail: &str, ir: &CadIr, name: &str, top: bool) {
         let (from, text) = addressed(detail);
-        if !from.map_or(top, |from| from == name) {
+        if !addressed_to(from, name, top) {
             return;
         }
         let step = text

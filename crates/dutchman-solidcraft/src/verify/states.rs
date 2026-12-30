@@ -403,6 +403,91 @@ fn equal_solids(want: &[Replayed], got: &[Replayed]) -> bool {
     })
 }
 
+/// How far the replay may be off in what a step changes, as a share of that change. Flat bodies
+/// agree far more closely. On a curved one, what the replay's own measuring leaves open can be
+/// more, and then a small step stays unproven.
+const CHANGE_SHARE: f64 = 1e-3;
+
+/// Why the change of a step isn't shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Unshown {
+    /// The bodies before and after it are not known closely enough.
+    Unknown,
+    /// They are, and speak against the step or don't show it.
+    Wrong(&'static str),
+}
+
+/// Whether the replay makes the change that the source stores for one step, from the bodies
+/// `before` it to those `after`. On a large body a small cut in the wrong place is within what
+/// [`compare`] allows for the whole body, so the difference is held against the change itself: in
+/// volume, and in volume times distance, which moves with the change's center. Both are sums, so a
+/// change that is wrong by the same on two opposite sides doesn't show. `before` is `None` for the
+/// first step.
+pub(crate) fn makes_change(
+    before: Option<&StoredStep>,
+    after: &StoredStep,
+    replayed: &[Replayed],
+) -> Result<(), Unshown> {
+    use Unshown::{Unknown, Wrong};
+    if after.may_be_short || before.is_some_and(|step| step.may_be_short || !step.complete) {
+        return Err(Unknown);
+    }
+    let shows = before.is_none_or(|before| {
+        before.bodies.len() != replayed.len()
+            || matches!(compare(before, replayed), Agreement::Differs(_))
+    });
+    if !shows {
+        return Err(Wrong(
+            "the step changes too little for the comparison to show it",
+        ));
+    }
+    let stored = |step: &StoredStep| -> Option<Vec<(f64, [f64; 3])>> {
+        let of = |body: &MeasuredBody| Some((body.volume?.0, body.centroid?.0));
+        step.bodies.iter().map(of).collect()
+    };
+    let old = match before {
+        Some(before) => stored(before).ok_or(Unknown)?,
+        None => Vec::new(),
+    };
+    let new = stored(after).ok_or(Unknown)?;
+    let of = |body: &Replayed| Some((body.volume, body.centroid?));
+    let got: Vec<_> = replayed
+        .iter()
+        .map(of)
+        .collect::<Option<_>>()
+        .ok_or(Unknown)?;
+    // Distances count from the first body after the step, so that where the design lies in space
+    // doesn't matter.
+    let (_, from) = *new.first().ok_or(Unknown)?;
+    let sums = |bodies: &[(f64, [f64; 3])]| {
+        bodies
+            .iter()
+            .fold((0.0, [0.0; 3]), |(volume, moment), (own, at)| {
+                let mut moment: [f64; 3] = moment;
+                for ((sum, at), from) in moment.iter_mut().zip(at).zip(from) {
+                    *sum += own * (at - from);
+                }
+                (volume + own, moment)
+            })
+    };
+    let (old, new, got) = (sums(&old), sums(&new), sums(&got));
+    let size = after
+        .bodies
+        .iter()
+        .filter_map(|body| Some(diagonal(body.bounds.as_ref()?.outer)))
+        .fold(0.0, f64::max);
+    let length = |a: [f64; 3], b: [f64; 3]| diagonal((a, b));
+    let volume = (new.0 - old.0).abs();
+    let moment = volume * size + length(new.1, old.1);
+    let agrees = within((got.0 - new.0).abs(), CHANGE_SHARE * moment / size)
+        && within(length(got.1, new.1), CHANGE_SHARE * moment);
+    if agrees {
+        Ok(())
+    } else {
+        Err(Wrong("the change the step makes differs from the one between the bodies the file stores before and after it"))
+    }
+}
+
 /// Compares the bodies the source stores after a step with the replay's there. The source's
 /// list can leave bodies out, so a replay with more is no difference. One with fewer is, unless
 /// the number of stored bodies is no evidence. A stored body of several pieces can be several
@@ -773,6 +858,58 @@ mod tests {
         assert!(!proves_holes(&state(&stored), &[replayed]));
         stored.faces = Some((6, 6));
         assert!(proves_holes(&state(&stored), &[replayed]));
+    }
+
+    /// A block of 300 x 300 x 260 mm and a step that takes 10,000 mm³ from it.
+    #[test]
+    fn a_small_change_in_the_wrong_place_of_a_large_body_is_told() {
+        let bounds = ([0.0; 3], [300.0, 300.0, 260.0]);
+        let whole = 300.0 * 300.0 * 260.0;
+        let block = |volume: f64, x: f64| MeasuredBody {
+            bounds: Some(StoredBox {
+                outer: bounds,
+                inner: Some(bounds),
+            }),
+            volume: Some((volume, 0.0)),
+            centroid: Some(([x, 150.0, 130.0], 0.0)),
+            ..cube_at(0.0).0
+        };
+        let step = |body: MeasuredBody| StoredStep {
+            bodies: vec![body],
+            counted: true,
+            complete: true,
+            may_be_short: false,
+        };
+        // Where the center lies once 10,000 mm³ around `x` are gone.
+        let left = whole - 10_000.0;
+        let center = |x: f64| (whole * 150.0 - 10_000.0 * x) / left;
+        let got = |x: f64| {
+            [Replayed {
+                bounds,
+                faces: Some(6),
+                volume: left,
+                area: None,
+                centroid: Some([center(x), 150.0, 130.0]),
+            }]
+        };
+        let (before, after) = (step(block(whole, 150.0)), step(block(left, center(50.0))));
+        assert_eq!(makes_change(Some(&before), &after, &got(50.0)), Ok(()));
+        // For the body as a whole, a cut 50 mm away is still the same shape.
+        let same = Agreement::Matches { shape: true };
+        assert_eq!(compare(&after, &got(100.0)), same);
+        for wrong in [40.0, 55.0, 100.0] {
+            assert!(makes_change(Some(&before), &after, &got(wrong)).is_err());
+        }
+        // A state before that may lack its last changes, or bodies, shows no change.
+        let mut short = before.clone();
+        short.may_be_short = true;
+        let mut open = before.clone();
+        open.complete = false;
+        for before in [short, open] {
+            assert!(makes_change(Some(&before), &after, &got(50.0)).is_err());
+        }
+        assert!(makes_change(Some(&after), &after, &got(50.0)).is_err());
+        assert_eq!(makes_change(None, &after, &got(50.0)), Ok(()));
     }
 
     fn cube_at(x: f64) -> (MeasuredBody, Replayed) {

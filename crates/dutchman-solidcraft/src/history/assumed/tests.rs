@@ -26,7 +26,14 @@ fn read_among(
     written: Written,
 ) -> Option<&'static str> {
     let (design, report) = (design(operation), report(code, detail));
-    let step = |id: &str| reading(&json!({"id": id}), &design, report.losses(), written);
+    let step = |id: &str| {
+        reading(
+            &json!({"id": id}),
+            &design,
+            &Losses::of(report.losses()),
+            written,
+        )
+    };
     if detail.contains("feature#1 ") || detail.contains(RECORD) {
         assert_eq!(step("f3d:model:feature#11"), None, "{code}");
     }
@@ -198,7 +205,7 @@ fn a_step_whose_component_was_assumed_is_known() {
         code,
         &format!("Scope {RECORD} names no owner collection of one component; its owner is assumed from the last component stored before it or from the bodies that it changes."),
     );
-    let assumed = |id: &str| owner(&json!({"id": id}), &design, report.losses());
+    let assumed = |id: &str| owner(&json!({"id": id}), &design, &Losses::of(report.losses()));
     assert!(assumed("f3d:model:feature#1") && !assumed("f3d:model:feature#11"));
 }
 
@@ -257,4 +264,42 @@ fn a_rail_sweep_written_as_before_and_uncompared_regions_change_nothing() {
     assert_eq!(read(&extrude("amount"), regions, &capped), None);
     let open = format!("{shown}no stored ring contradicts them, and not every stored ring closes with its stored pieces.");
     assert_eq!(read(&extrude("amount"), regions, &open), Some(REGION));
+}
+
+/// The bends of the folded body show the radius of an assumed rule and never its K-factor.
+#[test]
+fn an_assumed_k_factor_is_told_from_the_values_a_folded_body_shows() {
+    let flange = json!({"kind": "sheet_metal", "value": {"kind": {"kind": "flange",
+        "value": {"rule": "f3d:rule#1"}}}});
+    let design = design(&flange);
+    let code = "f3d/feature.sheet-metal-rule-values-assumed";
+    let assumed = |detail: &str| {
+        let report = report(code, detail);
+        let feature = json!({"id": "f3d:model:feature#1"});
+        k_factor(&feature, &design, &Losses::of(report.losses()))
+    };
+    let all = |rule: &str| {
+        format!("Each of the bend radius, the relief, corner and gap values and the K factor of version-0 sheet-metal rule {rule} is read from the place that version 1 gives it (DR-93).")
+    };
+    assert!(assumed(&all("f3d:rule#1")) && !assumed(&all("f3d:rule#2")));
+    assert!(!assumed("The thickness, in a record version above 1, of sheet-metal rule f3d:rule#1 is read from the place that version 1 gives it (DR-93)."));
+}
+
+/// A step only looks at losses whose code can say something of it.
+#[test]
+fn losses_with_other_codes_are_left_out_at_once() {
+    let mut report = report("f3d/feature.revolve-axis-sense-assumed", RECORD);
+    for code in [
+        "f3d/feature.other",
+        "other/feature.revolve-axis-sense-assumed",
+    ] {
+        report.push_coded(Severity::Degraded, "source", code, RECORD);
+    }
+    report.push_coded(
+        Severity::Degraded,
+        "source",
+        "f3d/scope.owner-position-assumed",
+        RECORD,
+    );
+    assert_eq!(Losses::of(report.losses()).0.len(), 2);
 }

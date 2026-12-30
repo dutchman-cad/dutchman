@@ -84,7 +84,7 @@ impl SolidCraftWriter {
         if let Some(why) = unfinished(&mapping) {
             return Ok(Trial::Refused(why));
         }
-        self.prove_blends(model, &mut mapping, step, progress, readings)?;
+        self.prove_blends(model, &mut mapping, step, progress, (readings, stored))?;
         if let Some(why) = unfinished(&mapping) {
             return Ok(Trial::Refused(why));
         }

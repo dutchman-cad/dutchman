@@ -651,6 +651,101 @@ fn stated_fixture() -> (Model, String, history::History) {
     (model, step, history)
 }
 
+/// The state after an assumed step confirms it only when its change shows.
+#[test]
+fn an_assumed_step_is_compared_with_its_own_state_when_its_change_shows() {
+    use history::{infer::Fit, stored_states::Around};
+    let (model, step, history) = stated_fixture();
+    let writer = SolidCraftWriter::new()
+        .evaluator(std::sync::Arc::new(Host {
+            batch: false,
+            fault: Fault::None,
+            calls: Mutex::default(),
+        }))
+        .target_version(Some(SolidCraftVersion::default()));
+    let cube = history.stored_states[&0].clone();
+    let sized = |volume: f64| {
+        let mut state = cube.clone();
+        state.bodies[0].volume = Some((volume, 0.0));
+        state
+    };
+    let whole = writer.timeout;
+    let fit = |before: Option<StoredStep>, after: StoredStep, time: Duration| {
+        let left = ReadingTime::new(time);
+        let previous = before.is_some().then_some(2);
+        let states = || {
+            Some(Around {
+                before,
+                after,
+                previous,
+            })
+        };
+        writer.own_state_fit(&model, &history, (3, true), &step, states, &left)
+    };
+    let matches = |fit| matches!(fit, Ok(Fit::Matches(_)));
+    assert!(matches(fit(Some(sized(1500.0)), cube.clone(), whole)));
+    assert!(matches(fit(None, cube.clone(), whole)));
+    // The step changed nothing that can be seen: it may have been read either way.
+    let why = fit(Some(cube.clone()), cube.clone(), whole).unwrap_err();
+    assert!(why.contains("changes too little"), "{why}");
+    let other = fit(Some(sized(1500.0)), sized(2000.0), whole);
+    assert!(matches!(other, Ok(Fit::Differs(_))), "{other:?}");
+    let mut short = cube.clone();
+    short.may_be_short = true;
+    let unknown = |fit| matches!(fit, Ok(Fit::Unknown));
+    assert!(unknown(fit(None, short.clone(), whole)));
+    // A mirror of one body makes one copy, so its state lacks none.
+    let mirror = |bodies: Value, rows: [usize; 2]| {
+        let mut mirrored = history.clone();
+        let row =
+            json!({"id": 3, "type": "mirror", "name": "Mirror", "features": [], "bodies": bodies});
+        mirrored.features[2] = row;
+        mirrored.sources.insert(3, rows[0]);
+        mirrored.sources.insert(4, rows[1]);
+        let states = || {
+            Some(Around {
+                before: Some(sized(1500.0)),
+                after: short.clone(),
+                previous: Some(2),
+            })
+        };
+        let left = ReadingTime::new(whole);
+        writer.own_state_fit(&model, &mirrored, (3, true), &step, states, &left)
+    };
+    assert!(matches(mirror(json!(["Body"]), [1, 2])));
+    // One of several copies about the right plane can look like all of them about a wrong one.
+    assert!(unknown(mirror(json!(["Body", "Other"]), [1, 2])));
+    // Part of a step that writes more, as a composite pattern does.
+    assert!(unknown(mirror(json!(["Body"]), [1, 1])));
+    // The steps before give a cube of 1000 mm³, not the state that may be short.
+    let mut before = sized(1500.0);
+    before.may_be_short = true;
+    assert!(unknown(fit(Some(before), cube.clone(), whole)));
+    // Half the time stays for the comparisons with a finished body.
+    let spent = fit(None, cube.clone(), whole / 2);
+    assert!(matches!(spent, Ok(Fit::Exhausted(_))), "{spent:?}");
+    let left = ReadingTime::new(whole / 2 + Duration::from_millis(500));
+    let slow = || {
+        std::thread::sleep(Duration::from_millis(600));
+        None
+    };
+    let none = writer.own_state_fit(&model, &history, (3, true), &step, slow, &left);
+    assert!(matches!(none, Ok(Fit::Unknown)), "{none:?}");
+    // However long the states take to measure, that half stays.
+    assert_eq!(left.get(), whole / 2);
+    // Without SolidCraft no state is even looked for.
+    let mut off = writer.clone();
+    off.evaluator = None;
+    off.verification = Verification::Off;
+    let looked = std::cell::Cell::new(false);
+    let states = || {
+        looked.set(true);
+        None
+    };
+    let none = off.own_state_fit(&model, &history, (3, true), &step, states, &left);
+    assert!(none.is_err() && !looked.get());
+}
+
 fn set_volume(history: &mut history::History, row: usize, volume: Option<f64>) {
     let step = history.stored_states.get_mut(&row).unwrap();
     step.bodies[0].volume = volume.map(|volume| (volume, 0.0));
@@ -1377,8 +1472,9 @@ fn an_assumed_step_needs_the_volume_and_not_only_the_box() {
         }
         let mut mapping = history::assumed_step(history, 3, "in which direction it runs");
         let left = ReadingTime::new(budget);
+        let stored = DesignStates::new(&model, &[], true);
         writer
-            .prove_blends(&model, &mut mapping, &step, None, &left)
+            .prove_blends(&model, &mut mapping, &step, None, (&left, &stored))
             .unwrap();
         assert!(left.get() <= budget);
         let history = mapping.result.unwrap();

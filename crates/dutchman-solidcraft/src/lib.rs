@@ -882,7 +882,7 @@ impl SolidCraftWriter {
         mapping: &mut history::Mapping,
         step: &str,
         progress: Option<&dutchman_core::Progress<'_>>,
-        readings: &ReadingTime,
+        (readings, stored): (&ReadingTime, &DesignStates<'_>),
     ) -> Result<(), Error> {
         let remaining = self.timeout;
         let work = work::Budget::calls(self.timeout, "blend proofs");
@@ -894,6 +894,11 @@ impl SolidCraftWriter {
         let reach = work::Budget::calls(self.timeout, "open-profile cut reach");
         // Blends a proof's replay put on their listed edges.
         let mut listed = Vec::new();
+        let rows: Vec<Option<String>> = mapping
+            .features
+            .iter()
+            .map(|outcome| outcome.source_id.clone())
+            .collect();
         let compare = |history: &mut history::History,
                        id: u64,
                        final_state: bool,
@@ -908,7 +913,20 @@ impl SolidCraftWriter {
             if check == history::ResultCheck::NextWitness {
                 return self.next_witness(model, history, id, step);
             }
+            let states = || history::stored_states::around(history, stored, model, &rows, id);
+            if check == history::ResultCheck::OwnState {
+                return self.own_state_fit(model, history, (id, true), step, states, readings);
+            }
             if check == history::ResultCheck::Reading {
+                // The state after a later step also gives centers of mass. A box and a volume are
+                // the same for a pocket on the other side.
+                if !final_state {
+                    let fit =
+                        self.own_state_fit(model, history, (id, false), step, states, readings);
+                    if !matches!(fit, Ok(Fit::Unknown)) {
+                        return fit;
+                    }
+                }
                 return self.reading_fit(
                     model,
                     history,
@@ -1273,15 +1291,9 @@ impl SolidCraftWriter {
         let cli = self
             .selected_evaluator(&self.verification)
             .map_err(|_| "result verification is unavailable".to_owned())?;
-        let spent = || {
-            Ok(history::infer::Fit::Exhausted(
-                "the time for confirming the steps the file doesn't state for certain ran out"
-                    .to_owned(),
-            ))
-        };
         let time = readings.get();
         if time.is_zero() {
-            return spent();
+            return Ok(readings_spent());
         }
         let started = dutchman_core::time::Instant::now();
         let mut writer = self.clone();
@@ -1293,9 +1305,95 @@ impl SolidCraftWriter {
         };
         readings.set(time.saturating_sub(started.elapsed()));
         if fit.is_err() && readings.get().is_zero() {
-            return spent();
+            return Ok(readings_spent());
         }
         fit
+    }
+
+    /// Whether the replay through the feature `id` holds the bodies the source stores after its
+    /// step, by the comparison that confirms a kept step, and with `change` also makes the change
+    /// stored for it. `states` gives the states around the step. `Unknown` when it has none, or
+    /// none known closely enough. The time this takes comes out of `readings`, of which it leaves
+    /// half the limit to the comparisons with the finished body.
+    fn own_state_fit(
+        &self,
+        model: &Model,
+        history: &history::History,
+        (id, change): (u64, bool),
+        step: &str,
+        states: impl FnOnce() -> Option<history::stored_states::Around>,
+        readings: &ReadingTime,
+    ) -> Result<history::infer::Fit, String> {
+        use history::infer::{Fit, Measure};
+        use verify::states::{compare, makes_change, Agreement, Unshown};
+        let cli = self
+            .selected_evaluator(&self.verification)
+            .map_err(|_| "result verification is unavailable".to_owned())?;
+        let kept = self.timeout / 2;
+        let left = |started: dutchman_core::time::Instant| {
+            readings
+                .get()
+                .saturating_sub(kept)
+                .saturating_sub(started.elapsed())
+        };
+        let started = dutchman_core::time::Instant::now();
+        if left(started).is_zero() {
+            return Ok(readings_spent());
+        }
+        let mut states = states();
+        let replay = |id: u64| {
+            let prefix = through_last(history, &[id]);
+            let prefix = prefix.as_ref().unwrap_or(history);
+            let design = self
+                .history_design(model, prefix, step, Live::History, false)
+                .ok()?;
+            let time = left(started);
+            (!time.is_zero()).then(|| verify::states::replay(cli.as_ref(), time, &design))?
+        };
+        let replayed = states.as_ref().and_then(|_| replay(id));
+        if let (Some(states), Some(_)) = (&mut states, &replayed) {
+            // A mirror names an earlier state as its own only when it makes several copies.
+            states.after.may_be_short &= !history::makes_one_copy(history, id);
+            // Nor is a state before the step short when the steps up to there give the same.
+            if let (Some(before), Some(previous)) = (&mut states.before, states.previous) {
+                if before.may_be_short {
+                    before.may_be_short = !replay(previous).is_some_and(|replayed| {
+                        compare(before, &replayed) == Agreement::Matches { shape: true }
+                    });
+                }
+            }
+        }
+        let spent = left(started).is_zero();
+        // Measuring the states knows no limit of its own, and must not use up what is kept.
+        let rest = readings.get();
+        readings.set(rest.saturating_sub(started.elapsed()).max(rest.min(kept)));
+        let Some(states) = states else {
+            return Ok(Fit::Unknown);
+        };
+        let Some(replayed) = replayed else {
+            if spent {
+                return Ok(readings_spent());
+            }
+            return Err("the result could not be prepared for verification".to_owned());
+        };
+        match compare(&states.after, &replayed) {
+            Agreement::Matches { shape: true } => {}
+            Agreement::Differs(why) => return Ok(Fit::Differs(why)),
+            _ => return Ok(Fit::Unknown),
+        }
+        let matches = Fit::Matches(Measure {
+            against: dutchman_core::InferredAgainst::StoredBodies,
+            deviation: None,
+        });
+        if !change {
+            return Ok(matches);
+        }
+        match makes_change(states.before.as_ref(), &states.after, &replayed) {
+            Ok(()) => Ok(matches),
+            Err(_) if spent => Ok(readings_spent()),
+            Err(Unshown::Unknown) => Ok(Fit::Unknown),
+            Err(Unshown::Wrong(why)) => Err(why.to_owned()),
+        }
     }
 
     /// Whether the replay through the feature `id` leaves the material the source stores after it.
@@ -3434,7 +3532,13 @@ impl SolidCraftWriter {
                 mapping.result = Err(why);
             }
         }
-        self.prove_blends(model, &mut mapping, step, progress, &host.readings)?;
+        self.prove_blends(
+            model,
+            &mut mapping,
+            step,
+            progress,
+            (&host.readings, host.stored),
+        )?;
         let Ok(history) = &mapping.result else {
             return Ok(None);
         };
@@ -3672,7 +3776,13 @@ impl SolidCraftWriter {
                     mapping.result = Err(why);
                 }
             }
-            self.prove_blends(model, &mut mapping, step, progress, &host.readings)?;
+            self.prove_blends(
+                model,
+                &mut mapping,
+                step,
+                progress,
+                (&host.readings, stored),
+            )?;
             (mapping, notes)
         };
         if let (None, Ok(history)) = (&checked, &mut mapping.result) {
@@ -3976,6 +4086,13 @@ pub(crate) struct Measuring<'a, 'p> {
 /// The one allowance of time for confirming the steps of a part read on an assumption. Only the
 /// comparisons themselves use it up.
 type ReadingTime = std::cell::Cell<Duration>;
+
+/// What a comparison says once [`ReadingTime`] is used up.
+fn readings_spent() -> history::infer::Fit {
+    history::infer::Fit::Exhausted(
+        "the time for confirming the steps the file doesn't state for certain ran out".to_owned(),
+    )
+}
 
 /// How many source steps stand before the first one that stops the history.
 fn steps_before_a_stop(mapping: &history::Mapping) -> usize {

@@ -450,12 +450,6 @@ fn together(parts: &[&Value]) -> Value {
 /// id, as in Fusion. `later` adds a step Dutchman doesn't map, so that the history stops after
 /// the split. The design stores the bodies after `states`.
 fn posts_split_by_a_short_face(later: bool, states: &[usize]) -> Model {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
-    let mut model =
-        dutchman_core::read(Format::FusionArchive, &path, &mut Report::default()).unwrap();
-    let cube = cadmpeg_ir::examples::unit_cube().unwrap();
-    let mut wire = dutchman_core::ir_wire::to_value(&cube).unwrap();
     let (posts, top, tool) = (
         "synthetic:posts:body#0",
         "synthetic:top:body#0",
@@ -465,12 +459,64 @@ fn posts_split_by_a_short_face(later: bool, states: &[usize]) -> Model {
     let cutter = plate("tool", tool, "Tool", TOOL);
     let after = plate("rest", posts, "Posts", ONE_CUT);
     let cut_off = plate("top", top, "Posts (1)", LEFT_TOP);
-    wire["geometry"] = together(&[&after, &cut_off, &cutter]);
-    let mut nothing = before.clone();
+    let pick = |made_by: usize, kind: &str, id: &str| {
+        json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+            "target": {"kind": "feature_result", "value": feature_id(made_by)},
+            "resolved": [{"kind": kind, "value": id}]}]}})
+    };
+    let split = json!({"kind": "split", "value": {"mode": {"kind": "by_tools",
+        "targets": pick(1, "body", posts),
+        "tools": {"kind": "geometry", "tools": pick(2, "face", "synthetic:tool:face#0"),
+            "extend": {"kind": "off"}},
+        "kept": {"kind": "all", "value": {"form": "bodies"}}},
+        "native_options": {}, "source_settings": {}}});
+    let mut steps = vec![
+        ("Posts", extrude(1)),
+        ("Tool", extrude(2)),
+        ("Split", split),
+    ];
+    if later {
+        steps.push(("Unmapped", unmapped()));
+    }
+    let ends = together(&[&after, &cut_off, &cutter]);
+    let first = [(1, before.clone()), (2, together(&[&before, &cutter]))];
+    design_of_plates(
+        &steps,
+        &[POSTS, TOOL],
+        (&[posts, tool, top], ends),
+        &first,
+        (3, states),
+    )
+}
+
+/// A step Dutchman doesn't map.
+fn unmapped() -> Value {
+    json!({"kind": "native", "value": {"kind": "f3d:Align",
+        "native_options": {}, "source_settings": {}}})
+}
+
+/// A design of the named `steps`, the first of which take the outlines `drawn` as their sketches.
+/// It ends with the bodies `ids`, whose records are `ends`, from the step `last` on. `first` has
+/// the bodies after the steps before that. Only the ones after the steps `states` are stored.
+fn design_of_plates(
+    steps: &[(&str, Value)],
+    drawn: &[&[[f64; 2]]],
+    (ids, ends): (&[&str], Value),
+    first: &[(usize, Value)],
+    (last, states): (usize, &[usize]),
+) -> Model {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
+    let mut model =
+        dutchman_core::read(Format::FusionArchive, &path, &mut Report::default()).unwrap();
+    let cube = cadmpeg_ir::examples::unit_cube().unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&cube).unwrap();
+    let mut nothing = ends.clone();
     for rows in nothing.as_object_mut().unwrap().values_mut() {
         *rows = json!([]);
     }
-    let bodies = json!([posts, tool, top]);
+    wire["geometry"] = ends;
+    let bodies = json!(ids);
     let definitions = wire["model"]["product_definitions"].as_array_mut().unwrap();
     for definition in definitions.iter_mut() {
         definition["bodies"] = json!([]);
@@ -481,11 +527,10 @@ fn posts_split_by_a_short_face(later: bool, states: &[usize]) -> Model {
     );
     let at =
         |n: usize| json!({"kind": "after", "value": {"kind": "feature", "value": feature_id(n)}});
-    let last = if later { 4 } else { 3 };
     let xyz = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
     let mut sketches = Vec::new();
     let mut entities = Vec::new();
-    for (n, outline) in [(1, POSTS), (2, TOOL)] {
+    for (n, outline) in (1..).zip(drawn) {
         let id = format!("test:design:sketch#{n}");
         sketches.push(
             json!({"id": id, "owner": feature_id(n), "name": format!("Sketch {n}"),
@@ -505,60 +550,36 @@ fn posts_split_by_a_short_face(later: bool, states: &[usize]) -> Model {
             );
         }
     }
-    let pick = |made_by: usize, kind: &str, id: &str| {
-        json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
-            "target": {"kind": "feature_result", "value": feature_id(made_by)},
-            "resolved": [{"kind": kind, "value": id}]}]}})
-    };
-    let split = json!({"kind": "split", "value": {"mode": {"kind": "by_tools",
-        "targets": pick(1, "body", posts),
-        "tools": {"kind": "geometry", "tools": pick(2, "face", "synthetic:tool:face#0"),
-            "extend": {"kind": "off"}},
-        "kept": {"kind": "all", "value": {"form": "bodies"}}},
-        "native_options": {}, "source_settings": {}}});
-    let unmapped = json!({"kind": "native", "value": {"kind": "f3d:Align",
-        "native_options": {}, "source_settings": {}}});
-    let steps = [
-        ("Posts", extrude(1)),
-        ("Tool", extrude(2)),
-        ("Split", split),
-        ("Unmapped", unmapped),
-    ];
-    let members: Vec<Value> = (1..=last)
+    let members: Vec<Value> = (1..=steps.len())
         .map(|n| json!({"kind": "feature", "value": feature_id(n)}))
         .collect();
+    let end = at(steps.len());
     let design = &mut wire["design"];
     design["scopes"] = json!([{"definition": SCOPE, "roots": ["test:design:timeline#1"],
         "active_arrangements": [], "occurrences": {}, "unproduced": [],
-        "current": [{"at": at(last), "bodies": bodies, "poses": [], "status": "current"}]}]);
+        "current": [{"at": end, "bodies": bodies, "poses": [], "status": "current"}]}]);
     design["containers"] = json!([{"kind": "ordered", "value": {"id": "test:design:timeline#1",
         "kind": "timeline", "members": members, "folders": [], "rollback": {"kind": "end"}}}]);
-    design["features"] = steps
-        .iter()
-        .take(last)
-        .enumerate()
+    design["features"] = (1..)
+        .zip(steps)
         .map(|(n, (name, operation))| {
-            json!({"id": feature_id(n + 1), "name": name,
-                "definition": {"operation": operation}})
+            json!({"id": feature_id(n), "name": name, "definition": {"operation": operation}})
         })
         .collect();
     design["sketches"] = json!(sketches);
     design["sketch_entities"] = json!(entities);
-    design["evaluations"] = [
-        (1, before.clone(), json!({"kind": "empty"})),
-        (2, together(&[&before, &cutter]), json!({"kind": "empty"})),
-        // The bodies after the split are the ones the design ends with.
-        (3, nothing, json!({"kind": "current", "value": at(last)})),
-    ]
-    .into_iter()
-    .filter(|(n, _, _)| states.contains(n))
-    .map(|(n, records, base)| {
-        json!({"id": format!("test:design:evaluation#{n}"), "scope": SCOPE, "status": "current",
-            "of": {"kind": "state", "value": at(n)},
-            "content": {"base": base, "delta": {"records": records, "removed": [], "names": [],
-                "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
-    })
-    .collect();
+    design["evaluations"] = first
+        .iter()
+        .map(|(n, records)| (*n, records.clone(), json!({"kind": "empty"})))
+        .chain([(last, nothing, json!({"kind": "current", "value": end}))])
+        .filter(|(n, _, _)| states.contains(n))
+        .map(|(n, records, base)| {
+            json!({"id": format!("test:design:evaluation#{n}"), "scope": SCOPE, "status": "current",
+                "of": {"kind": "state", "value": at(n)},
+                "content": {"base": base, "delta": {"records": records, "removed": [], "names": [],
+                    "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
+        })
+        .collect();
     let source = model.ir.source.clone();
     *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model.ir.source = source;
@@ -743,4 +764,219 @@ fn an_unchecked_split_over_one_of_two_posts_stays_suppressed() {
         };
         assert!(said, "later step {later}: {:?}", outcome.check);
     }
+}
+
+/// A 10 mm thick plate, and a cut whose place the reader only assumed.
+struct AssumedCut {
+    plate: &'static [[f64; 2]],
+    /// Where the cut is written, and what it leaves of the plate.
+    written: (&'static [[f64; 2]], &'static [[f64; 2]]),
+    /// What the design stores after the cut.
+    stored: &'static [[f64; 2]],
+    /// A later cut over a larger area, and what it leaves of either.
+    later: Option<(&'static [[f64; 2]], &'static [[f64; 2]])>,
+}
+
+const BAR: &[[f64; 2]] = &[[0.0, 0.0], [40.0, 0.0], [40.0, 10.0], [0.0, 10.0]];
+const NOTCH: &[[f64; 2]] = &[[10.0, -1.0], [14.0, -1.0], [14.0, 5.0], [10.0, 5.0]];
+const NOTCHED: &[[f64; 2]] = &[
+    [0.0, 0.0],
+    [10.0, 0.0],
+    [10.0, 5.0],
+    [14.0, 5.0],
+    [14.0, 0.0],
+    [40.0, 0.0],
+    [40.0, 10.0],
+    [0.0, 10.0],
+];
+/// The same notch 10 mm further on: the box and the volume are the same.
+const ELSEWHERE: &[[f64; 2]] = &[
+    [0.0, 0.0],
+    [20.0, 0.0],
+    [20.0, 5.0],
+    [24.0, 5.0],
+    [24.0, 0.0],
+    [40.0, 0.0],
+    [40.0, 10.0],
+    [0.0, 10.0],
+];
+const WIDE: &[[f64; 2]] = &[[8.0, -1.0], [26.0, -1.0], [26.0, 6.0], [8.0, 6.0]];
+const WIDELY_CUT: &[[f64; 2]] = &[
+    [0.0, 0.0],
+    [8.0, 0.0],
+    [8.0, 6.0],
+    [26.0, 6.0],
+    [26.0, 0.0],
+    [40.0, 0.0],
+    [40.0, 10.0],
+    [0.0, 10.0],
+];
+const RIGHT: AssumedCut = AssumedCut {
+    plate: BAR,
+    written: (NOTCH, NOTCHED),
+    stored: NOTCHED,
+    later: Some((WIDE, WIDELY_CUT)),
+};
+const HIDDEN: AssumedCut = AssumedCut {
+    stored: ELSEWHERE,
+    ..RIGHT
+};
+/// A cut 3 mm deep where the design has 1.5 mm, in a plate so large that its volume hardly shows
+/// the difference.
+const TOO_DEEP: AssumedCut = AssumedCut {
+    plate: &[[0.0, 0.0], [400.0, 0.0], [400.0, 200.0], [0.0, 200.0]],
+    written: (
+        &[[100.0, -1.0], [103.0, -1.0], [103.0, 3.0], [100.0, 3.0]],
+        &[
+            [0.0, 0.0],
+            [100.0, 0.0],
+            [100.0, 3.0],
+            [103.0, 3.0],
+            [103.0, 0.0],
+            [400.0, 0.0],
+            [400.0, 200.0],
+            [0.0, 200.0],
+        ],
+    ),
+    stored: &[
+        [0.0, 0.0],
+        [100.0, 0.0],
+        [100.0, 1.5],
+        [103.0, 1.5],
+        [103.0, 0.0],
+        [400.0, 0.0],
+        [400.0, 200.0],
+        [0.0, 200.0],
+    ],
+    later: None,
+};
+
+impl AssumedCut {
+    /// Converts the design, with the bodies after `states`, and gives what became of the cut.
+    /// `stops` adds a step Dutchman doesn't map.
+    fn converted(
+        &self,
+        states: &[usize],
+        stops: bool,
+        writer: &SolidCraftWriter,
+    ) -> dutchman_core::FeatureOutcome {
+        const BODY: &str = "synthetic:plate:body#0";
+        let cut = |n: usize| {
+            let mut cut = extrude(n);
+            cut["value"]["output"]["boolean"] =
+                json!({"kind": "apply", "op": {"kind": "cut"}, "targets": {"kind": "all"}});
+            cut
+        };
+        let mut steps = vec![("Plate", extrude(1)), ("Cut", cut(2))];
+        let mut drawn = vec![self.plate, self.written.0];
+        let mut first = vec![(1, plate("whole", BODY, "Plate", self.plate))];
+        let mut ends = self.stored;
+        if let Some((outline, left)) = self.later {
+            steps.push(("Larger cut", cut(3)));
+            drawn.push(outline);
+            first.push((2, plate("cut", BODY, "Plate", self.stored)));
+            ends = left;
+        }
+        let last = steps.len();
+        if stops {
+            steps.push(("Unmapped", unmapped()));
+        }
+        let ends = plate("end", BODY, "Plate", ends);
+        let model = design_of_plates(&steps, &drawn, (&[BODY], ends), &first, (last, states));
+        let mut report = Report::default();
+        report.push_coded(
+            dutchman_core::Severity::Degraded,
+            "source",
+            "f3d/feature.extrude-direction-by-caps-assumed",
+            format!(
+                "Feature {} takes its direction from its caps.",
+                feature_id(2)
+            ),
+        );
+        writer.write(&model, &mut Vec::new(), &mut report).unwrap();
+        let features = &report.outcome().unwrap().features;
+        let named = |name: &str| {
+            let mut features = features.iter();
+            features
+                .find(|feature| feature.name.as_deref() == Some(name))
+                .unwrap()
+        };
+        assert_eq!(named("Plate").status, FeatureStatus::Mapped);
+        named("Cut").clone()
+    }
+}
+
+/// Answers as SolidCraft does for an [`AssumedCut`].
+#[derive(Debug)]
+struct Cuts(Vec<&'static [[f64; 2]]>);
+
+impl Cuts {
+    fn of(cut: &AssumedCut) -> SolidCraftWriter {
+        let end = cut.later.map_or(cut.stored, |(_, left)| left);
+        let mut outlines = vec![end, cut.plate, cut.written.1];
+        outlines.extend(cut.later.map(|(_, left)| left));
+        SolidCraftWriter::new().evaluator(Arc::new(Self(outlines)))
+    }
+}
+
+impl SolidCraftEvaluator for Cuts {
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let live = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|feature| feature["type"] == "extrude" && feature["suppressed"] != true)
+            .count();
+        let body = measured(self.0[live]);
+        let faces = body["faces"].clone();
+        Ok(json!({"bodies": [body], "timeline": [], "total": {"faces": faces}}))
+    }
+
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("scripted host without commands".to_owned())
+    }
+}
+
+fn assert_an_assumed_cut_is_judged_by_its_own_state(
+    writer: impl Fn(&AssumedCut) -> SolidCraftWriter,
+) {
+    let all = &[1, 2, 3][..];
+    // The right cut stays, also before a step that ends the history.
+    for stops in [false, true] {
+        let cut = RIGHT.converted(all, stops, &writer(&RIGHT));
+        assert_eq!(cut.status, FeatureStatus::Mapped, "{:?}", cut.reason);
+        assert!(!cut.body_unchecked);
+    }
+    // The finished body is the same whichever side was cut, and the plate is so large that the
+    // depth hardly shows in its volume. The bodies stored around the step show both.
+    for wrong in [HIDDEN, TOO_DEEP] {
+        let cut = wrong.converted(all, false, &writer(&wrong));
+        assert_eq!(cut.status, FeatureStatus::Blocked);
+        let why = cut.reason.unwrap();
+        assert!(why.contains("in which direction it runs"), "{why}");
+    }
+    // Where nothing is stored after the step, only the finished body can speak.
+    let cut = HIDDEN.converted(&[1, 3], false, &writer(&HIDDEN));
+    assert_eq!(cut.status, FeatureStatus::Mapped, "{:?}", cut.reason);
+}
+
+#[test]
+fn an_assumed_cut_is_judged_by_the_body_stored_after_it() {
+    let _integration_test = crate::parallel_test();
+    assert_an_assumed_cut_is_judged_by_its_own_state(Cuts::of);
+}
+
+#[test]
+fn solidcraft_judges_an_assumed_cut_by_the_body_stored_after_it() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = std::env::var_os("SOLIDCRAFT_CLI") else {
+        eprintln!("skipped: set SOLIDCRAFT_CLI to replay the design in SolidCraft");
+        return;
+    };
+    assert_an_assumed_cut_is_judged_by_its_own_state(|_| {
+        SolidCraftWriter::new().verification(Verification::With(cli.clone().into()))
+    });
 }

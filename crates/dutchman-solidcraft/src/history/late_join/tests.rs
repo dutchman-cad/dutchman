@@ -87,10 +87,14 @@ fn differs() -> Result<Fit, String> {
     Ok(Fit::Differs("a body's area".to_owned()))
 }
 
-/// Proves `mapping`, with a difference at the step `wrong`, and gives the comparisons asked.
+/// Proves `mapping`, with a difference at the step `wrong`, and gives the comparisons asked. No
+/// state is stored right after a step.
 fn proven(mapping: &mut Mapping, wrong: Option<u64>) -> Vec<(u64, bool, ResultCheck)> {
     let mut asked = Vec::new();
     prove(mapping, &mut |_, id, finished, check| {
+        if check == ResultCheck::OwnState {
+            return Ok(Fit::Unknown);
+        }
         asked.push((id, finished, check));
         if wrong == Some(id) {
             differs()
@@ -265,7 +269,10 @@ fn many(count: u64, wrong: u64, left: usize) -> (Mapping, Vec<u64>) {
     }
     mapping.features = (0..count).map(|_| row("extrude")).collect();
     let mut asked = Vec::new();
-    prove(&mut mapping, &mut |_, id, _, _| {
+    prove(&mut mapping, &mut |_, id, _, check| {
+        if check == ResultCheck::OwnState {
+            return Ok(Fit::Unknown);
+        }
         asked.push(id);
         if asked.len() > left {
             Ok(Fit::Exhausted("no time is left".to_owned()))
@@ -293,6 +300,85 @@ fn many_assumed_readings_share_a_few_comparisons_until_one_fails() {
     // When the time runs out, the steps confirmed so far stay.
     let (mapping, _) = many(40, 14, 3);
     assert_eq!(names(&mapping).len(), 10);
+}
+
+/// Proves `mapping`, whose steps `wrong` differ from the state stored after them, and whose steps
+/// `silent` have none. Gives the comparisons asked, all others of which match.
+fn proven_by_states(
+    mapping: &mut Mapping,
+    wrong: &[u64],
+    silent: &[u64],
+) -> Vec<(u64, bool, ResultCheck)> {
+    let mut asked = Vec::new();
+    prove(mapping, &mut |_, id, finished, check| {
+        asked.push((id, finished, check));
+        match check {
+            ResultCheck::OwnState if silent.contains(&id) => Ok(Fit::Unknown),
+            ResultCheck::OwnState if wrong.contains(&id) => differs(),
+            _ => matches(),
+        }
+    });
+    asked
+}
+
+#[test]
+fn each_assumed_step_is_compared_with_the_state_after_it_first() {
+    let own = |id| (id, false, ResultCheck::OwnState);
+    let end = (5, true, ResultCheck::Reading);
+    let mut each = assumed(&[], &[2, 3, 4]);
+    assert_eq!(
+        proven_by_states(&mut each, &[], &[]),
+        [own(2), own(3), own(4)]
+    );
+    assert_eq!(names(&each).len(), 5);
+    // Only a step whose own state says nothing is left to the finished body.
+    let mut mixed = assumed(&[], &[2, 3, 4]);
+    let asked = proven_by_states(&mut mixed, &[], &[3]);
+    assert_eq!(asked, [own(2), own(3), own(4), end]);
+    assert_eq!(names(&mixed).len(), 5);
+}
+
+#[test]
+fn a_finished_body_that_agrees_does_not_excuse_a_wrong_step() {
+    // The step after it is not even looked at, and the one before it is.
+    let mut wrong = assumed(&[], &[2, 3, 4]);
+    let asked = proven_by_states(&mut wrong, &[3], &[2]);
+    assert!(asked.iter().all(|(id, _, _)| *id != 4), "{asked:?}");
+    assert_eq!(names(&wrong), ["Base", "Rib"]);
+    let why = wrong.features[2].reason.as_deref().unwrap();
+    assert!(why.contains("compared after the step"), "{why}");
+    // Nor does the proof that an open join or a stated place needs anyway.
+    for late in [
+        Late::new("feature 2", None),
+        Late::new("feature 2", Some(("its place is not proven", 5.0))),
+    ] {
+        let reading = Late::assumed("feature 2", "in which direction it runs");
+        let mut both = assumed(&[3], &[]);
+        both.result.as_mut().unwrap().late_joins = [(2, late.after(Some(&reading)))].into();
+        proven_by_states(&mut both, &[2], &[]);
+        assert_eq!(names(&both), ["Base"]);
+    }
+}
+
+#[test]
+fn assumed_readings_of_a_stopped_history_use_the_state_after_their_own_step() {
+    let stopped = |stored: &[u64]| {
+        let mut mapping = assumed(stored, &[2, 3, 4]);
+        mapping.result.as_mut().unwrap().stop = Some("a later step".to_owned());
+        mapping
+    };
+    let mut each = stopped(&[]);
+    assert_eq!(proven_by_states(&mut each, &[], &[]).len(), 3);
+    assert_eq!(names(&each).len(), 5);
+    let mut wrong = stopped(&[]);
+    proven_by_states(&mut wrong, &[3], &[]);
+    assert_eq!(names(&wrong), ["Base", "Rib"]);
+    // Nothing stored that could be compared.
+    let mut unknown = stopped(&[]);
+    prove(&mut unknown, &mut |_, _, _, _| Ok(Fit::Unknown));
+    assert_eq!(names(&unknown), ["Base"]);
+    let why = unknown.features[1].reason.as_deref().unwrap();
+    assert!(why.contains("known closely enough to compare"), "{why}");
 }
 
 #[test]

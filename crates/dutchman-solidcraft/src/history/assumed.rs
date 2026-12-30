@@ -31,7 +31,8 @@
 //! `feature.sheet-metal-rule-relief-assumed` is left out for another reason: no relief of a
 //! Fusion rule is built, and the options such a rule keeps already make the sheet need the
 //! complete replay (`unread_sheet_options`). Threads are written without cutting the body, so
-//! no comparison can show what was assumed of one.
+//! no comparison can show what was assumed of one. Nor can one show a K-factor, which the report
+//! names instead ([`k_factor`]).
 
 use dutchman_core::Loss;
 use serde_json::Value;
@@ -63,6 +64,10 @@ pub(super) struct Written {
     /// It is a sweep with an orientation of its own.
     pub oriented: bool,
 }
+
+const LINK_LENGTH: &str = "/geometry.body-link-length-assumed";
+const RULE_VALUES: &str = "/feature.sheet-metal-rule-values-assumed";
+const OWNER_POSITION: &str = "/scope.owner-position-assumed";
 
 type IsNew = fn(&Said) -> bool;
 
@@ -242,7 +247,7 @@ fn takes_a_limit(loss: &Loss) -> bool {
 
 /// Losses that name a record of the source and no step. Any step that can hold such a record
 /// counts as read on the assumption.
-fn unnamed(operation: &Value, losses: &[Loss]) -> Option<&'static str> {
+fn unnamed(operation: &Value, losses: &Losses<'_>) -> Option<&'static str> {
     match operation.get("kind").and_then(Value::as_str)? {
         "extrude" => {
             let kind = |path: &str| operation.pointer(path).and_then(Value::as_str);
@@ -250,20 +255,17 @@ fn unnamed(operation: &Value, losses: &[Loss]) -> Option<&'static str> {
                 || ["start", "end"]
                     .iter()
                     .any(|side| kind(&format!("/value/span/{side}/kind")) == Some("to_geometry"));
-            (at_object && losses.iter().any(takes_a_limit)).then_some(FACE_END)
+            (at_object && losses.any(takes_a_limit)).then_some(FACE_END)
         }
-        "pattern" => (losses
-            .iter()
-            .any(|loss| coded(loss, "/geometry.body-link-length-assumed"))
+        "pattern" => (losses.any(|loss| coded(loss, LINK_LENGTH))
             && base::named_picks(operation, "body"))
         .then_some("which body it repeats"),
         // The thickness of a newer rule was read from the same place before.
         "sheet_metal" => {
             let rule = operation.pointer("/value/kind/value/rule")?.as_str()?;
             losses
-                .iter()
                 .any(|loss| {
-                    coded(loss, "/feature.sheet-metal-rule-values-assumed")
+                    coded(loss, RULE_VALUES)
                         && !loss
                             .detail
                             .contains("The thickness, in a record version above 1, of")
@@ -279,6 +281,28 @@ fn coded(loss: &Loss, suffix: &str) -> bool {
     loss.code
         .as_deref()
         .is_some_and(|code| code.starts_with("f3d/") && code.ends_with(suffix))
+}
+
+/// The losses that can say anything here, told by their codes alone, so that no step searches the
+/// texts of all the others.
+pub(super) struct Losses<'a>(Vec<&'a Loss>);
+
+impl<'a> Losses<'a> {
+    pub(super) fn of(losses: &'a [Loss]) -> Self {
+        let other = [LINK_LENGTH, RULE_VALUES, OWNER_POSITION];
+        let known = |loss: &&Loss| {
+            NAMED
+                .iter()
+                .map(|(suffix, _, _)| *suffix)
+                .chain(other)
+                .any(|suffix| coded(loss, suffix))
+        };
+        Self(losses.iter().filter(known).collect())
+    }
+
+    fn any(&self, is: impl Fn(&Loss) -> bool) -> bool {
+        self.0.iter().any(|loss| is(loss))
+    }
 }
 
 /// Whether `loss` holds `id` as a word. cadmpeg puts the insertion into every id of an inserted
@@ -313,12 +337,12 @@ fn about(loss: &Loss, row: &Value) -> bool {
 pub(super) fn reading(
     feature: &Value,
     design: &Value,
-    losses: &[Loss],
+    losses: &Losses<'_>,
     written: Written,
 ) -> Option<&'static str> {
     let row = stated(feature, design)?;
     let operation = row.pointer("/definition/operation")?;
-    let own: Vec<&Loss> = losses.iter().filter(|loss| about(loss, row)).collect();
+    let own: Vec<&&Loss> = losses.0.iter().filter(|loss| about(loss, row)).collect();
     NAMED
         .iter()
         .find(|(suffix, _, is_new)| {
@@ -337,12 +361,23 @@ pub(super) fn reading(
 
 /// Whether the decoder took the component of `feature` from its place in the file or from the
 /// bodies it changes, because the file names none.
-pub(super) fn owner(feature: &Value, design: &Value, losses: &[Loss]) -> bool {
-    stated(feature, design).is_some_and(|row| {
-        losses
-            .iter()
-            .any(|loss| coded(loss, "/scope.owner-position-assumed") && about(loss, row))
-    })
+pub(super) fn owner(feature: &Value, design: &Value, losses: &Losses<'_>) -> bool {
+    losses.any(|loss| coded(loss, OWNER_POSITION))
+        && stated(feature, design)
+            .is_some_and(|row| losses.any(|loss| coded(loss, OWNER_POSITION) && about(loss, row)))
+}
+
+/// Whether the decoder assumed the K-factor of the sheet `feature` makes or bends. It changes
+/// the flat pattern alone, so no comparison of the folded body says anything of it.
+pub(super) fn k_factor(feature: &Value, design: &Value, losses: &Losses<'_>) -> bool {
+    let of_rule = |loss: &Loss| coded(loss, RULE_VALUES) && loss.detail.contains("K factor");
+    losses.any(of_rule)
+        && stated(feature, design)
+            .and_then(|row| {
+                row.pointer("/definition/operation/value/kind/value/rule")?
+                    .as_str()
+            })
+            .is_some_and(|rule| losses.any(|loss| of_rule(loss) && names(loss, rule)))
 }
 
 #[cfg(test)]
