@@ -7753,7 +7753,7 @@ mod configuration_tests {
         assert!(!retain_configuration_geometry(&ir).contains_key("Tall"));
         // It does when the last step is switched off.
         ir.design.features[1].suppressed =
-            Some(cadmpeg_ir::design::parameter::Dimension::Literal(true));
+            Some(cadmpeg_ir::design::dimension::Dimension::Literal(true));
         assert_eq!(
             body_ids(&retain_configuration_geometry(&ir)["Tall"]),
             ["synthetic:model:body#between"]
