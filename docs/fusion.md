@@ -1878,7 +1878,10 @@ later step may have moved it to this component, stops the history there. In a pa
 a body the part does not end with counts as its own only when the states of the whole design give
 every body the pattern changes or adds to that component, and the pattern is a step of it too. A rectangular pattern with only its original slot
 keeps the native pattern because it makes no adjusted copies.
-Patterns using identical compute keep their existing output.
+A pattern or mirror is written as its stored result in the same way, whatever it computes, when
+SolidCraft can't repeat what it repeats: a pattern imported as its stored result, a step all of whose
+bodies such a pattern replaced, or a pattern of one of these. Other patterns using identical
+compute keep their existing output.
 
 Lofts through explicitly selected sketch regions can retain inner loops on SolidCraft
 0.69 and newer when every section has one material region and the same hole count.
