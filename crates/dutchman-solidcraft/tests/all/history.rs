@@ -48102,29 +48102,37 @@ fn face_extrude_in_an_assembly(free_form: bool, pasted: bool) -> Model {
 }
 
 /// Answers for [`face_extrude_in_an_assembly`]: a live extrude makes one box of `height` with
-/// `volume`, and a design without one holds as many cubes as its STEP file has solids.
+/// `volume`, and a design without one holds as many cubes as its STEP file has solids. From the
+/// cube's other end, at the top, the extrude makes a box 10 mm higher, or the same one with
+/// `either_end`.
 #[derive(Debug)]
 struct AssemblyFaceEvaluator {
     height: f64,
     volume: f64,
+    either_end: bool,
 }
 
 impl dutchman_solidcraft::SolidCraftEvaluator for AssemblyFaceEvaluator {
     fn evaluate(&self, design: &[u8], _: std::time::Duration, _: &str) -> Result<Value, String> {
         let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
         let mut solids = 0;
-        let mut live = false;
+        // The height of the plane the live extrude starts from.
+        let mut live = None;
         for index in 0..archive.len() {
             let mut entry = archive.by_index(index).unwrap();
             let mut bytes = Vec::new();
             entry.read_to_end(&mut bytes).unwrap();
             if entry.name().unwrap() == "document.json" {
                 let document: Value = serde_json::from_slice(&bytes).unwrap();
-                live = document["features"]
-                    .as_array()
-                    .unwrap()
+                let rows = document["features"].as_array().unwrap();
+                live = rows
                     .iter()
-                    .any(|row| row["type"] == "extrude" && row["suppressed"] != true);
+                    .find(|row| row["type"] == "extrude" && row["suppressed"] != true)
+                    .map(|extrude| {
+                        let sketch = rows.iter().find(|row| row["id"] == extrude["sketch"]);
+                        let origin = &sketch.unwrap()["plane"]["plane"]["origin"];
+                        origin[2].as_f64().unwrap()
+                    });
             }
             solids += String::from_utf8_lossy(&bytes)
                 .matches("MANIFOLD_SOLID_BREP(")
@@ -48136,8 +48144,9 @@ impl dutchman_solidcraft::SolidCraftEvaluator for AssemblyFaceEvaluator {
                 "center_of_mass": [x + 5.0, 5.0, height / 2.0],
                 "bbox": {"min": [x, 0.0, 0.0], "max": [x + 10.0, 10.0, height]}})
         };
-        let bodies = if live {
-            vec![body(0.0, self.height, self.volume)]
+        let bodies = if let Some(from) = live {
+            let more = if self.either_end { 0.0 } else { from };
+            vec![body(0.0, self.height + more, self.volume)]
         } else {
             [0.0, 50.0]
                 .into_iter()
@@ -48161,12 +48170,13 @@ impl dutchman_solidcraft::SolidCraftEvaluator for AssemblyFaceEvaluator {
 }
 
 /// What became of the face extrude of [`face_extrude_in_an_assembly`], replayed as a box of
-/// `height` with `volume`.
+/// `height` with `volume`, from either end of the cube alike with `either_end`.
 fn face_extrude_of_a_part(
     free_form: bool,
     pasted: bool,
     height: f64,
     volume: f64,
+    either_end: bool,
 ) -> dutchman_core::FeatureOutcome {
     let model = face_extrude_in_an_assembly(free_form, pasted);
     let parts = &model.assembly.as_ref().unwrap().parts;
@@ -48178,6 +48188,7 @@ fn face_extrude_of_a_part(
         &SolidCraftWriter::new().evaluator(std::sync::Arc::new(AssemblyFaceEvaluator {
             height,
             volume,
+            either_end,
         })),
     );
     let rows = &report.outcome().unwrap().features;
@@ -48194,11 +48205,11 @@ fn face_extrude_of_a_part(
 #[test]
 fn a_face_extrude_in_a_part_is_kept_by_the_parts_own_stored_body() {
     let _integration_test = crate::parallel_test();
-    let row = face_extrude_of_a_part(false, true, 10.0, 1000.0);
+    let row = face_extrude_of_a_part(false, true, 10.0, 1000.0, false);
     assert_eq!(row.status, dutchman_core::FeatureStatus::Mapped, "{row:?}");
     // With no step to make the other body, the check of the whole history has its own say. The
     // check of the face extrude itself passes all the same.
-    let row = face_extrude_of_a_part(false, false, 10.0, 1000.0);
+    let row = face_extrude_of_a_part(false, false, 10.0, 1000.0, false);
     let reason = row.reason.as_deref().unwrap_or_default();
     assert!(!reason.contains("imported base"), "{reason}");
 }
@@ -48207,7 +48218,7 @@ fn a_face_extrude_in_a_part_is_kept_by_the_parts_own_stored_body() {
 fn a_face_extrude_in_a_part_is_refused_where_the_parts_own_stored_body_differs() {
     let _integration_test = crate::parallel_test();
     for (height, volume, differs) in [(10.0, 900.0, "volume"), (12.0, 1000.0, "box")] {
-        let row = face_extrude_of_a_part(false, false, height, volume);
+        let row = face_extrude_of_a_part(false, false, height, volume, false);
         assert_eq!(row.status, dutchman_core::FeatureStatus::Blocked, "{row:?}");
         let reason = row.reason.as_deref().unwrap();
         // First how the finished bodies differ, then how the ones after the step do.
@@ -48220,10 +48231,24 @@ fn a_face_extrude_in_a_part_is_refused_where_the_parts_own_stored_body_differs()
     }
 }
 
+/// The measures can't tell the two ends of the cube apart, so they don't show that the recorded
+/// one is right.
+#[test]
+fn a_face_extrude_in_a_part_is_refused_where_both_ends_give_its_stored_body() {
+    let _integration_test = crate::parallel_test();
+    let row = face_extrude_of_a_part(false, true, 10.0, 1000.0, true);
+    assert_eq!(row.status, dutchman_core::FeatureStatus::Blocked, "{row:?}");
+    let reason = row.reason.as_deref().unwrap();
+    assert!(
+        reason.contains("more than one of them gives the bodies stored there"),
+        "{reason}"
+    );
+}
+
 #[test]
 fn a_face_extrude_in_a_part_needs_the_face_count_of_the_parts_own_stored_body() {
     let _integration_test = crate::parallel_test();
-    let row = face_extrude_of_a_part(true, false, 10.0, 1000.0);
+    let row = face_extrude_of_a_part(true, false, 10.0, 1000.0, false);
     assert_eq!(row.status, dutchman_core::FeatureStatus::Blocked, "{row:?}");
     let reason = row.reason.as_deref().unwrap();
     assert!(
