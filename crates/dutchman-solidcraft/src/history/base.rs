@@ -399,6 +399,14 @@ fn moved_since(why: &str) -> String {
     )
 }
 
+/// The loss code of a paste whose copies are inserted as the source stores them.
+pub(super) const PASTE_STORED: &str = "history/pasted-body-stored";
+
+/// What the report says of a paste that holds its copies as the source stores them, and why.
+pub(super) fn unsourced_note(why: &str) -> String {
+    format!("its pasted bodies are inserted as the file stores them, not as a copy of their source body, so they do not follow changes to it: {why}")
+}
+
 /// Maps a paste that inserts copies of bodies (`definition` is its operation): its outputs,
 /// the copies, are stored bodies like a base feature's.
 pub(super) fn insert(

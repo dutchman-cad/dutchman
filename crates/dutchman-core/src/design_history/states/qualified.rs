@@ -95,7 +95,10 @@ fn reading(code: &str) -> Option<Reading> {
 
         "f3d/history.record-framing-failed" => Reading::Document,
         "f3d/history.rollback-unread" | "f3d/history.rollback-bound-unread" => Reading::Timeline,
-        "f3d/assembly.component-body-owner-unresolved" => Reading::Owners,
+        // The second counts bodies whose owner is assumed from a component's roster; it names no
+        // scope and no body.
+        "f3d/assembly.component-body-owner-unresolved"
+        | "f3d/assembly.component-body-owner-roster-assumed" => Reading::Owners,
 
         "f3d/history.state-tail-assumed" => {
             Reading::Named(const { &[form("no timeline position joins the states ", ". ", Short)] })
@@ -390,6 +393,7 @@ impl Doubts {
                 "f3d/history.state-owner-assumed"
                     | "f3d/assembly.component-body-owner-fallback"
                     | "f3d/assembly.component-body-owner-unresolved"
+                    | "f3d/assembly.component-body-owner-roster-assumed"
             );
             let bodies = match code {
                 _ if of_owners => &mut read.owners,
@@ -442,6 +446,11 @@ impl Doubts {
     /// Whether the reader only assumed which component owns `body` around `feature`.
     pub(super) fn owner_assumed(&self, feature: &str, body: &str) -> bool {
         self.unproven(feature).owners_unsure || self.owners.contains(body)
+    }
+
+    /// The same around any step, whichever design it came from.
+    pub(super) fn owner_assumed_anywhere(&self, body: &str) -> bool {
+        self.own.owners_unsure || self.merged.owners_unsure || self.owners.contains(body)
     }
 
     /// Takes what `read` says of the steps and scopes of `ir`.
@@ -578,7 +587,8 @@ impl Qualifiers {
             let (from, text) = addressed(&loss.detail);
             // Another document's loss, unless it can only be this one's.
             let ours = match from {
-                Some(from) => from == name,
+                // Newer cadmpeg versions quote the name.
+                Some(from) => from == name || from == format!("{name:?}"),
                 None => top,
             };
             let scoped = text

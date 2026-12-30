@@ -857,7 +857,8 @@ over a corner of the other) cover their union. Every region the lines divide the
 selected once, and SolidCraft makes the regions that share edges one body. When those regions
 cannot be told apart, as for loops that also run along one line, the step is refused: its
 selected profile loops overlap each other, and the area they cover together cannot be picked
-yet. Loops with arcs or circles are not tested for this.
+yet. Overlapping loops with a hole or a curved side are covered in
+[Overlapping regions](#overlapping-regions).
 
 A feature that takes a whole sketch, or a list of its profile loops, treats loops inside loops
 as holes (even-odd nesting), as Fusion does: two concentric circles are a ring, not a disc. The
@@ -934,6 +935,8 @@ Chained stages require a target of SolidCraft 0.25 patch 1 or newer; older targe
 `needs SolidCraft 0.25 patch 1 or newer` and keep the original geometry. Single-stage mirrors
 and patterns still map on every supported target.
 Full-turn circular angles that repeat the seed endpoint keep only the distinct locations.
+In an assembly, a pattern or mirror names the step it repeats by its id where another step of the
+design has the same name, because SolidCraft looks a name up in the whole design.
 Composite mirror chains allow up to 32 stages; patterns are limited to 10,000 instances,
 including the product of the counts in a chain. For mirror chains and repeated full-turn
 endpoints, an attempted replay that cannot finish keeps the original geometry and reports
@@ -1127,7 +1130,8 @@ inside bend radius, and any supplied K-factor become a separate sheet rule. A fl
 own bend radius keeps it in place of its rule's. An edge flange whose rule states a K-factor maps
 only onto a sheet with the same one, because SolidCraft's edge flange has none of its own. Flanges
 with a sharp bend (radius 0) are not supported yet; a flat sheet under a rule of sharp bends maps,
-with SolidCraft's own bend radius in its rule.
+with SolidCraft's own bend radius in its rule. The parts of an assembly share a rule only where
+all its settings are the same; otherwise the second rule gets a number after its name.
 
 A wall FreeCAD's sheet metal add-on made stands on an ordinary pad. When cadmpeg states such a
 wall as a flange and the target is SolidCraft 0.69 or newer, the pad is written as a base flange
@@ -1476,6 +1480,11 @@ A missing, later, ambiguous, or unmatched cap keeps `history/terminal-cylinder-a
 and the original geometry.
 Older targets preserve the original geometry with a named version reason.
 
+Where a split, an extrude, a sketch, a draft, or a hole needs a flat face, the face's boundary
+has to lie on one plane, and the surface its input topology states has to be flat too: a dome
+can have a flat rim. A spline surface is flat when all its poles lie on one plane. A surface
+stated only by how it was made, without its solved shape, doesn't count as flat.
+
 A planar face profile is matched to a rebuilt face by its outline, not by how its
 edges are split: consecutive collinear straight pieces are joined on both sides
 before comparing, so a source edge split where another feature once touched it
@@ -1796,6 +1805,19 @@ and is rebuilt when it is too small. If one region fails, the whole feature is r
 stored result of the feature, when the file has one, is compared after the last sweep only.
 Without one, the cuts must leave a body. Open joins then wait for a later comparison when the
 last sweep is a join, and are refused otherwise.
+
+### Overlapping regions
+
+The regions that an extrude picks in one sketch can overlap, so that their outlines cross.
+SolidCraft splits both outlines there, and neither is a profile of the sketch any more. When one
+of the picked regions has a hole, or one that overlaps another has a curved side, Dutchman
+writes one sweep for each region, takes them together, and says so in the report. Each sweep has
+its own copy of the sketch, in which the other curves are construction. The first sweep of a new
+body makes it, and the others join it. The same limits hold as for several sketches. The end
+must be blind, symmetric, or through all, and the start must not be a face. Thin walls and
+tapers are not split this way, and neither are regions of a new body that lie apart. The same
+goes for more than 32 regions, and for a list of plain loops in which one may lie inside
+another, since that one is a hole.
 
 ### Holes and open profiles
 

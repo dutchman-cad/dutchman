@@ -7,6 +7,43 @@ use serde_json::{json, Value};
 use super::sketch::{cross, dot, number, v3};
 use super::{modify, name, Context};
 
+/// Why a move that has no body to move is refused.
+const ONLY_FINAL: &str = "its moved body is available only in the final geometry; moving it without a captured pre-move body is not supported yet";
+
+/// The definition of a base feature that holds the copies of a paste as the source stores them,
+/// for a paste whose source body is there only as the design ends.
+pub(super) fn stored_copy(
+    feature: &Value,
+    definition: &Value,
+    ctx: &Context,
+    preceding: &[Value],
+) -> Option<Value> {
+    let made = definition
+        .get("stored")
+        .filter(|made| made.as_array().is_some_and(|made| !made.is_empty()))?;
+    let bodies = modify::body_names(feature, definition.get("bodies")?, ctx).ok()?;
+    only_final(&bodies, preceding)
+        .then(|| json!({"bodies": {"kind": "resolved", "value": {"bodies": made}}}))
+}
+
+/// Whether one of `bodies` was imported as the design ends. An import carrying `_bodies` restates
+/// final geometry. Its body is already moved; only a captured historical import (`_step`)
+/// supplies an input here.
+fn only_final(bodies: &[String], preceding: &[Value]) -> bool {
+    preceding.iter().any(|earlier| {
+        earlier.get("_bodies").is_some()
+            && earlier
+                .get("body_names")
+                .and_then(Value::as_array)
+                .is_some_and(|names| {
+                    names
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|name| bodies.iter().any(|body| body == name))
+                })
+    })
+}
+
 pub(super) fn map(
     feature: &Value,
     definition: &Value,
@@ -38,21 +75,8 @@ pub(super) fn map(
     {
         return Err("it selects one moved body twice".into());
     }
-    // An import carrying `_bodies` restates final geometry. Its body is already
-    // moved; only a captured historical import (`_step`) supplies an input here.
-    if preceding.iter().any(|earlier| {
-        earlier.get("_bodies").is_some()
-            && earlier
-                .get("body_names")
-                .and_then(Value::as_array)
-                .is_some_and(|names| {
-                    names
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .any(|name| bodies.iter().any(|body| body == name))
-                })
-    }) {
-        return Err("its moved body is available only in the final geometry; moving it without a captured pre-move body is not supported yet".into());
+    if only_final(&bodies, preceding) {
+        return Err(ONLY_FINAL.into());
     }
     let mut translation = v3(definition.get("translation"))
         .ok_or("its body translation is not resolved; unresolved point-to-point motion is not supported yet")?;
@@ -174,6 +198,27 @@ mod tests {
         assert!(map(&json!({}), &duplicated, &mut ctx, &[])
             .unwrap_err()
             .contains("twice"));
+    }
+
+    #[test]
+    fn a_paste_without_a_body_to_copy_is_its_stored_copy() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies.push(("body".into(), "Block".into()));
+        let definition = json!({"bodies": {"kind": "bodies", "value": ["body"]}, "copies": 1,
+            "translation": {"x": 0.0, "y": 0.0, "z": 0.0}, "stored": ["copy"]});
+        let at_the_end = [json!({"type": "import", "_bodies": ["body"], "body_names": ["Block"]})];
+        let captured = [json!({"type": "import", "_step": "x", "body_names": ["Block"]})];
+        let row = json!({});
+        let stored = stored_copy(&row, &definition, &ctx, &at_the_end).unwrap();
+        assert_eq!(stored["bodies"]["value"]["bodies"], json!(["copy"]));
+        // With a body to copy, or none stored, the step is a copy or stops as before.
+        assert!(stored_copy(&row, &definition, &ctx, &captured).is_none());
+        let mut bare = definition;
+        bare.as_object_mut().unwrap().remove("stored");
+        assert!(stored_copy(&row, &bare, &ctx, &at_the_end).is_none());
+        let error = map(&row, &bare, &mut ctx, &at_the_end).unwrap_err();
+        assert!(error.contains("pre-move body"), "{error}");
     }
 
     #[test]
