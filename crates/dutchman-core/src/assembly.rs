@@ -779,6 +779,7 @@ pub(crate) fn resolve(
         .map_err(|err| Error::Decode(format!("cannot read the assembly positions: {err}")))?;
     let unproven = poses::unproven(
         &serde_json::json!({"model": {"occurrences": wire.clone()}, "native": native}),
+        &poses::Settled::default(),
         report,
     );
     let mut occurrences: Vec<&Value> = wire
@@ -1597,7 +1598,7 @@ fn local_components_in_document(
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    let unproven = poses::unproven(&document, report);
+    let unproven = poses::unproven(&document, &settled, report);
     let wire = document.get("model").unwrap_or(&Value::Null);
     let arena = |name: &str| {
         wire.get(name)
@@ -1950,13 +1951,7 @@ fn local_components_in_document(
         .filter(|(id, _)| posed_ids.contains(**id))
         .map(|(_, located)| located.path.clone())
         .collect();
-    let world_ids = world_posed(&document);
-    let world_posed: BTreeSet<Vec<usize>> = tree
-        .paths
-        .iter()
-        .filter(|(id, _)| world_ids.contains(**id))
-        .map(|(_, located)| located.path.clone())
-        .collect();
+    let world_posed = world_posed(&document, &tree.paths);
     let unstored_ids = unstored_poses(&document);
     let unstored: BTreeSet<Vec<usize>> = tree
         .paths
@@ -2667,28 +2662,62 @@ fn is_root_component(row: &Value) -> bool {
 
 /// The occurrences whose source pose is a world pose of their own: an xref occurrence with a
 /// current pose. cadmpeg writes that pose in the occurrence's `transform` slot (and keeps it in
-/// the xref record) as a position in the document frame, whatever holds the occurrence, so
-/// it does not follow a holder that moves. A joint on it never moves the holders above it.
-fn world_posed(document: &Value) -> BTreeSet<String> {
-    let posed_refs: BTreeSet<&str> = document
+/// the xref record) as a position in the frame of the design that stores it, whatever holds the
+/// occurrence there, so it does not follow a holder that moves within that design. It does
+/// follow the insertion of that design, and what holds the insertion.
+///
+/// Gives each path with the length of the path to that insertion, 0 for the outermost design.
+fn world_posed(document: &Value, paths: &BTreeMap<&str, Located>) -> BTreeMap<Vec<usize>, usize> {
+    let mut inserted_refs = BTreeSet::new();
+    let mut posed_refs = BTreeSet::new();
+    for row in document
         .pointer("/native/f3d/xref_references")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|row| poses::current_pose(row).is_some())
-        .filter_map(|row| row.get("id")?.as_str())
-        .collect();
-    document
+    {
+        if let Some(id) = row.get("id").and_then(Value::as_str) {
+            inserted_refs.insert(id);
+            if poses::current_pose(row).is_some() {
+                posed_refs.insert(id);
+            }
+        }
+    }
+    let mut insertions = BTreeSet::new();
+    let mut posed = Vec::new();
+    for row in document
         .pointer("/model/occurrences")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|row| {
-            row.get("native_ref")
+    {
+        let (Some(native), Some(located)) = (
+            row.get("native_ref").and_then(Value::as_str),
+            row.get("id")
                 .and_then(Value::as_str)
-                .is_some_and(|native| posed_refs.contains(native))
+                .and_then(|id| paths.get(id)),
+        ) else {
+            continue;
+        };
+        if inserted_refs.contains(native) {
+            insertions.insert(located.path.as_slice());
+        }
+        if posed_refs.contains(native) {
+            posed.push(&located.path);
+        }
+    }
+    posed
+        .into_iter()
+        .map(|path| {
+            let insertion = (1..path.len())
+                .rev()
+                .find(|&length| {
+                    path.get(..length)
+                        .is_some_and(|outer| insertions.contains(outer))
+                })
+                .unwrap_or(0);
+            (path.clone(), insertion)
         })
-        .filter_map(|row| Some(row.get("id")?.as_str()?.to_owned()))
         .collect()
 }
 
@@ -2873,7 +2902,7 @@ fn source_posed(document: &Value) -> BTreeSet<String> {
 #[cfg(test)]
 /// [`place_by_joints_with`] with no world poses.
 fn place_by_joints(assembly: &mut Assembly, posed: &BTreeSet<Vec<usize>>) -> Vec<String> {
-    place_by_joints_with(assembly, posed, &BTreeSet::new(), &BTreeSet::new())
+    place_by_joints_with(assembly, posed, &BTreeMap::new(), &BTreeSet::new())
 }
 
 /// Rebase the connector along with its endpoint when an identity organizer is the
@@ -2920,9 +2949,10 @@ fn lift_identity_joint_side(
 /// isolated leaf pose markers within a posed component yield to closing groups.
 /// Conflicting joints remain suppressed so the target solver preserves the result.
 ///
-/// `world_posed` are the posed occurrences whose pose is a world
-/// pose (see [`world_posed`]). Such a pose does not follow its holder, so an occurrence a joint
-/// names that holds one is held at the pose the file stores for it, rather than solved. When
+/// `world_posed` are the posed occurrences whose pose is a world pose, each with the length of
+/// the path to the insertion of the design that stores it (see [`world_posed`]). Such a pose
+/// does not follow a holder inside that design, so such a holder that a joint
+/// names is held at the pose the file stores for it, rather than solved. When
 /// the file stores none (`unstored`, see [`unstored_poses`]), the joint places it, and the
 /// world-posed occurrences inside it stay where they are.
 ///
@@ -2930,7 +2960,7 @@ fn lift_identity_joint_side(
 fn solve_joints(
     assembly: &mut Assembly,
     posed: &BTreeSet<Vec<usize>>,
-    world_posed: &BTreeSet<Vec<usize>>,
+    world_posed: &BTreeMap<Vec<usize>, usize>,
     unstored: &BTreeSet<Vec<usize>>,
 ) -> (Vec<String>, BTreeSet<usize>) {
     let mut moved = BTreeSet::new();
@@ -2941,9 +2971,9 @@ fn solve_joints(
     for joint in assembly.joints.iter().filter(|joint| !joint.suppressed) {
         for path in [&joint.a, &joint.b] {
             if !path.is_empty()
-                && world_posed
-                    .iter()
-                    .any(|inner| inner.len() > path.len() && inner.starts_with(path))
+                && world_posed.iter().any(|(inner, insertion)| {
+                    path.len() > *insertion && inner.len() > path.len() && inner.starts_with(path)
+                })
             {
                 if unstored.contains(path) && !posed.contains(path) {
                     released.insert(path.clone());
@@ -3222,8 +3252,12 @@ fn solve_joints(
         } else {
             (a_fixed, b_fixed)
         };
-        let mut stay: Vec<Vec<usize>> =
-            placed_by_outer.iter().chain(world_posed).cloned().collect();
+        // The insertion of the design that stores a world pose carries the part along.
+        let kept = world_posed
+            .iter()
+            .filter(|(_, insertion)| moving.is_some_and(|moving| moving.len() > **insertion))
+            .map(|(path, _)| path);
+        let mut stay: Vec<Vec<usize>> = placed_by_outer.iter().chain(kept).cloned().collect();
         if joint.as_built_group {
             // Only immediate children need compensation: their subtrees follow them.
             for path in [&joint.a, &joint.b] {
@@ -3348,7 +3382,7 @@ fn solve_joints(
 fn place_by_joints_with(
     assembly: &mut Assembly,
     posed: &BTreeSet<Vec<usize>>,
-    world_posed: &BTreeSet<Vec<usize>>,
+    world_posed: &BTreeMap<Vec<usize>, usize>,
     unstored: &BTreeSet<Vec<usize>>,
 ) -> Vec<String> {
     solve_joints(assembly, posed, world_posed, unstored).0
@@ -8709,6 +8743,66 @@ mod tests {
             .unplaced_message()
             .unwrap()
             .starts_with("3 parts couldn't be placed"));
+    }
+
+    /// Two blocks at the origin. The first one, "Moved block", has a later position record the
+    /// reader couldn't decode, and stands at `displayed` (mm) in the saved scene.
+    fn moved_block_with_an_unread_record(displayed: Option<f64>) -> Model {
+        let model = with_components(true);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let native =
+            |index: u32| format!("f3d:Design/BulkStream.dat:design-component-occurrence#{index}");
+        for (row, index) in [(0, 10), (1, 11)] {
+            wire["model"]["occurrences"][row]["native_ref"] = json!(native(index));
+            wire["model"]["occurrences"][row]["transform"] = json!(IDENTITY);
+        }
+        wire["model"]["occurrences"][0]["name"] = json!("Moved block");
+        wire["native"]["f3d"]["design_component_occurrences"] = json!([
+            {"id": native(10), "transform": IDENTITY, "unread_pose_records": [5184]},
+            {"id": native(11), "transform": IDENTITY}
+        ]);
+        let model = Model {
+            ir: crate::ir_wire::from_str(&wire.to_string()).unwrap().into(),
+            ..model
+        };
+        match displayed {
+            Some(x) => with_displayed(&model, &[(0, x)]),
+            None => model,
+        }
+    }
+
+    /// Both components have a decoded identity placement. A later record the reader
+    /// can't decode says where one of them sits now, so only that one is unplaced.
+    #[test]
+    fn a_local_component_with_an_unread_later_position_is_named() {
+        use crate::PartPositions::{FirstPlaced, LastShown, Smart};
+        // The saved scene shows where the block sits; first-placed doesn't use it.
+        for (displayed, mode, x, named) in [
+            (None, Smart, 0.0, true),
+            (None, FirstPlaced, 0.0, true),
+            (Some(30.0), Smart, 30.0, false),
+            (Some(30.0), LastShown, 30.0, false),
+            (Some(30.0), FirstPlaced, 0.0, true),
+        ] {
+            let (assembly, _) = local_components_with_threads(
+                &moved_block_with_an_unread_record(displayed),
+                &BTreeMap::new(),
+                1,
+                mode,
+                &mut Report::default(),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(assembly.placements[0].transform[0][3], x);
+            let counts = assembly.completeness();
+            let unplaced = if named {
+                BTreeMap::from([("Moved block".to_owned(), 1)])
+            } else {
+                BTreeMap::new()
+            };
+            assert_eq!(counts.unplaced, unplaced, "{displayed:?} {mode:?}");
+            assert_eq!(counts.placed, 2 - u64::from(named));
+        }
     }
 
     #[test]
@@ -15623,7 +15717,7 @@ mod tests {
             let notes = place_by_joints_with(
                 &mut assembly,
                 &BTreeSet::from([vec![0, 0]]),
-                &BTreeSet::from([vec![0, 0]]),
+                &BTreeMap::from([(vec![0, 0], 0)]),
                 &BTreeSet::from([vec![0]]),
             );
             assert!(notes.is_empty(), "{notes:?}");
@@ -16582,19 +16676,129 @@ mod tests {
         };
         let child = BTreeSet::from([vec![0, 0]]);
         let mut moved = build();
-        place_by_joints_with(&mut moved, &child, &BTreeSet::new(), &BTreeSet::new());
+        place_by_joints_with(&mut moved, &child, &BTreeMap::new(), &BTreeSet::new());
         assert!(
             !near(&world_at(&moved, &[0]).unwrap(), &at([0.0, 0.0, 0.0], 0.0)),
             "the holder moves to the joint when the child's pose follows it"
         );
         let mut kept = build();
-        place_by_joints_with(&mut kept, &child, &child, &BTreeSet::new());
+        place_by_joints_with(
+            &mut kept,
+            &child,
+            &BTreeMap::from([(vec![0, 0], 0)]),
+            &BTreeSet::new(),
+        );
         for (path, x) in [(vec![0], 0.0), (vec![0, 0], 5.0), (vec![1], 0.0)] {
             assert!(
                 near(&world_at(&kept, &path).unwrap(), &at([x, 0.0, 0.0], 0.0)),
                 "{path:?} {:?}",
                 world_at(&kept, &path)
             );
+        }
+    }
+
+    #[test]
+    fn a_world_posed_part_follows_the_insertion_of_the_design_that_stores_its_pose() {
+        // Three nested occurrences, the innermost an xref occurrence with a current pose at
+        // x = 5, and a block at x = 100 that a joint brings the outermost to. The part follows
+        // when the outermost or the middle one is the insertion of the design that stores the
+        // pose, and stays when that design is the outermost document.
+        for (inserted, insertion, x) in [
+            (vec![], 0, 5.0),
+            (vec![0], 1, 105.0),
+            (vec![1], 2, 105.0),
+            (vec![0, 1], 2, 105.0),
+        ] {
+            let mut rows = vec![
+                placed(0, "frame", root(), 0.0),
+                placed(1, "mid", inside(0), 0.0),
+                placed(2, "block", inside(1), 5.0),
+                placed(3, "block", root(), 100.0),
+            ];
+            let reference = |index: usize| format!("f3d:x:reference#{index}-occurrence-0");
+            let mut references = vec![json!({
+                "id": reference(2),
+                "current_pose": {"carrier_record_index": 1, "transform": at([5.0, 0.0, 0.0], 0.0)},
+            })];
+            rows[2]["native_ref"] = json!(reference(2));
+            for index in inserted {
+                rows[index]["native_ref"] = json!(reference(index));
+                references.push(json!({"id": reference(index)}));
+            }
+            let (part, mut wire) = nested_wire(false, Some(json!(rows)));
+            let ids: Vec<String> = wire["model"]["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].as_str().unwrap().to_owned())
+                .collect();
+            let model = Model {
+                ir: crate::test_products::read(&wire).into(),
+                ..part
+            };
+            wire["native"]["f3d"]["xref_references"] = json!(references);
+            let part_path = vec![0, 0, 0];
+            let paths: BTreeMap<&str, Located> = ids
+                .iter()
+                .map(String::as_str)
+                .zip([vec![0], vec![0, 0], part_path.clone(), vec![1]])
+                .map(|(id, path)| {
+                    let own = path.clone();
+                    (
+                        id,
+                        Located {
+                            path,
+                            own,
+                            shared: None,
+                        },
+                    )
+                })
+                .collect();
+            let posed = world_posed(&wire, &paths);
+            assert_eq!(posed, BTreeMap::from([(part_path.clone(), insertion)]));
+
+            let mut assembly = local_components(&model).unwrap().unwrap().0;
+            assembly.joints = vec![Joint {
+                conflicting: false,
+                as_built_group: false,
+                a: vec![1],
+                b: vec![0],
+                frame_a: IDENTITY,
+                frame_b: IDENTITY,
+                motion: Motion::Rigid,
+                flip: true,
+                suppressed: false,
+            }];
+            let pose = BTreeSet::from([part_path.clone(), vec![1]]);
+            // The joint places the outermost occurrence when the file stores no pose for it.
+            // When the file stores one, it holds an occurrence of the design that stores the
+            // part's pose, but not one outside that design.
+            let held = if insertion == 0 {
+                (0.0, 5.0)
+            } else {
+                (100.0, x)
+            };
+            for (unstored, (holder, part)) in [
+                (BTreeSet::from([vec![0]]), (100.0, x)),
+                (BTreeSet::new(), held),
+            ] {
+                let mut assembly = assembly.clone();
+                place_by_joints_with(&mut assembly, &pose, &posed, &unstored);
+                for (path, x) in [
+                    (vec![0], holder),
+                    (vec![0, 0], holder),
+                    (part_path.clone(), part),
+                ] {
+                    assert!(
+                        near(
+                            &world_at(&assembly, &path).unwrap(),
+                            &at([x, 0.0, 0.0], 0.0)
+                        ),
+                        "{insertion} {unstored:?} {path:?} {:?}",
+                        world_at(&assembly, &path)
+                    );
+                }
+            }
         }
     }
 
@@ -16652,7 +16856,12 @@ mod tests {
             } else {
                 BTreeSet::new()
             };
-            place_by_joints_with(&mut assembly, &child, &child, &unstored);
+            place_by_joints_with(
+                &mut assembly,
+                &child,
+                &BTreeMap::from([(vec![0, 0], 0)]),
+                &unstored,
+            );
             for (path, x) in [(vec![0], holder_x), (vec![0, 0], 5.0), (vec![1], holder_x)] {
                 assert!(
                     near(
