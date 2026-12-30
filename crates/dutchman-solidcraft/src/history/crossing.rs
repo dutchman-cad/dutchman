@@ -19,6 +19,8 @@ use serde_json::{json, Value};
 
 use super::sketch::{number, P2};
 
+pub(super) mod parts;
+
 /// Points sampled along a full circle.
 const CIRCLE_SAMPLES: usize = 64;
 
@@ -3247,7 +3249,7 @@ pub(super) fn split(members: &[Value], entities: &[&Value]) -> Option<Vec<Vec<St
     (!out.is_empty()).then_some(out)
 }
 
-fn disjoint(a: &[P2], b: &[P2], padding: f64) -> bool {
+pub(super) fn disjoint(a: &[P2], b: &[P2], padding: f64) -> bool {
     (0..2).any(|axis| {
         let bounds = |points: &[P2]| {
             points
