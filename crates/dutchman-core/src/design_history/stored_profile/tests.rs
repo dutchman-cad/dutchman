@@ -1,6 +1,8 @@
 //! Extrudes that pick an unnamed part of a sketch, on synthetic boxes built in code.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use std::collections::BTreeSet;
+
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
@@ -75,7 +77,7 @@ pub(in crate::design_history) fn together(bodies: &[Value]) -> Value {
     out
 }
 
-fn state(n: u32, feature: u32, bodies: &[Value]) -> Value {
+pub(in crate::design_history) fn state(n: u32, feature: u32, bodies: &[Value]) -> Value {
     json!({"id": format!("test:design:evaluation#{n}"),
         "scope": "test:design:product-definition#1", "status": "current",
         "of": {"kind": "state", "value": {"kind": "after",
@@ -305,4 +307,44 @@ fn a_body_the_reader_only_assumed_picks_no_region() {
     );
     let said = regions_with(&ir, report).unwrap_err();
     assert!(said.contains(TODAY), "{said}");
+}
+
+#[test]
+fn a_state_too_large_to_read_whole_still_shows_the_bodies_asked_for() {
+    use crate::design_history::states::StateIndex;
+    let mut bodies: Vec<Value> = (0..170)
+        .map(|n| {
+            let x = 20. * f64::from(n);
+            block(&format!("b{n}"), [x, 0., 0.], [x + 10., 10., 10.])
+        })
+        .collect();
+    let after = |bodies: &[Value], wanted: Option<&str>| {
+        let ir = made(&[[0., 0., 10., 10.]], Some(bodies));
+        let index = StateIndex::new(&ir);
+        match wanted {
+            Some(body) => index.wanted_bodies_after(&feature_id(1), &BTreeSet::from([body])),
+            None => index.bodies_after(&feature_id(1)),
+        }
+    };
+    let third = "synthetic:b3:body#0";
+    assert_eq!(after(&bodies, None), None);
+    let row = after(&bodies, Some(third)).unwrap();
+    // Every body is listed, and the one asked for reads as it does alone.
+    assert_eq!(row["bodies"].as_array().unwrap().len(), 170);
+    let alone = after(&bodies[3..4], None).unwrap();
+    assert_eq!(alone["edge_geometry"].as_array().unwrap().len(), 12);
+    for key in [
+        "faces",
+        "edges",
+        "face_owners",
+        "face_geometry",
+        "edge_geometry",
+    ] {
+        assert_eq!(row[key], alone[key], "{key}");
+    }
+    let none = after(&bodies, Some("another body")).unwrap();
+    assert_eq!(none["faces"], json!([]));
+    // An edge that also bounds a face of the next body hides what is beside it.
+    bodies[4]["coedges"][0]["edge"] = bodies[3]["coedges"][0]["edge"].clone();
+    assert_eq!(after(&bodies, Some(third)), None);
 }

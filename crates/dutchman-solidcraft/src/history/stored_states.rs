@@ -34,6 +34,17 @@ pub(crate) fn steps(history: &History) -> Vec<(u64, usize)> {
     steps
 }
 
+/// The bodies written once, as the design ends with them. The replay holds them so from the first
+/// step on, whatever the later steps still do to them in the source.
+fn finished(history: &History) -> BTreeSet<String> {
+    history
+        .features
+        .iter()
+        .flat_map(base::finished_bodies)
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Takes from `stored` the source's own state after every step of a history about to be kept
 /// in part. A step without a usable state is left out, which is unknown.
 pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &Model) {
@@ -43,14 +54,7 @@ pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &M
     let Ok(history) = result else {
         return;
     };
-    // These bodies are written once, as the design ends with them. The replay holds them so from
-    // the first step on, whatever the later steps still do to them in the source.
-    let finished: BTreeSet<String> = history
-        .features
-        .iter()
-        .flat_map(base::finished_bodies)
-        .map(str::to_owned)
-        .collect();
+    let finished = finished(history);
     let steps = steps(history);
     let mut found = BTreeMap::new();
     for (_, row) in &steps {
@@ -60,16 +64,87 @@ pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &M
         let Some(source) = outcome.source_id.as_deref() else {
             continue;
         };
-        let Some(mut step) = stored.after(part, source) else {
+        let Some(step) = state(stored, part, source, &finished) else {
             continue;
         };
-        let stated = step.bodies.len();
-        step.bodies
-            .retain(|body| body.as_it_ends || !finished.contains(&body.id));
-        step.complete &= step.bodies.len() == stated;
         found.insert(*row, step);
     }
     history.stored_states = found;
+}
+
+/// The state stored after the source feature `source`, without the bodies `finished`.
+fn state(
+    stored: &DesignStates<'_>,
+    part: &Model,
+    source: &str,
+    finished: &BTreeSet<String>,
+) -> Option<StoredStep> {
+    let mut step = stored.after(part, source)?;
+    let stated = step.bodies.len();
+    step.bodies
+        .retain(|body| body.as_it_ends || !finished.contains(&body.id));
+    step.complete &= step.bodies.len() == stated;
+    Some(step)
+}
+
+/// The states the source stores before and after one step of a history.
+pub(crate) struct Around {
+    /// `None` when none is stored, or for the first step.
+    pub before: Option<StoredStep>,
+    pub after: StoredStep,
+    /// The step before, as the feature that the replay runs to for its bodies. `None` for the
+    /// first step, which has no body before it.
+    pub previous: Option<u64>,
+}
+
+/// The states around the step that wrote the feature `id`. `rows` holds the source feature of
+/// each row. The state before is the last one stored from the step written before it on, so a
+/// source feature between the two that wrote nothing keeps its own change. `None` when no state
+/// is stored after the step, or `id` isn't the last feature its source row wrote.
+pub(crate) fn around(
+    history: &History,
+    stored: &DesignStates<'_>,
+    part: &Model,
+    rows: &[Option<String>],
+    id: u64,
+) -> Option<Around> {
+    let steps = steps(history);
+    let at = steps.iter().position(|(step, _)| *step == id)?;
+    let finished = finished(history);
+    let of = |row: usize| {
+        let source = rows.get(row)?.as_deref()?;
+        state(stored, part, source, &finished)
+    };
+    let (_, row) = *steps.get(at)?;
+    let earlier = at.checked_sub(1).and_then(|before| steps.get(before));
+    let after = of(row)?;
+    Some(Around {
+        before: earlier.and_then(|(_, earlier)| (*earlier..row).rev().find_map(of)),
+        after,
+        previous: earlier.map(|(previous, _)| *previous),
+    })
+}
+
+/// The steps after which a state is stored that a replay can be compared with.
+pub(crate) fn comparable(
+    history: &History,
+    stored: &DesignStates<'_>,
+    part: &Model,
+    rows: &[Option<String>],
+) -> BTreeSet<u64> {
+    let finished = finished(history);
+    steps(history)
+        .into_iter()
+        .filter(|(id, row)| {
+            rows.get(*row)
+                .and_then(|source| state(stored, part, source.as_deref()?, &finished))
+                .is_some_and(|mut step| {
+                    step.may_be_short &= !super::makes_one_copy(history, *id);
+                    states::usable(&step)
+                })
+        })
+        .map(|(id, _)| id)
+        .collect()
 }
 
 /// A stored step as exact bodies, for the checks made while features map. `None` unless the
@@ -294,6 +369,97 @@ mod tests {
             .all(|why| why.contains("another face")));
     }
 
+    #[test]
+    fn a_move_of_several_faces_ends_on_the_shape_stored_after_it() {
+        // The second step moves both faces across x, and so the whole cube. `broken` adds a body
+        // after it whose edges can't be sampled.
+        let found = |distance: f64, broken: bool| {
+            let mut model = design();
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            let first = wire["design"]["evaluations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == "test:design:evaluation#2")
+                .unwrap()["content"]["delta"]["records"]
+                .clone();
+            let at = |by: f64| {
+                let mut records = first.clone();
+                for (arena, key) in [
+                    ("points", "position"),
+                    ("surfaces", "origin"),
+                    ("curves", "origin"),
+                ] {
+                    shift(&mut records[arena], key, by);
+                }
+                records
+            };
+            let mut second = at(distance);
+            if broken {
+                let other: Value = serde_json::from_str(
+                    &at(50.0)
+                        .to_string()
+                        .replace("synthetic:cube:", "synthetic:other:"),
+                )
+                .unwrap();
+                for (arena, rows) in other.as_object().unwrap() {
+                    let rows = rows.as_array().unwrap().clone();
+                    second[arena].as_array_mut().unwrap().extend(rows);
+                }
+                for body in second["bodies"].as_array_mut().unwrap() {
+                    if body["id"] != CUBE {
+                        body["transform"] = json!([
+                            [2.0, 0.0, 0.0, 0.0],
+                            [0.0, 2.0, 0.0, 0.0],
+                            [0.0, 0.0, 2.0, 0.0]
+                        ]);
+                    }
+                }
+            }
+            let state = |n: usize, records: &Value| {
+                json!({"id": format!("test:design:evaluation#{n}"), "scope": SCOPE,
+                    "status": "current", "of": {"kind": "state", "value": {"kind": "after",
+                        "value": {"kind": "feature", "value": feature_id(n)}}},
+                    "content": {"base": {"kind": "empty"}, "delta": {"records": records,
+                        "removed": [], "names": [], "owners": {}, "members": {},
+                        "instance_bodies": [], "poses": []}}})
+            };
+            wire["design"]["evaluations"] = json!([state(1, &first), state(2, &second)]);
+            *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+
+            // The input row is the one the first shape gives.
+            let arenas = json!({});
+            let mut ctx = super::super::Context::testing(&arenas);
+            ctx.set_source(&model);
+            let states = ctx.states().unwrap();
+            let id = feature_id(2);
+            assert_eq!(states.shapes_around(&id).is_err(), broken);
+            assert!(states.shape_after(&id, Some(CUBE)).is_some());
+            let before = states.input_topology(&id).unwrap();
+            let faces: Vec<Value> = ["left", "right", "front"]
+                .iter()
+                .map(|name| json!(format!("synthetic:cube:face#{name}")))
+                .collect();
+            let value = json!({"state": before["id"], "faces": faces});
+            let arenas = json!({"feature_input_topologies": [before]});
+            let mut ctx = super::super::Context::testing(&arenas);
+            ctx.set_source(&model);
+            super::super::face_profile::flat_moves::steps(
+                &json!({"id": id}),
+                &value,
+                &ctx,
+                [5.0, 0.0, 0.0],
+                "refused".to_owned(),
+            )
+        };
+        for broken in [false, true] {
+            assert_eq!(found(5.0, broken).unwrap().len(), 2);
+            assert!(found(4.0, broken)
+                .unwrap_err()
+                .contains("the shape stored after it"));
+        }
+    }
+
     /// The stored states taken for a history of [`design`]: an extrude, a fillet and a chamfer.
     /// `imported`: the first step is written as the body the design ends with.
     fn measured_design(imported: bool, losses: &[(&str, &str)]) -> BTreeMap<usize, StoredStep> {
@@ -352,6 +518,44 @@ mod tests {
     }
 
     #[test]
+    fn a_step_is_found_between_the_states_around_it() {
+        let model = design();
+        let stored = DesignStates::new(&model, &[], true);
+        let mut history = History::default();
+        for (id, row) in [(1, 0), (2, 1), (3, 1), (4, 2)] {
+            let written = json!({"id": id, "type": "extrude"});
+            history.features.push(written);
+            history.sources.insert(id, row);
+        }
+        let rows: Vec<_> = (1..=3).map(|n| Some(feature_id(n))).collect();
+        let find = |history: &History, id: u64| around(history, &stored, &model, &rows, id);
+        let own = |row: usize| stored.after(&model, rows[row].as_deref().unwrap());
+        let first = find(&history, 1).unwrap();
+        assert!(first.before.is_none() && first.previous.is_none());
+        assert_eq!(Some(first.after), own(0));
+        // Only the last feature of a source row has the state after it.
+        assert!(find(&history, 2).is_none());
+        let second = find(&history, 3).unwrap();
+        assert_eq!((second.before, Some(second.after)), (own(0), own(1)));
+        assert_eq!(second.previous, Some(1));
+        // Nothing is stored after the last one.
+        assert!(find(&history, 4).is_none());
+        assert_eq!(
+            comparable(&history, &stored, &model, &rows),
+            BTreeSet::from([1, 3])
+        );
+        // The step before is still known when no state is stored after it.
+        let unnamed: Vec<_> = [None, rows[1].clone(), None].into();
+        let alone = around(&history, &stored, &model, &unnamed, 3).unwrap();
+        assert!(alone.before.is_none() && alone.previous == Some(1));
+        // A body that is written as the design ends is missing from both states.
+        history.features[0]["type"] = json!("import");
+        history.features[0]["_bodies"] = json!([CUBE]);
+        let imported = find(&history, 3).unwrap();
+        assert!(!imported.after.complete && !imported.before.unwrap().complete);
+    }
+
+    #[test]
     fn each_step_gets_the_body_stored_after_it() {
         let steps = measured_design(false, &[]);
         // No state is stored after the last step: the final check compares it.
@@ -398,6 +602,7 @@ mod tests {
     fn only_a_complete_step_of_exact_bodies_proves_an_inference() {
         let cube = ([0.0; 3], [10.0; 3]);
         let body = MeasuredBody {
+            volume_computing: 0.0,
             id: "synthetic:body#1".to_owned(),
             bounds: Some(StoredBox {
                 outer: cube,

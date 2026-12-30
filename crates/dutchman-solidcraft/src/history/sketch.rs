@@ -194,7 +194,8 @@ pub(crate) fn map(
     }
     let (plane, frame) = plane(sketch)?;
     let source_origin = frame.origin;
-    let (plane, frame) = source_plane_origin(sketch_id, plane, frame, ctx);
+    let stated = sketch.pointer("/placement/origin").is_some();
+    let (plane, frame) = source_plane_origin(sketch_id, stated, plane, frame, ctx);
     if source_origin
         .iter()
         .zip(frame.origin)
@@ -204,6 +205,17 @@ pub(crate) fn map(
             Severity::Degraded,
             format!("sketch \"{}\"", name(feature).unwrap_or(sketch_id)),
             "the datum-plane anchor was replaced by the projected model origin; check the sketch placement before editing",
+        );
+    }
+    if sketch
+        .pointer("/placement/origin_contradicted")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        report.push(
+            Severity::Degraded,
+            format!("sketch \"{}\"", name(feature).unwrap_or(sketch_id)),
+            "the sketch is placed where its source says it starts, but the faces its features made lie where it would start at the projected model origin; check the sketch placement before editing",
         );
     }
     let entities: Vec<&Value> = ctx
@@ -772,21 +784,29 @@ fn plane(sketch: &Value) -> Result<(Value, Frame), String> {
 
 // Only a Fusion sketch can carry its plane's anchor in place of its own origin. Every other
 // source supplies the sketch's own model-space origin, even when it coincides with a datum
-// anchor: the correction would erase its in-plane offset and move the profile.
-fn source_plane_origin(id: &str, plane: Value, frame: Frame, ctx: &Context) -> (Value, Frame) {
-    if id.starts_with("f3d:") {
+// anchor: the correction would erase its in-plane offset and move the profile. The same goes for
+// a Fusion sketch whose design states which point its coordinates start from (`stated`).
+fn source_plane_origin(
+    id: &str,
+    stated: bool,
+    plane: Value,
+    frame: Frame,
+    ctx: &Context,
+) -> (Value, Frame) {
+    if id.starts_with("f3d:") && !stated {
         at_projected_origin(plane, frame, ctx)
     } else {
         (plane, frame)
     }
 }
 
-/// A Fusion sketch's coordinates start at the model origin projected onto its plane. The frame
+/// Most Fusion sketches start at the model origin projected onto their plane. The frame
 /// of a sketch on a construction plane can carry the plane's own anchor point instead (a plane
 /// offset from an origin plane whose anchor lies far along it), which moves every profile by the
 /// anchor's in-plane part, so a cut through it misses its body. A frame that is exactly an
 /// earlier datum plane's own anchor is put back at the projected origin; a moved sketch, whose
-/// origin is its own, never matches one.
+/// origin is its own, never matches one. This is a guess, for sketches whose design does not
+/// state their origin.
 fn at_projected_origin(plane: Value, frame: Frame, ctx: &Context) -> (Value, Frame) {
     let height = dot(frame.origin, frame.normal);
     let projected = [
@@ -1844,6 +1864,64 @@ fn conic(geometry: &Value) -> Result<(P2, P2, P2, f64), String> {
     Ok((start, apex, end, rho))
 }
 
+/// A bounded parabola or hyperbola, or a weighted spline that is one conic, as chords and the
+/// most they leave it: what [`spline_boundary`] gives for other splines.
+pub(super) fn conic_boundary(geometry: &Value) -> Option<(Vec<P2>, f64)> {
+    conic_outline(geometry, SPLINE_CHORD)
+}
+
+/// [`conic_boundary`] with chords within `tolerance` of the curve.
+pub(super) fn conic_outline(geometry: &Value, tolerance: f64) -> Option<(Vec<P2>, f64)> {
+    let (start, apex, end, rho) = match geometry.get("kind")?.as_str()? {
+        "parabola" | "hyperbola" => conic(geometry).ok()?,
+        "nurbs" => rational_conic(geometry.get("curve"))?,
+        _ => return None,
+    };
+    let mut pending = vec![([start, apex, end], rho / (1.0 - rho), 0_u32)];
+    let mut points = vec![start];
+    let mut error = 0.0_f64;
+    while let Some(([a, q, b], weight, depth)) = pending.pop() {
+        // With a positive weight the arc lies in the triangle of its poles.
+        let bound = off_chord(q, a, b);
+        if bound <= tolerance {
+            points.push(b);
+            error = error.max(bound);
+            if points.len() > 2048 {
+                return None;
+            }
+            continue;
+        }
+        if depth >= 20 {
+            return None;
+        }
+        // Halving a conic in its standard form gives two exact ones.
+        let near = |p: P2| {
+            [
+                (p[0] + weight * q[0]) / (1.0 + weight),
+                (p[1] + weight * q[1]) / (1.0 + weight),
+            ]
+        };
+        let (left, right) = (near(a), near(b));
+        let middle = [(left[0] + right[0]) / 2.0, (left[1] + right[1]) / 2.0];
+        let weight = ((1.0 + weight) / 2.0).sqrt();
+        pending.push(([middle, right, b], weight, depth + 1));
+        pending.push(([a, left, middle], weight, depth + 1));
+    }
+    Some((points, error + 2.0 * COINCIDENT))
+}
+
+/// How far `point` lies from the segment between `a` and `b`.
+fn off_chord(point: P2, a: P2, b: P2) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let length2 = dx * dx + dy * dy;
+    let t = if length2 > 0.0 {
+        (((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    distance(point, [a[0] + t * dx, a[1] + t * dy])
+}
+
 /// SolidCraft's highest spline degree.
 const MAX_DEGREE: u64 = 9;
 
@@ -2046,8 +2124,23 @@ fn uniform(knots: &[f64], order: usize, tolerance: f64) -> bool {
 /// maximum pole distance to its chord bounds the entire span's chord error.
 /// Subdivision preserves the curve and makes this bound tighter.
 pub(super) fn spline_boundary(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
-    let (points, _, error) = spline_chords(curve, SPLINE_CHORD)?;
+    spline_boundary_within(curve, SPLINE_CHORD)
+}
+
+/// [`spline_boundary`] with chords that may lie `tolerance` from the spline: a long one with many
+/// bends needs too many finer ones.
+pub(super) fn spline_boundary_within(
+    curve: Option<&Value>,
+    tolerance: f64,
+) -> Option<(Vec<P2>, f64)> {
+    let (points, _, error) = spline_chords(curve, tolerance)?;
     Some((points, error + 2.0 * COINCIDENT))
+}
+
+/// Points along a spline whose chords lie within `tolerance` of it, and how far they do.
+pub(super) fn spline_outline(curve: Option<&Value>, tolerance: f64) -> Option<(Vec<P2>, f64)> {
+    let (points, _, error) = spline_chords(curve, tolerance)?;
+    Some((points, error))
 }
 
 /// How far the chords of [`spline_boundary`] may lie from the spline.
@@ -2221,14 +2314,15 @@ mod tests {
                 x: [1.0, 0.0, 0.0],
             },
         );
-        for (id, expected) in [
-            ("sldprt:design:sketch#section", origin),
-            ("solidedge:model:sketch#section", origin),
-            ("creo:model:sketch#section", origin),
-            ("inventor:model:sketch#section", origin),
-            ("onshape:model:sketch#section", origin),
-            ("freecad:model:sketch#section", origin),
-            ("f3d:design:sketch#section", [0.0; 3]),
+        for (id, stated, expected) in [
+            ("sldprt:design:sketch#section", false, origin),
+            ("solidedge:model:sketch#section", false, origin),
+            ("creo:model:sketch#section", false, origin),
+            ("inventor:model:sketch#section", false, origin),
+            ("onshape:model:sketch#section", false, origin),
+            ("freecad:model:sketch#section", false, origin),
+            ("f3d:design:sketch#section", false, [0.0; 3]),
+            ("f3d:design:sketch#section", true, origin),
         ] {
             let frame = Frame {
                 origin,
@@ -2236,7 +2330,8 @@ mod tests {
                 x: [1.0, 0.0, 0.0],
                 y: cross(normal, [1.0, 0.0, 0.0]),
             };
-            let (_, mapped) = source_plane_origin(id, json!({"type":"custom"}), frame, &ctx);
+            let (_, mapped) =
+                source_plane_origin(id, stated, json!({"type":"custom"}), frame, &ctx);
             assert_eq!(mapped.origin, expected);
             assert_eq!(mapped.normal, normal);
         }
