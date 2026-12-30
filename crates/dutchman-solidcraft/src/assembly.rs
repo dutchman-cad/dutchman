@@ -280,6 +280,7 @@ pub(crate) fn write(
     }
     let groups = builder.timeline_groups();
     history::base::store(&mut builder.features, &mut builder.container)?;
+    own_seeds(&mut builder.features);
     let mut doc = json!({
         "format": FORMAT,
         "name": model.name,
@@ -410,6 +411,61 @@ pub(crate) fn write(
         }
     }
     builder.container.finish(&doc)
+}
+
+/// Makes the patterns and mirrors of each part repeat the steps of that part. They name their
+/// steps, and SolidCraft looks a name up in the whole design: the first step with it wins, unless
+/// it is a sketch or a construction plane, also when it belongs to another part. SolidCraft before
+/// 0.25 also takes a sketch, and a name in other letter case, when it checks whether the step is
+/// suppressed. So where several steps share the name in any letter case, the id of the part's own
+/// step stands there instead, which SolidCraft reads where no step has such a name.
+fn own_seeds(features: &mut [Value]) {
+    let component_of = |row: &Value| row.get("component").and_then(Value::as_u64);
+    // How many steps have each name, in lower case, and the first step each part has with it.
+    let mut shared: BTreeMap<String, usize> = BTreeMap::new();
+    let mut steps: BTreeMap<(Option<u64>, String), u64> = BTreeMap::new();
+    for row in features.iter() {
+        let Some(name) = row.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        *shared.entry(name.to_lowercase()).or_default() += 1;
+        let kind = row.get("type").and_then(Value::as_str);
+        if matches!(kind, Some("sketch" | "construction_plane")) {
+            continue;
+        }
+        if let Some(id) = row.get("id").and_then(Value::as_u64) {
+            steps
+                .entry((component_of(row), name.to_owned()))
+                .or_insert(id);
+        }
+    }
+    for row in features {
+        if !matches!(
+            row.get("type").and_then(Value::as_str),
+            Some("pattern" | "mirror")
+        ) {
+            continue;
+        }
+        let component = component_of(row);
+        let seeds = row.get_mut("features").and_then(Value::as_array_mut);
+        for seed in seeds.into_iter().flatten() {
+            let Some(name) = seed.as_str() else { continue };
+            if shared
+                .get(&name.to_lowercase())
+                .is_none_or(|count| *count < 2)
+            {
+                continue;
+            }
+            if let Some(id) = steps.get(&(component, name.to_owned())) {
+                // A step can have a number as its name, which would win again.
+                let mut own = id.to_string();
+                while shared.contains_key(&own) {
+                    own.insert(0, '0');
+                }
+                *seed = Value::String(own);
+            }
+        }
+    }
 }
 
 /// The body names an import feature lists.
@@ -3516,4 +3572,30 @@ mod feature_history_accounting_tests {
         retain_unassigned_rows(&model(cadmpeg_ir::CadIr::empty()), &[], &mut rows);
         assert!(rows.is_empty());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_pattern_repeats_the_step_of_its_own_part() {
+    let step = |id: u64, component: u64, kind: &str, name: &str| json!({"id": id, "component": component, "type": kind, "name": name});
+    let copier = |id: u64, component: u64, kind: &str, seeds: Value| json!({"id": id, "component": component, "type": kind, "name": "Copies", "features": seeds});
+    let mut rows = vec![
+        step(2, 1, "extrude", "Block"),
+        step(3, 1, "cut", "Slot"),
+        copier(4, 1, "pattern", json!(["Block", "Slot"])),
+        step(12, 11, "sketch", "Block"),
+        step(13, 11, "extrude", "Block"),
+        step(14, 11, "fillet", "Edge"),
+        step(15, 11, "chamfer", "13"),
+        step(16, 11, "sketch", "Rib"),
+        step(17, 11, "extrude", "Rib"),
+        step(18, 11, "cut", "slot"),
+        copier(19, 11, "mirror", json!(["Block", "Edge", "Rib", "slot"])),
+    ];
+    own_seeds(&mut rows);
+    let seeds = |row: usize| rows.get(row).and_then(|row| row.get("features"));
+    assert_eq!(seeds(2), Some(&json!(["2", "3"])));
+    // A step called "13" would win over the id 13, and a name that only one step has stays. A
+    // sketch or a name in other letter case can win in an older SolidCraft.
+    assert_eq!(seeds(10), Some(&json!(["013", "Edge", "17", "18"])));
 }
