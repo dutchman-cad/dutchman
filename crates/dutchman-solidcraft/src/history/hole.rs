@@ -710,6 +710,16 @@ fn placement(
                     let axis = v3(placement.get("axis"))
                         .and_then(unit)
                         .ok_or("its axis is zero")?;
+                    // An axis has no sign, and `entry` drills toward the center. In a bore wall
+                    // that way leads into the empty middle.
+                    if super::faces::historical_reversed(
+                        ctx,
+                        feature,
+                        definition.pointer("/face/value"),
+                    ) == Some(true)
+                    {
+                        return Err(BORE_AXIS.to_owned());
+                    }
                     let (position, direction) = round.entry(origin, axis)?;
                     return Ok((position, direction, None));
                 }
@@ -1067,6 +1077,8 @@ struct Round {
     low: f64,
     high: f64,
 }
+
+const BORE_AXIS: &str = "a hole on the inside wall of a bore is not mapped yet when the source states only its axis and not its direction";
 
 /// How far, in millimeters, a point may be from the cylinder and still be on it.
 const ON: f64 = 1e-6;
@@ -2145,6 +2157,32 @@ mod tests {
             assert_eq!(out["points"]["ids"].as_array().unwrap().len(), 2);
             assert_eq!(sketches, 1);
         }
+    }
+
+    #[test]
+    fn a_bore_wall_needs_a_stated_drilling_direction() {
+        let mut model = shaft(true);
+        model["feature_input_topologies"][0]["face_geometry"][0]["reversed"] = json!(true);
+        let drill = |placement: Value| {
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.60.0".parse().unwrap();
+            let definition = hole(json!({"profile": null, "placements": [placement],
+                "extent": {"kind": "blind", "length": 3.0},
+                "face": {"kind": "historical",
+                    "value": {"state": "state", "faces": ["wall"]}}}));
+            map(
+                &json!({"id": "hole", "name": "Hole"}),
+                &definition,
+                &mut ctx,
+                &mut Report::default(),
+            )
+        };
+        let axis = json!({"kind": "axis", "origin": {"x": -9.0, "y": 0.0, "z": 4.0},
+            "axis": {"x": 1.0, "y": 0.0, "z": 0.0}});
+        assert_eq!(drill(axis).unwrap_err(), BORE_AXIS);
+        // A stated direction across the bore reaches the wall on the other side.
+        let across = drill(drilled_at(5.0, 4.0, -1.0)).unwrap();
+        assert_eq!(v3_of(&across["direction"]), [-1.0, 0.0, 0.0]);
     }
 
     /// A written triple as numbers, so that -0.0 and 0.0 compare equal.

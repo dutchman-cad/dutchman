@@ -488,7 +488,8 @@ A hole placed on a face of the model as it stood before the hole maps when that 
 the source's own extrusion just before the hole proves (its cap), or a whole cylinder drilled
 with an explicit entry point and inward drilling direction, including oblique directions:
 the hole starts where the source places it on the cylinder. An unsigned axis still needs a
-radial intersection whose nearer end uniquely identifies the entry. The cylinder may be stored
+radial intersection whose nearer end uniquely identifies the entry, and it is refused on the
+inside wall of a bore, where the material lies away from the center. The cylinder may be stored
 without a seam edge when it has exactly two whole rims and the source states that it is a
 cylinder with its material inside. A hole on part of a cylinder, on the inside wall of a bore
 without a seam edge, or on any other surface, is not mapped yet, and the report says which.
