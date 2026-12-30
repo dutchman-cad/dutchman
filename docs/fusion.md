@@ -1146,10 +1146,8 @@ local placement, only when all available children agree within 0.001 mm and 1e-6
 entries and reproduce each of them. A holder whose children conflict keeps its first
 placement, even inside a holder that moves, and is reported. Admitted float32 scene rotations
 are normalized before inversion; translations are unchanged.
-Smart also checks every displayed holder (bound or derived): when a part below it that follows
-its pose, or a part with a displayed pose that is known to lie outside, would leave the
-first-placement assembly bounds grown by 10%, the holder, and everything inside it keep their
-first placement. A local placement that matches the stored one within 0.001 mm and 1e-6
+Smart uses every displayed pose (bound or derived), however far it is from the first placement.
+A local placement that matches the stored one within 0.001 mm and 1e-6
 rotation entries is written unchanged, so components whose copies keep the same arrangement
 stay shared.
 An absent arena supplies no displayed poses; unbound scene matrices do not choose a

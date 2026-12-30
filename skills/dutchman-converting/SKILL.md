@@ -1336,8 +1336,8 @@ first-placed.
 Missing assembly holder poses are inferred bottom-up from displayed children only when
 their world-pose estimates agree within 0.001 mm and 1e-6 rotation entries and reproduce
 every displayed child. A conflicted holder keeps its first placement, even inside a holder
-that moves, and is reported. Smart also keeps the first placement of a displayed holder (and
-everything inside it) when a part below it would leave the bounds grown by 10%. JSON `part_positions` adds `derived_holders`
+that moves, and is reported. Smart uses displayed positions however far they are from the first
+placement; its checks are for the other current poses. JSON `part_positions` adds `derived_holders`
 and `holder_conflicts`; `bound_displayed` and `derived_holders` partition `displayed`, preserving the displayed/current/first-placement total.
 
 CLI and desktop progress includes the running part or stage and its elapsed time, and while

@@ -20079,57 +20079,26 @@ mod tests {
     }
 
     #[test]
-    fn a_displayed_holder_that_carries_a_body_outside_the_extent_keeps_its_first_placement() {
-        use crate::PartPositions::{FirstPlaced, LastShown, Smart};
-        // Only the holder is displayed; its blocks follow it, 4900 mm outside the model.
+    fn a_displayed_pose_counts_however_far_it_is_from_the_first_placement() {
+        use crate::PartPositions::{LastShown, Smart};
+        // Only the holder is displayed, 4900 mm outside the model, and its blocks follow it.
         let far = with_displayed(&two_frames(), &[(0, 5000.0)]);
-        let moved = local_assembly_with_positions(&far, LastShown)
-            .unwrap()
-            .unwrap();
-        assert!(near(
-            &world_at(&moved, &[0, 0]).unwrap(),
-            &at([5000.0, 0.0, 0.0], 0.0)
-        ));
-        let mut report = Report::default();
-        let (kept, _) =
-            local_components_with_threads(&far, &BTreeMap::new(), 1, Smart, &mut report)
-                .unwrap()
-                .unwrap();
-        let first = local_assembly_with_positions(&far, FirstPlaced)
-            .unwrap()
-            .unwrap();
-        for path in [vec![0], vec![0, 0], vec![0, 1], vec![1, 1]] {
-            assert!(
-                near(
-                    &world_at(&kept, &path).unwrap(),
-                    &world_at(&first, &path).unwrap()
-                ),
-                "{path:?}"
-            );
-        }
-        let counts = report.part_positions().unwrap().1;
-        assert_eq!((counts.displayed, counts.bounds), (0, 1), "{counts:?}");
-        assert_eq!(counts.total(), 6);
-        // A part with a pose of its own far outside the model takes its displayed holder
-        // back to the first placement too, along with the parts below it.
+        // A block is displayed far outside too, away from the holder it is in.
         let apart = with_displayed(&two_frames(), &[(0, 100.0), (1, 5000.0), (2, 130.0)]);
-        let (kept, _) = local_components_with_threads(
-            &apart,
-            &BTreeMap::new(),
-            1,
-            Smart,
-            &mut Report::default(),
-        )
-        .unwrap()
-        .unwrap();
-        for path in [vec![0], vec![0, 0], vec![0, 1]] {
-            assert!(
-                near(
-                    &world_at(&kept, &path).unwrap(),
-                    &world_at(&first, &path).unwrap()
-                ),
-                "{path:?}"
-            );
+        for (model, x) in [(&far, [5000.0, 5000.0]), (&apart, [100.0, 5000.0])] {
+            for mode in [Smart, LastShown] {
+                let mut report = Report::default();
+                let (shown, _) =
+                    local_components_with_threads(model, &BTreeMap::new(), 1, mode, &mut report)
+                        .unwrap()
+                        .unwrap();
+                for (path, x) in [vec![0], vec![0, 0]].iter().zip(x) {
+                    let world = world_at(&shown, path).unwrap();
+                    assert!(near(&world, &at([x, 0.0, 0.0], 0.0)), "{mode:?} {path:?}");
+                }
+                let counts = report.part_positions().unwrap().1;
+                assert_eq!(counts.bounds, 0, "{counts:?}");
+            }
         }
     }
 

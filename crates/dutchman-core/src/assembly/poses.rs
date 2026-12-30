@@ -569,19 +569,12 @@ pub(super) fn select(
             }
         }
     }
-    // Displayed holders move whole subtrees, so Smart checks the geometry below them too.
-    let guarded: BTreeSet<String> = display
-        .iter()
-        .filter(|id| children.contains_key(id.as_str()))
-        .cloned()
-        .collect();
-    let accepted = if mode == PartPositions::Smart && !(candidates.is_empty() && guarded.is_empty())
-    {
+    let accepted = if mode == PartPositions::Smart && !candidates.is_empty() {
         let proposals = current
             .iter()
             .map(|(id, Pose::Document(member, pose))| ((*id).to_owned(), (member.clone(), *pose)))
             .collect();
-        let (accepted, kept) = super::position_smart::admit(
+        super::position_smart::admit(
             model,
             document,
             &baseline,
@@ -589,12 +582,9 @@ pub(super) fn select(
             &candidates,
             &display,
             &pinned,
-            &guarded,
             &references,
             &mut counts,
-        )?;
-        display = kept.into_iter().filter(|id| !pinned.contains(id)).collect();
-        accepted
+        )?
     } else {
         candidates
     };
