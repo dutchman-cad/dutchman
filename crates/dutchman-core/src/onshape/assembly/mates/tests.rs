@@ -565,6 +565,20 @@ fn a_mate_inside_a_sub_assembly_is_written_in_each_copy_that_differs() {
     assert_eq!(mates.joints.len(), 2);
     assert_eq!(mates.joints[1].a, [1, 0]);
     assert_eq!(mates.joints[1].b, [1, 1]);
+
+    // A copy without one of the parts can't have the joint, and that is said.
+    let mut sites = two_copies(30.0);
+    sites.retain(|_, site| site.as_ref().is_none_or(|site| site.own != [1, 1]));
+    let mates = read(&ir, &[ROOT], &sites);
+    assert_eq!(mates.joints.len(), 1);
+    assert_eq!(mates.left_out, 0);
+    assert_eq!(
+        texts(&mates),
+        [format!(
+            "joint 1: in a copy of its sub-assembly, {NOT_THERE}; its parts stay at their saved \
+             positions"
+        )]
+    );
 }
 
 /// A slider mate whose root assembly places A and B and fixes A. The `inner` occurrences are fixed

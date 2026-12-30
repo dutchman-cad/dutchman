@@ -63,6 +63,7 @@ fn places(sites: &Sites) -> Places<'_> {
 }
 
 const PLACED_TWICE: &str = "a part it joins is placed more than once";
+const NOT_THERE: &str = "a part it joins is missing";
 const IN_ONE_COPY: &str = "it joins parts inside one copy of a sub-assembly placed more than once";
 
 /// The joints of an assembly, and what the report says about them.
@@ -274,12 +275,12 @@ fn joint(
         .is_none_or(|owner| roots.contains(&owner.as_str()));
     let [first, second] = &source.connectors;
     let [first, second] = [connector(first)?, connector(second)?];
-    let sides = if in_root {
-        vec![root_sides(&first, &second, places)?]
+    let (sides, missing) = if in_root {
+        (vec![root_sides(&first, &second, places)?], false)
     } else {
         own_sides(&first, &second, places)?
     };
-    Ok(sides
+    let mut read: Vec<Result<Read, String>> = sides
         .into_iter()
         .map(|sides| {
             let joint = Joint {
@@ -305,7 +306,11 @@ fn joint(
             }
             Ok((joint, notes))
         })
-        .collect())
+        .collect();
+    if missing {
+        read.push(Err(NOT_THERE.to_owned()));
+    }
+    Ok(read)
 }
 
 /// `joint` where its parts, placed at `a_at` and `b_at`, are saved, and what it loses. `unread`
@@ -548,12 +553,13 @@ fn root_sides(
 }
 
 /// The sides of a sub-assembly's own mate, in each copy of the sub-assembly. Equal copies are
-/// written as one component, so they have one joint.
+/// written as one component, so they have one joint. Also whether a copy holds only one of the
+/// two parts, and so can't have the joint.
 fn own_sides(
     first: &Connector<'_>,
     second: &Connector<'_>,
     places: &Places<'_>,
-) -> Result<Vec<Sides>, String> {
+) -> Result<(Vec<Sides>, bool), String> {
     if first.path.is_empty() || second.path.is_empty() {
         return Err("it joins a part to its sub-assembly's own origin".to_owned());
     }
@@ -571,8 +577,9 @@ fn own_sides(
     if pairs.is_empty() {
         return Err(PLACED_TWICE.to_owned());
     }
+    let missing = pairs.len() < a.len().max(b.len());
     let mut written = BTreeSet::new();
-    Ok(pairs
+    let sides = pairs
         .into_iter()
         .filter(|(a, b)| written.insert((a.path.clone(), b.path.clone())))
         .map(|(a, b)| Sides {
@@ -580,7 +587,8 @@ fn own_sides(
             b: (b.path.clone(), b.world, second.frame),
             whole_copy: false,
         })
-        .collect())
+        .collect();
+    Ok((sides, missing))
 }
 
 /// The part a connector is on, and its frame in it.
