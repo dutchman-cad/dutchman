@@ -153,8 +153,20 @@ expected to have a volume.
     replayed input body. This needs `solidcraft-cli`. Older targets keep the existing motion
     refusal. Several whole cylinders with parallel axes are translated one Transform Face each,
     when none comes near the ground another passes over, so that the order makes no difference;
-    each boundary is proven on the body before the first of them. Other curved faces, partial
-    cylinders, other selections of several faces, and native
+    each boundary is proven on the body before the first of them. Several flat faces of one body
+    are translated the same way for SolidCraft 0.69 or newer, also when they share edges. A face
+    that only slides in its own plane gets no step, because its neighbors give it its new
+    outline. The steps go in an order in which no edge shrinks away and no moved face runs into
+    another part of the body. Every edge of the picked faces must be straight, between two flat
+    faces, and exactly three flat faces must meet at every corner of a moved one. A sphere, torus,
+    or freeform face, or an edge that is not a line, arc, or circle, anywhere on that body refuses
+    the step, because its extent isn't known, and so do a face of the body that the stored shape
+    before the step doesn't show completely and a cone whose edges don't show where it ends. When
+    the design stores this body's shape after the step, each picked face must have exactly the
+    edges it has there. When it stores no shape there, leaves out bodies that may include this one,
+    or cadmpeg only assumed this body's shape, that comparison is skipped, and the step rests on the
+    proof of the picked faces before it and on the comparisons of the replay, as other moves do. Other
+    curved faces, partial cylinders, other selections of several faces, and native
     selections stop the history there, each with its own reason on 0.52 or newer;
   - constant-radius fillets and equal-setback chamfers, on edges proven on SolidCraft's own
     replay of the history before them (so they need `solidcraft-cli`); a Fusion fillet with a
@@ -379,7 +391,7 @@ refuses the choice rather than failing the replay):
 
 | Proof | Allowed difference |
 |---|---|
-| Fillet and chamfer input edge | Exactly one rebuilt edge passes through the edge midpoint within 1e-6 mm, with ends and length within 1e-6 (of the larger, at least 1 mm), and direction within 1e-6 of parallel. Where the two midpoints agree, each end may also miss by the linear tolerance the source states, at most 1e-5 mm; not on a sweep path. An ellipse or spline edge instead needs a rebuilt midpoint within 1e-6 mm of its curve's middle-parameter or halfway point, a length of at least 99% of the curve's, and no other edge's midpoint within 0.01 mm of the curve. A refusal says the nearest rebuilt edge is farther than 0.01 mm when the rebuilt body, not the tolerance, differs. |
+| Fillet and chamfer input edge | Exactly one rebuilt edge passes through the edge midpoint within 1e-6 mm, with ends and length within 1e-6 (of the larger, at least 1 mm), and direction within 1e-6 of parallel. Where the two midpoints agree, each end may also miss by the linear tolerance the source states, at most 1e-5 mm; not on a sweep path. An ellipse or spline edge instead needs a rebuilt midpoint within 1e-6 mm of its curve's middle-parameter or halfway point, a length of at least 99% of the curve's, and no other edge's midpoint within 0.01 mm of the curve. Where SolidCraft measures an ellipse as a circle, the whole arc lies within 0.001 mm of it. A refusal says the nearest rebuilt edge is farther than 0.01 mm when the rebuilt body, not the tolerance, differs. |
 | Inferred fillet and chamfer edges | When the midpoint proof finds no edge, each nearby straight rebuilt edge is a candidate and is picked at its own midpoint; a pick that also lies on another straight rebuilt edge is dropped, so two close parallel edges are never picked between. |
 | Profile face the source names | Positions within 1e-5 mm; directions within 1e-5 of parallel; the face's plane within 1e-4 mm of the sketch plane; area within 1e-4 (2e-2 when an edge is curved, as SolidCraft measures those from a mesh) of the face's, at least 1 mm². Its edges are covered within 1e-4 of a straight edge's length, within 1e-3 of the radius (at least 1 mm) from the circle, and within 2e-3 rad of a curved edge's turn. |
 | Extrude end cap | The swept profile's area within the larger of 1 mm² and 3% of the cap's area; a face's plane within 1e-4 mm of the end plane. |
@@ -592,6 +604,8 @@ its stored curve, and an ellipse with equal radii is a circle.
 Exactly one rebuilt edge must have those ends and a midpoint at the curve's middle parameter or
 halfway along it, with a length above the chord, at least 99% of the curve's and no more than
 it; no other rebuilt edge may reach the pick or have its midpoint within 0.01 mm of the curve.
+SolidCraft measures an ellipse that is almost round as a circle; such an edge maps when the whole
+elliptical arc lies within 0.001 mm of that circle and runs the same way round.
 The pick is the curve's point at its middle parameter. An edge SolidCraft splits, a variable
 radius, a 45-degree or offset-face chamfer and a sweep path are refused on these curves, and
 they are never inferred from the final shape. Closed input circles map for

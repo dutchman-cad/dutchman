@@ -30,6 +30,7 @@ use super::Context;
 use crate::verify::{Replay, ReplayedEdge, ReplayedFace};
 
 pub(crate) mod carried;
+pub(super) mod flat_moves;
 pub(super) mod settled;
 mod stated;
 
@@ -336,10 +337,18 @@ pub(super) fn circular_boundary_supported(ctx: &Context) -> Result<(), String> {
     Ok(())
 }
 
+/// A face of the source's input state.
+#[derive(Clone, Debug)]
+struct SourceFace {
+    id: String,
+    /// What the history calls the body the state says it is on.
+    body: Option<String>,
+}
+
 /// The boundary of one selected face.
 #[derive(Clone, Debug)]
 struct Boundary {
-    source_id: Option<String>,
+    source_id: Option<SourceFace>,
     edges: Vec<Edge>,
     /// The area of the face: its loops with holes taken away.
     area: f64,
@@ -718,7 +727,23 @@ pub(super) fn transform_points(
     if let Ok(points) = planar_points(feature, value, ctx) {
         return Ok(points);
     }
-    let faces = boundaries(feature, value, ctx)?;
+    let faces = boundaries(feature, value, ctx).map_err(|why| {
+        // When each face can be read alone, the faces are connected and no edge is there twice.
+        let alone = |face: &Value| {
+            let one = json!({"state": value.get("state"), "faces": [face]});
+            boundaries(feature, &one, ctx).is_ok()
+        };
+        let mut picked = value
+            .get("faces")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten();
+        if why == SHARED && picked.all(alone) {
+            flat_moves::named(flat_moves::NOT_FLAT, ctx)
+        } else {
+            why
+        }
+    })?;
     let several = faces.len() > 1;
     faces
         .iter()
@@ -2558,8 +2583,15 @@ pub(super) fn whole_cylinder(
 /// The refusal for a selected face whose input topology states no boundary edges for it.
 pub(super) const NO_EDGE_GEOMETRY: &str = "its input topology carries no edge geometry for the selected face, so the face's boundary is not known";
 
-/// Reads the boundary of every selected face from the feature's input topology.
-fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Boundary>, String> {
+/// The refusal of a selection with an edge that two of its faces have, or one has twice.
+const SHARED: &str = "its selected faces share an edge, or an edge is sampled twice";
+
+/// The input topology that `value` picks faces of, which has to be `feature`'s own.
+fn input_state<'a>(
+    feature: &Value,
+    value: &Value,
+    ctx: &Context<'a>,
+) -> Result<std::borrow::Cow<'a, Value>, String> {
     let state_id = value
         .get("state")
         .and_then(Value::as_str)
@@ -2575,7 +2607,12 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
     if states.next().is_some() || state.get("input_of") != feature.get("id") {
         return Err("its input topology does not uniquely belong to this feature".to_owned());
     }
-    let state = ctx.whole(state);
+    Ok(ctx.whole(state))
+}
+
+/// Reads the boundary of every selected face from the feature's input topology.
+fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Boundary>, String> {
+    let state = input_state(feature, value, ctx)?;
     let state: &Value = &state;
     let ids = value
         .get("faces")
@@ -2608,9 +2645,7 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
         }) {
             let name = row.get("edge").and_then(Value::as_str).ok_or(BAD)?;
             if used.contains(&name) {
-                return Err(
-                    "its selected faces share an edge, or an edge is sampled twice".to_owned(),
-                );
+                return Err(SHARED.to_owned());
             }
             used.push(name);
             edges.push(edge(row)?);
@@ -2623,12 +2658,37 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
             return Err("its faces have more boundary edges than the face limit".to_owned());
         }
         faces.push(Boundary {
-            source_id: id.as_str().map(str::to_owned),
+            source_id: id.as_str().map(|id| SourceFace {
+                id: id.to_owned(),
+                body: face_body(id, state, ctx),
+            }),
             edges,
             area: 0.0,
         });
     }
     Ok(faces)
+}
+
+/// The name of the body that the stored `state` says `face` is on. `None` unless it says one, and
+/// all steps so far that name that body call it the same.
+fn face_body(face: &str, state: &Value, ctx: &Context) -> Option<String> {
+    let mut owners = state
+        .get("face_owners")?
+        .as_array()?
+        .iter()
+        .filter(|row| row.get("face").and_then(Value::as_str) == Some(face));
+    let (Some(owner), None) = (owners.next(), owners.next()) else {
+        return None;
+    };
+    let body = owner.get("body")?.as_str()?;
+    let named = ctx.named_bodies.iter().map(|(id, name)| (id, name));
+    let made = ctx.generated_bodies.iter();
+    let mut names = named
+        .chain(made.map(|((_, id), name)| (id, name)))
+        .filter(|(id, _)| *id == body)
+        .map(|(_, name)| name);
+    let name = names.next()?;
+    names.all(|other| other == name).then(|| name.clone())
 }
 
 /// Whether edges of two different faces run along each other, whatever the source calls them.
@@ -2768,7 +2828,8 @@ fn stated_flat(
     face: &Boundary,
     ctx: &Context,
 ) -> Result<(), String> {
-    let one = json!({"state": value.get("state"), "faces": [&face.source_id]});
+    let id = face.source_id.as_ref().map(|source| &source.id);
+    let one = json!({"state": value.get("state"), "faces": [id]});
     let Some(stated) = super::faces::historical_carrier(ctx, feature, Some(&one))
         .and_then(|row| row.get("surface"))
     else {
@@ -3281,13 +3342,24 @@ fn prove_selected(
                 identities.push(*identity);
             }
             [] => {
-                selected.extend(face.source_id.clone());
+                selected.extend(face.source_id.iter().map(|face| face.id.clone()));
                 return Err(not_found(face, nearest));
             }
-            _ => {
-                return Err(
-                    "its face matches several faces SolidCraft rebuilds before it".to_owned(),
-                )
+            several => {
+                // Two bodies that touch, as the halves of a split do, can have the same face. It
+                // is the one on the body the source has it on.
+                let body = face.source_id.as_ref().and_then(|face| face.body.as_ref());
+                let on_it = |(_, (at, _)): &&(bool, (usize, usize))| {
+                    replay.bodies.get(*at).map(|(name, _)| name) == body
+                };
+                let mut own = several.iter().filter(on_it);
+                let (Some((side, identity)), None) = (own.next(), own.next()) else {
+                    return Err(
+                        "its face matches several faces SolidCraft rebuilds before it".to_owned(),
+                    );
+                };
+                sides.push(*side);
+                identities.push(*identity);
             }
         }
     }
@@ -6174,6 +6246,64 @@ mod tests {
         assert!(reason.contains("several faces"), "{reason}");
     }
 
+    fn source_face(id: &str, body: Option<&str>) -> SourceFace {
+        SourceFace {
+            id: id.to_owned(),
+            body: body.map(str::to_owned),
+        }
+    }
+
+    /// The two halves of a split have the same face, looking opposite ways.
+    #[test]
+    fn a_face_two_touching_bodies_have_is_the_one_on_its_own_body() {
+        let mut edges = replay_lines(&square_boundary(false));
+        for edge in &mut edges {
+            edge.name = "face".to_owned();
+        }
+        let mut turned = flat_face("face");
+        turned.normal = Some([0.0, 0.0, -1.0]);
+        let replay = Replay {
+            bodies: vec![
+                ("low".to_owned(), edges.clone()),
+                ("high".to_owned(), edges),
+            ],
+            faces: vec![vec![flat_face("face")], vec![turned]],
+        };
+        let found = |body: Option<&str>| {
+            let mut face = square_boundary(true);
+            face.source_id = Some(source_face("picked", body));
+            prove_selected(&proof_of(face), &replay, &mut Vec::new())
+        };
+        assert_eq!(found(Some("low")), Ok((false, vec![(0, 0)])));
+        assert_eq!(found(Some("high")), Ok((true, vec![(1, 0)])));
+        for unknown in [None, Some("other")] {
+            assert!(found(unknown).unwrap_err().contains("several faces"));
+        }
+    }
+
+    #[test]
+    fn the_body_of_a_face_is_named_only_where_the_state_and_the_steps_agree() {
+        let state = json!({"face_owners": [{"face": "one", "body": "a"},
+            {"face": "two", "body": "b"}, {"face": "both", "body": "a"},
+            {"face": "both", "body": "b"}, {"face": "far", "body": "c"}]});
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        for (id, name) in [("a", "Low"), ("b", "High"), ("b", "Other")] {
+            ctx.named_bodies.push((id.to_owned(), name.to_owned()));
+        }
+        let made = |id: &str, name: &str| (("step".to_owned(), id.to_owned()), name.to_owned());
+        ctx.generated_bodies.push(made("a", "Low"));
+        for (face, body) in [
+            ("one", Some("Low")),
+            ("two", None),
+            ("both", None),
+            ("far", None),
+            ("unstated", None),
+        ] {
+            assert_eq!(face_body(face, &state, &ctx).as_deref(), body, "{face}");
+        }
+    }
+
     #[test]
     fn a_coplanar_edge_off_the_outline_is_not_taken_for_a_side() {
         let mut edges = replay_lines(&square_boundary(false));
@@ -6232,9 +6362,9 @@ mod tests {
     #[test]
     fn missing_face_pick_records_source_ids_on_the_row() {
         let mut boundary = quarter_disc();
-        boundary.source_id = Some("face-a".to_owned());
+        boundary.source_id = Some(source_face("face-a", None));
         let mut other = boundary.clone();
-        other.source_id = Some("face-b".to_owned());
+        other.source_id = Some(source_face("face-b", None));
         let proof = Proof {
             sketch: 0,
             name: String::new(),

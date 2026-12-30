@@ -684,29 +684,40 @@ intersections cannot preserve the union of the two sweeps.
 Planar historical face selections also search intervals between trim-loop crossings when
 corner-triangle picks all land in holes. Each new point must lie in the material region,
 clear of every loop and the error from sampling circular boundaries. This retains offsets
-on perforated frames without selecting a hole. SolidCraft 0.43 supports normal offsets,
-but has no face-translation or face-rotation feature; affine MoveFace motions stay refused.
+on perforated frames without selecting a hole. Moves along the normal are offsets, which
+SolidCraft 0.43 already supports. Other translations, and rotations, need its Transform Face
+feature, so they convert for SolidCraft 0.52 or newer and stay refused for older targets.
+
+One Move Face step that translates several connected flat faces, such as the walls of a boss with
+a pocket in it, converts to one Transform Face for each face whose plane changes, on SolidCraft 0.69
+or newer. Faces that only slide in their own plane follow their neighbors. The faces move in an
+order in which none runs into another part of the body. The step stays refused without such an
+order, with a curved face among them, or on a body no earlier step names. It also stays refused
+when that body has a sphere, torus, or freeform face, or an elliptical or freeform edge, anywhere,
+since Dutchman can't tell how far those reach (see docs/history.md).
 
 An extrude whose profile is a face of the model as it was earlier in the timeline
-(`historical_faces`, "extrude this face") is rebuilt from that face's boundary. CADIR carries
-no surface for such a face, but it keeps the ends, midpoint, and tangent of every edge around a
+(`historical_faces`, "extrude this face") is rebuilt from that face's boundary. CADIR carries no
+surface for such a face, but it keeps the ends, midpoint, and tangent of every edge around a
 selected face in the feature's own input topology. Dutchman reads those edges as straight lines,
-circular arcs and full circles in one plane, chains them into closed loops (a loop inside a loop
-is a hole) and writes a sketch of them on that plane, ahead of the extrude, taking every
-profile. The extrude runs along the face's outward normal, which only the body knows: after
-SolidCraft has replayed the history before the extrude, Dutchman finds the face among the
-rebuilt faces (same plane, same area, every boundary edge on it and named for it; SolidCraft reports
-a curved edge from its mesh, so an arc counts as found when the pieces it reports, a single chord
-for a small rounded corner, span the arc's whole turn about its center) and mirrors the
-sketch if it was written on the inner side; fillets and chamfers after a mirrored sketch are then
-proven on a fresh replay that has the extrude on its outward side. An extrude that starts at a
-plane parallel to the face starts on that plane whichever side the sketch was first written on:
-its start offset is restated along the outward normal. A face it cannot find exactly once, an edge that is
+circular arcs and full circles in one plane, chains them into closed loops (a loop inside a loop is
+a hole) and writes a sketch of them on that plane, ahead of the extrude, taking every profile. The
+extrude runs along the face's outward normal, which only the body knows: after SolidCraft has
+replayed the history before the extrude, Dutchman finds the face among the rebuilt faces (same
+plane, same area, every boundary edge on it and named for it; SolidCraft reports a curved edge from
+its mesh, so an arc counts as found when the pieces it reports, a single chord for a small rounded
+corner, span the arc's whole turn about its center) and mirrors the sketch if it was written on the
+inner side; fillets and chamfers after a mirrored sketch are then proven on a fresh replay that has
+the extrude on its outward side. An extrude that starts at a plane parallel to the face starts on
+that plane whichever side the sketch was first written on: its start offset is restated along the
+outward normal. When two bodies that touch both have the face, as the halves of a split do, it is
+the one on the body the source has it on. A face it still cannot find exactly once, an edge that is
 not a line or circular arc, a boundary that does not close or is not flat, an input topology
 without edge geometry for the face, a direction of its own, unresolved object ends or starts, and
-an extrude that re-applies to a base body cadmpeg gives only as the design ends (where the
-face's outward side is not the one it had) leave the extrude unmapped with the reason. Faces that share an edge are refused. Without a
-SolidCraft CLI to replay the history, the extrude waits for one like a blend does.
+an extrude that re-applies to a base body cadmpeg gives only as the design ends (where the face's
+outward side is not the one it had) leave the extrude unmapped with the reason. Faces that share an
+edge are refused. Without a SolidCraft CLI to replay the history, the extrude waits for one like a
+blend does.
 
 An extrude profile can also be picked by a rule, such as a group of faces. Dutchman takes the faces
 cadmpeg says the rule came to. Where cadmpeg notes that it inferred or assumed them, the shapes
@@ -1904,6 +1915,13 @@ checkpoint, and every stored edge sample must lie on the rebuilt result within
 the existing position tolerance. Missing or differing checks keep the original
 geometry; no alternative taper reference or sign is tried. The check compares the
 whole body, so a difference left by an earlier step stops the history here too.
+Fusion also saves some edges on their own, such as the outline of a face that a later step
+changes. cadmpeg gives each as a wire body of its own that holds nothing else. No rebuilt body has
+them, so this check leaves them out. It leaves out none where the stored shape shows that a part of
+a body could not be read, because a face may be missing there. And when it leaves some out, one of
+the edges it still compares has to be of a body that the extrusion made or changed, where the
+source stores the shapes before and after it. All other edges are compared, except those whose
+curve or ends can't be read; those were never part of this check.
 
 A cut with a draft, and a drafted extrusion that starts away from its sketch plane, state
 an angle whose direction is not settled by the file alone. The angle is read as on an

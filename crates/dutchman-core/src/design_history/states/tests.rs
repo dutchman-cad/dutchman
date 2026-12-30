@@ -1223,6 +1223,119 @@ fn change(records: &mut Value, name: &str) {
 }
 
 #[test]
+fn only_an_edge_of_a_wire_body_without_faces_is_marked_as_saved() {
+    let id = |of: &str| format!("synthetic:earlier:{of}#saved");
+    // The edges marked after the cut, where a body of `kind` holds `edge` and `change` is made.
+    let marked = |kind: &str, own_edge: bool, change: &dyn Fn(&mut Value)| -> Vec<String> {
+        let ir = history(|earlier, _| {
+            let mut after = earlier.clone();
+            let mut edge = after["edges"][0].clone();
+            if own_edge {
+                edge["id"] = json!(id("edge"));
+                after["edges"].as_array_mut().unwrap().push(edge.clone());
+            }
+            for (arena, record) in [
+                ("bodies", json!({"id": id("body"), "kind": kind})),
+                (
+                    "regions",
+                    json!({"id": id("region"), "body": id("body"), "shells": [id("shell")]}),
+                ),
+                (
+                    "shells",
+                    json!({"id": id("shell"), "region": id("region"),
+                        "members": [{"kind": "wire_edge", "id": edge["id"]}]}),
+                ),
+            ] {
+                after[arena].as_array_mut().unwrap().push(record);
+            }
+            change(&mut after);
+            vec![state(1, 1, earlier), state(2, 2, &after)]
+        });
+        let topology = super::StateIndex::new(&ir)
+            .result_topology(&feature_id(2))
+            .unwrap();
+        let edges = topology["edge_geometry"].as_array().unwrap();
+        // It stays an edge that a pick can name.
+        let named = |edge: &Value| edge["edge"] == json!(id("edge"));
+        assert_eq!(edges.iter().any(named), own_edge);
+        edges
+            .iter()
+            .filter(|edge| edge.get("saved_edge").is_some())
+            .map(|edge| edge["edge"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let none: [String; 0] = [];
+    assert_eq!(marked("wire", true, &|_| {}), [id("edge")]);
+    // The same edge bounds two faces of the cube.
+    assert_eq!(marked("wire", false, &|_| {}), none);
+    // A sheet body is no wire, also where its faces were not read.
+    assert_eq!(marked("sheet", true, &|_| {}), none);
+    // A body with a face is a sheet, whatever its kind says.
+    let faced = |after: &mut Value| after["faces"][0]["shell"] = json!(id("shell"));
+    assert_eq!(marked("wire", true, &faced), none);
+    // The cube holds the edge as well.
+    let shared = |after: &mut Value| {
+        let member = json!({"kind": "wire_edge", "id": id("edge")});
+        let shell = &mut after["shells"][0];
+        if shell["members"].is_null() {
+            shell["members"] = json!([]);
+        }
+        shell["members"].as_array_mut().unwrap().push(member);
+    };
+    assert_eq!(marked("wire", true, &shared), none);
+    // A saved edge has a body with one region, one shell and one edge.
+    let last = |rows: &mut Value| -> Value { rows.as_array().unwrap().last().unwrap().clone() };
+    let two_edges = |after: &mut Value| {
+        let first = after["edges"][0]["id"].clone();
+        let shells = after["shells"].as_array_mut().unwrap();
+        let members = shells.last_mut().unwrap()["members"].as_array_mut();
+        members
+            .unwrap()
+            .push(json!({"kind": "wire_edge", "id": first}));
+    };
+    let two_regions = |after: &mut Value| {
+        let mut region = last(&mut after["regions"]);
+        region["id"] = json!("synthetic:earlier:region#lost");
+        region["shells"] = json!([]);
+        after["regions"].as_array_mut().unwrap().push(region);
+    };
+    assert_eq!(marked("wire", true, &two_edges), none);
+    assert_eq!(marked("wire", true, &two_regions), none);
+
+    // Where a face may be missing, an edge can be all that is left to show it.
+    let row = |arena: &'static str, key: &'static str, value: Value| {
+        move |after: &mut Value| after[arena][0][key] = value.clone()
+    };
+    let loops = |after: &mut Value| {
+        let boundary = &mut after["faces"][0]["loops"];
+        *boundary = json!({"kind": "partial_unspecified", "loops": []});
+    };
+    // Its only face was not read, so nothing is left of a sheet but its body.
+    let hollow = |after: &mut Value| {
+        let body = json!({"id": "synthetic:earlier:body#lost", "kind": "wire"});
+        after["bodies"].as_array_mut().unwrap().push(body);
+    };
+    let without_body = |after: &mut Value| {
+        after["faces"][0]["shell"] = json!("synthetic:earlier:shell#lost");
+    };
+    type Change<'a> = &'a dyn Fn(&mut Value);
+    let lost: [(&str, Change); 6] = [
+        ("body", &row("bodies", "unstated", json!("members"))),
+        (
+            "region",
+            &row("regions", "unstated", json!({"kind": "voids"})),
+        ),
+        ("shell", &row("shells", "unstated", json!("members"))),
+        ("loops", &loops),
+        ("hollow body", &hollow),
+        ("face without a body", &without_body),
+    ];
+    for (what, change) in lost {
+        assert_eq!(marked("wire", true, change), none, "{what}");
+    }
+}
+
+#[test]
 fn a_rewrite_lists_the_changed_bodies_and_leaves_the_others_and_the_wires_out() {
     let named = |records: &Value, name: &str| -> Value {
         let text = serde_json::to_string(records).unwrap();
@@ -5311,6 +5424,59 @@ fn a_body_a_state_only_assumes_proves_nothing_about_a_step() {
             assert_eq!(touched.changed, [BODY]);
         }
     }
+}
+
+#[test]
+fn the_shape_after_a_step_is_judged_for_one_body() {
+    // The current geometry holds the cube, and both states hold it just like that.
+    const ASSUMED: &str = "synthetic:cube:body#0";
+    const OTHER: &str = "synthetic:earlier:body#0";
+    let mut report = crate::Report::default();
+    report.push_coded(
+        crate::Severity::Degraded,
+        "history",
+        "f3d/history.state-body-inherited",
+        format!(
+            "scope {SCOPE}: the states after its timeline items hold the current bodies {ASSUMED} \
+             as the current geometry does"
+        ),
+    );
+    let ir = history(|earlier, _| {
+        let mut both = earlier.clone();
+        add(&mut both, &named_body(earlier, "cube"));
+        vec![state(1, 1, &both), state(2, 2, &both)]
+    });
+    let mut index = super::StateIndex::new(&ir);
+    let step = feature_id(2);
+    assert!(index.shape_after(&step, Some(ASSUMED)).is_some());
+    index.doubt(super::Doubts::read(report.losses(), &ir));
+    assert!(index.rests_on_assumed(&step));
+    assert!(index.shape_after(&step, Some(OTHER)).is_some());
+    assert!(index.shape_after(&step, Some(ASSUMED)).is_none());
+    // Without a name, it may be any of them.
+    assert!(index.shape_after(&step, None).is_none());
+}
+
+#[test]
+fn a_body_left_out_of_the_shape_after_a_step_hides_only_itself() {
+    const HELD: &str = "synthetic:earlier:body#0";
+    const STOPPED: &str = "synthetic:stopped:body#0";
+    let states = |earlier: &Value| vec![state(1, 1, earlier), state(2, 2, earlier)];
+    let step = feature_id(2);
+
+    let ir = leaving_out(STOPPED, states);
+    let index = super::StateIndex::new(&ir);
+    let shape = index.shape_after(&step, Some(HELD)).unwrap();
+    assert_eq!(shape["bodies"], json!([HELD, super::OMITTED_BODIES]));
+    assert!(index.shape_after(&step, Some(STOPPED)).is_none());
+    assert!(index.shape_after(&step, None).is_none());
+
+    // A shape that leaves nothing out is compared whatever it calls the body.
+    let ir = history(|earlier, _| states(earlier));
+    let index = super::StateIndex::new(&ir);
+    assert!(index.shape_after(&step, Some(HELD)).is_some());
+    assert!(index.shape_after(&step, Some(STOPPED)).is_some());
+    assert!(index.shape_after(&step, None).is_some());
 }
 
 #[test]

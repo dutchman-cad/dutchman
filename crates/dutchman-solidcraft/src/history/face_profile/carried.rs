@@ -432,7 +432,11 @@ fn whole_face(id: &str, edges: &[Value]) -> Option<Proof> {
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
     stored_proof(Boundary {
-        source_id: Some(id.to_owned()),
+        // The caller looks for the body itself, so no body decides between two equal faces.
+        source_id: Some(super::SourceFace {
+            id: id.to_owned(),
+            body: None,
+        }),
         edges,
         area: 0.0,
     })
@@ -440,8 +444,9 @@ fn whole_face(id: &str, edges: &[Value]) -> Option<Proof> {
     .filter(|proof| !proof.cylindrical_terminal)
 }
 
-/// The index of the one rebuilt body that has every face of `stored`. A face two bodies share,
-/// or faces found on different bodies, name none.
+/// The index of the one rebuilt body that has every face of `stored`. A face that two bodies
+/// share names one only where the source's own body for it has a name here, and faces found on
+/// different bodies name none.
 fn stored_owner(stored: &[Proof], replay: &Replay) -> Result<usize, String> {
     let mut owner = None;
     for face in stored {
