@@ -861,10 +861,10 @@ fn pinned_plane(
     Ok(json!({"kind": PINNED_PLANE, "plane": plane.row}))
 }
 
-/// The picks an extent's face selection lists: the named picks, or the result the source
+/// The picks a face selection of an extent or a profile lists: the named picks, or the result the source
 /// states for a rule. A rule whose result is not stated, or that also removes or extends
 /// faces, is not read from its seeds.
-fn listed_picks(picks: &Value) -> Result<Option<&Vec<Value>>, String> {
+pub(super) fn listed_picks(picks: &Value) -> Result<Option<&Vec<Value>>, String> {
     match kind(picks) {
         Some("named") => Ok(picks.get("value").and_then(Value::as_array)),
         Some("rule") => {
@@ -2177,6 +2177,29 @@ mod constructed_limit_tests {
         configured["end"]["value"]["resolved_in"] =
             json!({"test:design:configuration#1":construction["resolved"]});
         assert!(extrude_selected(&configured, &binder, |_| Ok(Value::Null)).is_err());
+    }
+
+    /// How cadmpeg states a FreeCAD pad up to a datum plane with an offset (cadmpeg #4559): the
+    /// stated position already holds the offset, which must not count again.
+    #[test]
+    fn a_datum_plane_limit_with_an_offset_ends_at_its_stated_position() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let span = json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"to_plane","value":{"inputs":[{
+                "role":{"subject":"whole","relation":{"kind":"offset"}},
+                "reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{
+                    "kind":"named","value":[{"target":{"kind":"datum",
+                        "value":{"feature":"test:design:feature#1"}}}]}}},
+                "value":{"kind":"length","value":{"kind":"literal","value":2.0}}}],
+                "after":[],"resolved_in":{},"resolved":{"origin":{"x":0,"y":0,"z":12},
+                    "normal":{"x":0,"y":0,"z":1},"x_axis":{"x":1,"y":0,"z":0}}}}});
+        let (row, _) = extrude_selected(&span, &binder, |_| Err("no face".into())).unwrap();
+        let termination = &row["side"]["termination"];
+        assert_eq!(termination["kind"], "to_plane");
+        assert_eq!(termination["plane"]["origin"]["z"], 12);
+        assert!(termination.get("offset").is_none());
+        assert!(termination.get("source").is_none());
     }
 
     #[test]

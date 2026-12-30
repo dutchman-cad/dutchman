@@ -7,10 +7,12 @@
 //! the stable contract cadmpeg publishes, rather than its Rust accessors. It knows the wire
 //! versions in [`IR_VERSIONS`] and refuses others rather than misread them.
 
+mod assumed;
 pub(crate) mod automatic;
 pub(crate) mod base;
 mod blend;
 mod blocks;
+mod body_groups;
 mod cap;
 #[cfg(test)]
 mod captured_profile_tests;
@@ -39,6 +41,7 @@ mod late_join;
 mod live;
 pub(crate) use live::{drop_names, names_time, settle, NAMES};
 mod loft;
+pub(crate) mod made_together;
 mod modify;
 mod move_body;
 mod move_face;
@@ -63,6 +66,7 @@ mod sketch;
 mod spatial;
 pub(crate) mod spline_loft;
 pub(crate) mod stored_states;
+mod survivor;
 mod sweep;
 mod targets;
 mod thin;
@@ -130,6 +134,9 @@ pub(crate) struct History {
     /// The bodies a Fusion design stores right after a feature whose own proof needs its result,
     /// by the id of the feature it became.
     pub(crate) stored_results: BTreeMap<u64, Vec<crate::verify::StoredBody>>,
+    /// The features after whose step a state is stored that a replay can be compared with. Filled
+    /// only when the decoder read a step on an assumption.
+    pub(crate) comparable: BTreeSet<u64>,
     /// The bodies a Fusion design stores after a source row, for the step-by-step check. Filled
     /// by [`stored_states::measure`] once a history is about to be kept in part.
     pub(crate) stored_states:
@@ -226,6 +233,8 @@ pub(crate) struct History {
     /// What was reported about the frozen steps, as (source row, subject, detail), so it can be
     /// taken back when such a step is not written after all. Kept in [`Mapping::references`].
     pub(crate) frozen_losses: Vec<(usize, String, String)>,
+    /// The same of the pastes that hold their copies as the source stores them.
+    pub(crate) paste_notes: Vec<(usize, String, String)>,
     /// The row of the last source feature that builds the geometry the source ends with, whose
     /// result is therefore the source's final shape. `None` when no feature is known to be it.
     pub(crate) last_builder: Option<usize>,
@@ -1034,6 +1043,11 @@ impl History {
         })
     }
 
+    /// Whether the decoder read one of the steps on an assumption, and nothing proved it yet.
+    pub(crate) fn has_assumed_step(&self) -> bool {
+        self.late_joins.values().any(late_join::Late::is_assumed)
+    }
+
     /// The bodies the source stores after the feature `id`, where it gives all their volumes.
     pub(crate) fn volumes_after(&self, id: u64) -> Option<&[crate::verify::StoredBody]> {
         [&self.stored_results, &self.stored_bodies]
@@ -1584,6 +1598,56 @@ impl History {
         self.replace_body_names(|name| if name == old { new } else { name }.to_owned());
     }
 
+    /// Adds its sheet rules to the `written` ones of a design. The parts of a design share rules by
+    /// name: a rule that another part wrote alike is that one, and a rule whose name stands for
+    /// other settings there gets a number after its name, which its features follow.
+    pub(crate) fn share_sheet_rules(&mut self, written: &mut Vec<Value>) {
+        let mut own: BTreeSet<String> = self
+            .sheet_rules
+            .iter()
+            .filter_map(|rule| rule.get("name").and_then(Value::as_str))
+            .map(str::to_owned)
+            .collect();
+        let mut renamed = BTreeMap::new();
+        for mut rule in self.sheet_rules.drain(..) {
+            let Some(name) = rule.get("name").and_then(Value::as_str).map(str::to_owned) else {
+                continue;
+            };
+            let mut new = name.clone();
+            let mut n = 1;
+            let known = loop {
+                if let Some(fields) = rule.as_object_mut() {
+                    fields.insert("name".to_owned(), Value::String(new.clone()));
+                }
+                let known = written
+                    .iter()
+                    .find(|known| known.get("name") == rule.get("name"));
+                // Another rule of this part can have the number already.
+                if (n == 1 || !own.contains(&new)) && known.is_none_or(|known| *known == rule) {
+                    break known.is_some();
+                }
+                n += 1;
+                new = format!("{name} ({n})");
+            };
+            if !known {
+                written.push(rule);
+            }
+            if new != name {
+                own.insert(new.clone());
+                renamed.insert(name, new);
+            }
+        }
+        for feature in &mut self.features {
+            let new = feature
+                .get("rule")
+                .and_then(Value::as_str)
+                .and_then(|name| renamed.get(name));
+            if let (Some(new), Some(fields)) = (new.cloned(), feature.as_object_mut()) {
+                fields.insert("rule".to_owned(), Value::String(new));
+            }
+        }
+    }
+
     /// Keeps CADIR's component disambiguation and STEP's numbered default names
     /// in separate allocation sets, updating features and looks together. Returns whether
     /// automatic cleanup names need another replay after renaming.
@@ -1754,17 +1818,31 @@ pub(crate) enum Linked<'a> {
     Refused(&'a str),
 }
 
+/// Whether `feature` is a step of a Fusion design. Fusion can store its bodies after each step
+/// only, and which body a step leaves is read from those states for its designs alone.
+fn of_fusion(feature: &Value) -> bool {
+    feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("f3d:"))
+}
+
 /// The model and what has been mapped so far.
 #[derive(Clone)]
 pub(crate) struct Context<'a> {
     /// Source for guarded STEP restatement of stored feature bodies.
     source: Option<&'a Model>,
     source_parameters: std::rc::Rc<OnceCell<Vec<crate::source_params::DesignParameter>>>,
+    /// The place of the last step whose operation names each id, for [`made_together`].
+    last_picks: std::rc::Rc<OnceCell<BTreeMap<&'a str, u64>>>,
     states: Option<std::rc::Rc<dutchman_core::design_history::states::StateIndex<'a>>>,
     /// The order of the source's feature rows, projected once for all of its blends.
     blend_order: std::rc::Rc<OnceCell<dutchman_core::FeatureOrder>>,
     /// The stored state of the source that the last blend read.
     blend_states: std::rc::Rc<std::cell::RefCell<dutchman_core::BlendStates>>,
+    /// What the state stored right after the last unequal chamfer shows, with the chamfer's id:
+    /// all its edge groups read the same.
+    chamfer_result: std::rc::Rc<std::cell::RefCell<Option<blend::OwnResult>>>,
     /// The CADIR `model` object.
     model: &'a Value,
     /// Current topology, separate from the model records on CADIR v11.
@@ -1803,6 +1881,8 @@ pub(crate) struct Context<'a> {
     pattern_features: BTreeMap<String, Vec<String>>,
     /// Source ids of hollow coils, each written as an outer coil and a cut along it.
     hollow_coils: BTreeSet<String>,
+    /// The patterns written as their stored results.
+    stored_patterns: Vec<pattern::StoredPattern>,
     pattern_replay_required: bool,
     topological_replay_required: bool,
     native_loft_replay_required: bool,
@@ -1821,6 +1901,11 @@ pub(crate) struct Context<'a> {
     /// named body is not necessarily the only body, so a single-body input state cannot be
     /// taken for it.
     unnamed_bodies: bool,
+    /// Bodies steps made together that a later Combine takes all at once.
+    body_groups: Vec<body_groups::Group>,
+    /// Why SolidCraft did not show which body is which, by the CADIR id of the step that made
+    /// them together.
+    untold: BTreeMap<String, String>,
     /// Mirrors whose copy goes without a name only because the target is too old to give it one.
     unnamed_mirror_copies: Vec<String>,
     /// The source names of split bodies whose extrude could only number them.
@@ -1874,6 +1959,8 @@ pub(crate) struct Context<'a> {
     reapplied: BTreeSet<String>,
     /// Set by a base feature being mapped with its body as the design ends.
     final_body: bool,
+    /// Set by a paste being mapped with its copies as the source stores them: why it holds them.
+    unsourced: Option<String>,
     /// Set by the feature being mapped: a selection the source does not record was inferred.
     inferred: Option<dutchman_core::Inferred>,
     /// The selection's label when it was chosen by measuring every candidate.
@@ -1885,6 +1972,15 @@ pub(crate) struct Context<'a> {
     /// Set by the feature being mapped: the source names only its sketch, and measuring found
     /// which of the sketch's profiles it takes, so it doesn't wait for the whole replay.
     profiles_measured: bool,
+}
+
+/// Whether `feature` comes from a Fusion design, whose stored states show the bodies on both sides
+/// of a step.
+fn from_fusion(feature: &Value) -> bool {
+    feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("f3d:"))
 }
 
 impl<'a> Context<'a> {
@@ -1926,6 +2022,7 @@ impl<'a> Context<'a> {
         self.source_parameters = Default::default();
         self.blend_order = Default::default();
         self.blend_states = Default::default();
+        self.chamfer_result = Default::default();
         self.states = Some(std::rc::Rc::new(
             dutchman_core::design_history::states::StateIndex::of_model(&source.ir),
         ));
@@ -1960,6 +2057,7 @@ impl<'a> Context<'a> {
             states: None,
             blend_order: Default::default(),
             blend_states: Default::default(),
+            chamfer_result: Default::default(),
             model,
             geometry: &Value::Null,
             design: &Value::Null,
@@ -1988,6 +2086,7 @@ impl<'a> Context<'a> {
             consumed_bends: std::collections::BTreeSet::new(),
             pattern_features: BTreeMap::new(),
             hollow_coils: BTreeSet::new(),
+            stored_patterns: Vec::new(),
             pattern_replay_required: false,
             topological_replay_required: false,
             native_loft_replay_required: false,
@@ -1996,9 +2095,12 @@ impl<'a> Context<'a> {
             removed_bodies: std::collections::BTreeSet::new(),
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
+            body_groups: Vec::new(),
+            untold: BTreeMap::new(),
             unnamed_mirror_copies: Vec::new(),
             split_names: Vec::new(),
             generated_bodies: Vec::new(),
+            last_picks: Default::default(),
             confirming_consumed_bodies: false,
             linked: None,
             default_bodies: BTreeMap::new(),
@@ -2022,6 +2124,7 @@ impl<'a> Context<'a> {
             curved_end: false,
             reapplied: BTreeSet::new(),
             final_body: false,
+            unsourced: None,
             inferred: None,
             stated: BTreeMap::new(),
             measured: None,
@@ -2107,7 +2210,13 @@ impl<'a> Context<'a> {
             .iter()
             .map(|(_, known)| known)
             .chain(self.generated_bodies.iter().map(|(_, known)| known))
+            .chain(self.body_groups.iter().flat_map(body_groups::Group::names))
             .any(|known| known == name)
+    }
+
+    /// Whether an earlier feature made a body that no name is bound to.
+    fn unnamed(&self) -> bool {
+        self.unnamed_bodies || !self.body_groups.is_empty()
     }
 
     /// A feature's output in current geometry, or its own uniquely bound history state.
@@ -2373,7 +2482,8 @@ pub(crate) struct Mapping {
 }
 
 impl Mapping {
-    /// Takes out of `report` what was said about sketches that are not written after all.
+    /// Takes out of `report` what was said about sketches, frozen steps and pastes that are not
+    /// written after all.
     pub(crate) fn withdraw_notes(&mut self, report: &mut Report) {
         // A history can also be given up after its sketches were chosen. Then none is written,
         // unless they are kept for reference.
@@ -2391,6 +2501,23 @@ impl Mapping {
             }
             if outcome.status == FeatureStatus::Frozen {
                 self.references.frozen_losses.push((row, subject, detail));
+            } else {
+                self.withdrawn.push((subject, detail));
+            }
+        }
+        let written: BTreeSet<u64> = self
+            .result
+            .iter()
+            .flat_map(|history| &history.features)
+            .filter_map(|feature| feature.get("id")?.as_u64())
+            .collect();
+        for (row, subject, detail) in std::mem::take(&mut self.references.paste_notes) {
+            let kept = self.features.get(row).is_some_and(|outcome| {
+                outcome.status == FeatureStatus::Mapped
+                    && outcome.output.ids.iter().any(|id| written.contains(id))
+            });
+            if kept {
+                self.references.paste_notes.push((row, subject, detail));
             } else {
                 self.withdrawn.push((subject, detail));
             }
@@ -3153,6 +3280,7 @@ fn map_into(
     let projection = model.ir.take_history();
     projection.tell(report);
     let stated = projection.stated().clone();
+    check.start_history();
     if crate::design_only_history(model) {
         return Err(DESIGN_ONLY_UNMAPPED.to_owned());
     }
@@ -3235,6 +3363,7 @@ fn map_into(
 
     let mut history = History::default();
     let customs = custom_features(model, source_losses);
+    let assumed_losses = assumed::Losses::of(source_losses);
     // The source rows already reported as cut off by a custom feature's fixed body.
     let mut cut_off: BTreeSet<usize> = BTreeSet::new();
     let mut blocked: Option<String> = None;
@@ -3526,6 +3655,7 @@ fn map_into(
         let builds = ctx.builds;
         let named_bodies = ctx.named_bodies.len();
         let unnamed_bodies = ctx.unnamed_bodies;
+        let body_groups = ctx.body_groups.len();
         let before = history.features.len();
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
@@ -3535,7 +3665,7 @@ fn map_into(
             Some(format!("{reason}: {why}"))
         });
         let judged = operation_kind(feature) == Some("extrude");
-        let split = several_sketches::one_sweep_per_chain(feature, &ctx);
+        let split = several_sketches::one_sweep_per_part(feature, &ctx);
         let feature = split.as_ref().unwrap_or(feature);
         let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
@@ -3563,6 +3693,7 @@ fn map_into(
                     ctx.builds = builds;
                     ctx.named_bodies.truncate(named_bodies);
                     ctx.unnamed_bodies = unnamed_bodies;
+                    ctx.body_groups.truncate(body_groups);
                     ctx.extra.clear();
                     ctx.blends.truncate(blends);
                     ctx.terminal_faces.truncate(terminal_faces);
@@ -3585,6 +3716,7 @@ fn map_into(
             ctx.builds = builds;
             ctx.named_bodies.truncate(named_bodies);
             ctx.unnamed_bodies = unnamed_bodies;
+            ctx.body_groups.truncate(body_groups);
             ctx.extra.clear();
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
@@ -3642,6 +3774,7 @@ fn map_into(
             ctx.builds = builds;
             ctx.named_bodies.truncate(named_bodies);
             ctx.unnamed_bodies = unnamed_bodies;
+            ctx.body_groups.truncate(body_groups);
             ctx.extra.clear();
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
@@ -3704,6 +3837,7 @@ fn map_into(
             ctx.builds = builds;
             ctx.named_bodies.truncate(named_bodies);
             ctx.unnamed_bodies = unnamed_bodies;
+            ctx.body_groups.truncate(body_groups);
             ctx.extra.clear();
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
@@ -3776,6 +3910,10 @@ fn map_into(
             frozen = Some(reason);
             Ok(Mapped::Feature(imported))
         });
+        let unsourced = ctx
+            .unsourced
+            .take()
+            .filter(|_| blocked.is_none() && frozen.is_none() && !imported_body);
         // Set for a flat sheet whose unstated side the saved body's faces show.
         let mut side_read = false;
         match mapped {
@@ -3801,6 +3939,39 @@ fn map_into(
                         if let Some(id) = fields.get("id").and_then(Value::as_u64) {
                             history.next_ends.insert(id, describe(feature));
                         }
+                    }
+                    // An imported result is the source's own and rests on no reading.
+                    let several = ctx.unnamed_bodies || ctx.named_bodies.len() > 1;
+                    let written = assumed::Written {
+                        several,
+                        oriented: fields.contains_key("orientation"),
+                    };
+                    let reading = assumed::reading(feature, ctx.design, &assumed_losses, written)
+                        .filter(|_| frozen.is_none() && !imported_body);
+                    if let Some((reading, id)) =
+                        reading.zip(fields.get("id").and_then(Value::as_u64))
+                    {
+                        let late = late_join::Late::assumed(&describe(feature), reading);
+                        history.late_joins.insert(id, late);
+                    }
+                    if frozen.is_none()
+                        && !imported_body
+                        && assumed::k_factor(feature, ctx.design, &assumed_losses)
+                    {
+                        report.push_coded(
+                            Severity::Info,
+                            describe(feature),
+                            "history/k-factor-unchecked",
+                            "the file doesn't say for certain the K-factor of its bends. It changes only the flat pattern, so comparing the folded body can't confirm it. Check it before you use the flat pattern",
+                        );
+                    }
+                    if assumed::owner(feature, ctx.design, &assumed_losses) {
+                        report.push_coded(
+                            Severity::Info,
+                            describe(feature),
+                            "history/step-component-assumed",
+                            "the file doesn't say which component this step belongs to; it was put in this one by its place in the file or by the bodies it changes",
+                        );
                     }
                     for key in [extrude::BASE_FACE_RESULT, extrude::SHAPE_RESULT] {
                         if fields.contains_key(key) {
@@ -3968,6 +4139,9 @@ fn map_into(
                     ctx.imported.clear();
                 }
                 history.features.push(mapped);
+                if of_fusion(feature) {
+                    survivor::keep(feature, before, &ctx, &mut history);
+                }
                 if operation(feature).get("both_sides").is_some() {
                     hole_sides::note(&mut history, before);
                 }
@@ -3984,6 +4158,16 @@ fn map_into(
                 let note = axial_note.then(|| "Axial cylinder end written as a blind distance from its matching stored result cap; input carrier and source result require replay verification".to_owned());
                 if let Some(note) = &note {
                     report.push(Severity::Info, describe(feature), note);
+                }
+                if let Some(why) = unsourced {
+                    let (subject, detail) = (describe(feature), base::unsourced_note(&why));
+                    report.push_coded(
+                        Severity::Info,
+                        subject.clone(),
+                        base::PASTE_STORED,
+                        detail.clone(),
+                    );
+                    references.paste_notes.push((out.len(), subject, detail));
                 }
                 let mut kept = match frozen.take() {
                     Some(reason) => outcome(FeatureStatus::Frozen, Some(reason)),
@@ -4046,6 +4230,18 @@ fn map_into(
                         .unwrap_or(main);
                     pending.outcome = out.len().saturating_sub(1);
                     pending.subject = describe(feature);
+                }
+                // A step that waits for a proof of its own may still change its solids.
+                if ctx.blends.len() == blends && out.last().is_some_and(as_mapped) {
+                    made_together::tell_apart(
+                        feature,
+                        before,
+                        unnamed_bodies,
+                        &mut ctx,
+                        &mut history,
+                        &params,
+                        check,
+                    );
                 }
             }
             // A Split Face only partitions faces; the body's shape is unchanged. When its
@@ -4737,6 +4933,11 @@ fn replay_for(
     replayed
 }
 
+/// Whether a step was written as its own feature, not as the shape the source stores after it.
+fn as_mapped(outcome: &FeatureOutcome) -> bool {
+    outcome.status == FeatureStatus::Mapped
+}
+
 /// Whether `mapped` is kept only if its result matches the source's.
 fn judged_by_result(mapped: &Mapped) -> bool {
     matches!(mapped, Mapped::Feature(built) if built.get(extrude::BASE_FACE_RESULT).is_some())
@@ -4912,6 +5113,21 @@ pub(crate) fn prove_blends(
     late_join::prove(mapping, &mut result);
 }
 
+/// A mapping of `history` whose step `id` waits for a comparison, as one read on an assumption.
+#[cfg(test)]
+pub(crate) fn assumed_step(mut history: History, id: u64, reading: &'static str) -> Mapping {
+    let late = late_join::Late::assumed(&format!("step {id}"), reading);
+    history.late_joins.insert(id, late);
+    Mapping {
+        notes: Report::default(),
+        result: Ok(history),
+        features: Vec::new(),
+        references: History::default(),
+        keep_sketches: false,
+        withdrawn: Vec::new(),
+    }
+}
+
 /// What the result of one step is compared for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ResultCheck {
@@ -4921,6 +5137,12 @@ pub(crate) enum ResultCheck {
     /// box of its body as it was, so this needs the volume of every body. Holds the least volume
     /// that lies between the two places.
     Place(f64),
+    /// What a step the decoder read on an assumption leaves: the number, box and volume of every
+    /// body. All such checks of a part share one allowance of time.
+    Reading,
+    /// As [`Self::Reading`], against the state a Fusion design stores right after the step, and
+    /// with the change the step makes. `Unknown` without one that is known closely enough.
+    OwnState,
     /// That an outside cut leaves nothing beyond its region.
     Outside,
     /// That a cut to the next face, written as through all, cut nothing behind that face.
@@ -4929,6 +5151,31 @@ pub(crate) enum ResultCheck {
     NextGroup,
     /// That the same cut, ended at the next face, leaves the body the cut through everything does.
     NextWitness,
+}
+
+/// Whether the feature `id` is a mirror of a single body or feature, and all that its source step
+/// wrote. It makes one copy, so no state stored for it can lack another.
+pub(crate) fn makes_one_copy(history: &History, id: u64) -> bool {
+    let is = |feature: &&Value| feature.get("id").and_then(Value::as_u64) == Some(id);
+    let Some(mirror) = history.features.iter().find(is) else {
+        return false;
+    };
+    let count = |key: &str| {
+        mirror
+            .get(key)
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len)
+    };
+    let row = history.sources.get(&id);
+    mirror.get("type").and_then(Value::as_str) == Some("mirror")
+        && count("features").saturating_add(count("bodies")) == 1
+        && row.is_some()
+        && history
+            .sources
+            .values()
+            .filter(|other| Some(*other) == row)
+            .count()
+            == 1
 }
 
 /// Why the comparison `fit` does not prove an end that `refusal` is the reason against.
@@ -5562,7 +5809,8 @@ fn prove_blend_inputs(
                 .and_then(|f| f.get("id"))
                 .and_then(Value::as_u64)
             {
-                let late = late_join::Late::new(&pending.subject, place);
+                let late = late_join::Late::new(&pending.subject, place)
+                    .after(history.late_joins.get(&id));
                 history.late_joins.insert(id, late);
             }
         }
@@ -5579,7 +5827,8 @@ fn prove_blend_inputs(
                     place.is_some() && !final_result && history.volumes_after(*id).is_none()
                 });
                 if let Some(id) = late {
-                    let late = late_join::Late::new(&pending.subject, place);
+                    let late = late_join::Late::new(&pending.subject, place)
+                        .after(history.late_joins.get(&id));
                     history.late_joins.insert(id, late);
                 }
                 let fit = id
@@ -7319,7 +7568,7 @@ fn map_feature(
             // nothing says whether it is a cosmetic annotation or a modeled groove.
             Err("threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces, and whether it is cosmetic or modeled are unknown".to_owned())
         }
-        Some("cosmetic_thread") => thread::map(feature, definition, ctx, report).map(Mapped::Feature),
+        Some("cosmetic_thread") => thread::map(feature, definition, ctx, report, preceding).map(Mapped::Feature),
         Some("pattern")
             if definition.pointer("/pattern/kind").and_then(Value::as_str) == Some("mirror")
                 && definition
@@ -7340,12 +7589,29 @@ fn map_feature(
                 "Stored result imported because Adjust re-evaluates each instance and identical copies are not proven; later features continue on the retained bodies");
             Ok(Mapped::Feature(mapped))
         }
+        Some("pattern") if pattern::repeats_a_stored_result(definition, ctx, preceding) => {
+            let mapped = base::adjusted_pattern(feature, ctx).map_err(|why| {
+                format!("it repeats a step that SolidCraft can't repeat, because a stored result was imported for that step or replaced its bodies, and its own stored result can't be imported: {why}")
+            })?;
+            report.push_coded(Severity::Degraded, describe(feature), "history/adjust-pattern-imported",
+                "Stored result imported because the pattern repeats a step that SolidCraft can't repeat: a stored result was imported for that step or replaced its bodies; later features continue on the retained bodies");
+            Ok(Mapped::Feature(mapped))
+        }
         Some("pattern") => pattern::map(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("fillet" | "chamfer") => {
             blend::map(feature, definition, ctx, report).map(Mapped::Feature)
         }
         Some("move_face") => move_face::map(feature, definition, ctx, preceding).map(Mapped::Feature),
-        Some("move_body") => move_body::map(feature, definition, ctx, preceding).map(Mapped::Feature),
+        Some("move_body") => {
+            if let Some(stored) = move_body::stored_copy(feature, definition, ctx, preceding) {
+                // Where that can't be read either, the step stops for the reason of the copy.
+                if let Ok(Some(mapped)) = base::map_step(feature, &stored, ctx, report) {
+                    ctx.unsourced = Some("the source body is available only as the design ends".to_owned());
+                    return Ok(Mapped::Feature(mapped));
+                }
+            }
+            move_body::map(feature, definition, ctx, preceding).map(Mapped::Feature)
+        }
         Some("delete_face") => delete_face::map(feature, definition, ctx).map(Mapped::Feature),
         Some("hole") if definition.get("both_sides").is_some() => {
             hole_sides::map(feature, definition, ctx, report).map(Mapped::Feature)
@@ -7382,7 +7648,14 @@ fn map_feature(
         }
         Some("stored_geometry") => base::stored(feature, ctx, report).map(Mapped::Feature),
         Some("base_feature") if base::holds_none(definition) => Ok(Mapped::Nothing),
-        Some("base_feature") => base::map(feature, definition, ctx).map(Mapped::Feature),
+        Some("base_feature") => {
+            let Some(mapped) = base::map_step(feature, definition, ctx, report)? else {
+                return Ok(Mapped::Nothing);
+            };
+            let why = definition.get("unsourced").and_then(Value::as_str);
+            ctx.unsourced = why.map(str::to_owned);
+            Ok(Mapped::Feature(mapped))
+        }
         Some("insert_bodies") => base::insert(feature, definition, ctx).map(Mapped::Feature),
         Some("native") if definition.get("projection_reason").and_then(Value::as_str).is_some() => {
             // Name unsupported typed thin operands even when solid-profile
@@ -8704,6 +8977,41 @@ mod tests {
     }
 
     #[test]
+    fn parts_share_a_sheet_rule_only_with_the_same_settings() {
+        let part = |gap: &str| History {
+            sheet_rules: vec![json!({"name":"Sheet 2 mm", "thickness":"2 mm", "gap":gap})],
+            features: vec![
+                json!({"id":1, "type":"sheet_base", "rule":"Sheet 2 mm"}),
+                json!({"id":2, "type":"sheet_flange"}),
+            ],
+            ..History::default()
+        };
+        let mut written = Vec::new();
+        for (gap, name, rules) in [
+            ("1 mm", "Sheet 2 mm", 1),
+            ("3 mm", "Sheet 2 mm (2)", 2),
+            ("1 mm", "Sheet 2 mm", 2),
+            ("3 mm", "Sheet 2 mm (2)", 2),
+            ("4 mm", "Sheet 2 mm (3)", 3),
+        ] {
+            let mut history = part(gap);
+            history.share_sheet_rules(&mut written);
+            assert_eq!(history.features[0]["rule"], name);
+            assert!(history.features[1].get("rule").is_none());
+            assert_eq!(written.len(), rules);
+            let rule = written.iter().find(|rule| rule["name"] == name).unwrap();
+            assert_eq!(rule["gap"], gap);
+        }
+        // A number that another rule of the part has already is left to it.
+        let mut history = part("5 mm");
+        let taken = json!({"name":"Sheet 2 mm (4)", "thickness":"2 mm", "gap":"6 mm"});
+        history.sheet_rules.push(taken.clone());
+        history.share_sheet_rules(&mut written);
+        assert_eq!(history.features[0]["rule"], "Sheet 2 mm (5)");
+        assert!(written.contains(&taken));
+    }
+
+    #[test]
     fn a_sheet_rules_thickness_parameter_follows_assembly_renaming() {
         let mut history = History {
             params: vec![json!({"name":"gauge", "expr":"2 mm", "unit":"mm"})],
@@ -9398,6 +9706,23 @@ mod tests {
                 Ok(Mapped::Nothing)
             ));
         }
+    }
+
+    #[test]
+    fn a_paste_whose_stored_copy_is_not_read_stops_for_the_reason_of_the_copy() {
+        let model = json!({"features": []});
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies.push(("body".into(), "Block".into()));
+        let value = json!({"bodies": {"kind": "bodies", "value": ["body"]}, "copies": 1,
+            "translation": {"x": 0.0, "y": 0.0, "z": 0.0}, "stored": ["copy"]});
+        let paste = op_row("p", 2, "Paste 1", "move_body", value, json!(["copy"]));
+        let mut report = Report::default();
+        // The context has no source geometry to read the copy from.
+        let mut preceding =
+            vec![json!({"type": "import", "_bodies": ["body"], "body_names": ["Block"]})];
+        let why = map_feature(&paste, &mut ctx, &mut report, &mut preceding).err();
+        assert!(why.is_some_and(|why| why.contains("pre-move body")));
+        assert!(ctx.unsourced.is_none() && report.losses().is_empty());
     }
 
     #[test]
@@ -11124,6 +11449,72 @@ mod original_root_names {
 #[cfg(test)]
 mod withdrawn_notes {
     use super::*;
+
+    #[test]
+    fn a_paste_that_is_not_written_after_all_takes_its_note_back() {
+        let paste = |status| FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
+            output: dutchman_core::FeatureOutput {
+                ids: vec![5],
+                ..Default::default()
+            },
+            name: Some("Paste 1".to_owned()),
+            kind: "base_feature".to_owned(),
+            status,
+            reason: None,
+            ordinal: Some(0),
+            variant: None,
+            profile_unverified: false,
+            body_unchecked: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+            stated: None,
+        };
+        let history = |ids: &[u64]| {
+            Ok(History {
+                features: ids.iter().map(|id| serde_json::json!({"id": id})).collect(),
+                ..History::default()
+            })
+        };
+        for (result, status, stays) in [
+            (history(&[4, 5]), FeatureStatus::Mapped, true),
+            // The history is given up, or cut back to a step before the paste.
+            (
+                Err("the replay failed".to_owned()),
+                FeatureStatus::Mapped,
+                false,
+            ),
+            (history(&[4]), FeatureStatus::Mapped, false),
+            (history(&[4, 5]), FeatureStatus::Blocked, false),
+        ] {
+            let note = (
+                "feature \"Paste 1\"".to_owned(),
+                base::unsourced_note("why"),
+            );
+            let mut mapping = Mapping {
+                notes: Report::default(),
+                result,
+                features: vec![paste(status)],
+                references: History {
+                    paste_notes: vec![(0, note.0.clone(), note.1.clone())],
+                    ..History::default()
+                },
+                keep_sketches: false,
+                withdrawn: Vec::new(),
+            };
+            let mut report = Report::default();
+            report.push_coded(Severity::Info, note.0, base::PASTE_STORED, note.1);
+            // It is asked again when the history is cut back later.
+            for _ in 0..2 {
+                mapping.withdraw_notes(&mut report);
+                assert_eq!(report.losses().len(), usize::from(stays));
+            }
+        }
+    }
 
     #[test]
     fn a_history_given_up_late_takes_the_note_on_kept_curves_back() {

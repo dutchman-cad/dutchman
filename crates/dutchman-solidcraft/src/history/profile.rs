@@ -296,7 +296,8 @@ pub(super) fn profile_beside_text(
             }
             // The one loop of a one-loop sketch whose other curves bound no profile: they
             // are written as construction, so the loop's curves are all the sketch has and
-            // every profile is exactly the pick. A sketch without such curves keeps its
+            // every profile is exactly the pick. That doesn't hold beside a region that another
+            // feature takes between other curves. A sketch without such curves keeps its
             // listed loop, so a written design does not change.
             if let ([only], [ring]) = (indices.as_slice(), loops.as_slice()) {
                 if only.as_u64() == Some(0)
@@ -313,7 +314,9 @@ pub(super) fn profile_beside_text(
                             ctx.arena("features"),
                             true,
                         );
-                        if !demoted.stray.is_empty() || !demoted.crossing.is_empty() {
+                        if (!demoted.stray.is_empty() || !demoted.crossing.is_empty())
+                            && !region_beside_loops(ctx, sketch)
+                        {
                             return Ok((sketch.to_owned(), json!({"type": "all"})));
                         }
                     }
@@ -351,7 +354,10 @@ pub(super) fn profile_beside_text(
                         Ok(rings) => selected.extend(rings),
                         // Preserve the existing whole-sketch mapping when every source
                         // loop is taken, including arrangements we cannot split yet.
-                        Err(_) if takes_every_loop(ctx, sketch, indices) => {
+                        Err(_)
+                            if takes_every_loop(ctx, sketch, indices)
+                                && !region_beside_loops(ctx, sketch) =>
+                        {
                             return Ok((sketch.to_owned(), json!({"type": "all"})));
                         }
                         Err(reason) => return Err(reason),
@@ -1576,6 +1582,18 @@ pub(super) fn profile_count(ctx: &Context, sketch: &str) -> usize {
         .map_or(0, Vec::len)
 }
 
+/// Whether a feature takes a region of the sketch outside all its listed loops, so that the whole
+/// sketch is more than those (see [`super::crossing::region_beside_loops`]).
+fn region_beside_loops(ctx: &Context, sketch: &str) -> bool {
+    ctx.row("sketches", sketch).is_some_and(|source| {
+        super::crossing::region_beside_loops(
+            source,
+            &sketch_entities(ctx, sketch),
+            ctx.arena("features"),
+        )
+    })
+}
+
 fn takes_every_loop(ctx: &Context, sketch: &str, indices: &[Value]) -> bool {
     (0..profile_count(ctx, sketch)).all(|wanted| {
         indices
@@ -1859,6 +1877,7 @@ fn regions(
             && profile_count(ctx, sketch) == 1
             && !source_loop(ctx, sketch, &json!(0), mapped)
                 .is_ok_and(|ring| needs_split(ctx, sketch, &json!(0), &ring))
+            && !region_beside_loops(ctx, sketch)
         {
             return Ok(json!({"type": "all"}));
         }
@@ -2040,6 +2059,130 @@ fn overlapped(
         }
     }
     curves(atoms).map(Some)
+}
+
+/// The one sketch that a planar profile reference lies in, when it names a sketch or loops of it.
+pub(super) fn source(reference: &Value) -> Option<&str> {
+    let reference = planar(reference);
+    let value = reference.get("value")?;
+    match reference.get("kind")?.as_str()? {
+        "sketch" => value.as_str(),
+        "sketch_profiles" | "sketch_regions" => value.get("sketch")?.as_str(),
+        _ => None,
+    }
+}
+
+/// Overlapping regions that a profile reference picks in one sketch.
+pub(super) struct Overlapping {
+    /// The list of picks inside the reference: `regions`, or `profiles` for loops alone.
+    pub list: &'static str,
+    /// The picks, each after one that it overlaps where there is one.
+    pub picks: Vec<Value>,
+    /// Whether each pick but the first overlaps an earlier one, so together they are one area.
+    pub connected: bool,
+}
+
+/// The most points along the outlines of all picks of one step that are compared.
+const OUTLINE_POINTS: usize = 4096;
+
+/// The most pairs of edges of those outlines that are compared: well under a second of work.
+const OUTLINE_WORK: usize = 100_000_000;
+
+/// The whole-loop regions that a profile reference picks, when the outer loops of two of them
+/// share some area and neither holds the other. `None` when none do, when a loop cannot be
+/// followed, and where [`overlapped`] picks the shared area: no pick has a hole, and those that
+/// overlap have straight sides.
+pub(super) fn overlapping_regions(
+    reference: &Value,
+    ctx: &Context,
+    most: usize,
+) -> Option<Overlapping> {
+    use super::crossing::{outline, relation, Relation};
+    let reference = planar(reference);
+    let value = reference.get("value")?;
+    let list = match reference.get("kind")?.as_str()? {
+        "sketch_regions" => "regions",
+        "sketch_profiles" => "profiles",
+        _ => return None,
+    };
+    let picks = value
+        .get(list)?
+        .as_array()
+        .filter(|picks| (2..=most).contains(&picks.len()))?;
+    let sketch = value.get("sketch")?.as_str()?;
+    let entities = sketch_entities(ctx, sketch);
+    // Each pick's outline, and whether it has a side that is not straight.
+    let mut outlines = Vec::with_capacity(picks.len());
+    let mut points = 0_usize;
+    let mut any_holed = false;
+    for pick in picks {
+        let (outer, holed) = if list == "regions" {
+            if pick.get("kind").and_then(Value::as_str) != Some("loops") {
+                return None;
+            }
+            let holed = pick
+                .get("holes")
+                .and_then(Value::as_array)
+                .is_some_and(|holes| !holes.is_empty());
+            (pick.get("outer")?, holed)
+        } else {
+            (pick, false)
+        };
+        let members = source_members(ctx, sketch, outer).ok()?;
+        let curved = members.iter().any(|member| {
+            entities.iter().any(|entity| {
+                entity.get("id") == member.get("entity")
+                    && entity.pointer("/geometry/kind").and_then(Value::as_str) != Some("line")
+            })
+        });
+        let ring = outline(members, &entities)?;
+        points = points.saturating_add(ring.points.len());
+        if points > OUTLINE_POINTS {
+            return None;
+        }
+        any_holed |= holed;
+        outlines.push((ring, curved));
+    }
+    if !any_holed && outlines.iter().all(|(_, curved)| !curved) {
+        return None;
+    }
+    let mut work = OUTLINE_WORK;
+    let mut met = BTreeSet::new();
+    let mut needed = false;
+    for (i, (a, curved)) in outlines.iter().enumerate() {
+        for (j, (b, other)) in outlines.iter().enumerate().skip(i + 1) {
+            match relation(a, b, &mut work)? {
+                Relation::Overlap => {
+                    needed |= any_holed || *curved || *other;
+                    met.extend([(i, j), (j, i)]);
+                }
+                // In a list of loops, one inside another is a hole.
+                Relation::Holds | Relation::Unclear if list == "profiles" => return None,
+                Relation::Holds | Relation::Unclear | Relation::Apart => {}
+            }
+        }
+    }
+    if !needed {
+        return None;
+    }
+    let mut left: Vec<usize> = (0..picks.len()).collect();
+    let mut order: Vec<usize> = Vec::with_capacity(left.len());
+    let mut connected = true;
+    while !left.is_empty() {
+        let next = left
+            .iter()
+            .position(|&at| order.iter().any(|&earlier| met.contains(&(earlier, at))));
+        connected &= next.is_some() || order.is_empty();
+        order.push(left.remove(next.unwrap_or(0)));
+    }
+    Some(Overlapping {
+        list,
+        picks: order
+            .into_iter()
+            .filter_map(|at| picks.get(at).cloned())
+            .collect(),
+        connected,
+    })
 }
 
 /// A selection of whole-loop regions where a hole-less region encloses another loop the
@@ -2239,8 +2382,162 @@ fn picked_loops_touch(regions: &[Value], ctx: &Context, sketch: &str) -> bool {
 }
 
 /// Each region named by a point strictly inside its trimmed boundary, clear of holes
-/// and of the possible chord error. A boundary that does not resolve is refused.
+/// and of the possible chord error. A boundary that does not resolve is refused. A region that
+/// other solid curves divide is named by a point in each of its parts.
 fn region_points(
+    regions: &[Value],
+    ctx: &Context,
+    sketch: &str,
+    mapped: &Mapped,
+) -> Option<Vec<P2>> {
+    let points = one_point_each(regions, ctx, sketch, mapped)?;
+    // The consumer of whole loops gets a copy of the sketch without the curves that divide them.
+    let trimmed = regions
+        .iter()
+        .any(|region| region.get("kind").and_then(Value::as_str) == Some("trimmed"));
+    if !trimmed {
+        return Some(points);
+    }
+    in_every_part(regions, points, ctx, sketch, mapped)
+}
+
+/// The outline of a region as points along it, and those of its holes.
+type RegionRings = (Vec<P2>, Vec<Vec<P2>>);
+
+/// The outlines of picked regions as points along them, each with its holes, and how far they
+/// can lie from the curves.
+fn region_rings(
+    regions: &[Value],
+    ctx: &Context,
+    sketch: &str,
+    entities: &[&Value],
+) -> Option<(Vec<RegionRings>, f64)> {
+    let mut error = 0.0_f64;
+    let mut rings = Vec::with_capacity(regions.len());
+    for region in regions {
+        let (boundaries, bound) = match region.get("kind")?.as_str()? {
+            "trimmed" => {
+                let (uses, rims): (Vec<&[Value]>, Vec<Rim>) =
+                    trimmed_rims(region, true)?.into_iter().unzip();
+                // Every release in the supported window reads pinched and branched regions.
+                [(true, false), (true, true), (false, false), (false, true)]
+                    .into_iter()
+                    .find_map(|(refined, settle)| {
+                        super::crossing::sampled_trimmed_rings(
+                            &uses, entities, refined, &rims, settle,
+                        )
+                    })?
+            }
+            "loops" => {
+                let holes = region.get("holes").and_then(Value::as_array);
+                let mut boundaries = Vec::new();
+                let mut bound = 0.0_f64;
+                for index in region
+                    .get("outer")
+                    .into_iter()
+                    .chain(holes.into_iter().flatten())
+                {
+                    let members = source_members(ctx, sketch, index).ok()?;
+                    let (ring, off) = super::crossing::sampled_loop_ring(members, entities, true)?;
+                    bound = bound.max(off);
+                    boundaries.push(ring);
+                }
+                (boundaries, bound)
+            }
+            _ => return None,
+        };
+        let mut moved = 0.0_f64;
+        let mut boundaries = boundaries.iter().map(|ring| {
+            let (ring, off) = super::crossing::parts::thinned(ring);
+            moved = moved.max(off);
+            ring
+        });
+        rings.push((boundaries.next()?, boundaries.collect()));
+        error = error.max(bound + moved);
+    }
+    Some((rings, error))
+}
+
+/// `points`, one for each of `regions`, with a point in every part of a region that solid curves
+/// of the written sketch divide: SolidCraft takes only the part around a point. Where a curve
+/// that can reach the region cannot be followed, they are too many to compare, or a part is too
+/// narrow for a point, the one point stays.
+fn in_every_part(
+    regions: &[Value],
+    points: Vec<P2>,
+    ctx: &Context,
+    sketch: &str,
+    mapped: &Mapped,
+) -> Option<Vec<P2>> {
+    use super::crossing::parts::{drawn, extent, points_in_parts, Drawn};
+    let entities = sketch_entities(ctx, sketch);
+    let Some((rings, error)) = region_rings(regions, ctx, sketch, &entities) else {
+        return Some(points);
+    };
+    let source = ctx.row("sketches", sketch)?;
+    let demoted = super::crossing::demoted(source, &entities, ctx.arena("features"), true);
+    let mut curves: Vec<Drawn> = Vec::new();
+    // Where the curves lie that cannot be followed.
+    let mut unread: Vec<[P2; 2]> = Vec::new();
+    for entity in &entities {
+        let kind = entity.pointer("/geometry/kind").and_then(Value::as_str);
+        let solid = entity.get("construction").and_then(Value::as_bool) != Some(true)
+            // Always written as construction.
+            && kind != Some("reference_line")
+            && entity.get("id").and_then(Value::as_str).is_some_and(|id| {
+                !demoted.crossing.contains(id)
+                    && !demoted.stray.contains(id)
+                    && matches!(mapped.shapes.get(id), Some(Shape::Curve(_)))
+            });
+        if solid {
+            if let Some(curve) = drawn(entity) {
+                curves.push(curve);
+            } else if let Some(corners) = extent(entity) {
+                unread.push(corners);
+            } else {
+                return Some(points);
+            }
+        }
+    }
+    let mut left = super::crossing::NARROW_WORK;
+    let frame = sketch_to_mapped(source, mapped)?;
+    let mut out = Vec::with_capacity(points.len());
+    for ((outer, holes), point) in rings.iter().zip(points) {
+        let bounds = (error, mapped.point_displacement * 3.0);
+        let reached = unread
+            .iter()
+            .any(|corners| !super::crossing::disjoint(corners, outer, error));
+        let named = (!reached)
+            .then(|| points_in_parts(outer, holes, &curves, bounds, &mut left))
+            .flatten();
+        let Some(named) = named else {
+            out.push(point);
+            continue;
+        };
+        // A smaller region picked beside this one can cover a part, and names it itself. It
+        // doesn't cover what lies in its holes.
+        let area = super::crossing::ring_area(outer);
+        let covered = |point: &P2| {
+            rings.iter().any(|(ring, holes)| {
+                super::crossing::ring_area(ring) < area
+                    && super::crossing::inside(*point, ring)
+                    && !holes
+                        .iter()
+                        .any(|hole| super::crossing::inside(*point, hole))
+            })
+        };
+        out.extend(
+            named
+                .into_iter()
+                .filter(|point| !covered(point))
+                .map(&frame),
+        );
+    }
+    Some(out)
+}
+
+/// One point in each region, whatever divides it.
+fn one_point_each(
     regions: &[Value],
     ctx: &Context,
     sketch: &str,
@@ -3218,13 +3515,13 @@ mod tests {
         json!({"entity": id, "parameter_range": [from, to], "reversed": false})
     }
 
-    /// What one trimmed region of this sketch is named by: its point, or the refusal.
-    fn picked_for(
+    /// What one trimmed region of this sketch is named by: its points, or the refusal.
+    fn points_for(
         curves: &[(&str, Value)],
         outer: &[Value],
         holes: &[Vec<Value>],
         target: &str,
-    ) -> Result<P2, String> {
+    ) -> Result<Vec<P2>, String> {
         let (model, mapped) = drawing(curves);
         let mut ctx = Context::testing(&model);
         ctx.target_version = target.parse().unwrap();
@@ -3237,11 +3534,19 @@ mod tests {
             &ctx,
         )?;
         let points = selection["points"].as_array().unwrap();
-        assert_eq!(points.len(), 1, "{selection}");
-        Ok([
-            points[0][0].as_f64().unwrap(),
-            points[0][1].as_f64().unwrap(),
-        ])
+        let at = |point: &Value, axis: usize| point[axis].as_f64().unwrap();
+        Ok(points.iter().map(|p| [at(p, 0), at(p, 1)]).collect())
+    }
+
+    fn picked_for(
+        curves: &[(&str, Value)],
+        outer: &[Value],
+        holes: &[Vec<Value>],
+        target: &str,
+    ) -> Result<P2, String> {
+        let points = points_for(curves, outer, holes, target)?;
+        assert_eq!(points.len(), 1, "{points:?}");
+        Ok(points[0])
     }
 
     fn picked(
@@ -3264,6 +3569,54 @@ mod tests {
             ("left high", straight([0.0, 20.0], [0.0, 10.0])),
             ("left low", straight([0.0, 10.0], [0.0, 0.0])),
         ]
+    }
+
+    /// A spline with 120 poles that go up and down by `height`, from `x` on.
+    fn wave(x: f64, height: f64) -> Value {
+        let poles: Vec<Value> = (0..120)
+            .map(|k| {
+                let up = if k % 2 == 0 { height } else { -height };
+                json!({"u": x + 5.0 * f64::from(k), "v": 10.0 + up})
+            })
+            .collect();
+        let knots: Vec<f64> = (0..124)
+            .map(|k| f64::from((k - 3).clamp(0, 117)) / 117.0)
+            .collect();
+        json!({"kind": "nurbs", "curve": {"degree": 3, "periodic": false, "knots": knots,
+            "poles": {"kind": "polynomial", "points": poles}}})
+    }
+
+    #[test]
+    fn a_long_spline_elsewhere_in_the_sketch_leaves_no_part_out() {
+        let around = [
+            "bottom",
+            "right low",
+            "right high",
+            "top",
+            "left high",
+            "left low",
+        ]
+        .map(along_line);
+        let named = |spline: Value| {
+            let mut curves = divided_square();
+            curves.push(("across", straight([0.0, 5.0], [20.0, 5.0])));
+            curves.push(("spline", spline));
+            let mut points = points_for(&curves, &around, &[], "0.69.0").unwrap();
+            points.sort_by(|a, b| a[1].total_cmp(&b[1]));
+            points
+        };
+        let in_both = |points: &[P2]| points.len() == 2 && points[0][1] < 5.0 && points[1][1] > 5.0;
+        // Too long to follow as closely as others.
+        let far = wave(100.0, 1.0);
+        assert!(super::super::sketch::spline_boundary(far.get("curve")).is_none());
+        assert!(in_both(&named(far)));
+        // Too long to follow at all, first beside the region, then through it.
+        let followed = |spline: Value| {
+            super::super::crossing::parts::drawn(&json!({"geometry": spline})).is_some()
+        };
+        assert!(followed(wave(100.0, 1.0)) && !followed(wave(100.0, 1000.0)));
+        assert!(in_both(&named(wave(100.0, 1000.0))));
+        assert_eq!(named(wave(-100.0, 1000.0)).len(), 1);
     }
 
     #[test]
@@ -3749,6 +4102,71 @@ mod tests {
                 "regions": [{"kind": "loops", "outer": 0, "holes": []}]}}),
         );
         assert_eq!(two.unwrap()["type"], "whole_boundaries");
+    }
+
+    #[test]
+    fn one_loop_is_not_every_profile_beside_a_region_another_feature_takes() {
+        let line = |id: &str, [a, b, c, d]: [f64; 4]| {
+            json!({"id": id, "sketch": "s", "geometry": {"kind": "line",
+                "start": {"u": a, "v": b}, "end": {"u": c, "v": d}},
+                "endpoint_refs": [], "construction": false})
+        };
+        // Three lines that cross. No loop lists them, but another feature can take the triangle
+        // between their crossings.
+        let part = |id: &str| {
+            json!({"entity": id, "parameter_range": [0.25, 0.75],
+                "reversed": false})
+        };
+        let trimmed = json!({"kind": "sketch_regions", "value": {"sketch": "s",
+            "regions": [{"kind": "trimmed", "hole_boundaries": [],
+                "outer_boundary": [part("e3"), part("e4"), part("e5")]}]}});
+        let extrude = |id: &str, profile: &Value| {
+            json!({"id": id, "definition": {"kind": "operation",
+                "value": {"kind": "extrude", "value": {"profile": profile}}}})
+        };
+        for pick in [
+            json!({"kind": "sketch_profiles", "value": {"sketch": "s", "profiles": [0]}}),
+            json!({"kind": "sketch_regions", "value": {"sketch": "s",
+                "regions": [{"kind": "loops", "outer": 0, "holes": []}]}}),
+        ] {
+            let taken = |[u, v]: [f64; 2], both: bool| {
+                let moved = |[a, b, c, d]: [f64; 4]| [a + u, b + v, c + u, d + v];
+                let mut features = vec![extrude("first", &pick)];
+                if both {
+                    features.push(extrude("second", &trimmed));
+                }
+                let sketch = json!({"id": "s", "profiles": [[
+                    {"entity": "e0", "reversed": false}, {"entity": "e1", "reversed": false},
+                    {"entity": "e2", "reversed": false}]]});
+                let entities = json!([
+                    line("e0", [0.0, 0.0, 40.0, 0.0]),
+                    line("e1", [40.0, 0.0, 0.0, 40.0]),
+                    line("e2", [0.0, 40.0, 0.0, 0.0]),
+                    line("e3", moved([10.0, 0.0, 18.0, 0.0])),
+                    line("e4", moved([17.0, -2.0, 13.0, 6.0])),
+                    line("e5", moved([15.0, 6.0, 11.0, -2.0])),
+                    line("circle", [80.0, 0.0, 81.0, 0.0]),
+                ]);
+                // The last line bounds nothing, so it is construction in every case.
+                let rows: Vec<&Value> = entities.as_array().unwrap().iter().collect();
+                let demoted = crate::history::crossing::demoted(&sketch, &rows, &features, true);
+                assert!(demoted.stray.contains("circle"));
+                assert_eq!(demoted.stray.contains("e3"), !both);
+                let model = json!({"sketches": [sketch], "sketch_entities": entities,
+                    "features": features});
+                select(&model, pick.clone()).unwrap()
+            };
+            let all = json!({"type": "all"});
+            assert_eq!(taken([40.0, 0.0], false), all);
+            // Inside the loop, the lines only divide it, and all its parts are the loop.
+            assert_eq!(taken([0.0, 5.0], true), all);
+            let listed = taken([40.0, 0.0], true);
+            assert_ne!(listed["type"], "all", "{listed}");
+            for (id, own) in [("l1", true), ("l2", true), ("l3", true), ("l4", false)] {
+                let named = listed.to_string().contains(&format!("\"{id}\""));
+                assert_eq!(named, own, "{listed}");
+            }
+        }
     }
 
     #[test]

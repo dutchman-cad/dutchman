@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::geometry::SurfaceGeometry;
-use cadmpeg_ir::topology::{Body, BodyKind};
+use cadmpeg_ir::topology::{Body, BodyKind, Shell, ShellMember};
 use cadmpeg_ir::transform::Transform;
 use serde_json::Value;
 
@@ -43,6 +43,106 @@ pub(super) fn wires(records: &Topology) -> BTreeSet<String> {
         .filter(|id| faces(records, id).is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+/// The edges that the source saves on their own. cadmpeg gives each as a wire body that holds
+/// this one edge and nothing else; any other body is part of the shape, also one without faces.
+/// None where the records show that something could not be read: a face may be missing there, so
+/// every edge is needed.
+pub(super) fn saved_edges(records: &Topology) -> BTreeSet<&str> {
+    let mut saved = BTreeSet::new();
+    let wires: BTreeSet<&str> = records
+        .bodies
+        .iter()
+        .filter(|body| body.kind == BodyKind::Wire)
+        .map(|body| body.id.as_str())
+        .collect();
+    if wires.is_empty() || lacks_records(records) {
+        return saved;
+    }
+    let mut regions: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for region in &records.regions {
+        let of = regions.entry(region.body.as_str()).or_default();
+        of.push(region.id.as_str());
+    }
+    let mut shells: BTreeMap<&str, Vec<&Shell>> = BTreeMap::new();
+    for shell in &records.shells {
+        shells.entry(shell.region.as_str()).or_default().push(shell);
+    }
+    let with_faces: BTreeSet<&str> = records
+        .faces
+        .iter()
+        .map(|face| face.shell.as_str())
+        .collect();
+    let mut alone = BTreeSet::new();
+    for body in wires {
+        let Some([region]) = regions.get(body).map(Vec::as_slice) else {
+            continue;
+        };
+        let Some([shell]) = shells.get(region).map(Vec::as_slice) else {
+            continue;
+        };
+        if with_faces.contains(shell.id.as_str()) {
+            continue;
+        }
+        if let [ShellMember::WireEdge { id }] = shell.members.as_slice() {
+            alone.insert(shell.id.as_str());
+            saved.insert(id.as_str());
+        }
+    }
+    for shell in &records.shells {
+        if !alone.contains(shell.id.as_str()) {
+            for edge in shell.wire_edges() {
+                saved.remove(edge.as_str());
+            }
+        }
+    }
+    saved
+}
+
+/// Whether the records say, or show, that a part of a body could not be read: one that is marked
+/// as not stated, a face without its whole boundary or without a body, or a body that holds
+/// nothing.
+fn lacks_records(records: &Topology) -> bool {
+    if records.bodies.iter().any(|body| body.unstated.is_some())
+        || records
+            .regions
+            .iter()
+            .any(|region| region.unstated.is_some())
+        || records.shells.iter().any(|shell| shell.unstated.is_some())
+        || records.faces.iter().any(|face| face.loops.is_partial())
+    {
+        return true;
+    }
+    let bodies: BTreeMap<&str, &str> = records
+        .regions
+        .iter()
+        .map(|region| (region.id.as_str(), region.body.as_str()))
+        .collect();
+    let owners: BTreeMap<&str, &str> = records
+        .shells
+        .iter()
+        .filter_map(|shell| {
+            let body = bodies.get(shell.region.as_str())?;
+            Some((shell.id.as_str(), *body))
+        })
+        .collect();
+    let mut holding: BTreeSet<&str> = records
+        .shells
+        .iter()
+        .filter(|shell| !shell.members.is_empty())
+        .filter_map(|shell| owners.get(shell.id.as_str()).copied())
+        .collect();
+    for face in &records.faces {
+        match owners.get(face.shell.as_str()) {
+            Some(body) => holding.insert(body),
+            None => return true,
+        };
+    }
+    !records
+        .bodies
+        .iter()
+        .all(|body| holding.contains(body.id.as_str()))
 }
 
 /// Whether the surfaces of `body` are stated where the model has them.

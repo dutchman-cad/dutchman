@@ -882,6 +882,7 @@ impl SolidCraftWriter {
         mapping: &mut history::Mapping,
         step: &str,
         progress: Option<&dutchman_core::Progress<'_>>,
+        (readings, stored): (&ReadingTime, &DesignStates<'_>),
     ) -> Result<(), Error> {
         let remaining = self.timeout;
         let work = work::Budget::calls(self.timeout, "blend proofs");
@@ -893,6 +894,17 @@ impl SolidCraftWriter {
         let reach = work::Budget::calls(self.timeout, "open-profile cut reach");
         // Blends a proof's replay put on their listed edges.
         let mut listed = Vec::new();
+        let rows: Vec<Option<String>> = mapping
+            .features
+            .iter()
+            .map(|outcome| outcome.source_id.clone())
+            .collect();
+        if let Ok(history) = &mut mapping.result {
+            if history.has_assumed_step() {
+                history.comparable =
+                    history::stored_states::comparable(history, stored, model, &rows);
+            }
+        }
         let compare = |history: &mut history::History,
                        id: u64,
                        final_state: bool,
@@ -906,6 +918,29 @@ impl SolidCraftWriter {
             }
             if check == history::ResultCheck::NextWitness {
                 return self.next_witness(model, history, id, step);
+            }
+            let states = || history::stored_states::around(history, stored, model, &rows, id);
+            if check == history::ResultCheck::OwnState {
+                return self.own_state_fit(model, history, (id, true), step, states, readings);
+            }
+            if check == history::ResultCheck::Reading {
+                // The state after a later step also gives centers of mass. A box and a volume are
+                // the same for a pocket on the other side.
+                if !final_state {
+                    let fit =
+                        self.own_state_fit(model, history, (id, false), step, states, readings);
+                    if !matches!(fit, Ok(Fit::Unknown)) || history.volumes_after(id).is_none() {
+                        return fit;
+                    }
+                }
+                return self.reading_fit(
+                    model,
+                    history,
+                    (id, final_state),
+                    step,
+                    progress,
+                    readings,
+                );
             }
             if next_cut && final_state {
                 return self.finished_fit(model, history, step, progress);
@@ -1247,6 +1282,120 @@ impl SolidCraftWriter {
         verify::volume_shows(cli, self.timeout, &design, volume)
     }
 
+    /// Whether the replay leaves what the source holds after the feature `id`, or, with
+    /// `final_state`, at the end: every body with its box and volume. The time this takes comes
+    /// out of `readings`, which bounds all such comparisons of a part together.
+    fn reading_fit(
+        &self,
+        model: &Model,
+        history: &history::History,
+        (id, final_state): (u64, bool),
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+        readings: &ReadingTime,
+    ) -> Result<history::infer::Fit, String> {
+        let cli = self
+            .selected_evaluator(&self.verification)
+            .map_err(|_| "result verification is unavailable".to_owned())?;
+        let time = readings.get();
+        if time.is_zero() {
+            return Ok(readings_spent());
+        }
+        let started = dutchman_core::time::Instant::now();
+        let mut writer = self.clone();
+        writer.timeout = self.timeout.min(time);
+        let fit = if final_state {
+            writer.finished_fit(model, history, step, progress)
+        } else {
+            writer.place_fit(model, history, id, step, cli.as_ref())
+        };
+        readings.set(time.saturating_sub(started.elapsed()));
+        if fit.is_err() && readings.get().is_zero() {
+            return Ok(readings_spent());
+        }
+        fit
+    }
+
+    /// Whether the replay through the feature `id` holds the bodies the source stores after its
+    /// step. With `change` they have to agree closely enough to show the change the step makes,
+    /// else as closely as whole bodies do. `states` gives the states around the step. `Unknown`
+    /// when they say nothing. The time this takes comes out of `readings`, of which it leaves
+    /// half the limit to the comparisons with the finished body.
+    fn own_state_fit(
+        &self,
+        model: &Model,
+        history: &history::History,
+        (id, change): (u64, bool),
+        step: &str,
+        states: impl FnOnce() -> Option<history::stored_states::Around>,
+        readings: &ReadingTime,
+    ) -> Result<history::infer::Fit, String> {
+        use history::infer::{Fit, Measure};
+        use verify::states::{judge, judge_later, usable, Before, Verdict};
+        let cli = self
+            .selected_evaluator(&self.verification)
+            .map_err(|_| "result verification is unavailable".to_owned())?;
+        let kept = self.timeout / 2;
+        let left = |started: dutchman_core::time::Instant| {
+            readings
+                .get()
+                .saturating_sub(kept)
+                .saturating_sub(started.elapsed())
+        };
+        let started = dutchman_core::time::Instant::now();
+        if left(started).is_zero() {
+            return Ok(readings_spent());
+        }
+        let states = states().map(|mut states| {
+            // A mirror names an earlier state as its own only when it makes several copies.
+            states.after.may_be_short &= !history::makes_one_copy(history, id);
+            states
+        });
+        let replay = |id: u64| {
+            let prefix = through_last(history, &[id]);
+            let prefix = prefix.as_ref().unwrap_or(history);
+            let design = self
+                .history_design(model, prefix, step, Live::History, false)
+                .ok()?;
+            let time = left(started);
+            (!time.is_zero()).then(|| verify::states::replay(cli.as_ref(), time, &design))?
+        };
+        // `None` when a replay gave no bodies.
+        let verdict = match &states {
+            Some(states) if !states.after.may_be_short => replay(id).and_then(|replayed| {
+                if !change {
+                    return Some(judge_later(&states.after, &replayed));
+                }
+                let stored = states.before.as_ref().filter(|before| usable(before));
+                let earlier = match (stored, states.previous) {
+                    (None, Some(previous)) => Some(replay(previous)?),
+                    _ => None,
+                };
+                let before = match (stored, &earlier) {
+                    (Some(stored), _) => Before::Stored(stored),
+                    (None, Some(earlier)) => Before::Replayed(earlier),
+                    (None, None) => Before::Nothing,
+                };
+                Some(judge(&before, &states.after, &replayed))
+            }),
+            _ => Some(Verdict::Silent),
+        };
+        let spent = left(started).is_zero();
+        // Measuring the states knows no limit of its own, and must not use up what is kept.
+        let rest = readings.get();
+        readings.set(rest.saturating_sub(started.elapsed()).max(rest.min(kept)));
+        match verdict {
+            Some(Verdict::Confirms) => Ok(Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::StoredBodies,
+                deviation: None,
+            })),
+            Some(Verdict::Silent) => Ok(Fit::Unknown),
+            Some(Verdict::Refutes(why)) => Ok(Fit::Differs(why)),
+            None if spent => Ok(readings_spent()),
+            None => Err("the result could not be prepared for verification".to_owned()),
+        }
+    }
+
     /// Whether the replay through the feature `id` leaves the material the source stores after it.
     /// Every body needs its volume on both sides: a pocket of another depth keeps the box.
     fn place_fit(
@@ -1317,6 +1466,8 @@ impl SolidCraftWriter {
             rejected: None,
             choices: Default::default(),
             clock: Default::default(),
+            rebuilds: Default::default(),
+            readings: Default::default(),
         };
         Ok(measuring.extent_fit(
             prefix.as_ref().unwrap_or(history),
@@ -3382,11 +3533,21 @@ impl SolidCraftWriter {
                 mapping.result = Err(why);
             }
         }
-        self.prove_blends(model, &mut mapping, step, progress)?;
+        self.prove_blends(
+            model,
+            &mut mapping,
+            step,
+            progress,
+            (&host.readings, host.stored),
+        )?;
         let Ok(history) = &mapping.result else {
             return Ok(None);
         };
         if history.frozen.is_empty() || (history.stop.is_some() && !custom) {
+            return Ok(None);
+        }
+        // With the time for confirming steps used up, this pass can stop before the first one did.
+        if history.stop.is_some() && steps_before_a_stop(&mapping) < steps_before_a_stop(stopped) {
             return Ok(None);
         }
         if history.stop.is_some() {
@@ -3540,6 +3701,8 @@ impl SolidCraftWriter {
             rejected: None,
             choices: Default::default(),
             clock: Default::default(),
+            rebuilds: Default::default(),
+            readings: ReadingTime::new(self.timeout),
         };
         let Some((mut built, mut rejected)) =
             self.build_history_once(&mut host, None, losses, part, evaluator)?
@@ -3587,7 +3750,8 @@ impl SolidCraftWriter {
         let (model, step, stored, progress) = (host.model, host.step, host.stored, host.progress);
         let mut checks = Report::default();
         let wanted = retry.as_ref().map(|step| step.feature.clone());
-        let linked = self.try_linked_copies(model, step, progress, stored, losses)?;
+        let linked =
+            self.try_linked_copies(model, step, progress, stored, losses, &host.readings)?;
         let mut checked = None;
         let (mut mapping, mut notes) = if let linked_copy::Trial::Confirmed(confirmed) = linked {
             checked = Some(verify::Outcome::Matches);
@@ -3614,7 +3778,13 @@ impl SolidCraftWriter {
                     mapping.result = Err(why);
                 }
             }
-            self.prove_blends(model, &mut mapping, step, progress)?;
+            self.prove_blends(
+                model,
+                &mut mapping,
+                step,
+                progress,
+                (&host.readings, stored),
+            )?;
             (mapping, notes)
         };
         if let (None, Ok(history)) = (&checked, &mut mapping.result) {
@@ -3911,6 +4081,30 @@ pub(crate) struct Measuring<'a, 'p> {
     choices: std::collections::BTreeMap<String, history::infer::whole_sketch::Choice>,
     /// The time that measuring them has left.
     clock: history::infer::whole_sketch::Clock,
+    /// The replays that told apart the bodies one step made together.
+    rebuilds: history::made_together::Rebuilds,
+    /// The time left for confirming steps read on an assumption, in every pass over the part.
+    readings: ReadingTime,
+}
+
+/// The one allowance of time for confirming the steps of a part read on an assumption. Only the
+/// comparisons themselves use it up.
+type ReadingTime = std::cell::Cell<Duration>;
+
+/// What a comparison says once [`ReadingTime`] is used up.
+fn readings_spent() -> history::infer::Fit {
+    history::infer::Fit::Exhausted(
+        "the time for confirming the steps the file doesn't state for certain ran out".to_owned(),
+    )
+}
+
+/// How many source steps stand before the first one that stops the history.
+fn steps_before_a_stop(mapping: &history::Mapping) -> usize {
+    mapping
+        .features
+        .iter()
+        .position(|feature| feature.status == FeatureStatus::Blocked)
+        .unwrap_or(mapping.features.len())
 }
 
 impl history::infer::Host for Measuring<'_, '_> {
@@ -3967,6 +4161,53 @@ impl history::infer::Host for Measuring<'_, '_> {
             (verify::Outcome::Differs(why), _) => Fit::Differs(why),
             _ => Fit::Unknown,
         }
+    }
+
+    fn start_history(&mut self) {
+        self.rebuilds.start();
+    }
+
+    fn rebuilt(
+        &mut self,
+        prefix: &history::History,
+        after: u64,
+        allowed: history::made_together::Allowed,
+    ) -> Result<verify::Replay, String> {
+        let writer = self.writer;
+        if matches!(writer.verification, Verification::Off) {
+            return Err(history::made_together::CHECKS_OFF.to_owned());
+        }
+        let not_run = |why: String| format!("no SolidCraft replay ran to show it: {why}");
+        if let Some(why) = writer.memory_refusal() {
+            return Err(not_run(why));
+        }
+        let cli = writer
+            .selected_evaluator(&writer.verification)
+            .map_err(|why| not_run(why.to_string()))?;
+        let (model, step, progress) = (self.model, self.step, self.progress);
+        self.rebuilds.of(allowed, prefix, |work, time| {
+            let _measuring = progress.map(|p| p.measuring());
+            let started = dutchman_core::time::Instant::now();
+            // Imported steps are still without their shapes while the timeline is mapped.
+            let mut prefix = prefix.clone();
+            history::base::restate(&mut prefix, model).ok()?;
+            let design = writer
+                .history_design(model, &prefix, step, Live::History, false)
+                .ok()?;
+            let until = evaluator::Until {
+                evaluator: cli.as_ref(),
+                started,
+                time,
+            };
+            let counted = evaluator::Counted {
+                evaluator: &until,
+                work,
+            };
+            verify::replay_edges(&counted, writer.timeout, &design, &[after], true, true)
+                .ok()?
+                .pop()?
+                .ok()
+        })
     }
 
     fn same_solids(&mut self, one: &history::History, other: &history::History) -> Option<bool> {

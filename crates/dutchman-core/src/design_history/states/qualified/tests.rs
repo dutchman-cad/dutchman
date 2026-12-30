@@ -175,6 +175,10 @@ fn an_uncertain_owner_leaves_the_states_but_not_their_owners() {
             "f3d/assembly.component-body-owner-unresolved",
             "2 solved body bindings have no unique admitted Body-container component owner.",
         ),
+        (
+            "f3d/assembly.component-body-owner-roster-assumed",
+            "2 solved body binding(s) are in a Body container whose owner is not a component definition; the component definition of the roster that lists that owner is assumed to own them, and each occurrence of it places them (DR-114)",
+        ),
         // The other text of the code that also names bodies of states, and any new one.
         (
             "f3d/assembly.component-body-owner-fallback",
@@ -188,8 +192,12 @@ fn an_uncertain_owner_leaves_the_states_but_not_their_owners() {
         // A referenced design's owners say nothing about this one's.
         let other = format!("xref Bracket: {text}");
         assert!(!read(&[(code, &other)], true).owners_unsure);
-        let own = format!("xref Synthetic: {text}");
-        assert!(read(&[(code, &own)], false).owners_unsure);
+        let quoted = format!("xref \"Bracket\": {text}");
+        assert!(!read(&[(code, &quoted)], true).owners_unsure);
+        for own in ["Synthetic", "\"Synthetic\""] {
+            let own = format!("xref {own}: {text}");
+            assert!(read(&[(code, &own)], false).owners_unsure, "{own}");
+        }
     }
     let moved = format!("scope {SCOPE}: the states after its items hand over the bodies x.");
     let found = read(
@@ -239,7 +247,7 @@ fn unread_states_say_what_is_missing() {
         format!("the states after features {one}, {one} are not stated: they lie in a timeline after the first of the scope."),
     ] {
         let found = of(code, &text).unwrap();
-        assert_eq!(found, Assumed { missing: true, ..Assumed::default() }, "{text}");
+        assert_eq!(found, Assumed { missing: true, unread: set(&[&one]), ..Assumed::default() }, "{text}");
     }
     let before = format!("the state before feature {one} is not stated: state 3 of {STREAM} holds a body, and no earlier timeline item has a state of that history.");
     let at = |history: Option<&str>| BTreeSet::from([(one.clone(), history.map(str::to_owned))]);
@@ -338,4 +346,125 @@ fn a_loss_about_another_design_is_left_to_that_design() {
     let bare = text("other:definition#1");
     assert_eq!(read(&[(code, &bare)], true).of(SCOPE, |_| true), None);
     assert!(read(&[(code, &bare)], false).of(SCOPE, |_| true).is_some());
+}
+
+#[test]
+fn a_derived_base_whose_history_was_assumed_gives_no_evidence_at_its_step() {
+    let code = "f3d/history.derived-base-history-assumed";
+    let record = "f3d:Design/BulkStream.dat:design-parameter-scope#7";
+    let mut design = block(None);
+    let step = design
+        .design
+        .features
+        .iter_mut()
+        .find(|feature| feature.id.as_str() == feature_id(1))
+        .unwrap();
+    step.native_ref = Some(cadmpeg_ir::ids::Identity::new(record).unwrap());
+    let read = |detail: &str| {
+        let mut report = Report::default();
+        report.push_coded(Severity::Info, code, code, detail);
+        Qualifiers::read(report.losses(), &design, "Synthetic", true)
+    };
+    let text = |record: &str| {
+        format!("scope {record}: it is taken to commit its states to f3d:asm-history#1, and the Design body map does not name the BREP blob of that history for each of its saved result bodies.")
+    };
+    let found = read(&text(record));
+    assert_eq!(
+        found.of(SCOPE, |_| true),
+        Some(Assumed {
+            inferred: BTreeSet::from([(feature_id(1), None)]),
+            ..Assumed::default()
+        })
+    );
+    assert!(found.unreadable().is_empty());
+    // Another design's says nothing here. One that names no step here could mean any.
+    let other = format!("xref Bracket: {}", text(record));
+    assert_eq!(read(&other).of(SCOPE, |_| true), Some(Assumed::default()));
+    // This design's own name counts with and without quotes.
+    for name in ["Synthetic", "\"Synthetic\""] {
+        let named = read(&format!("xref {name}: {}", text(record)));
+        assert_eq!(named.of(SCOPE, |_| true), found.of(SCOPE, |_| true));
+    }
+    for unknown in [text("f3d:other#1"), "worded in another way.".to_owned()] {
+        let found = read(&unknown);
+        assert_eq!(found.of(SCOPE, |_| true), None);
+        assert_eq!(found.unreadable().len(), 1);
+    }
+    // A use that needs the state proven finds that step in doubt, and no other.
+    let doubts = |detail: &str| {
+        let mut report = Report::default();
+        report.push_coded(Severity::Info, code, code, detail);
+        Doubts::read(report.losses(), &design)
+    };
+    let inserted = "f3d:Bracket/1@design:feature#1";
+    let own = doubts(&text(record));
+    let unproven = own.unproven(&feature_id(1));
+    assert_eq!(unproven.inferred, BTreeSet::from([feature_id(1)]));
+    assert!(!unproven.all && *own.unproven(inserted) == Default::default());
+    // No step of a merged design has that record here, so it can be any of them.
+    let merged = doubts(&other);
+    assert!(merged.unproven(inserted).all);
+    assert_eq!(*merged.unproven(&feature_id(1)), Default::default());
+    assert!(doubts(&text("f3d:other#1")).unproven(&feature_id(1)).all);
+}
+
+#[test]
+fn only_an_assumed_owner_puts_the_component_of_a_body_in_doubt() {
+    let read = |code: &str, detail: &str| {
+        let mut report = Report::default();
+        report.push_coded(Severity::Info, code, code, detail);
+        Doubts::read(report.losses(), &block(None))
+    };
+    let assumed = read(
+        "f3d/history.state-owner-assumed",
+        &format!("scope {SCOPE}: the states after its timeline items give the bodies test:model:body#1 of {STREAM} the owner {SCOPE} of the current bodies of that history; the file states no owner for them."),
+    );
+    // The shapes of the states are as sure as before.
+    assert!(assumed.doubts_no_body());
+    assert!(assumed.owner_assumed(&feature_id(1), "test:model:body#1"));
+    assert!(!assumed.owner_assumed(&feature_id(1), "test:model:body#2"));
+    // A loss that only counts bodies can mean any of them.
+    let code = "f3d/assembly.component-body-owner-unresolved";
+    let text = "2 solved body binding(s) have no unique admitted Body-container component owner.";
+    let counted = read(code, text);
+    let body = "test:model:body#2";
+    let own = "f3d:design:feature#1";
+    let inserted = "f3d:Bracket/1@design:feature#1";
+    assert!(counted.doubts_no_body() && counted.owner_assumed(own, body));
+    assert!(!counted.owner_assumed(inserted, body));
+    // The same in a design merged into this one is about the steps of that one.
+    let other = read(code, &format!("xref Bracket: {text}"));
+    assert!(!other.owner_assumed(own, body));
+    assert!(other.owner_assumed(inserted, body));
+    let mut both = Doubts::default();
+    both.add(counted);
+    assert!(both.owner_assumed(own, body));
+}
+
+#[test]
+fn a_gap_of_one_history_says_nothing_of_the_bodies_of_another() {
+    let one = feature_id(1);
+    for text in [
+        format!("the states after features {one} are inferred: no timeline item joins the states of {STREAM} after state 3 of feature {one} up to state 5."),
+        format!("the state after feature {one} is taken to be state 7 of {STREAM}: its parameter scope binds none of them."),
+    ] {
+        let filled = of("f3d/history.state-inferred", &text).unwrap().filled;
+        let at = |history: &str| BTreeSet::from([(one.clone(), Some(history.to_owned()))]);
+        assert_eq!(filled, at("1.smbh"), "{text}");
+        let states = Doubts {
+            filled,
+            ..Doubts::default()
+        };
+        assert!(states.filled(&one, "f3d:brep/1.smbh/body#1"));
+        assert!(!states.filled(&one, "f3d:brep/2.smbh/body#1"));
+        // A body whose history its id does not name can be of any.
+        assert!(states.filled(&one, "f3d:model:body#1"));
+        assert!(!states.filled(&feature_id(2), "f3d:brep/1.smbh/body#1"));
+    }
+    // A step that changes no body fills no gap.
+    let held = format!("features {one} store no history state: the state after each is taken to be the state that each history holds at it, as such an item changes no history.");
+    assert!(of("f3d/history.state-held", &held)
+        .unwrap()
+        .filled
+        .is_empty());
 }

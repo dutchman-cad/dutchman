@@ -182,14 +182,10 @@ fn seeds(
                     return Err("its input topology is ambiguous".into());
                 }
                 let bodies = super::body::input_body_list(selection, feature, plan)?;
-                // The state says which body it is only when it holds one. Among several,
-                // the ids themselves name the bodies, as they do for a body move.
-                let held = state.get("bodies").and_then(Value::as_array);
-                let value = if held.is_some_and(|held| held.len() == 1) {
-                    json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}})
-                } else {
-                    json!({"kind":"bodies","value":bodies})
-                };
+                // With its state, a body the design no longer ends with still has a name: the
+                // one of the step that made it.
+                let value =
+                    json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}});
                 return Ok((json!([{"kind":"bodies","value":value}]), Vec::new()));
             }
             if let Some(producers) = result_picks(selection) {
@@ -2254,12 +2250,13 @@ mod native_reason_tests {
             json!([{"kind":"bodies","value":{"kind":"historical",
                 "value":{"state":"input","bodies":["test:model:body#1"]}}}])
         );
-        // Beside another body the state proves nothing about names: the id itself does.
+        // Beside another body too: the earlier steps may name one the design doesn't end with.
         plan.input_topologies[0]["bodies"] = json!(["test:model:body#0", "test:model:body#1"]);
         let (rows, _) = seeds(Some(&value), "consumer", &plan).unwrap();
         assert_eq!(
             rows,
-            json!([{"kind":"bodies","value":{"kind":"bodies","value":["test:model:body#1"]}}])
+            json!([{"kind":"bodies","value":{"kind":"historical",
+                "value":{"state":"input","bodies":["test:model:body#1"]}}}])
         );
         value["bodies"]["picks"]["value"][0]["resolved"][0]["value"] = json!("test:model:body#2");
         assert!(seeds(Some(&value), "consumer", &plan)

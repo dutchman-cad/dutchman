@@ -873,6 +873,9 @@ pub enum VersionGate {
     /// An emboss or deboss on a picked face. 0.68.0 is the first release whose inspection
     /// reports the face name an emboss captures, which the written step needs.
     Emboss,
+    /// Several flat faces that one translation moves, as one Transform Face after another. New
+    /// work, so it starts at the default target, inside the support window.
+    FlatFaceMoves,
 }
 
 impl VersionGate {
@@ -929,7 +932,8 @@ impl VersionGate {
             | Self::MeasuredDimension
             | Self::FlangeSetback
             | Self::SketchCircleDistance
-            | Self::MiteredFlangeCorner => SolidCraftVersion::V0_69_0,
+            | Self::MiteredFlangeCorner
+            | Self::FlatFaceMoves => SolidCraftVersion::V0_69_0,
             Self::Emboss => SolidCraftVersion::V0_68_0,
         }
     }

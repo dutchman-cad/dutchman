@@ -114,6 +114,8 @@ pub(super) struct Sketches<'a> {
     entity_ids: Ids<'a>,
     /// The numbers of the design's parameters, for a text whose height is bound to one.
     numbers: BTreeMap<&'a str, Option<f64>>,
+    /// What the faces their steps made show about where sketches start.
+    pub(super) origins: super::sketch_origin::Origins,
 }
 
 /// The sketch row, its entity rows, and whether the design left construction unstated for
@@ -219,12 +221,21 @@ impl<'a> Sketches<'a> {
             entity_by_id,
             sketch_ids,
             numbers: letters::numbers(design),
+            origins: super::sketch_origin::Origins::default(),
         }
     }
 
     fn placement(&self, sketch: &Value) -> Value {
-        let placed = placement(sketch);
+        let mut placed = placement(sketch);
         if placed.get("kind").and_then(Value::as_str) == Some("resolved") {
+            if let (Some(id), Some(fields)) = (text(sketch, "id"), placed.as_object_mut()) {
+                if self.origins.shown.contains(id) {
+                    fields.insert("origin".to_owned(), json!("stored"));
+                }
+                if self.origins.contradicted.contains(id) {
+                    fields.insert("origin_contradicted".to_owned(), json!(true));
+                }
+            }
             return placed;
         }
         let fallback = || {
@@ -1253,9 +1264,15 @@ fn placement(sketch: &Value) -> Value {
     let (Some(origin), Some(u_axis), Some(normal)) = axes else {
         return unresolved;
     };
-    json!({"kind": "resolved", "frame": {
+    let mut placement = json!({"kind": "resolved", "frame": {
         "origin": xyz(origin), "normal": xyz(normal), "u_axis": xyz(u_axis),
-    }})
+    }});
+    // Which point of the plane the coordinates start from, when the design states it: the
+    // frame's origin is then that point, and no mapper has to guess it.
+    if let (Some(origin), Some(fields)) = (text(sketch, "origin"), placement.as_object_mut()) {
+        fields.insert("origin".to_owned(), json!(origin));
+    }
+    placement
 }
 
 /// What a defined entity's form is, for the reason it carries no row.
@@ -2596,7 +2613,8 @@ fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 // Onshape's LENGTH reads as the distance between a line's ends. Keep it as the
                 // line's length; an arc's ends are its chord, not its length.
                 if sketch.starts_with("onshape:")
-                    && v.get("along").is_none_or(Value::is_null)
+                    && v.get("along").filter(|along| !along.is_null())
+                        .is_none_or(|along| kind(along) == Some("aligned"))
                     && payload(&first).as_str().is_some_and(is_line)
                     && first.get("value") == second.get("value")
                     && matches!((kind(&first), kind(&second)),
@@ -3187,6 +3205,41 @@ mod curve_tests {
                 "second":{"kind":"entity","value":"q"}, "parameter":"d"}})]
             );
         }
+    }
+
+    #[test]
+    fn an_onshape_length_stays_the_length_of_its_line() {
+        let sketch = "onshape:model:sketch#s";
+        let project = |along: Value, first: &str| {
+            let point = |id: &str, role: &str, u: f64| {
+                json!({"id":id,"sketch":sketch,"roles":[{"role":{"kind":role},"of":"line"}],
+                    "definition":{"kind":"free","value":{"kind":"point","value":{"u":u,"v":0.0}}}})
+            };
+            let design = json!({"parameters":[{"id":"d","value":{"kind":"number","value":2.0}}],
+                "sketch_entities":[
+                    {"id":"line","sketch":sketch,"definition":{"kind":"free","value":{"kind":"line",
+                        "value":{"start":{"u":0.0,"v":0.0},"end":{"u":2.0,"v":0.0}}}}},
+                    point("start", "start", 0.0), point("end", "end", 2.0)],
+                "sketch_constraints":[{"id":"c","sketch":sketch,"relation":{"kind":"distance",
+                    "value":{"a":{"kind":"entity","value":first},
+                        "b":{"kind":"entity","value":"end"}, "along":along,
+                        "value":{"kind":"parameter","value":"d"}}}}]});
+            constraints(&design, &[json!({"id":sketch})])[0]["definition"].clone()
+        };
+        for along in [json!(null), json!({"kind":"aligned"})] {
+            assert_eq!(
+                project(along, "start"),
+                json!({"kind":"distance", "entities":["line"], "parameter":"d"})
+            );
+        }
+        assert_eq!(
+            project(json!({"kind":"horizontal"}), "start")["kind"],
+            "horizontal_distance"
+        );
+        assert_eq!(
+            project(json!({"kind":"aligned"}), "other")["kind"],
+            "distance_loci"
+        );
     }
 
     #[test]
@@ -4230,12 +4283,21 @@ mod principal_placement_tests {
                 json!({"kind":"resolved","frame":expected})
             );
 
+            // A stated origin is that of the sketch's own frame. This frame is the datum's.
+            let mut stated = design.clone();
+            stated["sketches"][0]["origin"] = json!("stored");
+            let (row, _, _) = Sketches::new(&stated).build("s").unwrap();
+            assert_eq!(
+                row["placement"],
+                json!({"kind":"resolved","frame":expected})
+            );
+
             let mut unstated = design.clone();
             unstated["sketches"][0]["plane"]["inputs"] = json!([]);
             let (row, _, _) = Sketches::new(&unstated).build("s").unwrap();
             assert_eq!(row["placement"]["kind"], "unresolved");
 
-            let mut transformed = design.clone();
+            let mut transformed = stated.clone();
             transformed["sketches"][0]["plane"]["resolved"] = json!({
                 "origin":{"x":2.,"y":3.,"z":4.},
                 "x_axis":{"x":1.,"y":0.,"z":0.},
@@ -4246,6 +4308,7 @@ mod principal_placement_tests {
                 row["placement"]["frame"]["origin"],
                 json!({"x":2.,"y":3.,"z":4.})
             );
+            assert_eq!(row["placement"]["origin"], "stored");
         }
     }
 }
