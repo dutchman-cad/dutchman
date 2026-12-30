@@ -716,7 +716,7 @@ fn a_mate_to_a_part_of_a_subassembly_placed_twice_joins_the_copy_it_names() {
         .position(|placement| (placement.transform[2][3] - 50.0).abs() < 1e-9)
         .unwrap();
     assert_eq!(assembly.joints.len(), 1, "{:?}", report.losses());
-    assert_eq!(assembly.joints[0].a, [copy]);
+    assert_eq!(assembly.joints[0].a, [copy, 0]);
 }
 
 /// The design features of the part placed by root placement `index`, as JSON text.
