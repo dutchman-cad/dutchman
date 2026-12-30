@@ -445,7 +445,7 @@ fn placement_axis(placement: &Value) -> Result<Option<(Value, Value)>, String> {
 }
 
 /// A thread on a cylindrical face as a `cosmetic_thread` row.
-pub(super) fn thread(operation: &Value, _feature: &str) -> Projection {
+pub(super) fn thread(operation: &Value, binder: &Binder<'_>) -> Projection {
     refuse_stated(operation, THREAD_KEYS, &[])?;
     let selection = operation.get("face").ok_or("it states no face")?;
     let mut row = Map::new();
@@ -505,7 +505,7 @@ pub(super) fn thread(operation: &Value, _feature: &str) -> Projection {
     if let Some(length) = spec.get("length") {
         let extent = match kind(length) {
             Some("full") => json!({"kind": "through"}),
-            Some("blind") => json!({"kind": "blind", "length": plain_number(payload(length))?}),
+            Some("blind") => json!({"kind": "blind", "length": binder.number(payload(length))?}),
             Some("standard") => {
                 return Err(
                     "a thread length from the standard's tapped-hole rule is not projected yet"
@@ -522,8 +522,8 @@ pub(super) fn thread(operation: &Value, _feature: &str) -> Projection {
     Ok((json!({"kind": "cosmetic_thread", "value": row}), Vec::new()))
 }
 
-/// The number of a literal dimension. A thread's dimensions are never bound to a parameter
-/// the row could name, so a binding is refused.
+/// The number of a literal pitch or diameter. The mapper compares these with the design's own
+/// literals, so a binding is refused.
 fn plain_number(dimension: &Value) -> Result<f64, String> {
     super::json::number(dimension)
 }

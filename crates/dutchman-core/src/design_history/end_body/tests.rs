@@ -118,3 +118,37 @@ fn only_a_whole_body_pick_is_read_as_a_body_end() {
         None
     );
 }
+
+#[test]
+fn a_stated_place_goes_with_a_curved_body_and_not_with_a_flat_one() {
+    let level_body =
+        |ids: &[&str]| -> Vec<EndFace> { ids.iter().map(|id| face(id, level(5.0, UP))).collect() };
+    let end =
+        |body: &[EndFace], copies: &[OffsetCopy], far| rebuilt(end_of(body, copies).unwrap(), far);
+    // One flat face, and two on one plane.
+    for (body, source) in [
+        (level_body(&["a"]), vec![level(2.0, UP)]),
+        (
+            level_body(&["a", "b"]),
+            vec![level(2.0, UP), level(2.0, UP)],
+        ),
+    ] {
+        let copies = [copy(&source, 3.0)];
+        let plain = end(&body, &copies, None);
+        assert_eq!(plain["kind"], "to_plane");
+        for far in [true, false] {
+            assert_eq!(end(&body, &copies, Some(far)), plain);
+        }
+    }
+    let body = [face("f", round(0.0, 13.0))];
+    let copies = [copy(&[round(0.0, 10.0)], 3.0)];
+    let plain = end(&body, &copies, None);
+    assert_eq!(plain["kind"], "to_offset_surface");
+    assert!(plain["value"].get("far").is_none());
+    for far in [true, false] {
+        let mut placed = end(&body, &copies, Some(far));
+        let stated = placed["value"].as_object_mut().unwrap().remove("far");
+        assert_eq!(stated, Some(json!(far)));
+        assert_eq!(placed, plain);
+    }
+}
