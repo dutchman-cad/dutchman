@@ -5766,15 +5766,13 @@ fn prove_blend_inputs(
             // The finished bodies can differ for a reason that is not this feature's, such as a body
             // pasted later that the history leaves out. The result right after it still judges it.
             if final_state && matches!(fit, Ok(infer::Fit::Differs(_))) {
-                match (at_step(history), &fit) {
-                    (Ok(own @ (infer::Fit::Matches(_) | infer::Fit::Differs(_))), _) => {
-                        fit = Ok(own);
-                    }
+                fit = match (at_step(history), fit) {
+                    (Ok(own @ (infer::Fit::Matches(_) | infer::Fit::Differs(_))), _) => Ok(own),
                     (Err(own), Ok(infer::Fit::Differs(why))) if own != NO_RESULT_AFTER => {
-                        fit = Err(format!("{why}; {own}"));
+                        Err(format!("{why}; {own}"))
                     }
-                    _ => {}
-                }
+                    (_, fit) => fit,
+                };
             }
             if result_proof == Some(false) && matches!(&fit, Err(why) if why == NO_RESULT_AFTER) {
                 // The source states no result after this step: it is judged with the check
