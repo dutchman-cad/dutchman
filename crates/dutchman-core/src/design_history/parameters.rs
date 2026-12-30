@@ -705,6 +705,7 @@ pub(super) fn bound(design: &Value, dimension: &Value) -> Result<Option<Bound>, 
 pub(super) struct Binder<'a> {
     design: &'a Value,
     used: RefCell<BTreeSet<String>>,
+    fixed: RefCell<BTreeSet<String>>,
 }
 
 impl<'a> Binder<'a> {
@@ -712,6 +713,7 @@ impl<'a> Binder<'a> {
         Self {
             design,
             used: RefCell::new(BTreeSet::new()),
+            fixed: RefCell::new(BTreeSet::new()),
         }
     }
 
@@ -727,6 +729,71 @@ impl<'a> Binder<'a> {
                 Ok(found.value)
             }
         }
+    }
+
+    /// A thread number whose binding the target cannot retain.
+    pub(super) fn fixed_number(&self, dimension: &Value) -> Result<f64, String> {
+        let value = self.number(dimension)?;
+        if !self.design.is_null() {
+            if let Some(found) = bound(self.design, dimension)? {
+                self.fixed.borrow_mut().insert(found.name);
+            }
+        }
+        Ok(value)
+    }
+
+    /// A text or Boolean operand, kept as the one value the parameter states.
+    fn fixed_value(&self, binding: &Value, expected: &str) -> Result<Value, String> {
+        let value = match kind(binding) {
+            Some("literal") => return Ok(payload(binding).clone()),
+            Some("parameter") => {
+                let id = payload(binding)
+                    .as_str()
+                    .ok_or("a value has no parameter id")?;
+                let row = find(self.design, id)?;
+                let name = text(row, "name").unwrap_or(id);
+                let (value, _) = amount(row)
+                    .map_err(|reason| format!("the parameter {name} is not readable: {reason}"))?;
+                let value = match (expected, value) {
+                    ("text", Some(ParameterAmount::Text(value))) => {
+                        if value.len() > MAX_TEXT {
+                            return Err(format!(
+                                "the parameter {name} states text that is too long"
+                            ));
+                        }
+                        Value::String(value)
+                    }
+                    ("Boolean", Some(ParameterAmount::Boolean(value))) => Value::Bool(value),
+                    (_, None) => return Err(format!("the parameter {name} has no resolved value")),
+                    _ => return Err(format!("the parameter {name} does not state {expected}")),
+                };
+                self.used.borrow_mut().insert(name.to_owned());
+                self.fixed.borrow_mut().insert(name.to_owned());
+                value
+            }
+            _ => return Err("this value kind is not supported yet".into()),
+        };
+        Ok(value)
+    }
+
+    pub(super) fn text(&self, binding: &Value) -> Result<String, String> {
+        self.fixed_value(binding, "text")?
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "its thread size does not state text".into())
+    }
+
+    pub(super) fn boolean(&self, binding: &Value) -> Result<bool, String> {
+        self.fixed_value(binding, "Boolean")?
+            .as_bool()
+            .ok_or_else(|| "its modeled state does not state a Boolean value".into())
+    }
+
+    /// Fixed thread values since the last feature, including those on a refused feature.
+    pub(super) fn take_fixed(&self) -> Vec<String> {
+        std::mem::take(&mut *self.fixed.borrow_mut())
+            .into_iter()
+            .collect()
     }
 
     /// The names of the parameters bound since the last call, in name order.

@@ -5,7 +5,8 @@
 use serde_json::{json, Value};
 
 use super::super::tests::{
-    blind, design_only, extrude, feature, feature_id, new_body, sketch_id, square_sketch,
+    blind, design_only, design_with_parameters, extrude, feature, feature_id, new_body, sketch_id,
+    square_sketch,
 };
 use crate::Report;
 
@@ -63,13 +64,18 @@ fn bore(diameter: f64) -> Value {
 }
 
 fn project_hole(operation: Value) -> (Vec<Value>, Report) {
-    let ir = design_only(
+    project_hole_parameters(operation, Vec::new())
+}
+
+fn project_hole_parameters(operation: Value, parameters: Vec<Value>) -> (Vec<Value>, Report) {
+    let ir = design_with_parameters(
         vec![
             feature(1, "Block", extrude(1, Some(blind(10.0)), new_body())),
             feature(2, "Hole", operation),
         ],
         vec![square_sketch(1, 1), hole_sketch()],
         None,
+        parameters,
     );
     let mut report = Report::default();
     super::super::project(&ir, &mut report);
@@ -382,7 +388,16 @@ fn thread_operation(change: impl FnOnce(&mut Value)) -> Value {
 
 #[test]
 fn a_cosmetic_thread_names_its_face_size_pitch_and_length() {
-    let row = hole_row(thread_operation(|_| {}));
+    let (rows, report) = project_hole(thread_operation(|_| {}));
+    let feature = rows.last().unwrap();
+    assert!(feature["source_properties"]
+        .get("bound_parameter")
+        .is_none());
+    assert!(!report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("thread parameters")));
+    let row = &feature["definition"]["value"];
     assert_eq!(row["kind"], "cosmetic_thread");
     assert_eq!(
         row["value"],
@@ -410,6 +425,180 @@ fn a_cosmetic_thread_names_its_face_size_pitch_and_length() {
         thread["spec"]["length"] = json!({"kind": "standard"});
     }));
     assert!(why.contains("tapped-hole rule"), "{why}");
+}
+
+fn thread_parameter(id: &str, name: &str, value: Value) -> Value {
+    let id = format!("test:design:parameter#{id}");
+    let kind = match value["kind"].as_str().unwrap() {
+        "text" => json!({"kind":"text"}),
+        "boolean" => json!({"kind":"boolean"}),
+        _ => json!({"kind":"quantity", "value":{"length":1,"mass":0,"angle":0,"time":0}}),
+    };
+    let mut parameter = json!({"id":id, "scope":"test:design:product-definition#1", "name":name,
+        "kind":kind, "definition":{"kind":"driven"}, "value":value,
+        "native_options":{}, "source_settings":{}});
+    if parameter["kind"]["kind"] == "quantity" {
+        // The declared display unit must not rescale a canonical millimeter cache.
+        parameter["unit"] = json!([{"symbol":"in","power":1}]);
+    }
+    parameter
+}
+
+fn binding(id: &str) -> Value {
+    json!({"kind":"parameter", "value":format!("test:design:parameter#{id}")})
+}
+
+#[test]
+fn thread_parameters_keep_size_pitch_modeled_state_and_length_with_one_note() {
+    let parameters = vec![
+        thread_parameter(
+            "size",
+            "Thread size",
+            json!({"kind":"text","value":"M8x1.25"}),
+        ),
+        thread_parameter(
+            "pitch",
+            "Thread pitch",
+            json!({"kind":"number","value":1.25}),
+        ),
+        thread_parameter(
+            "modeled",
+            "Thread modeled",
+            json!({"kind":"boolean","value":false}),
+        ),
+        thread_parameter(
+            "length",
+            "Thread length",
+            json!({"kind":"number","value":5.0}),
+        ),
+    ];
+    for tapped in [false, true] {
+        let spec = json!({"standard":{"standard":"ISO Metric profile","size":binding("size")},
+            "pitch":binding("pitch"), "modeled":binding("modeled"),
+            "length":{"kind":"blind","value":binding("length")}});
+        let operation = if tapped {
+            hole(bore(6.0), |hole| {
+                // A hole may carry its standard outside the thread specification.
+                hole["standard"] = spec["standard"].clone();
+                hole["thread"] = spec.clone();
+                hole["thread"].as_object_mut().unwrap().remove("standard");
+            })
+        } else {
+            thread_operation(|thread| thread["spec"] = spec)
+        };
+        let (rows, report) = project_hole_parameters(operation, parameters.clone());
+        let row = rows.last().unwrap();
+        let value = &row["definition"]["value"]["value"];
+        let spec = if tapped {
+            &value["shape"]["construction"]["value"]["specification"]
+        } else {
+            value
+        };
+        assert_eq!(spec["designation"], "M8x1.25");
+        assert_eq!(spec["pitch"], 1.25);
+        assert_eq!(spec["modeled"], false);
+        let length = if tapped {
+            &spec["depth"]["depth"]
+        } else {
+            &spec["extent"]["length"]
+        };
+        assert_eq!(length.as_f64(), Some(5.0));
+        assert_eq!(
+            row["source_properties"]["bound_parameter"],
+            "Thread length, Thread modeled, Thread pitch, Thread size"
+        );
+        let notes: Vec<_> = report
+            .losses()
+            .iter()
+            .filter(|loss| loss.detail.contains("thread parameters"))
+            .collect();
+        assert_eq!(notes.len(), 1, "{report:?}");
+        assert!(notes[0].detail.contains("kept as their resolved values"));
+        assert!(notes[0].detail.contains("Thread size"));
+    }
+}
+
+#[test]
+fn a_parameter_bound_major_diameter_stays_in_millimeters() {
+    let operation = thread_operation(|thread| {
+        thread["spec"]["standard"]
+            .as_object_mut()
+            .unwrap()
+            .remove("size");
+        thread["spec"]["major_diameter"] = binding("major");
+    });
+    let (rows, report) = project_hole_parameters(
+        operation,
+        vec![thread_parameter(
+            "major",
+            "Major diameter",
+            json!({"kind":"number","value":8.0}),
+        )],
+    );
+    let row = rows.last().unwrap();
+    assert_eq!(row["definition"]["value"]["kind"], "cosmetic_thread");
+    assert_eq!(row["definition"]["value"]["value"]["diameter"], 8.0);
+    assert_eq!(
+        row["source_properties"]["bound_parameter"],
+        "Major diameter"
+    );
+    assert!(report.losses().iter().any(|loss| loss
+        .detail
+        .contains("Major diameter kept as their resolved values")));
+}
+
+#[test]
+fn thread_parameters_require_one_value_of_the_right_kind() {
+    for (path, good, wrong) in [
+        (
+            "/standard/size",
+            json!({"kind":"text","value":"M8x1.25"}),
+            json!({"kind":"boolean","value":false}),
+        ),
+        (
+            "/pitch",
+            json!({"kind":"number","value":1.25}),
+            json!({"kind":"text","value":"pitch"}),
+        ),
+        (
+            "/major_diameter",
+            json!({"kind":"number","value":8.0}),
+            json!({"kind":"boolean","value":false}),
+        ),
+        (
+            "/modeled",
+            json!({"kind":"boolean","value":false}),
+            json!({"kind":"text","value":"no"}),
+        ),
+    ] {
+        let mut operation = thread_operation(|thread| {
+            thread["spec"]["major_diameter"] = lit(json!(8.0));
+        });
+        *operation["value"]["spec"].pointer_mut(path).unwrap() = binding("bound");
+        let mut missing = thread_parameter("bound", "Bound thread value", good.clone());
+        missing.as_object_mut().unwrap().remove("value");
+        let good = thread_parameter("bound", "Bound thread value", good);
+        let wrong = thread_parameter("bound", "Bound thread value", wrong);
+        for (parameters, reason, name) in [
+            (json!([]), "missing", "bound"),
+            (json!([missing]), "no resolved value", "Bound thread value"),
+            (json!([wrong]), "does not state", "Bound thread value"),
+            (json!([good.clone(), good]), "ambiguous", "bound"),
+        ] {
+            let design = json!({"parameters":parameters});
+            for tapped in [false, true] {
+                let binder = super::Binder::new(&design);
+                let result = if tapped {
+                    super::specification(&json!({"thread":operation["value"]["spec"]}), &binder)
+                        .map(|value| value.unwrap())
+                } else {
+                    super::thread(&operation["value"], "thread", &binder).map(|(value, _)| value)
+                };
+                let why = result.unwrap_err();
+                assert!(why.contains(reason) && why.contains(name), "{path}: {why}");
+            }
+        }
+    }
 }
 
 fn axis_position(resolved: Option<Value>) -> Value {

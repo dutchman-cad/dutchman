@@ -266,7 +266,7 @@ pub(super) fn map(
     Ok(out)
 }
 
-/// Pair the richer design record with its legacy projection by identity. Only literal
+/// Pair the richer design record with its legacy projection by identity. Resolved
 /// class dimensions and an explicitly identified input face can establish a resize.
 fn design_definition(
     feature: &Value,
@@ -300,17 +300,21 @@ fn design_definition(
     let thread = record
         .pointer("/definition/operation/value")
         .ok_or(refused)?;
+    let spec = dutchman_core::design_history::resolved_thread_specification(
+        ctx.design,
+        thread.get("spec").unwrap_or(&Value::Null),
+    )?;
     fn literal(value: &Value) -> Option<&Value> {
         (value.get("kind").and_then(Value::as_str) == Some("literal"))
             .then(|| value.get("value"))
             .flatten()
     }
     for (source, target) in [
-        ("/spec/standard/size", "designation"),
-        ("/spec/pitch", "pitch"),
-        ("/spec/modeled", "modeled"),
+        ("/standard/size", "designation"),
+        ("/pitch", "pitch"),
+        ("/modeled", "modeled"),
     ] {
-        if let Some(value) = thread.pointer(source) {
+        if let Some(value) = spec.pointer(source) {
             if literal(value) != definition.get(target) {
                 return Err(refused.to_owned());
             }
@@ -318,7 +322,7 @@ fn design_definition(
     }
     let mut out = definition.clone();
     for key in ["major_diameter", "minor_diameter"] {
-        if let Some(value) = thread.pointer(&format!("/spec/{key}")) {
+        if let Some(value) = spec.get(key) {
             let value = literal(value)
                 .filter(|v| number(Some(v)).is_some_and(|n| n > 0.0))
                 .ok_or(refused)?;
@@ -957,6 +961,118 @@ mod tests {
     fn definition() -> Value {
         json!({"modeled": false, "face": {"kind": "faces", "value": ["f"]}, "diameter": 3.0,
             "pitch": 0.5, "extent": {"kind": "blind", "length": 6.0}})
+    }
+
+    fn parameter_thread_design() -> Value {
+        let number_kind =
+            json!({"kind":"quantity", "value":{"length":1,"mass":0,"angle":0,"time":0}});
+        json!({"parameters":[
+            {"id":"size", "name":"Thread size", "kind":{"kind":"text"},
+                "value":{"kind":"text","value":"M3x0.5"}},
+            {"id":"pitch", "name":"Thread pitch", "kind":number_kind,
+                "unit":[{"symbol":"in","power":1}], "value":{"kind":"number","value":0.5}},
+            {"id":"major", "name":"Major diameter", "kind":number_kind,
+                "unit":[{"symbol":"in","power":1}], "value":{"kind":"number","value":3.0}},
+            {"id":"modeled", "name":"Thread modeled", "kind":{"kind":"boolean"},
+                "value":{"kind":"boolean","value":false}}
+        ], "features":[{"id":"thread", "definition":{"operation":{"kind":"thread","value":{
+            "face":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"feature_result","value":"body"},
+                "resolved":[{"kind":"face","value":"f"}]}]}},
+            "spec":{"standard":{"size":{"kind":"parameter","value":"size"}},
+                "pitch":{"kind":"parameter","value":"pitch"},
+                "major_diameter":{"kind":"parameter","value":"major"},
+                "modeled":{"kind":"parameter","value":"modeled"}}
+        }}}}]})
+    }
+
+    #[test]
+    fn design_thread_parameter_values_agree_with_the_projection() {
+        let model = model();
+        let design = parameter_thread_design();
+        let mut d = definition();
+        d["designation"] = json!("M3x0.5");
+        for target in ["0.53.0", "0.55.0"] {
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = target.parse().unwrap();
+            ctx.design = &design;
+            let out = map(
+                &json!({"id":"thread"}),
+                &d,
+                &mut ctx,
+                &mut Report::default(),
+            )
+            .unwrap();
+            assert_eq!(out["designation"], "M3x0.5");
+            assert_eq!(out["length"], "6 mm");
+            assert!(ctx.extra.is_empty());
+        }
+        // Without a designation the major diameter and pitch still produce the same label.
+        let mut no_size = design.clone();
+        no_size["features"][0]["definition"]["operation"]["value"]["spec"]
+            .as_object_mut()
+            .unwrap()
+            .remove("standard");
+        d.as_object_mut().unwrap().remove("designation");
+        let mut ctx = Context::testing(&model);
+        ctx.design = &no_size;
+        let out = map(
+            &json!({"id":"thread"}),
+            &d,
+            &mut ctx,
+            &mut Report::default(),
+        )
+        .unwrap();
+        assert_eq!(out["designation"], "M3x0.5");
+    }
+
+    #[test]
+    fn design_thread_parameter_values_keep_refusals_and_modeled_geometry() {
+        let model = model();
+        let mut d = definition();
+        d["designation"] = json!("M3x0.5");
+        for case in ["missing", "wrong kind", "ambiguous", "disagrees", "modeled"] {
+            let mut design = parameter_thread_design();
+            let expected = match case {
+                "missing" => {
+                    design["parameters"][0]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("value");
+                    "Thread size has no resolved value"
+                }
+                "wrong kind" => {
+                    design["parameters"][0]["kind"] = json!({"kind":"boolean"});
+                    design["parameters"][0]["value"] = json!({"kind":"boolean","value":false});
+                    "Thread size does not state text"
+                }
+                "ambiguous" => {
+                    let duplicate = design["parameters"][0].clone();
+                    design["parameters"].as_array_mut().unwrap().push(duplicate);
+                    "size is ambiguous"
+                }
+                "disagrees" => {
+                    design["parameters"][1]["value"]["value"] = json!(0.75);
+                    "projection disagree"
+                }
+                _ => {
+                    design["parameters"][3]["value"]["value"] = json!(true);
+                    d["modeled"] = json!(true);
+                    "an exact groove profile"
+                }
+            };
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            let why = map(
+                &json!({"id":"thread"}),
+                &d,
+                &mut ctx,
+                &mut Report::default(),
+            )
+            .unwrap_err();
+            assert!(why.contains(expected), "{case}: {why}");
+            assert!(ctx.extra.is_empty());
+        }
     }
 
     #[test]
