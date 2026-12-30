@@ -596,16 +596,16 @@ stay solid.
 When a complete-loop extrusion needs a region that solid curves it does not use subdivide
 (those lines, or a notch drawn from the loop's edge that another feature's region keeps
 solid), it uses an editable profile copy of the sketch. The copy retains its points, curves,
-constraints, and parameter expressions, with every unused curve that touches, enters or
-crosses a selected loop as construction geometry. Trimmed selections, which take parts of
-curves, continue to use the shared sketch. SolidCraft takes only the undivided area around a
-point, so a trimmed region that solid curves divide is named by a point in each part. A part that a smaller
-picked region covers is left to that region, but what lies in its holes isn't covered. Lofts and
-sweeps take the parts as one section. A helix
-takes one area only and is refused then. One point stays for a region when a curve of the sketch
-that can reach it cannot be followed, when the region holds too much to compare (some 50 to 100
-round holes), or when a part is too narrow to hold a point. Each selected boundary must still
-match exactly one SolidCraft region; unavailable or ambiguous boundaries remain history blockers.
+constraints, and parameter expressions, with every unused curve that touches, enters, or crosses
+a selected loop as construction geometry. Trimmed selections, which take parts of curves,
+continue to use the shared sketch. SolidCraft takes only the undivided area around a point, so
+a trimmed region that solid curves divide is named by a point in each part. A part that a
+smaller picked region covers is left to that region, but what lies in its holes isn't covered.
+Lofts and sweeps take the parts as one section. A helix takes one area only and is refused
+then. One point stays for a region when a curve of the sketch that can reach it cannot be
+followed, when the region holds too much to compare (some 50 to 100 round holes), or when a
+part is too narrow to hold a point. Each selected boundary must still match exactly one
+SolidCraft region; unavailable or ambiguous boundaries remain history blockers.
 
 Resolved `to_plane` extrude ends map before any body-building feature when the terminating
 plane is parallel to the sketch. The plane origin becomes a fixed SolidCraft To Object point;
