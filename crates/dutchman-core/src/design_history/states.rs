@@ -1382,6 +1382,20 @@ impl<'a> StateIndex<'a> {
         self.added(feature).map(|(_, new)| new)
     }
 
+    /// The ids of the bodies the model held right before `feature` and no longer holds after it.
+    /// Unlike [`Self::consumed_by`], it also reads designs that store a state only after each
+    /// step. `None` when no state says, or when the states around it rest on an assumed body.
+    pub fn proven_consumed(&self, feature: &str) -> Option<BTreeSet<String>> {
+        if self.rests_on_assumed(feature) {
+            return None;
+        }
+        let place = self.outputs.places.get(feature)?;
+        let mut before = self.held_before(place)?;
+        let (_, after, _) = bodies(self, place.scope, &place.after)?;
+        before.retain(|id| !after.contains_key(id));
+        Some(before)
+    }
+
     /// The state right after `feature`, and the bodies it holds that the model did not hold
     /// before.
     fn added(&self, feature: &str) -> Option<(String, Vec<String>)> {

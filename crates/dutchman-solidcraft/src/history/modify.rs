@@ -194,7 +194,8 @@ fn generated_names(
                 .next()
                 .ok_or("it selects no generated bodies")?
         } else if crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
-            sole_output_body(source, body, ctx)?
+            sole_output_body(source, body, ctx)
+                .or_else(|why| named_by_id(source, local, ctx).ok_or(why))?
         } else {
             if !named_alias {
                 return Err(
@@ -409,6 +410,31 @@ fn made_together(source: &Value, selection: &Value, ctx: &Context) -> Option<Str
     })
 }
 
+/// The name of each of `bodies`, which `state` holds as the input of `source`, where one is
+/// proven.
+pub(super) fn state_body_names(
+    source: &Value,
+    state: &Value,
+    bodies: &[&Value],
+    ctx: &Context,
+) -> Vec<Option<String>> {
+    let creators = FirstCreators::new();
+    bodies
+        .iter()
+        .map(|body| {
+            let selection = json!({"kind": "historical",
+                "value": {"state": state.get("id"), "bodies": [body]}});
+            match input_state_body_with(&creators, source, &selection, ctx)
+                .ok()?
+                .as_slice()
+            {
+                [(_, name)] => Some(name.clone()),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 /// Bodies of one input state that are named one by one to find the one left over.
 const MAX_HELD: usize = 256;
 
@@ -557,6 +583,10 @@ fn may_be_gone(
                 .consumed_by(step)
                 .iter()
                 .any(|body| ids.contains(body.id.as_str()))
+                || (super::of_fusion(source)
+                    && states
+                        .proven_consumed(step)
+                        .is_some_and(|gone| gone.iter().any(|id| ids.contains(id.as_str()))))
         })
 }
 
@@ -760,6 +790,17 @@ pub(super) fn remove(
     ctx.generated_bodies
         .retain(|(_, name)| !bodies.contains(name));
     Ok(out)
+}
+
+/// The body `id` of a Fusion design by the one name it has: a step that made several bodies, such as
+/// an import, names those the finished design holds by their ids alone.
+fn named_by_id(source: &Value, id: &str, ctx: &Context) -> Option<(Option<String>, String)> {
+    let mut named = ctx.named_bodies.iter().filter(|(known, _)| known == id);
+    let (Some((_, name)), None) = (named.next(), named.next()) else {
+        return None;
+    };
+    (super::of_fusion(source) && !ctx.body_name_shared(id, name))
+        .then(|| (Some(id.to_owned()), name.clone()))
 }
 
 /// The named output of the feature that made one generated body.
@@ -2558,6 +2599,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_name_left_over_is_not_that_of_a_body_an_earlier_fusion_step_used_up() {
+        use crate::history::made_together::tests::{step, stored, LEFT, RIGHT};
+        let (left, right) = (("left", -50.0), ("right", 50.0));
+        // The second step uses the left body up, or leaves both.
+        for (after, found) in [
+            (&[right][..], None),
+            (&[left, right][..], Some("Body 1".to_owned())),
+        ] {
+            let source = stored(&[(1, &[left, right]), (2, after)]);
+            let row = |n: usize| {
+                json!({"id": step(n), "ordinal": n, "definition": {
+                    "kind": "operation", "value": {"kind": "extrude", "value": {}}}})
+            };
+            let model = json!({"features": [row(1), row(2), row(3)], "feature_input_topologies": [
+                {"id": "in", "input_of": step(3), "bodies": [RIGHT, "later"]}]});
+            let mut ctx = Context::testing(&model);
+            ctx.set_source(&source);
+            for (id, name) in [(LEFT, "Body 1"), (RIGHT, "Body 2")] {
+                ctx.generated_bodies
+                    .push(((step(1), id.to_owned()), name.to_owned()));
+            }
+            let state = &model["feature_input_topologies"][0];
+            let held = state["bodies"].as_array().unwrap();
+            let name = held_body_name(&model["features"][2], state, held, &held[1], &[], &ctx);
+            assert_eq!(name, found);
+        }
+    }
+
+    #[test]
     fn a_body_with_too_many_records_is_on_no_side() {
         let side_with = |others: usize| {
             let others: Vec<String> = (0..others).map(|n| format!("record#{n}")).collect();
@@ -3465,6 +3535,39 @@ mod tests {
         let mut ctx = Context::testing(&model);
         assert!(super::super::extrude::body_names(&unnamed, &mut ctx, "join").is_none());
         assert!(!ctx.unnamed_bodies);
+    }
+
+    #[test]
+    fn a_body_an_import_made_among_others_is_picked_by_its_id() {
+        let model = json!({
+            "features": [{"id": "f3d:import", "outputs": ["one", "two"]}],
+            "feature_result_topologies": [{"id": "result", "output_of": "f3d:import",
+                "members": [{"kind": "body", "id": "one"}, {"kind": "body", "id": "two"}]}]
+        });
+        let selected = json!({"kind": "generated", "value": {"bodies": [
+            {"feature": "f3d:import", "local_id": "two"}]}});
+        let picked = |source: &str, named: &[(&str, &str)]| {
+            let mut ctx = Context::testing(&model);
+            ctx.feature_names
+                .insert("f3d:import".into(), "Import".into());
+            let named = named
+                .iter()
+                .map(|(id, name)| ((*id).into(), (*name).into()));
+            ctx.named_bodies.extend(named);
+            body_names(&json!({"id": source}), &selected, &ctx)
+        };
+        let both = [("one", "First"), ("two", "Second")];
+        assert_eq!(picked("f3d:combine", &both), Ok(vec!["Second".to_owned()]));
+        // Only Fusion keeps the id of a body from step to step.
+        assert!(picked("other:combine", &both).is_err());
+        // Not named, named twice, or not the only body with its name.
+        for named in [
+            &both[..1],
+            &[("two", "Second"), ("two", "Third")],
+            &[("one", "Second"), ("two", "Second")],
+        ] {
+            assert!(picked("f3d:combine", named).is_err(), "{named:?}");
+        }
     }
 
     #[test]

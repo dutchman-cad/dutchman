@@ -158,14 +158,25 @@ The pieces of cuts and splits have an allowance of their own, which they share: 
 and one minute.
 Both pieces of a body split by a plane can be picked too, also one that a later step removes: the
 shapes stored before and after the split show the side each piece is on. Where a split leaves
-several pieces on one side, the same kind of replay has to show every piece when a later step picks
-one. When Fusion keeps the split body as the first piece behind the plane, the plane is turned round,
-which takes a second replay. Where SolidCraft still leaves the split body's name on another piece than
-Fusion, or Fusion keeps none as the split body, the pieces are named only if that piece has no name of
-its own in Fusion, nor the split body. In a model too large to read whole, only the bodies in question
-are read, and of bodies that are too large themselves only a few flat faces; bodies made together
-there use the allowance of cuts and splits. Picking one body or one
-piece needs SolidCraft 0.69 or newer. Selecting the same body twice, or a native body reference
+several pieces on one side, the same kind of replay has to show every piece when a later step
+picks one. When Fusion keeps the split body as the first piece behind the plane, the plane is
+turned round, which takes a second replay. Where SolidCraft still leaves the split body's name on
+another piece than Fusion, or Fusion keeps none as the split body, the pieces are named only if
+that piece has no name of its own in Fusion, nor the split body. In a model too large to read
+whole, only the bodies in question are read, and of bodies that are too large themselves only a
+few flat faces; bodies made together there use the allowance of cuts and splits. A cut can leave
+a body in several pieces too. When a later step picks a new one, the same kind of replay has to
+show every new piece. Where SolidCraft leaves the cut body's name on another piece than Fusion,
+the names change places, unless Fusion has a name of its own for one of the two. Picking one body
+or one piece needs SolidCraft 0.69 or newer. When a later step picks the body that is left of
+several a join makes into one, the join names them as its targets, that body first: SolidCraft
+keeps the first target the join meets, or the oldest body when none is named. Dutchman does so
+where SolidCraft would keep another body, or where the order it would take them in isn't known.
+The finished body then has the name and color Fusion keeps. This needs SolidCraft 0.69, and a
+join written as several features is left as it is. A stored body that the finished design no
+longer holds, such as a pasted body that a Combine uses up, gets a name when a later step can
+only be written with it.
+Selecting the same body twice, or a native body reference
 that resolves to no body, is
 not supported yet; Dutchman keeps the final geometry and reports the reason. Bodies a definition
 holds without being placed (stored frames) are placed with the occurrence that inserts them,
