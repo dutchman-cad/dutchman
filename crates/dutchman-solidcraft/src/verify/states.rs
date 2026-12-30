@@ -201,6 +201,69 @@ pub(crate) fn replay(
     }
 }
 
+/// Whether the replay of `design` holds exactly the bodies `stored`: as many, in the same boxes,
+/// and with the volumes and centers of mass the source's are known by. The error says what is
+/// missing. A body that is not known that well on either side is as good as a wrong one. The boxes
+/// have to agree as closely as those of a whole replay: a body cut by a tilted plane can have the
+/// volume, the face count, and nearly the center of one cut square.
+pub(crate) fn shows(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    design: &[u8],
+    stored: &StoredStep,
+) -> Result<(), String> {
+    let eval = match evaluate(cli, timeout, "prefix", design) {
+        Ok(Evaluation::Done(eval)) => eval,
+        Ok(Evaluation::Failed(why)) | Err(why) => {
+            return Err(format!("SolidCraft gave no answer: {why}"))
+        }
+    };
+    // An earlier fillet or moved face may only get its final picks later, and fail here.
+    if let Some(Outcome::Differs(why) | Outcome::Unverified(why)) = timeline_outcome(&eval) {
+        return Err(format!("the replay up to it failed: {why}"));
+    }
+    let replayed = read(&eval).ok_or("SolidCraft could not measure every body there")?;
+    match compare(stored, &replayed) {
+        Agreement::Matches { shape: true } if closely(stored, &replayed) => Ok(()),
+        Agreement::Matches { shape: true } => {
+            Err("the boxes of the bodies agree only roughly there".to_owned())
+        }
+        Agreement::Matches { .. } if stored.complete && replayed.len() > stored.bodies.len() => {
+            Err(format!(
+                "the replay differs: the number of its bodies is {}, and the design stores {}",
+                replayed.len(),
+                stored.bodies.len()
+            ))
+        }
+        // One replayed body that holds several stored ones is not each of them.
+        Agreement::Differs(why) | Agreement::Together { apart: why, .. } => {
+            Err(format!("the replay differs: {why}"))
+        }
+        Agreement::Unknown | Agreement::Compatible | Agreement::Matches { shape: false } => {
+            Err("the bodies are not known closely enough there to compare them".to_owned())
+        }
+    }
+}
+
+/// Whether each stored body has a replayed one of its own with the same shape in the same box,
+/// both boxes of the stored one within the allowance for a position.
+fn closely(stored: &StoredStep, replayed: &[Replayed]) -> bool {
+    let same_box = |want: &MeasuredBody, got: &Replayed| {
+        let allowed = position_allowance(diagonal(got.bounds));
+        want.bounds.as_ref().is_some_and(|bounds| {
+            within(furthest(bounds.outer, got.bounds), allowed)
+                && (bounds.inner).is_some_and(|inner| within(furthest(inner, got.bounds), allowed))
+        })
+    };
+    let mut free: Vec<&Replayed> = replayed.iter().collect();
+    stored.bodies.iter().all(|want| {
+        let found = free.iter().position(|got| {
+            conflict(want, got).is_none() && same_shape(want, got) && same_box(want, got)
+        });
+        found.map(|index| free.swap_remove(index)).is_some()
+    })
+}
+
 /// How far a box corner may be off: the allowance for a box the source states exactly.
 fn allowance(bounds: Corners) -> f64 {
     let (minimum, share) = crate::tolerances::STORED_EXACT;
@@ -734,6 +797,104 @@ fn place(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
     use super::*;
+
+    /// Answers every design with this evaluation, or not at all.
+    #[derive(Debug)]
+    struct Answer(Result<Value, String>);
+    impl SolidCraftEvaluator for Answer {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            self.0.clone()
+        }
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            Err("no commands are needed".into())
+        }
+    }
+
+    #[test]
+    fn only_a_replay_with_exactly_the_stored_bodies_shows_a_step() {
+        let cube = |volume: f64| {
+            serde_json::json!({"volume_mm3": volume, "faces": 6, "center_of_mass": [5, 5, 5],
+                "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}})
+        };
+        let answer = |bodies: Vec<Value>, timeline: Value| {
+            Answer(Ok(
+                serde_json::json!({"bodies": bodies, "timeline": timeline}),
+            ))
+        };
+        let shown = |cli: &Answer, change: fn(&mut StoredStep)| {
+            let mut stored = StoredStep {
+                bodies: vec![cube_at(0.0).0],
+                counted: true,
+                complete: true,
+                may_be_short: false,
+            };
+            change(&mut stored);
+            shows(cli, Duration::from_secs(1), b"design", &stored)
+        };
+        let none = || serde_json::json!([]);
+        let same = answer(vec![cube(1000.0)], none());
+        assert_eq!(shown(&same, |_| {}), Ok(()));
+        let refused = |cli: &Answer, change: fn(&mut StoredStep), part: &str| {
+            let why = shown(cli, change).unwrap_err();
+            assert!(why.contains(part), "{why}");
+        };
+        // Another body, none, or one too many.
+        refused(&answer(vec![cube(900.0)], none()), |_| {}, "differs");
+        refused(&answer(vec![], none()), |_| {}, "0 bodies");
+        let two = answer(vec![cube(1000.0), cube(1000.0)], none());
+        refused(&two, |_| {}, "bodies is 2, and the design stores 1");
+        // One body that holds two of the source's.
+        let joined = serde_json::json!({"volume_mm3": 2000.0, "area_mm2": 1200.0, "faces": 12,
+            "center_of_mass": [30, 5, 5], "bbox": {"min": [0, 0, 0], "max": [60, 10, 10]}});
+        refused(
+            &answer(vec![joined], none()),
+            |step| step.bodies.push(cube_at(50.0).0),
+            "1 body where the source has 2 bodies",
+        );
+        // A stored body known only roughly, or a list that may lack one, shows nothing.
+        refused(&same, |step| step.bodies[0].volume = None, "closely enough");
+        refused(
+            &same,
+            |step| step.bodies[0].volume = Some((1000.0, 50.0)),
+            "closely enough",
+        );
+        refused(&same, |step| step.bodies[0].bounds = None, "closely enough");
+        refused(&same, |step| step.complete = false, "closely enough");
+        // Half of a bar, cut by a tilted plane where the source's cut is square: the volume and
+        // the number of faces are the same, and the center is off by less than its allowance.
+        fn half(step: &mut StoredStep, inner: f64) {
+            let body = &mut step.bodies[0];
+            let to = |x: f64| ([0.0; 3], [x, 50.0, 50.0]);
+            body.bounds = Some(StoredBox {
+                outer: to(500.0),
+                inner: Some(to(inner)),
+            });
+            body.volume = Some((1_250_000.0, 0.1));
+            body.centroid = Some(([250.0, 25.0, 25.0], 1e-6));
+        }
+        let bar = |end: f64, center: f64| {
+            let row = serde_json::json!({"volume_mm3": 1_250_000.0, "area_mm2": 105_045.0,
+                "faces": 6, "center_of_mass": [center, 25, 25],
+                "bbox": {"min": [0, 0, 0], "max": [end, 50, 50]}});
+            answer(vec![row], none())
+        };
+        assert_eq!(shown(&bar(500.0, 250.0), |step| half(step, 500.0)), Ok(()));
+        refused(
+            &bar(504.75, 250.08),
+            |step| half(step, 500.0),
+            "only roughly",
+        );
+        // The source's own box is not known that closely.
+        refused(&bar(500.0, 250.0), |step| half(step, 498.0), "only roughly");
+        // No answer, and a step that fails, with its name.
+        refused(
+            &Answer(Err("timed out".into())),
+            |_| {},
+            "no answer: timed out",
+        );
+        let failed = serde_json::json!([{"name": "Fillet 2", "error": "no such edge"}]);
+        refused(&answer(vec![cube(1000.0)], failed), |_| {}, "Fillet 2");
+    }
 
     const PLACE: Agreement = Agreement::Matches { shape: false };
     const SHAPE: Agreement = Agreement::Matches { shape: true };
