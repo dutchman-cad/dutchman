@@ -368,6 +368,19 @@ fn a_state_after_a_later_step_speaks_before_the_finished_body() {
 }
 
 #[test]
+fn a_step_without_a_state_of_its_own_uses_the_time_kept_for_the_finished_body() {
+    for (comparable, kept) in [(&[][..], 5), (&[3], 2)] {
+        let mut mapping = assumed(&[], &[2, 3]);
+        mapping.result.as_mut().unwrap().comparable = comparable.iter().copied().collect();
+        prove(&mut mapping, &mut |_, id, _, check| match check {
+            ResultCheck::OwnState if id == 3 => Ok(Fit::Exhausted("the time ran out".to_owned())),
+            _ => matches(),
+        });
+        assert_eq!(names(&mapping).len(), kept);
+    }
+}
+
+#[test]
 fn a_finished_body_that_agrees_does_not_excuse_a_wrong_step() {
     // The step after it is not even looked at.
     let mut wrong = assumed(&[], &[2, 3, 4]);

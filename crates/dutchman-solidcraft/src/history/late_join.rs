@@ -294,6 +294,13 @@ pub(super) fn prove(
             Own::Silent if late.only_read => silent.push((*id, late.clone())),
             // The proof it needs anyway decides below.
             Own::Silent => {}
+            // No state is stored that could speak for the step, so nothing is missed. Time is kept
+            // for what decides then.
+            Own::Refutes(Unproven::Exhausted(_)) if !history.comparable.contains(id) => {
+                if late.only_read {
+                    silent.push((*id, late.clone()));
+                }
+            }
             Own::Refutes(why) => {
                 refuted = Some((*id, late.clone(), why.reason(&late.unproven())));
                 break;
