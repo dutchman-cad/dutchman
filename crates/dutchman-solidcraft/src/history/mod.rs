@@ -11460,7 +11460,9 @@ mod end_face_chain_tests {
                 },
                 |_, _| Err(String::new()),
             );
-            assert_eq!(asked, [(5, "last".to_owned())]);
+            // The other end is asked for only where the recorded one doesn't fit.
+            let ends = if matches { 1 } else { 2 };
+            assert_eq!(asked, vec![(5, "last".to_owned()); ends]);
             for row in [2, 4] {
                 let outcome = &mapping.features[row];
                 if matches {
