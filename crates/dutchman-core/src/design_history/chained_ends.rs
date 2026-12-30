@@ -4,10 +4,13 @@ use serde_json::{json, Value};
 
 use super::json::{kind, payload, text};
 
-/// Restates each such end of a Fusion extrude as an end at the picked face.
+/// Set to true on a step whose end was restated here. Nothing in the design says that the faces
+/// beside the picked one play no part, so only a comparison with stored bodies can prove the step.
+const MARK: &str = "neighbors_left_out";
+
+/// Restates each such end of a Fusion extrude as an end at the picked face, and marks the step.
 ///
-/// The faces beside the pick matter only where the profile passes its bounds. Where the source
-/// stores the step's result, the comparison with it shows whether the profile does. The decoder
+/// The faces beside the pick matter only where the profile passes its bounds. The decoder
 /// reports its reading of this option as assumed, and that note stays in the report.
 pub(crate) fn settle(design: &mut Value) {
     let Some(features) = design.get_mut("features").and_then(Value::as_array_mut) else {
@@ -29,15 +32,20 @@ pub(crate) fn settle(design: &mut Value) {
         if kind(span) != Some("between") {
             continue;
         }
+        let mut restated = false;
         for side in ["start", "end"] {
             let limit = span.get_mut(side);
             if let Some(limit) = limit.filter(|limit| kind(limit) == Some("to_geometry")) {
                 if let Some(picks) = limit.pointer_mut("/value/target/picks") {
                     if let Some(picked) = picked_alone(picks) {
                         *picks = picked;
+                        restated = true;
                     }
                 }
             }
+        }
+        if let Some(fields) = feature.as_object_mut().filter(|_| restated) {
+            fields.insert(MARK.to_owned(), Value::Bool(true));
         }
     }
 }
@@ -102,7 +110,9 @@ mod tests {
         for side in ["start", "end"] {
             let mut read = design("f3d:a", "extrude", side, &rule());
             settle(&mut read);
-            assert_eq!(read, design("f3d:a", "extrude", side, &named));
+            let mut stated = design("f3d:a", "extrude", side, &named);
+            stated["features"][0][MARK] = json!(true);
+            assert_eq!(read, stated);
         }
     }
 
@@ -161,6 +171,7 @@ mod tests {
             assert_eq!(row["id"], step);
             let end = &row["definition"]["operation"]["value"]["span"]["end"];
             assert_eq!(end["value"]["target"]["picks"]["kind"], "named");
+            assert_eq!(row[MARK], true);
         }
     }
 

@@ -25,6 +25,9 @@
 //! - `feature.hole-start-face-assumed`, but for the face the step replaces. The other text covers
 //!   holes that were left unread before as well, and does not tell them apart.
 //!
+//! One reading is Dutchman's own: an extrude that ends at a face and the faces beside it is
+//! written with the picked face alone. It has to be proved in the same way.
+//!
 //! Where one code covers old and new readings, the known text of the old one is what exempts it.
 //! A text that cadmpeg words anew therefore counts.
 //!
@@ -64,6 +67,10 @@ pub(super) struct Written {
     /// It is a sweep with an orientation of its own.
     pub oriented: bool,
 }
+
+/// What `dutchman-core` sets on an extrude that the source ends at a face and the faces beside it,
+/// and that is written with the picked face alone.
+const NEIGHBORS_LEFT_OUT: &str = "neighbors_left_out";
 
 const LINK_LENGTH: &str = "/geometry.body-link-length-assumed";
 const RULE_VALUES: &str = "/feature.sheet-metal-rule-values-assumed";
@@ -333,7 +340,8 @@ fn about(loss: &Loss, row: &Value) -> bool {
         .any(|id| names(loss, id))
 }
 
-/// What the decoder newly assumed to read `feature`, or `None` when it reports nothing of it.
+/// What was newly assumed to read `feature`, by the decoder or by Dutchman, or `None` when
+/// nothing says so.
 pub(super) fn reading(
     feature: &Value,
     design: &Value,
@@ -342,6 +350,9 @@ pub(super) fn reading(
 ) -> Option<&'static str> {
     let row = stated(feature, design)?;
     let operation = row.pointer("/definition/operation")?;
+    if row.get(NEIGHBORS_LEFT_OUT).and_then(Value::as_bool) == Some(true) {
+        return Some(FACE_END);
+    }
     let own: Vec<&&Loss> = losses.0.iter().filter(|loss| about(loss, row)).collect();
     NAMED
         .iter()
