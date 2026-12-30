@@ -4412,6 +4412,7 @@ fn face_pattern_of(
         .iter()
         .map(|at| {
             json!({"target": {"kind": "native", "value": {}},
+            "native": {"codec": "f3d", "value": {"kind": "integers", "value": [at]}},
             "resolved": [{"kind": "face", "value": all[*at]["id"]}]})
         })
         .collect();
