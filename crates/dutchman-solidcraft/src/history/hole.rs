@@ -207,16 +207,37 @@ pub(crate) fn map(
     {
         return Err("a blind hole starting on a datum needs SolidCraft 0.60 or newer to preserve its end position".to_owned());
     }
-    // SolidCraft projects sketch-point holes onto the body's entry face. An
-    // absolute end point preserves a datum-referenced flat blind depth across
-    // the air gap between that datum and the material.
-    if definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum")
-        && crate::VersionGate::DirectedThroughHoleSide.supported(ctx.target_version)
-        && hole.get("type").and_then(Value::as_str) == Some("simple")
+    // A selected entry face already proves where the hole starts; a datum does not.
+    let from_datum = definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum")
+        && definition.get("face").is_none_or(Value::is_null);
+    let wall = depth;
+    if from_datum
+        && matches!(
+            hole.get("type").and_then(Value::as_str),
+            Some("counterbore" | "countersink")
+        )
     {
-        if let Some(length) = depth.take() {
-            to = Some(add(position, direction, length));
+        // SolidCraft cuts the recess from the face the hole enters, and an end point does
+        // not move it. Replay has to find that face on the datum.
+        if definition.get("infer_target_face").and_then(Value::as_bool) != Some(true) {
+            let placements = definition
+                .get("placements")
+                .and_then(Value::as_array)
+                .ok_or("its position is not given")?;
+            ctx.blends
+                .push(super::face_profile::datum_hole_entry(placements)?);
         }
+    } else if let Some(length) = depth.filter(|_| from_datum) {
+        if hole.get("type").and_then(Value::as_str) != Some("simple")
+            && !crate::VersionGate::DatumHoleShoulder.supported(ctx.target_version)
+        {
+            return Err("a hole with a drill point starting on a datum needs SolidCraft 0.68 or newer to preserve its end position".to_owned());
+        }
+        // SolidCraft measures a depth from the body's entry face. An absolute end point
+        // keeps the bore's end, or its shoulder when it has a drill point, across the gap
+        // between the datum and the material.
+        to = Some(add(position, direction, length));
+        depth = None;
     }
     if definition.get("taper_angle").is_some_and(|t| !t.is_null()) {
         return Err("a tapered hole is not mapped yet".to_owned());
@@ -237,7 +258,7 @@ pub(crate) fn map(
     if let (Some(depth), Some(fields)) = (depth, out.as_object_mut()) {
         fields.insert("depth".to_owned(), json!(format!("{depth} mm")));
     }
-    let thread_note = tapped.fields(form, depth, ctx, &mut out);
+    let thread_note = tapped.fields(form, wall, depth.is_none(), ctx, &mut out);
     if let Some(fields) = out.as_object_mut() {
         if let Some(points) = points {
             fields.insert("points".to_owned(), points);
@@ -469,11 +490,13 @@ fn cosmetic_thread(specification: Option<&Value>, bore: f64) -> Result<Tapped, S
 
 impl Tapped {
     /// Writes the thread fields the target stores into `out` and returns the note on what of
-    /// the thread does not survive. `depth` is a blind hole's depth to the shoulder.
+    /// the thread does not survive. `depth` is a blind hole's depth to the shoulder, and
+    /// `gap` says that it may start above the material, where SolidCraft's thread starts.
     fn fields(
         self,
         form: &Value,
         depth: Option<f64>,
+        gap: bool,
         ctx: &Context,
         out: &mut Value,
     ) -> Option<String> {
@@ -513,7 +536,7 @@ impl Tapped {
                 );
                 match depth.filter(|_| plain) {
                     Some(wall) if length >= wall - 1e-9 => {}
-                    Some(_) if threads => {
+                    Some(_) if threads && !gap => {
                         fields.insert("thread_depth".to_owned(), json!(format!("{length} mm")));
                     }
                     _ => lost.push(format!("its {length} mm thread length")),
@@ -2015,6 +2038,79 @@ mod tests {
                 }
             );
         }
+    }
+
+    fn on_datum(extra: Value, target: &str) -> (Result<Value, String>, usize) {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = target.parse().unwrap();
+        ctx.planes.insert(
+            "plane".to_owned(),
+            super::super::datum::Frame {
+                origin: [0.0, 0.0, 13.0],
+                normal: [0.0, 0.0, 1.0],
+                x: [1.0, 0.0, 0.0],
+            },
+        );
+        let mut definition = hole(json!({
+            "start": {"kind": "datum", "feature": "plane", "part": null},
+            "placements": [{"kind": "directed", "position": {"x": 3.0, "y": 4.0, "z": 10.0},
+                "direction": {"x": 0.0, "y": 0.0, "z": -1.0}}],
+            "extent": {"kind": "blind", "length": 6.0},
+        }));
+        for (key, value) in extra.as_object().unwrap() {
+            definition[key] = value.clone();
+        }
+        let mapped = map(
+            &json!({"name": "Hole"}),
+            &definition,
+            &mut ctx,
+            &mut Report::default(),
+        );
+        (mapped, ctx.blends.len())
+    }
+
+    #[test]
+    fn a_pointed_hole_from_a_datum_ends_at_its_shoulder() {
+        let angle = std::f64::consts::FRAC_PI_2;
+        for (to_tip, end) in [(false, 7.0), (true, 9.5)] {
+            let bottom = json!({"bottom": {"kind": "angled", "included_angle": angle,
+                "depth_to_tip": to_tip}});
+            let (mapped, _) = on_datum(bottom.clone(), "0.68.0");
+            let mapped = mapped.unwrap();
+            assert_eq!(mapped["hole"]["type"], "drilled");
+            assert!(mapped.get("depth").is_none(), "{mapped}");
+            let z = mapped["to"][2].as_f64().unwrap();
+            assert!((z - end).abs() < 1e-9, "{mapped}");
+            assert!(on_datum(bottom, "0.67.1")
+                .0
+                .unwrap_err()
+                .contains("preserve its end position"));
+        }
+    }
+
+    #[test]
+    fn a_stepped_hole_from_a_datum_waits_for_proof_of_its_entry_face() {
+        for kind in [
+            json!({"kind": "counterbore", "diameter": 8.0, "depth": 2.0}),
+            json!({"kind": "countersink", "diameter": 8.0, "angle": std::f64::consts::FRAC_PI_2}),
+        ] {
+            let shape = json!({"construction": {"kind": "form", "value": {"kind": kind}},
+                "diameter": 5.0});
+            for extent in [
+                json!({"kind": "blind", "length": 6.0}),
+                json!({"kind": "through_all"}),
+            ] {
+                let (mapped, proofs) =
+                    on_datum(json!({"shape": shape, "extent": extent}), "0.60.0");
+                assert!(mapped.unwrap().get("to").is_none());
+                assert_eq!(proofs, 1);
+            }
+        }
+        assert_eq!(on_datum(json!({}), "0.60.0").1, 0);
+        // A flat blind hole keeps the older release it already worked with.
+        assert!(on_datum(json!({}), "0.60.0").0.unwrap()["to"].is_array());
+        assert!(on_datum(json!({}), "0.59.0").0.is_err());
     }
 
     #[test]
