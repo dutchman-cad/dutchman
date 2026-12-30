@@ -297,6 +297,47 @@ impl<'a> Sketches<'a> {
         Ok(selected)
     }
 
+    /// Whether a profile is proven to be one region, holes included, so that sweeping it makes
+    /// one solid.
+    pub(super) fn one_region(&self, selection: Option<&Value>) -> bool {
+        let Some(selection) = selection else {
+            return false;
+        };
+        let named = |selection: &Value| -> Option<(String, Value)> {
+            let [pick] = selection.pointer("/picks/value")?.as_array()?.as_slice() else {
+                return None;
+            };
+            let target = pick.get("target")?.clone();
+            let sketch = match kind(&target)? {
+                "sketch" => payload(&target).as_str()?,
+                "sketch_region" | "sketch_loop_region" => text(payload(&target), "sketch")?,
+                _ => return None,
+            }
+            .to_owned();
+            Some((sketch, target))
+        };
+        let Some((sketch, _)) = named(selection) else {
+            return false;
+        };
+        let Some((_, target)) = self
+            .profile_selection(selection, &sketch)
+            .ok()
+            .as_ref()
+            .and_then(named)
+        else {
+            return false;
+        };
+        if let Some(region) = payload(&target).get("region") {
+            return self
+                .resolve_regions(&sketch, region, true)
+                .is_ok_and(|regions| regions.len() == 1);
+        }
+        let curves = self.without_helpers(&sketch, &self.solid_boundary(&sketch));
+        self.curve_boundary(&sketch, &curves)
+            .and_then(|curves| self.prove_curve_boundary(&sketch, &curves))
+            .is_ok_and(|loops| matches!(loops, Loops::One(_) | Loops::Holed { .. }))
+    }
+
     /// The regions a boundary of whole curves states. Whether a feature takes more than one is
     /// decided where its selection is resolved.
     fn prove_curve_boundary(&self, sketch: &str, boundary: &Value) -> Result<Loops, String> {

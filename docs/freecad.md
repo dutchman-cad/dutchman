@@ -80,6 +80,18 @@ container.
   and newer. Thicknesses (shells), bounded entry recesses with drill points on older
   targets, and unproven revolution sweep sides stop the history; the original geometry
   stays visible, and the report names the first blocker.
+- **Part Booleans** (Cut, Fuse, MultiFuse, Common, and MultiCommon) keep their steps when each
+  operand is one earlier object of the same part that is one solid: a primitive, a Part
+  extrusion or revolution, or another Boolean, at any depth. Each becomes one or more SolidCraft Combines.
+  An object that is also shown, or that a later step uses, stays: a tool is kept, and a base is
+  copied first. When a Boolean has some tools that stay and some that don't, it becomes two
+  Combines, the one that uses up its tools first. A placement on the Boolean itself becomes a
+  Move after it. Copies and Moves need SolidCraft 0.45 or newer. A fusion that the file keeps
+  as separate solids stays as separate bodies when none of its objects meet. A fusion with
+  both touching and separate groups, or a cut or common that states several result bodies,
+  keeps the saved shape with a named refusal. Mixed resolved and step-only operands also
+  keep the saved shape. Booleans with fully resolved operands retain their existing mapping. Any other operand
+  stops the history, and the report names the object and the reason.
 
 Hidden container visibility takes precedence over a child's own shown flag, including
 nested Parts, groups, and PartDesign Bodies. A body hidden only by its source container can still supply a separately shown occurrence.

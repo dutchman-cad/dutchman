@@ -23,14 +23,15 @@ const KEYS: &[&str] = &[
 ];
 
 /// Where a primitive stands: its origin and axes in the model.
-struct Frame {
-    origin: [f64; 3],
-    x: [f64; 3],
-    y: [f64; 3],
-    z: [f64; 3],
+pub(super) struct Frame {
+    pub(super) origin: [f64; 3],
+    pub(super) x: [f64; 3],
+    pub(super) y: [f64; 3],
+    pub(super) z: [f64; 3],
 }
 
-fn frame(value: &Value) -> Result<Frame, String> {
+/// The frame `value` states in its `placement`, or the model's own when it states none.
+pub(super) fn frame(value: &Value) -> Result<Frame, String> {
     let Some(placement) = value.get("placement") else {
         return Ok(Frame {
             origin: [0.0; 3],

@@ -761,6 +761,17 @@ The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs
 private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
 and dimensions are invented in code; no additional native file is stored.
 
+`../all/freecad_booleans.rs` authors a complete FCStd ZIP in memory with Cut, Fuse,
+MultiFuse, Common, and MultiCommon object links. Four boxes and five Booleans use
+invented dimensions. The saved final box BREP is reused from the existing
+synthetic `core_design_product.FCStd` fixture; each object has its own saved
+shape member and the consumed objects are hidden. A second case compares primitive and Boolean placement frames from the
+same native placement properties. No external design or new binary fixture is used.
+
+The Part Boolean replay tests in `dutchman-solidcraft/tests/all/history.rs` build
+all recipes in code. Saved cubes used for visibility and multi-body refusal
+checks come from `cadmpeg_ir::examples::unit_cube()`, translated in memory.
+
 The mirrored-placement checks in `crates/dutchman-solidcraft/tests/all/assembly.rs`
 build an invented L plate with a square blind hole entirely in code. The boundary
 uses planar faces and straight edges; the optional history extrudes the L and cuts
