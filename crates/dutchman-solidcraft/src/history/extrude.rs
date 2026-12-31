@@ -1132,9 +1132,9 @@ fn map_ends(
         return Err("a draft whose direction only the stored result settles is not supported yet on an extrude written as two features".to_owned());
     }
     let result_samples = if translated_start {
-        Some(start_result_samples(feature, ctx)?)
+        Some(start_result_samples(feature, ctx, &BTreeSet::new())?)
     } else if unsettled_draft {
-        Some(start_result_samples(feature, ctx).map_err(|_| {
+        Some(start_result_samples(feature, ctx, &BTreeSet::new()).map_err(|_| {
             "the source does not settle which way its draft leans, and it stores no single result to check it against; this is not supported yet"
                 .to_owned()
         })?)
@@ -2434,9 +2434,67 @@ fn shows_a_change(compared: &[&Value], state: &Value, before: &Value, after: &Va
     })
 }
 
+/// Leaves the edges of the bodies `elsewhere`, which belong to other components, out of the
+/// samples that `emitted` is held against: the state a source stores after a step holds the
+/// bodies of the whole design, and this history rebuilds only its own. Every other edge stays.
+/// So do all of them when what is left shows nothing that the step made: earlier steps alone
+/// would then pass the check.
+pub(super) fn keep_own_samples(
+    emitted: &mut Value,
+    feature: &Value,
+    ctx: &Context,
+    elsewhere: &BTreeSet<String>,
+) {
+    if elsewhere.is_empty() {
+        return;
+    }
+    let Some(samples) = emitted.get_mut(RESULT_SAMPLES) else {
+        return;
+    };
+    if let Ok(own) = start_result_samples(feature, ctx, elsewhere) {
+        if shows_the_step(&own, feature, ctx) {
+            *samples = json!(own);
+        }
+    }
+}
+
+/// Whether one of `samples` is no edge sample of the state right before `feature`. `false` when
+/// the source does not store both whole shapes right beside the step: in a state from further
+/// away, or one that leaves bodies out, another step's edges would look new.
+fn shows_the_step(samples: &[Value], feature: &Value, ctx: &Context) -> bool {
+    feature
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.states()?.shapes_around(id).ok())
+        .is_some_and(|(before, _)| adds_a_sample(samples, &before))
+}
+
+/// Whether one of `samples` is no edge sample of the shape `before`. A stored state keeps the
+/// records of the edges a step leaves alone, so their samples are the same.
+fn adds_a_sample(samples: &[Value], before: &Value) -> bool {
+    let Some(edges) = before.get("edge_geometry").and_then(Value::as_array) else {
+        return false;
+    };
+    let known: BTreeSet<String> = edges
+        .iter()
+        .flat_map(|edge| ["start", "interior", "end"].map(|key| edge.get(key)))
+        .flatten()
+        .map(Value::to_string)
+        .collect();
+    samples
+        .iter()
+        .any(|sample| !known.contains(&sample.to_string()))
+}
+
 /// Validate the one prescribed construction against this source checkpoint,
 /// never against a later state and never by trying other draft conventions.
-fn start_result_samples(feature: &Value, ctx: &Context) -> Result<Vec<Value>, String> {
+/// Edges that border only faces of the bodies `elsewhere` are left out, and so are edges saved on
+/// their own ([`saved_edge`]).
+fn start_result_samples(
+    feature: &Value,
+    ctx: &Context,
+    elsewhere: &BTreeSet<String>,
+) -> Result<Vec<Value>, String> {
     let mut states: Vec<&Value> = ctx
         .arena("feature_result_topologies")
         .iter()
@@ -2487,7 +2545,27 @@ fn start_result_samples(feature: &Value, ctx: &Context) -> Result<Vec<Value>, St
         .and_then(Value::as_array)
         .filter(|edges| !edges.is_empty() && edges.len() <= 10_000)
         .ok_or("a displaced extrusion start needs 1 to 10000 stored source result edges")?;
-    let compared: Vec<&Value> = edges.iter().filter(|edge| !saved_edge(edge)).collect();
+    // The faces of those bodies. An edge that borders no face, or a face without a known owner,
+    // is held against the result like any other.
+    let foreign: BTreeSet<&str> = face_bodies(state)
+        .into_iter()
+        .filter(|(_, body)| elsewhere.contains(*body))
+        .map(|(face, _)| face)
+        .collect();
+    let of_another = |edge: &Value| {
+        edge.get("faces")
+            .and_then(Value::as_array)
+            .is_some_and(|faces| {
+                !faces.is_empty()
+                    && faces
+                        .iter()
+                        .all(|face| face.as_str().is_some_and(|face| foreign.contains(face)))
+            })
+    };
+    let compared: Vec<&Value> = edges
+        .iter()
+        .filter(|edge| !saved_edge(edge) && !of_another(edge))
+        .collect();
     // Edges of bodies the step left alone would match without it. That was not looked at before
     // any edge was left out, and stays so where the source does not store both shapes.
     if compared.len() < edges.len() {
@@ -3481,7 +3559,7 @@ mod tests {
         }]});
         let model = json!({"feature_result_topologies":[result]});
         assert_eq!(
-            start_result_samples(&feature, &Context::testing(&model)).unwrap(),
+            start_result_samples(&feature, &Context::testing(&model), &BTreeSet::new()).unwrap(),
             vec![point.clone(), point.clone(), point]
         );
         for results in [
@@ -3490,7 +3568,10 @@ mod tests {
             json!([{"output_of":"test:extrude","edge_geometry":[{"start":{}}]}]),
         ] {
             let model = json!({"feature_result_topologies":results});
-            assert!(start_result_samples(&feature, &Context::testing(&model)).is_err());
+            assert!(
+                start_result_samples(&feature, &Context::testing(&model), &BTreeSet::new())
+                    .is_err()
+            );
         }
     }
 
@@ -3508,7 +3589,8 @@ mod tests {
         let heights = |edges: Vec<Value>| -> Result<Vec<f64>, String> {
             let model = json!({"feature_result_topologies":[
                 {"output_of":"test:extrude","edge_geometry":edges}]});
-            let samples = start_result_samples(&feature, &Context::testing(&model))?;
+            let samples =
+                start_result_samples(&feature, &Context::testing(&model), &BTreeSet::new())?;
             let mut heights: Vec<f64> = samples
                 .iter()
                 .map(|point| point["z"].as_f64().unwrap())
@@ -3593,7 +3675,7 @@ mod tests {
         let mut ctx = Context::testing(&model);
         ctx.set_source(&source);
         let feature = json!({"id": "test:design:feature#2", "ordinal": 2});
-        start_result_samples(&feature, &ctx).map(|samples| samples.len())
+        start_result_samples(&feature, &ctx, &BTreeSet::new()).map(|samples| samples.len())
     }
 
     #[test]
@@ -3629,6 +3711,68 @@ mod tests {
         assert!(!shows(&edge(5.0, "b")));
         // A face without a known body shows nothing.
         assert!(!shows(&edge(1.0, "c")));
+    }
+
+    #[test]
+    fn result_samples_leave_out_only_the_edges_of_bodies_elsewhere() {
+        let feature = json!({"id":"test:extrude", "ordinal":1});
+        let edge = |z: f64, faces: Value| {
+            let point = json!({"x":0.0,"y":0.0,"z":z});
+            json!({"start":point,"interior":point,"end":point,"faces":faces})
+        };
+        let model = json!({"feature_result_topologies":[{"output_of":"test:extrude",
+        "face_owners":[{"face":"own","body":"part"}, {"face":"other","body":"beside"}],
+        "edge_geometry":[
+            edge(1.0, json!(["own", "own"])),
+            edge(2.0, json!(["other", "other"])),
+            // Edges that nothing shows to be of the other body alone.
+            edge(3.0, json!(["own", "other"])),
+            edge(4.0, json!([])),
+            edge(5.0, json!(["unowned"])),
+        ]}]});
+        let ctx = Context::testing(&model);
+        let samples = |elsewhere: &[&str]| -> Vec<Value> {
+            let elsewhere = elsewhere.iter().map(|id| (*id).to_owned()).collect();
+            start_result_samples(&feature, &ctx, &elsewhere).unwrap()
+        };
+        let heights = |elsewhere: &[&str]| -> Vec<f64> {
+            let mut heights: Vec<f64> = samples(elsewhere)
+                .iter()
+                .map(|point| point["z"].as_f64().unwrap())
+                .collect();
+            heights.dedup();
+            heights
+        };
+        assert_eq!(heights(&[]), [1.0, 2.0, 3.0, 4.0, 5.0]);
+        assert_eq!(heights(&["beside"]), [1.0, 3.0, 4.0, 5.0]);
+        assert_eq!(heights(&["unknown"]), [1.0, 2.0, 3.0, 4.0, 5.0]);
+
+        // What is left has to show the step: an edge the shape before it lacks.
+        let own = samples(&["beside"]);
+        let shape = |heights: &[f64]| {
+            let edges: Vec<Value> = heights.iter().map(|z| edge(*z, json!([]))).collect();
+            json!({"edge_geometry":edges})
+        };
+        assert!(adds_a_sample(&own, &shape(&[3.0])));
+        assert!(!adds_a_sample(&own, &shape(&[1.0, 3.0, 4.0, 5.0])));
+        assert!(!adds_a_sample(&own, &json!({})));
+        // Without a stored shape before the step, every edge stays.
+        let mut emitted = json!({RESULT_SAMPLES: samples(&[])});
+        let elsewhere = BTreeSet::from(["beside".to_owned()]);
+        keep_own_samples(&mut emitted, &feature, &ctx, &elsewhere);
+        assert_eq!(emitted[RESULT_SAMPLES], json!(samples(&[])));
+
+        // With no edge left there is nothing to prove the step by, so every edge stays.
+        let model = json!({"feature_result_topologies":[{"output_of":"test:extrude",
+            "face_owners":[{"face":"other","body":"beside"}],
+            "edge_geometry":[edge(2.0, json!(["other"]))]}]});
+        let ctx = Context::testing(&model);
+        let elsewhere = BTreeSet::from(["beside".to_owned()]);
+        assert!(start_result_samples(&feature, &ctx, &elsewhere).is_err());
+        let all = start_result_samples(&feature, &ctx, &BTreeSet::new()).unwrap();
+        let mut emitted = json!({RESULT_SAMPLES: all});
+        keep_own_samples(&mut emitted, &feature, &ctx, &elsewhere);
+        assert_eq!(emitted[RESULT_SAMPLES], json!(all));
     }
 
     #[test]

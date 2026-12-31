@@ -118,6 +118,12 @@ pub(crate) trait Host {
         None
     }
 
+    /// The bodies a Fusion design stores right after the source feature with this id that
+    /// certainly belong to another component, so that this history never builds them.
+    fn elsewhere(&mut self, _feature: &str) -> std::collections::BTreeSet<String> {
+        std::collections::BTreeSet::new()
+    }
+
     /// What to do with the extrude of this source feature id, when the check rejected its
     /// whole sketch in an earlier pass over the same design.
     fn retry(&mut self, _feature: &str) -> Option<whole_sketch::Retry> {

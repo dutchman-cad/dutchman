@@ -4236,6 +4236,10 @@ impl history::infer::Host for Measuring<'_, '_> {
         history::stored_states::exact(&self.stored.after(self.model, feature)?)
     }
 
+    fn elsewhere(&mut self, feature: &str) -> std::collections::BTreeSet<String> {
+        self.stored.elsewhere(self.model, feature)
+    }
+
     fn start_search(&mut self, budget: Duration) -> bool {
         self.search = None;
         if self.writer.memory_refusal().is_some() {

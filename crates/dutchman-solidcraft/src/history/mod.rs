@@ -4350,6 +4350,16 @@ fn map_into(
             .skip(before)
             .rev()
             .find_map(|emitted| emitted.get("id").and_then(Value::as_u64));
+        for emitted in history.features.iter_mut().skip(before) {
+            if emitted.get(extrude::RESULT_SAMPLES).is_some() {
+                let elsewhere = feature
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(|id| check.elsewhere(id))
+                    .unwrap_or_default();
+                extrude::keep_own_samples(emitted, feature, &ctx, &elsewhere);
+            }
+        }
         for emitted in history.features.iter().skip(before) {
             if let Some(id) = emitted.get("id").and_then(Value::as_u64) {
                 if let Some(kind) = measured {
@@ -9840,6 +9850,113 @@ mod tests {
                 .status,
             FeatureStatus::Blocked
         );
+    }
+
+    /// Says that the bodies `0` belong to another component.
+    struct Beside(&'static [&'static str]);
+
+    impl infer::Host for Beside {
+        fn fit(
+            &mut self,
+            _: &History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> infer::Fit {
+            infer::Fit::Unknown
+        }
+
+        fn elsewhere(&mut self, _: &str) -> std::collections::BTreeSet<String> {
+            self.0.iter().map(|id| (*id).to_owned()).collect()
+        }
+    }
+
+    #[test]
+    fn a_mapped_extrude_is_not_held_against_the_bodies_of_other_components() {
+        // A drafted extrude that starts 7 mm above its sketch. After it, the source stores a cube
+        // the extrude made and one 500 mm away along X, which stands there before it too.
+        let lit = |value: f64| json!({"kind":"literal","value":value});
+        let span = |length: f64| {
+            json!({"kind":"between","start":{"kind":"at_origin"},
+                "end":{"kind":"amount","value":lit(length)}})
+        };
+        let mut raised = design::extrude(1, Some(span(2.0)), json!({"kind":"new_body"}));
+        raised["value"]["origin"] = json!({"kind":"offset","value":lit(7.0)});
+        raised["value"]["draft"] =
+            json!({"end":lit(0.1),"neutral":"origin","holes":{"kind":"with_region"}});
+        let mut model = design::with_design(
+            cube(),
+            vec![
+                design::feature(
+                    1,
+                    "Block",
+                    design::extrude(1, Some(span(1.0)), json!({"kind":"new_body"})),
+                ),
+                design::feature(2, "Raised", raised),
+            ],
+            vec![design::square_sketch(1, 1, 1.0)],
+            Vec::new(),
+        );
+        let shape =
+            serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+        let copy = |space: &str, by: f64| -> Value {
+            let text = shape.to_string().replace("synthetic:cube:", space);
+            let mut copy: Value = serde_json::from_str(&text).unwrap();
+            for (arena, key) in [
+                ("points", "/position/x"),
+                ("surfaces", "/geometry/value/origin/x"),
+                ("curves", "/geometry/value/origin/x"),
+            ] {
+                for row in copy[arena].as_array_mut().unwrap() {
+                    let x = row.pointer_mut(key).unwrap();
+                    *x = json!(x.as_f64().unwrap() + by);
+                }
+            }
+            copy
+        };
+        let beside = copy("synthetic:beside:", 500.0);
+        let mut after = beside.clone();
+        for (arena, rows) in copy("synthetic:made:", 0.0).as_object().unwrap() {
+            after[arena]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.as_array().unwrap().iter().cloned());
+        }
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let state = |n: u32, records: &Value| {
+            json!({"id":format!("test:design:evaluation#{n}"),"scope":scope,"status":"current",
+                "of":{"kind":"state","value":{"kind":"after",
+                    "value":{"kind":"feature","value":design::feature_id(n)}}},
+                "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],
+                    "names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}})
+        };
+        wire["design"]["evaluations"] = json!([state(1, &beside), state(2, &after)]);
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        // The places along X of the edges the extrude is held against.
+        let held = |beside: &'static [&'static str]| -> Vec<f64> {
+            let mapping = map_with_profile_check(
+                &model,
+                &mut Report::default(),
+                crate::SolidCraftVersion::default(),
+                true,
+                &mut Beside(beside),
+                None,
+            );
+            let reasons: Vec<_> = mapping.features.iter().map(|f| f.reason.clone()).collect();
+            let history = mapping.result.unwrap();
+            let samples = history
+                .features
+                .iter()
+                .find_map(|feature| feature.get(extrude::RESULT_SAMPLES))
+                .unwrap_or_else(|| panic!("no samples: {reasons:?}"));
+            let rows = samples.as_array().unwrap().iter();
+            rows.map(|point| point["x"].as_f64().unwrap()).collect()
+        };
+        assert!(held(&[]).iter().any(|x| *x >= 500.0));
+        let own = held(&["synthetic:beside:body#0"]);
+        assert!(!own.is_empty());
+        assert!(own.iter().all(|x| *x < 500.0), "{own:?}");
     }
 
     #[test]

@@ -1958,8 +1958,13 @@ changes. cadmpeg gives each as a wire body of its own that holds nothing else. N
 them, so this check leaves them out. It leaves out none where the stored shape shows that a part of
 a body could not be read, because a face may be missing there. And when it leaves some out, one of
 the edges it still compares has to be of a body that the extrusion made or changed, where the
-source stores the shapes before and after it. All other edges are compared, except those whose
-curve or ends can't be read; those were never part of this check.
+source stores the shapes before and after it. Edges whose curve or ends can't be read were never
+part of this check.
+The checkpoint can also hold bodies of other components, which the part never rebuilds. Edges of
+bodies that certainly belong to another component, and that no step of this part made, are left out
+too. That needs the whole shapes stored right before and right after the extrusion, and among the
+edges that are left one that the shape before doesn't have; otherwise these edges are compared as
+well. All other edges are compared.
 
 A cut with a draft, and a drafted extrusion that starts away from its sketch plane, state
 an angle whose direction is not settled by the file alone. The angle is read as on an

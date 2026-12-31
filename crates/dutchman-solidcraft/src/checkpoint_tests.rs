@@ -1564,6 +1564,82 @@ fn the_last_of_several_cuts_without_a_region_must_leave_a_body() {
     assert!(check(false, 1).unwrap_err().contains("no recorded result"));
 }
 
+/// The mapper asks the writer which bodies are another component's.
+#[test]
+fn the_writer_names_the_bodies_of_other_components_beside_a_part() {
+    use crate::history::infer::Host as _;
+    use crate::testing::design;
+    const OTHER: &str = "test:design:product-definition#other";
+    let shape = serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+    let copy = |space: &str| -> Value {
+        serde_json::from_str(&shape.to_string().replace("synthetic:cube:", space)).unwrap()
+    };
+    let (mut both, beside) = (copy("synthetic:own:"), copy("synthetic:beside:"));
+    for (arena, rows) in beside.as_object().unwrap() {
+        let more = rows.as_array().unwrap().iter().cloned();
+        both[arena].as_array_mut().unwrap().extend(more);
+    }
+    let mut whole = design::with_design(
+        crate::testing::cube(),
+        vec![
+            design::native(1, "Beside", "f3d:Align"),
+            design::native(2, "Own", "f3d:Align"),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+    let mut wire = dutchman_core::ir_wire::to_value(&whole.ir).unwrap();
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    wire["geometry"] = both.clone();
+    let part = |id: &Value, body: &str| {
+        json!({"id":id,"storage":{"kind":"embedded"},"bom_properties":{},"bodies":[body],
+            "occurrences":[],"instance_bodies":[]})
+    };
+    wire["model"]["product_definitions"] = json!([
+        part(&scope, "synthetic:own:body#0"),
+        part(&json!(OTHER), "synthetic:beside:body#0")
+    ]);
+    // The first step makes the body of the other component, the second that of the part.
+    let state = |n: u32, records: &Value| {
+        json!({"id":format!("test:design:evaluation#{n}"),"scope":scope,"status":"current",
+            "of":{"kind":"state","value":{"kind":"after",
+                "value":{"kind":"feature","value":design::feature_id(n)}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],
+                "names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}})
+    };
+    wire["design"]["evaluations"] = json!([state(1, &beside), state(2, &both)]);
+    let source = whole.ir.source.clone();
+    *whole.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    whole.ir.source = source;
+    let mut own = whole.clone();
+    own.ir.fragment = true;
+    own.ir.geometry = serde_json::from_value(copy("synthetic:own:")).unwrap();
+    own.ir
+        .design
+        .features
+        .retain(|feature| feature.id.as_str() == design::feature_id(2));
+    let writer = SolidCraftWriter::new();
+    let stored = DesignStates::new(&whole, &[], true);
+    let mut measuring = Measuring {
+        writer: &writer,
+        model: &own,
+        step: "",
+        progress: None,
+        stored: &stored,
+        search: None,
+        rejected: None,
+        choices: Default::default(),
+        clock: Default::default(),
+        readings: Default::default(),
+        rebuilds: Default::default(),
+    };
+    let found: Vec<String> = measuring
+        .elsewhere(&design::feature_id(2))
+        .into_iter()
+        .collect();
+    assert_eq!(found, ["synthetic:beside:body#0"]);
+}
+
 #[test]
 fn a_flange_search_evaluates_the_original_once() {
     use crate::history::infer::Host as _;
