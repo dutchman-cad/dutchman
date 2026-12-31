@@ -4165,7 +4165,18 @@ fn map_into(
                 }
                 history.features.push(mapped);
                 if of_fusion(feature) {
-                    survivor::keep(feature, before, &mut ctx, &mut history, &params, check);
+                    // A step that waits for a proof may not rebuild yet.
+                    let waits =
+                        ctx.blends.len() > blends || ctx.terminal_faces.len() > terminal_faces;
+                    survivor::keep(
+                        feature,
+                        before,
+                        waits,
+                        &mut ctx,
+                        &mut history,
+                        &params,
+                        check,
+                    );
                 }
                 if operation(feature).get("both_sides").is_some() {
                     hole_sides::note(&mut history, before);

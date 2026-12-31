@@ -181,9 +181,10 @@ The finished body then has the name and color Fusion keeps. This needs SolidCraf
 join written as several features is left as it is. A join that takes every body may also take
 bodies that one extrude, revolve, loft, or sweep made together and that no later step picks. Those
 have no names. When the join uses up all of them, they get names in any order. SolidCraft's replay
-up to the join first has to have as many bodies as the join takes, with the expected names; their
-shapes are not compared. Each history gets up to 4 such replays of its own, which share 60
-SolidCraft calls and 30 seconds. The join stays without targets where the replay differs, where it
+of the join first has to leave exactly the bodies Fusion has after it, by name; their shapes are
+not compared. For a join that waits for another check, the replay ends right before it and has to
+have as many bodies as the join takes. Each history gets up to 4 such replays of its own, which
+share 30 seconds. The join stays without targets where the replay differs, where it
 is not known which body SolidCraft would keep, or where a sheet lies beside the solids. A stored
 body that the finished design no
 longer holds, such as a pasted body that a Combine uses up, gets a name when a later step can

@@ -11,7 +11,7 @@
 //! In place of a join without targets, such a list has to name every body. Bodies a step made
 //! together have no names when no later step picks one ([`super::made_together`]). If all of them
 //! end in the join, it does not matter which is which, so they get names in any order once a
-//! replay shows that SolidCraft has as many bodies there as the join takes ([`Named`]).
+//! replay shows that the join then leaves the bodies the source has after it ([`Named`]).
 
 use std::collections::BTreeSet;
 
@@ -24,12 +24,13 @@ use super::{infer, Context, History};
 const MAX_BODIES: usize = 256;
 
 /// Puts the body the source keeps first among the targets of the join `feature`, which was just
-/// written as the features of `history` from `first` on. The step is left as it is when it is no
+/// written as the features of `history` from `first` on, and `waits` for a proof or not. The step is left as it is when it is no
 /// single join, when SolidCraft keeps that body anyway, when no later step picks it, or when a
 /// body has no proven name.
 pub(super) fn keep(
     feature: &Value,
     first: usize,
+    waits: bool,
     ctx: &mut Context,
     history: &mut History,
     params: &[Value],
@@ -60,7 +61,8 @@ pub(super) fn keep(
     let targets = match in_order(feature, listed, earlier, &[], ctx) {
         Some(targets) => targets,
         None if listed.is_none() => {
-            let Some(named) = Named::find(feature, earlier, history, params, ctx, check) else {
+            let Some(named) = Named::find(feature, first, waits, history, params, ctx, check)
+            else {
                 return;
             };
             for (row, given) in history.features.iter_mut().zip(named.rows) {
@@ -92,10 +94,13 @@ struct Named {
 
 impl Named {
     /// `None` unless a later step picks the body that stays, SolidCraft would keep another one,
-    /// and a replay of the features `earlier` has as many bodies as the join takes, so named.
+    /// and a replay shows the names right. After the join, the bodies it uses up are gone and all
+    /// others are left. If the join `waits` for a proof, the replay ends before it and has to
+    /// have all the bodies it takes.
     fn find(
         feature: &Value,
-        earlier: &[Value],
+        first: usize,
+        waits: bool,
         history: &History,
         params: &[Value],
         ctx: &Context,
@@ -104,6 +109,7 @@ impl Named {
         if ctx.nameless.is_empty() {
             return None;
         }
+        let earlier = history.features.get(..first)?;
         let held = held_bodies(feature, ctx)?;
         let step = feature.get("id")?.as_str()?;
         let states = ctx.states()?;
@@ -133,16 +139,33 @@ impl Named {
             let ids = steps.into_iter().filter_map(|row| row.get("id")?.as_str());
             check.assumed_keeps(ids.map(str::to_owned).collect());
         } else {
-            let last = rows
+            let mut tried = history.clone();
+            for (row, named) in tried.features.iter_mut().zip(&rows) {
+                row.clone_from(named);
+            }
+            if waits {
+                let builds =
+                    |row: &Value| row.get("type").and_then(Value::as_str) != Some("sketch");
+                let last = rows.iter().rposition(builds)?;
+                tried.features.truncate(last.saturating_add(1));
+            } else {
+                let join = tried.features.last_mut()?.as_object_mut()?;
+                join.insert("targets".to_owned(), json!(targets));
+            }
+            // The targets that stay come first, then those the join uses up.
+            let used = held.iter().filter(|id| gone.contains(**id)).count();
+            let used = stays.len()..stays.len().saturating_add(used);
+            let left: Vec<&String> = targets
                 .iter()
-                .rposition(|row| row.get("type").and_then(Value::as_str) != Some("sketch"))?;
-            let mut before = history.clone();
-            before.features = rows.get(..=last)?.to_vec();
-            let prefix = infer::prefix(&before, ctx, params);
+                .enumerate()
+                .filter(|(at, _)| waits || !used.contains(at))
+                .map(|(_, name)| name)
+                .collect();
+            let prefix = infer::prefix(&tried, ctx, params);
             let id = prefix.features.last()?.get("id")?.as_u64()?;
             let replay = check.rebuilt(&prefix, id, Allowed::Joins).ok()?;
-            let has = |name: &String| replay.bodies.iter().any(|(body, _)| body == name);
-            if replay.bodies.len() != targets.len() || !targets.iter().all(has) {
+            let has = |name: &&String| replay.bodies.iter().any(|(body, _)| body == *name);
+            if replay.bodies.len() != left.len() || !left.iter().all(has) {
                 return None;
             }
         }
@@ -410,6 +433,7 @@ mod tests {
         keep(
             &model["features"][1],
             1,
+            false,
             &mut ctx,
             &mut history,
             &[],
@@ -484,17 +508,19 @@ mod tests {
 
     const UP: &str = "synthetic:up:body#0";
 
-    /// SolidCraft, which makes the blocks of each feature at these X positions, in this order. It
-    /// answers `joins` times before a join.
+    /// SolidCraft, which makes the blocks of each feature at these X positions, in this order, and
+    /// joins them if the history ends with a join. It answers `joins` times about joins.
     struct Blocks {
         made: Vec<Vec<f64>>,
         joins: usize,
-        /// How often it was asked to tell bodies apart, and before a join.
+        /// How often it was asked to tell bodies apart, and about a join.
         asked: [usize; 2],
+        /// Whether the join keeps the last of its targets in place of the first.
+        keeps_last: bool,
     }
 
     impl Blocks {
-        fn replay(&self, prefix: &History, after: u64) -> crate::verify::Replay {
+        fn replay(&self, prefix: &History, after: u64) -> Result<crate::verify::Replay, String> {
             assert_eq!(prefix.features.last().unwrap()["id"], after);
             let mut bodies: Vec<(String, [Block<'_>; 1])> = Vec::new();
             for (row, made) in prefix.features.iter().zip(&self.made) {
@@ -506,11 +532,27 @@ mod tests {
                     ));
                 }
             }
+            let targets = &prefix.features.last().unwrap()["targets"];
+            if let Some(targets) = targets.as_array() {
+                let has = |target: &Value| bodies.iter().any(|(name, _)| target == name.as_str());
+                if !targets.iter().all(has) {
+                    return Err("unknown body".to_owned());
+                }
+                let kept = if self.keeps_last {
+                    targets.last()
+                } else {
+                    targets.first()
+                };
+                bodies.retain(|(name, _)| {
+                    let own = json!(name);
+                    kept == Some(&own) || !targets.contains(&own)
+                });
+            }
             let bodies: Vec<(&str, &[Block<'_>])> = bodies
                 .iter()
                 .map(|(name, block)| (name.as_str(), block.as_slice()))
                 .collect();
-            replay(&bodies)
+            Ok(replay(&bodies))
         }
     }
 
@@ -537,7 +579,7 @@ mod tests {
             } else {
                 self.asked[0] += 1;
             }
-            Ok(self.replay(prefix, after))
+            self.replay(prefix, after)
         }
     }
 
@@ -546,6 +588,7 @@ mod tests {
             made: vec![vec![-50.0, 50.0], vec![100.0, 200.0]],
             joins: 1,
             asked: [0, 0],
+            keeps_last: false,
         }
     }
 
@@ -596,6 +639,18 @@ mod tests {
         between: &[Value],
         change: impl Fn(&mut Value),
     ) -> [Value; 3] {
+        whole_waiting(false, after, picked, host, between, change)
+    }
+
+    /// [`whole`], where the join `waits` for a proof or not.
+    fn whole_waiting(
+        waits: bool,
+        after: &[(&str, f64)],
+        picked: &[&str],
+        host: &mut infer::Check<'_>,
+        between: &[Value],
+        change: impl Fn(&mut Value),
+    ) -> [Value; 3] {
         let first = [("left", -50.0), ("right", 50.0)];
         let [left, right] = first;
         let source = stored(&[
@@ -623,7 +678,7 @@ mod tests {
             .features
             .push(json!({"id": 3, "type": "extrude", "operation": "join"}));
         let join = &model["features"][2];
-        keep(join, at, &mut ctx, &mut history, &[], host);
+        keep(join, at, waits, &mut ctx, &mut history, &[], host);
         let of = |at: usize, key: &str| history.features[at][key].clone();
         let rows = [of(0, "body_names"), of(1, "body_names"), of(at, "targets")];
         // No later body gets a name that was given.
@@ -648,6 +703,19 @@ mod tests {
         assert_eq!(rows, all_named());
         // Its replay is none of those that tell bodies apart.
         assert_eq!(host.asked, [1, 1]);
+    }
+
+    #[test]
+    fn the_replay_shows_which_body_the_join_leaves() {
+        let together = [json!(["Body 1", "Body 2"]), Value::Null, Value::Null];
+        // SolidCraft keeps another body. A join that waits for a proof is not replayed itself.
+        for (waits, expected) in [(false, together), (true, all_named())] {
+            let mut host = blocks();
+            host.keeps_last = true;
+            let rows = whole_waiting(waits, &[GROWN], &[RIGHT], &mut host, &[], |_| {});
+            assert_eq!(rows, expected, "{waits}");
+            assert_eq!(host.asked, [1, 1]);
+        }
     }
 
     #[test]
@@ -797,7 +865,7 @@ mod tests {
             .features
             .push(json!({"id": 3, "type": "extrude", "operation": "join"}));
         let join = &model["features"][2];
-        keep(join, at, &mut ctx, &mut history, &[], &mut host);
+        keep(join, at, false, &mut ctx, &mut history, &[], &mut host);
         check(&mut ctx, &history.features, &host);
     }
 

@@ -48,7 +48,7 @@ const TIME: Duration = infer::MEASURE_BUDGET;
 /// The time the replays of [`MAX_PIECE_REPLAYS`] may take together.
 const PIECE_TIME: Duration = Duration::from_secs(60);
 
-/// Most replays that show the bodies before a join of every body ([`super::survivor`]), for one
+/// Most replays that show the bodies a join of every body leaves ([`super::survivor`]), for one
 /// history. They are allowed on top too, so that no step after the join loses one.
 const MAX_JOIN_REPLAYS: usize = 4;
 
@@ -79,7 +79,7 @@ pub(crate) enum Allowed {
     /// That of the pieces of cuts and splits, and of bodies made together in a state too large to
     /// read whole.
     Pieces,
-    /// That of the bodies before a join of every body.
+    /// That of joins of every body. Such a replay gives only the names of the bodies.
     Joins,
 }
 
@@ -118,6 +118,8 @@ struct Rebuild {
     features: Vec<Value>,
     params: Vec<Value>,
     sheet_rules: Vec<Value>,
+    /// Whether it gives only the names of the bodies.
+    names_only: bool,
     replay: Result<Replay, String>,
     took: Duration,
 }
@@ -159,8 +161,10 @@ impl Rebuilds {
             return Err(USED_UP.to_owned());
         }
         own.asked = own.asked.saturating_add(1);
+        let names_only = allowed == Allowed::Joins;
         let known = self.known.iter().find(|known| {
-            known.features == prefix.features
+            known.names_only == names_only
+                && known.features == prefix.features
                 && known.params == prefix.params
                 && known.sheet_rules == prefix.sheet_rules
         });
@@ -181,6 +185,7 @@ impl Rebuilds {
             features: prefix.features.clone(),
             params: prefix.params.clone(),
             sheet_rules: prefix.sheet_rules.clone(),
+            names_only,
             replay: replay.clone(),
             took,
         });
@@ -1721,7 +1726,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_replays_before_joins_leave_the_others_theirs() {
+    fn the_replays_of_joins_leave_the_others_theirs() {
         let mut rebuilds = Rebuilds::default();
         let step = |n: usize| asked(json!([{"id": n}]), json!([]));
         let run = |_: &Budget, _: Duration| Some(Replay::default());
@@ -1744,7 +1749,8 @@ pub(super) mod tests {
             None
         });
         assert_eq!(spent.unwrap_err(), USED_UP);
-        let other = rebuilds.of(Allowed::MadeTogether, &step(101), |work, time| {
+        // One of the same step that gives only names is no use for telling bodies apart.
+        let other = rebuilds.of(Allowed::MadeTogether, &step(100), |work, time| {
             assert!(time == TIME && work.charge().is_ok());
             Some(Replay::default())
         });
