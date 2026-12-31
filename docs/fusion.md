@@ -1976,7 +1976,7 @@ Fusion feature patterns using Adjust compute retain their stored result when ide
 copies cannot be proven. The import replaces only the bodies that the stored states show the
 pattern change, at that point in the timeline; the other bodies stay as the history built them,
 and later history continues on both. This requires SolidCraft 0.69 or newer, a complete stored
-state before the pattern, and one after it. When the pattern is the design's last step, the
+state before the pattern, and one after it; a suppressed step in between is no obstacle. When the pattern is the design's last step, the
 finished bodies are that second state. States that the reader only inferred, or that can lack
 changes, are not used. States can lack changes only from a certain step on: a pattern before that
 step in the design's timeline uses them, also in a part whose own history doesn't have the step.

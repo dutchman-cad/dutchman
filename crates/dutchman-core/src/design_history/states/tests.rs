@@ -1434,6 +1434,31 @@ fn three_steps(third: Value) -> CadIr {
     crate::ir_wire::from_str(&wire.to_string()).unwrap()
 }
 
+#[test]
+fn a_rewrite_crosses_a_suppressed_step_without_a_state() {
+    for suppressed in [true, false] {
+        let ir = design_only(
+            vec![
+                feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+                feature(2, "Left out", extrude(2, Some(blind(1.0)), cut())),
+                feature(3, "Hole", extrude(2, Some(blind(2.0)), cut())),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 2)],
+            None,
+        );
+        let before = elsewhere(&ir);
+        let mut after = before.clone();
+        change(&mut after, "Grid");
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["features"][1]["suppressed"] =
+            json!({"kind": "literal", "value": suppressed});
+        wire["design"]["evaluations"] = json!([state(1, 1, &before), state(2, 3, &after)]);
+        let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        let read = super::StateIndex::new(&ir).rewritten(&feature_id(3));
+        assert_eq!(read.is_ok(), suppressed, "{:?}", read.err());
+    }
+}
+
 fn doubts(ir: &CadIr, code: &str, detail: &str) -> super::Doubts {
     let mut report = crate::Report::default();
     report.push_coded(crate::Severity::Info, "history", code, detail);

@@ -1955,15 +1955,14 @@ impl<'a> StateIndex<'a> {
         let before = |step: &String| {
             unproven.precedes(feature, step)
                 && [false, true].into_iter().all(|side| {
-                    let Ok((_, Some(at))) = self.step_state_from(place, side) else {
-                        return false;
-                    };
-                    match &at {
-                        Position::After(Member::Feature(at)) => {
+                    match self.step_state_from(place, side) {
+                        Ok((_, Some(Position::After(Member::Feature(at))))) => {
                             unproven.precedes(at.as_str(), step)
                         }
-                        Position::After(Member::Container(_)) => false,
-                        Position::Start(_) => true,
+                        Ok((_, Some(Position::Start(_)))) => true,
+                        Ok((_, Some(Position::After(Member::Container(_))) | None)) => false,
+                        // The caller finds that it is missing.
+                        Err(_) => true,
                     }
                 })
         };
@@ -2030,6 +2029,18 @@ impl<'a> StateIndex<'a> {
         self.step_state_from(place, after).map(|(state, _)| state)
     }
 
+    /// Whether the step `id` is suppressed in `scope`, so that it changed no body.
+    fn suppressed(&self, id: &str, scope: &DesignScope) -> bool {
+        let mut steps = self.ir.design.features.iter();
+        steps
+            .find(|step| step.id.as_str() == id)
+            .is_some_and(|step| {
+                self.ir
+                    .is_stateless(&step.id, scope.active_configuration.as_ref())
+                    .unwrap_or(false)
+            })
+    }
+
     /// [`Self::step_state`], with the position whose stored evaluation gives it. Without one it
     /// is the current geometry.
     fn step_state_from(
@@ -2071,12 +2082,13 @@ impl<'a> StateIndex<'a> {
                 .iter()
                 .find(|(id, other)| {
                     other.scope.definition == scope.definition
-                        && self.outputs.bodyless.contains(id.as_str())
                         && if after {
                             other.before == *at
                         } else {
                             other.after == *at
                         }
+                        && (self.outputs.bodyless.contains(id.as_str())
+                            || self.suppressed(id, scope))
                 })
                 .ok_or_else(missing)?;
             at = if after {
