@@ -46286,7 +46286,14 @@ fn first_join_sweeps_and_lofts_preserve_other_target_refusals() {
     ] {
         for (op, bodies, works) in [
             ("join", json!([]), true),
-            ("join", json!(["synthetic:history:body#1"]), false),
+            // One stored input body is the only target the join can mean, as for an extrude. No
+            // feature here built it, so the writer makes the join the first body.
+            ("join", json!(["synthetic:history:body#1"]), true),
+            (
+                "join",
+                json!(["synthetic:history:body#1", "synthetic:history:body#2"]),
+                false,
+            ),
             ("cut", json!([]), false),
             ("intersect", json!([]), false),
         ] {
