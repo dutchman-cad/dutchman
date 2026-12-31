@@ -119,6 +119,29 @@ fn the_summary_keeps_kinds_and_positions_but_no_names_or_sizes() {
 }
 
 #[test]
+fn a_step_whose_region_came_from_stored_bodies_is_not_called_a_whole_sketch() {
+    let input = Path::new("/somewhere/part.f3d");
+    let mut report = report(input);
+    let whole = "its profile is the whole of a sketch";
+    let found = "its sketch region was found from the bodies stored around it";
+    let said = |report: &Value| {
+        let scrub = scrubber(report, input);
+        summary(report, &json!({}), None, None, &scrub).text
+    };
+    let text = said(&report);
+    assert!(text.contains(whole) && !text.contains(found), "{text}");
+    report["losses"] = json!([{"code": "design-history/profile-region-from-body",
+        "subject": "Lid Mount Extrude"}]);
+    let text = said(&report);
+    assert!(text.contains(found) && !text.contains(whole), "{text}");
+    // No other revolve is marked.
+    report["losses"] = json!([]);
+    report["history"]["features"][1]["kind"] = json!("revolve");
+    let text = said(&report);
+    assert!(text.contains(found) && !text.contains(whole), "{text}");
+}
+
+#[test]
 fn a_number_from_the_design_written_as_fixed_text_is_caught() {
     let input = Path::new("/somewhere/part.f3d");
     let report = report(input);
