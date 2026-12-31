@@ -2225,6 +2225,9 @@ pub(super) fn swept_profile(
     if let Some(selected) = plan.spatial_profiles.selection(feature, plan) {
         return selected;
     }
+    if let Some(row) = plan.foreign_profiles.get(feature) {
+        return Ok((super::foreign_profiles::selection(row), Vec::new()));
+    }
     if let Some(producer) = selection.and_then(feature_profile) {
         return Ok((
             json!({"kind":"feature","value":producer}),

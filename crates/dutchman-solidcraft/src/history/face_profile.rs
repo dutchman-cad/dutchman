@@ -444,6 +444,14 @@ pub(super) fn map(
         .ok_or("its face has no plane")?;
     let x = unit(cross(helper, normal)).ok_or("its face has no plane")?;
     let y = unit(cross(normal, x)).ok_or("its face has no plane")?;
+    // The body of another component's face is not in the replay, so its side comes stated.
+    let outward = value.get("outward").map(|side| v3(Some(side)).ok_or(BAD));
+    let outward = outward.transpose()?;
+    let y = match outward {
+        Some(outward) if dot(normal, outward).abs() < 1.0 - NEAR => return Err(BAD.to_owned()),
+        Some(outward) if dot(normal, outward) < 0.0 => scale(y, -1.0),
+        _ => y,
+    };
     for face in &mut faces {
         face.area = area(face, origin, x, y)?;
     }
@@ -478,6 +486,9 @@ pub(super) fn map(
     let profiles = selection(&proof.faces, proof.origin, proof.x, proof.y, &mapped)?;
     ctx.sketches.insert(key.clone(), mapped);
     ctx.extra.push(sketch);
+    if outward.is_some() {
+        return Ok((key, profiles));
+    }
     ctx.blends.push(super::blend::Pending {
         feature: 0,
         outcome: 0,

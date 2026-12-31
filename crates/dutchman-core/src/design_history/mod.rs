@@ -51,6 +51,7 @@ mod end_body;
 mod extent;
 mod face_edges;
 pub(crate) mod foreign_limits;
+pub(crate) mod foreign_profiles;
 pub mod handover;
 mod helix;
 pub mod hidden;
@@ -628,6 +629,7 @@ fn project_planned<'a>(
     plan.split_out = ir.fragment;
     plan.sliced = crate::assembly::is_slice(&ir.design);
     plan.left_out = left_out::reasons(ir);
+    plan.foreign_profiles = foreign_profiles::rows(ir);
     plan.final_solids = ir
         .geometry
         .bodies
@@ -1018,6 +1020,8 @@ struct Plan<'a> {
     unevaluated: BTreeSet<String>,
     /// Why planes and sketches of other components aren't in this part, by id.
     left_out: BTreeMap<String, String>,
+    /// The inputs that hold the profile faces of other components, by the step that sweeps them.
+    foreign_profiles: BTreeMap<String, Value>,
     /// The number of solid bodies the finished design or part holds.
     final_solids: usize,
     /// How many bodies the source saves that are not proven to be a solid or a sheet, where
@@ -1460,6 +1464,7 @@ impl<'a> Plan<'a> {
             datum_inputs: BTreeSet::new(),
             unevaluated: BTreeSet::new(),
             left_out: BTreeMap::new(),
+            foreign_profiles: BTreeMap::new(),
             final_solids: 0,
             saved_general_count: 0,
             split_out: false,

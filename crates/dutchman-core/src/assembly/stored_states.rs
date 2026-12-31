@@ -39,6 +39,8 @@ pub(super) struct Index {
     pub evidence: BTreeMap<String, super::profile_frame::Evidence>,
     /// The faces of the part right after a step that takes a solved plane of another component.
     pub faces: BTreeMap<String, super::solved_plane::Faces>,
+    /// The faces of other components that a step sweeps, as they were right before it.
+    pub profiles: BTreeMap<String, super::foreign_profile::Profile>,
     /// The steps whose whole change is known: the states on both sides of them are complete, or
     /// they state every body they add.
     pub settled: BTreeSet<String>,
@@ -216,6 +218,7 @@ impl Index {
             framed: BTreeSet::new(),
             evidence: BTreeMap::new(),
             faces: BTreeMap::new(),
+            profiles: BTreeMap::new(),
             settled: BTreeSet::new(),
             consumed: super::consumed::Consumed::default(),
             isolated: BTreeSet::new(),
@@ -714,6 +717,11 @@ impl Index {
             let Some(changed) = self.feature_bodies.get(id) else {
                 continue;
             };
+            if !stored.rests_on_assumed(id) {
+                if let Some(profile) = super::foreign_profile::Profile::of(feature, &stored) {
+                    self.profiles.insert(id.to_owned(), profile);
+                }
+            }
             let away = serde_json::to_value(&feature.definition).is_ok_and(|definition| {
                 super::solved_plane::uses(&definition, &ir.design)
                     .iter()

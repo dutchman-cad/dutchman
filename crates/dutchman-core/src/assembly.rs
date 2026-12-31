@@ -10,6 +10,7 @@ pub(crate) mod consumed;
 mod export;
 mod foreign;
 mod foreign_face;
+mod foreign_profile;
 mod freecad;
 mod history_slice;
 mod linked_copy;
@@ -6215,6 +6216,13 @@ fn slice(
             } else {
                 Vec::new()
             };
+            // The place stated for the faces ends in the step's component too.
+            if rows.get(id).is_some_and(|entry| in_part(entry.row)) {
+                let profile = state_index.and_then(|index| index.profiles.get(id));
+                if let Some(row) = profile.and_then(|profile| profile.row(id)) {
+                    taken.profiles.insert(id.to_owned(), row);
+                }
+            }
             if uses.is_empty() && limits.is_empty() {
                 continue;
             }
@@ -6732,6 +6740,8 @@ struct Taken {
     planes: BTreeMap<String, Vec<(solved_plane::Use, Placement3x4)>>,
     /// The faces of other components that a step starts or ends at, moved into the part.
     limits: BTreeMap<String, Vec<(foreign_face::Limit, Placement3x4)>>,
+    /// The profile faces of other components, moved into the part, by the step that sweeps them.
+    profiles: BTreeMap<String, Value>,
     /// Why a step stops that uses a solved plane of another component, by id.
     unplaced: BTreeMap<String, String>,
     /// What the report says of a step whose solved plane has no certain place, by id.
@@ -6789,6 +6799,7 @@ fn typed_part(
         }
     }
     crate::design_history::left_out::record(&mut ir, &taken.left_out);
+    crate::design_history::foreign_profiles::record(&mut ir, &taken.profiles);
     let sketch_ids: BTreeSet<&str> = ir
         .design
         .sketches

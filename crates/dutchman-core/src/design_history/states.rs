@@ -1322,6 +1322,22 @@ impl<'a> StateIndex<'a> {
         )
     }
 
+    /// The `faces` as the model holds them right before `feature`, with what bounds them and
+    /// nothing else. `None` when a face is missing there, or when no stored state says.
+    pub(crate) fn held_before(&self, feature: &str, faces: &BTreeSet<&str>) -> Option<Topology> {
+        let place = self.outputs.places.get(feature)?;
+        let position = self.input_position(place)??;
+        let (_, _, state) = bodies(self, place.scope, &position)?;
+        let records = state.state.records();
+        let owners = faces_bodies(records);
+        let wanted: BTreeSet<&str> = faces
+            .iter()
+            .map(|face| owners.get(face).copied())
+            .collect::<Option<_>>()?;
+        let held = only_bodies(records, &wanted, Some(faces))?;
+        (held.faces.len() == faces.len()).then_some(held)
+    }
+
     /// Where the state right before the step at `place` stands: `Some(None)` when the model holds
     /// nothing there, and `None` when no stored state says.
     fn input_position(&self, place: &Place<'_>) -> Option<Option<Position>> {
@@ -4371,7 +4387,7 @@ fn small_flat_faces(records: &Topology) -> BTreeSet<&str> {
 }
 
 /// The body of each face of `records` that has one.
-fn faces_bodies(records: &Topology) -> BTreeMap<&str, &str> {
+pub(super) fn faces_bodies(records: &Topology) -> BTreeMap<&str, &str> {
     let regions: BTreeMap<&str, &str> = records
         .regions
         .iter()
@@ -4716,6 +4732,11 @@ fn sample_records(records: &Topology, entity_names: Vec<Value>) -> Option<Value>
         ("body_writers", json!([])),
         ("vertices", json!([])),
     ]))
+}
+
+/// The sampled geometry of `records`, whose entities have no names.
+pub(super) fn sampled(records: &Topology) -> Option<Value> {
+    sample_records(records, Vec::new(), None)
 }
 
 /// The fields of a face that sampling reads.
