@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Version)
 $ErrorActionPreference = 'Stop'
 $install = Join-Path $env:LOCALAPPDATA 'Programs\Dutchman'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Dutchman Convert.lnk'
+$desktopShortcut = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Dutchman Convert.lnk'
 $syncShortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Dutchman Sync.lnk'
 $registration = 'HKCU:\Software\Dutchman CAD\Dutchman Convert'
 # Windows Installer keeps a per-user product's Add/Remove Programs entry under the user's SID
@@ -20,9 +21,26 @@ foreach ($folder in @($settings, $logs)) {
 function Assert-True($Condition, [string]$Message) {
     if (!$Condition) { throw $Message }
 }
-function Run-Msi([string]$Action, [string]$Package, [string]$Log) {
+function Assert-NoDutchman {
+    Assert-True (@(Get-Process -Name dutchman-gui -ErrorAction SilentlyContinue).Count -eq 0) 'A quiet MSI operation opened Dutchman'
+}
+function Wait-MsiProcess($Process, [bool]$NoGui = $true) {
+    # Open the handle while the process runs, so its exit code can still be read afterwards.
+    $null = $Process.Handle
+    $deadline = [DateTime]::UtcNow.AddMinutes(5)
+    while (!$Process.WaitForExit(200)) {
+        if ($NoGui) { Assert-NoDutchman }
+        if ([DateTime]::UtcNow -ge $deadline) {
+            Stop-Process -Id $Process.Id -ErrorAction SilentlyContinue
+            throw 'Windows Installer did not finish within five minutes'
+        }
+    }
+    if ($NoGui) { Assert-NoDutchman }
+}
+function Run-Msi([string]$Action, [string]$Package, [string]$Log, [string]$Properties = '') {
     $logPath = Join-Path (Resolve-Path dist).Path $Log
-    $p = Start-Process "$env:SystemRoot\System32\msiexec.exe" -ArgumentList "$Action `"$Package`" /qn /norestart /L*v `"$logPath`"" -Wait -PassThru
+    $p = Start-Process "$env:SystemRoot\System32\msiexec.exe" -ArgumentList "$Action `"$Package`" /qn /norestart $Properties /L*v `"$logPath`"" -PassThru
+    Wait-MsiProcess $p
     if ($p.ExitCode -ne 0) {
         Get-Content -LiteralPath $logPath | Write-Host
         throw "msiexec $Action failed with $($p.ExitCode)"
@@ -89,6 +107,7 @@ function Check-Clean {
     Assert-True (!(Test-Path $install)) 'Uninstall left program files or the install folder'
     Assert-True (!(Test-Path $shortcut)) 'Uninstall left the shortcut'
     Assert-True (!(Test-Path $syncShortcut)) 'Uninstall left the Dutchman Sync shortcut'
+    Assert-True (!(Test-Path $desktopShortcut)) 'Uninstall left the desktop shortcut'
     Assert-True (!(Test-Path $registration)) 'Uninstall left installer registration'
     Assert-True (@(Entries).Count -eq 0) 'Uninstall left an Add/Remove Programs entry'
     $after = [string][Environment]::GetEnvironmentVariable('Path', 'User')
@@ -99,6 +118,9 @@ function Check-Clean {
 }
 Run-Msi '/i' $msi 'msi-install.log'
 Check-Installed $Version
+Assert-True (!(Test-Path $desktopShortcut)) 'A default quiet install created a desktop shortcut'
+Assert-True ($null -eq (Get-ItemProperty $registration).PSObject.Properties['DesktopShortcut']) 'A default quiet install saved a desktop choice'
+Assert-NoDutchman
 Run-Msi '/x' $msi 'msi-uninstall.log'
 Check-Clean
 
@@ -112,12 +134,20 @@ else { throw 'Cannot build an MSI version lower than 0.0.0' }
 $lower = $parts -join '.'
 & ./scripts/windows-msi.ps1 -Version $lower -Output 'dist/upgrade-from.msi'
 $old = (Resolve-Path 'dist/upgrade-from.msi').Path
-Run-Msi '/i' $old 'msi-lower-install.log'
+Run-Msi '/i' $old 'msi-lower-install.log' 'ADDDESKTOPSHORTCUT=1'
+Assert-True (Test-Path $desktopShortcut) 'The requested desktop shortcut is missing'
+$desktopLink = (New-Object -ComObject WScript.Shell).CreateShortcut($desktopShortcut)
+Assert-True ($desktopLink.TargetPath -ieq (Join-Path $install 'dutchman-gui.exe')) 'Wrong desktop shortcut target'
 Check-Installed $lower
 Run-Msi '/i' $msi 'msi-upgrade.log'
 Check-Installed $Version
+Assert-True (Test-Path $desktopShortcut) 'A quiet upgrade lost the desktop shortcut'
+Assert-True ((Get-ItemProperty $registration).DesktopShortcut -eq 1) 'A quiet upgrade lost the saved desktop choice'
+Run-Msi '/fa' $msi 'msi-repair.log'
+Assert-True (Test-Path $desktopShortcut) 'Repair lost the desktop shortcut'
 # Downgrades must fail and leave the current installation intact.
-$p = Start-Process "$env:SystemRoot\System32\msiexec.exe" -ArgumentList "/i `"$old`" /qn /norestart" -Wait -PassThru
+$p = Start-Process "$env:SystemRoot\System32\msiexec.exe" -ArgumentList "/i `"$old`" /qn /norestart" -PassThru
+Wait-MsiProcess $p
 Assert-True ($p.ExitCode -eq 1603) 'Installing an older MSI should be refused'
 Check-Installed $Version
 # Release candidates all carry the release's final version, so a build must install over
@@ -127,12 +157,15 @@ Check-Installed $Version
 $same = (Resolve-Path 'dist/same-version.msi').Path
 Run-Msi '/i' $same 'msi-same-version.log'
 Check-Installed $Version
+Assert-True (Test-Path $desktopShortcut) 'A same-version upgrade lost the desktop shortcut'
 # The same-version package replaced the first one, so it is the one to remove.
 Run-Msi '/x' $same 'msi-upgrade-uninstall.log'
 Check-Clean
 # The synthetic packages are never release assets.
 Remove-Item 'dist/upgrade-from.msi', 'dist/upgrade-from.msi.sha256', 'dist/upgrade-from.wixpdb',
     'dist/same-version.msi', 'dist/same-version.msi.sha256', 'dist/same-version.wixpdb' -ErrorAction SilentlyContinue
+
+. ./scripts/windows-msi-pages.ps1
 
 # Evidence that the package is per-user and needs no admin rights. The runner account is an
 # administrator, so install once more as a new standard user, which cannot elevate silently.
@@ -180,7 +213,8 @@ try {
     function Run-MsiAsUser([string]$Action, [string]$Log) {
         $logPath = Join-Path $dist $Log
         $p = Start-Process "$env:SystemRoot\System32\msiexec.exe" -Credential $credential -LoadUserProfile `
-            -WorkingDirectory $env:SystemRoot -ArgumentList "$Action `"$msi`" /qn /norestart /L*v `"$logPath`"" -Wait -PassThru
+            -WorkingDirectory $env:SystemRoot -ArgumentList "$Action `"$msi`" /qn /norestart /L*v `"$logPath`"" -PassThru
+        Wait-MsiProcess $p
         Write-Host "EVIDENCE standard user msiexec $Action exit $($p.ExitCode)"
         Assert-True ($p.ExitCode -eq 0) "msiexec $Action as a standard user failed with $($p.ExitCode)"
     }

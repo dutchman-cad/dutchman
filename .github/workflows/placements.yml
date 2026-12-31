@@ -95,6 +95,15 @@ jobs:
             target/release/dutchman-web
           if-no-files-found: error
           retention-days: 1
+      # The placement checks need only the converter. Our runners can take over 20 min to download
+      # all three programs.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dutchman-converter
+          path: target/release/dutchman
+          compression-level: 9
+          if-no-files-found: error
+          retention-days: 1
 
   # The build takes long enough for our runners' state to change, so the two small checks choose
   # their runner now, not when the run started. If this job fails they run on GitHub's.
@@ -151,8 +160,7 @@ jobs:
             file: RailCore II 300ZL - Nov 2019.f3z
             url: https://raw.githubusercontent.com/railcore/parts/81ef3be6c712e56782142dbce4b736994c4a1477/DXF/f3z/RailCore%20II%20300ZL%20-%20Nov%202019.f3z
             sha256: eb4afd93e0a5bba9159090909532a91862385f8fcf17ee74c4b687fa45b434fe
-            # 0.6.2 wrote 219. The written number goes back up with #1950.
-            joints: --written 183 --accounted 289
+            joints: --written 219 --accounted 289
           - name: robot-arm
             positions: last-shown
             file: Assem1.f3z
@@ -179,7 +187,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: dutchman-bin
+          name: dutchman-converter
           path: bin
       - name: Fetch the source
         run: |
@@ -219,7 +227,8 @@ jobs:
     if: ${{ !cancelled() && needs.build.result == 'success' && !inputs.smoke-only && needs.changes.outputs.voron == 'true' }}
     runs-on: ${{ contains(fromJSON(needs.pick.outputs.flyer_jobs || '[]'), 'placements-voron') && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     # About 6.5 min on an idle runner. Ours share their machine, and a 10 min cap cut a run off while it was loaded (#771).
-    timeout-minutes: ${{ contains(fromJSON(needs.pick.outputs.flyer_jobs || '[]'), 'placements-voron') && 20 || 10 }}
+    # Downloading the program to ours can add 10 min.
+    timeout-minutes: ${{ contains(fromJSON(needs.pick.outputs.flyer_jobs || '[]'), 'placements-voron') && 35 || 10 }}
     steps:
       # A partial checkout left in a reused clone survives actions/checkout: it clears the
       # setting only in a per-worktree file it then ignores, so most files stay missing.
@@ -229,7 +238,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: dutchman-bin
+          name: dutchman-converter
           path: bin
       - name: Add swap
         # Ours have the memory; only a hosted runner needs the swap.

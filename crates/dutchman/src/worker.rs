@@ -10,7 +10,7 @@ use dutchman_core::activity::Process;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::{ExitCode, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -406,6 +406,8 @@ impl ConvertOptions {
                     "fcstd"
                 } else if self.to == crate::OutputFormat::Solidworks {
                     "solidworks"
+                } else if self.to == crate::OutputFormat::Fusion {
+                    "fusion"
                 } else {
                     "freecad"
                 }
@@ -881,6 +883,12 @@ fn convert_once(
     for variable in ["TMPDIR", "TMP", "TEMP"] {
         command.env(variable, scratch.path());
     }
+    // Kept until the child has ended. Without it the conversion only depends on what this
+    // computer opened before, which is no reason to refuse it.
+    let imports = dutchman_solidcraft::ConversionImports::new().ok();
+    if let Some(imports) = &imports {
+        imports.pass_on(&mut command);
+    }
     command.env("DUTCHMAN_MEMBER_PROGRESS", "1");
     command
         .arg(WORKER_ARG)
@@ -893,8 +901,9 @@ fn convert_once(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     dutchman_core::activity::pass_on(&mut command);
+    let started = Instant::now();
     let child = dutchman_core::activity::Process::from_spawn(
-        spawn_retrying(&mut command),
+        dutchman_core::spawn_retrying(&mut command, started.checked_add(limits.timeout)),
         program,
         "convert the design",
     );
@@ -937,6 +946,7 @@ fn convert_once(
         let stopped = supervise(
             &mut child,
             limits,
+            started,
             &reading,
             (!options.no_memory_check).then_some(options.preset),
             shutdown,
@@ -1393,12 +1403,12 @@ enum Stopped {
 fn supervise(
     child: &mut Process,
     limits: &Limits,
+    started: Instant,
     reading: &Mutex<Reading>,
     watch_memory: Option<Preset>,
     shutdown: Option<StopSignal<'_>>,
 ) -> Stopped {
     let mut stopping = None;
-    let started = Instant::now();
     let mut measured = started;
     let mut looked = started;
     let mut first_look = true;
@@ -1592,39 +1602,6 @@ pub(crate) fn resident_tree_bytes(pid: u32) -> Option<u64> {
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub(crate) fn resident_tree_bytes(pid: u32) -> Option<u64> {
     resident_bytes(pid)
-}
-
-/// Starts `command`, trying again a few times when the system says the program file is still
-/// open for writing ("text file busy"). Another thread forking at the wrong moment can hold a
-/// just-written program's write handle for an instant; the file is ready a moment later.
-pub(crate) fn spawn_retrying(command: &mut Command) -> std::io::Result<Child> {
-    // Doubling waits from 10 ms, about 2.5 s in all: on a loaded machine the other thread's child
-    // can take far longer than a few milliseconds to reach exec and drop the handle.
-    const TRIES: u32 = 9;
-    let mut attempt = 1;
-    loop {
-        match command.spawn() {
-            Err(err) if attempt < TRIES && is_text_file_busy(&err) => {
-                std::thread::sleep(Duration::from_millis(10 << (attempt - 1)));
-                attempt += 1;
-            }
-            other => return other,
-        }
-    }
-}
-
-/// ETXTBSY: the program file is open for writing somewhere.
-fn is_text_file_busy(err: &std::io::Error) -> bool {
-    #[cfg(unix)]
-    {
-        // 26 on Linux and macOS alike.
-        err.raw_os_error() == Some(26)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = err;
-        false
-    }
 }
 
 /// The memory process `pid` holds, in bytes, when it can be measured.
@@ -1969,37 +1946,6 @@ pub(crate) mod spawn_retry_tests {
         drop(file);
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-
-    /// A program still open for writing cannot start; it starts once the writer lets go.
-    #[test]
-    fn a_program_busy_for_an_instant_still_starts() {
-        use std::io::Write;
-        let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("busy-worker");
-        write_script(&program, "#!/bin/sh\nexit 0\n");
-        let mut writer = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&program)
-            .unwrap();
-        writer.write_all(b"# more\n").unwrap();
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(15));
-            drop(writer);
-        });
-        let mut child = spawn_retrying(&mut dutchman_core::background_command(&program)).unwrap();
-        assert!(child.wait().unwrap().success());
-        release.join().unwrap();
-    }
-
-    /// Any other failure is reported at once, without retrying.
-    #[test]
-    fn a_missing_program_fails_at_once() {
-        let err = spawn_retrying(&mut dutchman_core::background_command(
-            "/nonexistent/dutchman-worker",
-        ))
-        .unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
-    }
 }
 
 #[cfg(all(test, unix))]
@@ -2065,6 +2011,31 @@ mod output_kept_tests {
             !Path::new(&scratch).exists(),
             "worker scratch left: {scratch}"
         );
+    }
+
+    #[test]
+    fn the_store_of_imported_bodies_is_the_conversions_own_and_goes_when_it_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("store-path");
+        let output = dir.path().join("out.sc");
+        let program = fake_child(
+            dir.path(),
+            &format!(
+                "printf '%s' \"$SOLIDCRAFT_IMPORT_CACHE_DIR\" > \"$2\"\n\
+                 printf body > \"$SOLIDCRAFT_IMPORT_CACHE_DIR/body\"\n{WRITE_STAGE}\nsleep 30"
+            ),
+        );
+        let mut stores = Vec::new();
+        for _ in 0..2 {
+            let report = run_until_write_stage(&program, &job(&input, &output));
+            assert_eq!(report["ok"], false);
+            stores.push(std::fs::read_to_string(&input).unwrap());
+        }
+        assert!(!stores[0].is_empty());
+        assert_ne!(stores[0], stores[1]);
+        for store in stores {
+            assert!(!Path::new(&store).exists(), "store left: {store}");
+        }
     }
 
     /// The progress line a fake child prints when it reaches the write stage.

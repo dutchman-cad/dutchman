@@ -340,6 +340,9 @@ enum Command {
     /// Install the export add-ins that run inside Fusion and Inventor.
     #[command(verbatim_doc_comment)]
     Addin(dutchman::addins::Command),
+    /// Work with modules: separate programs that add a file format.
+    #[command(verbatim_doc_comment)]
+    Module(dutchman::modules::Command),
     #[command(external_subcommand)]
     External(Vec<OsString>),
     /// Drive SolidCraft from plain-language requests with Pilot.
@@ -607,6 +610,7 @@ pub(crate) fn quiet_when_stdout_closes() {
 const CLI_STACK: usize = 64 * 1024 * 1024;
 
 pub fn run(args: Vec<OsString>) -> ExitCode {
+    dutchman_core::parallel::limit_reader_threads();
     match std::thread::Builder::new()
         .name("dutchman".into())
         .stack_size(CLI_STACK)
@@ -1227,6 +1231,19 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Command::Module(command) => match dutchman::modules::run(&command) {
+            Ok(done) => {
+                println!("{done}");
+                ExitCode::SUCCESS
+            }
+            Err(failure) => {
+                match failure.json {
+                    Some(json) => println!("{json}"),
+                    None => eprintln!("dutchman: {}", failure.message),
+                }
+                ExitCode::FAILURE
+            }
+        },
         Command::Sync(command) => match dutchman::sync::run(&command) {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::FAILURE,
@@ -1396,6 +1413,17 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                     print_json(&report);
                 } else {
                     print!("{}", batch::text(&report, verbose));
+                }
+                if let Some(hint) = dutchman::fusion_advice::hint(
+                    report
+                        .get("results")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten(),
+                    json,
+                    quiet,
+                ) {
+                    eprintln!("dutchman: {hint}");
                 }
                 let log = log.unwrap_or_else(|| out_dir.join(batch::LOG_NAME));
                 if let Err(err) =
@@ -1641,6 +1669,17 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                         println!("{pitch}");
                     }
                 }
+            }
+            if let Some(hint) = dutchman::fusion_advice::hint(
+                report
+                    .get("results")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten(),
+                json,
+                quiet,
+            ) {
+                eprintln!("dutchman: {hint}");
             }
             if batch_report {
                 let results = report
@@ -2280,6 +2319,15 @@ fn convert(
             println!("{pitch}");
         }
     }
+    if let Some(hint) = dutchman::fusion_advice::hint([&report], as_json, quiet) {
+        eprintln!("dutchman: {hint}");
+    }
+    // The report names the missing files of the whole assembly. One part converted alone lacks
+    // none of them; a sub-assembly converted with the parts inside it can.
+    let alone = options.part.is_some_and(|part| !part.children);
+    if alone && report.get("ok") == Some(&Value::Bool(true)) {
+        return ExitCode::from(crate::exit_codes::SUCCESS);
+    }
     exit(&report)
 }
 
@@ -2354,11 +2402,22 @@ fn inspect(
                 FeatureStatus::NotNeeded => "not needed",
                 FeatureStatus::LeftOut => "left out",
                 FeatureStatus::Blocked => "blocked",
+                FeatureStatus::Frozen => "frozen",
             };
             let name = feature.name.as_deref().unwrap_or("(unnamed)");
+            // A feature with a pick that was not read still says what it was.
+            let kind = feature
+                .stated
+                .as_ref()
+                .map_or(feature.kind.as_str(), |stated| stated.kind.as_str());
             match &feature.reason {
-                Some(reason) => println!("  {status:<10} {} \"{name}\": {reason}", feature.kind),
-                None => println!("  {status:<10} {} \"{name}\"", feature.kind),
+                Some(reason) => println!("  {status:<10} {kind} \"{name}\": {reason}"),
+                None => println!("  {status:<10} {kind} \"{name}\""),
+            }
+            if let Some(stated) = feature.stated.as_ref().filter(|_| verbose) {
+                for (place, value) in &stated.values {
+                    println!("             {place}: {value}");
+                }
             }
         }
     }
@@ -2436,10 +2495,19 @@ fn contents(
     ExitCode::SUCCESS
 }
 
-/// Success when the report says the run succeeded.
+/// A written design is partial when linked parts are missing, even if `ok` stays true.
 fn exit(report: &Value) -> ExitCode {
     if report.get("ok") == Some(&Value::Bool(true)) {
-        ExitCode::from(crate::exit_codes::SUCCESS)
+        if json::has_missing_linked_parts(report)
+            || report
+                .get("results")
+                .and_then(Value::as_array)
+                .is_some_and(|results| results.iter().any(json::has_missing_linked_parts))
+        {
+            ExitCode::from(crate::exit_codes::PARTIAL)
+        } else {
+            ExitCode::from(crate::exit_codes::SUCCESS)
+        }
     } else if report
         .pointer("/verification/status")
         .and_then(Value::as_str)
@@ -2971,6 +3039,7 @@ mod output_tests {
                 "0.18.2", "0.25.1", "0.50.0", "0.53.2", "0.54.1", "0.55.0", "0.56.0", "0.57.0",
                 "0.58.0", "0.59.0", "0.60.0", "0.61.0", "0.62.0", "0.63.0", "0.64.0", "0.65.0",
                 "0.66.0", "0.67.0", "0.68.0", "0.69.0", "0.70.0", "0.71.0", "0.72.0", "0.73.0",
+                "0.74.0", "0.75.0", "0.76.0", "0.77.0", "0.78.0",
             ] {
                 let mut valid = args.clone();
                 valid.extend(["--solidcraft-version", version, "--no-verify"]);
@@ -3388,11 +3457,12 @@ mod target_alias_tests {
 #[cfg(test)]
 mod integration_exit_contract {
     #[test]
-    fn pathless_parts_return_three_while_missing_files_alone_return_zero() {
+    fn pathless_parts_and_missing_files_return_three_while_complete_returns_zero() {
         use dutchman_core::{Completeness, LeftOutGroup, Report, Stage};
         use serde_json::{json, Value};
 
         for (without_file, missing_file, copies) in [
+            (false, false, 1),
             (false, true, 1),
             (true, false, 1),
             (true, true, 1),
@@ -3432,7 +3502,7 @@ mod integration_exit_contract {
             assert_eq!(value["ok"], !without_file);
             assert_eq!(
                 super::exit(&value),
-                std::process::ExitCode::from(if without_file { 3 } else { 0 })
+                std::process::ExitCode::from(if without_file || missing_file { 3 } else { 0 })
             );
             if without_file {
                 assert_eq!(value["verification"]["status"], "partial");
@@ -3446,14 +3516,104 @@ mod integration_exit_contract {
                 assert!(message.contains("Inside"));
                 assert_eq!(message.contains("Missing.sldprt"), missing_file);
                 assert!(crate::present::incomplete(&value));
-            } else {
+            } else if missing_file {
                 assert!(value.get("parts_without_files").is_none());
+                assert!(value.get("reason").is_none());
+                assert!(value.get("verification").is_none());
                 assert_eq!(
                     crate::json::missing_parts_message(&value).as_deref(),
                     Some("The assembly is missing 1 part: Missing.sldprt.")
                 );
+            } else {
+                assert!(crate::json::missing_parts_message(&value).is_none());
             }
         }
+    }
+
+    #[test]
+    fn missing_linked_parts_return_three_without_changing_json() {
+        use dutchman_core::{Check, Completeness, Mode, Outcome, Report, Severity};
+        use serde_json::{json, Value};
+
+        for inserted in [false, true] {
+            for (assembly, unplaced) in [(false, false), (true, false), (true, true)] {
+                let mut report = Report::default();
+                if assembly {
+                    report.set_completeness(Completeness {
+                        placed: 2,
+                        unplaced: if unplaced {
+                            [("Synthetic panel".into(), 1)].into()
+                        } else {
+                            Default::default()
+                        },
+                        ..Default::default()
+                    });
+                }
+                let names = ["Synthetic peg".into(), String::new()];
+                if inserted {
+                    report.record_missing_inserted_designs(&names);
+                } else {
+                    report.record_missing_links(&names);
+                }
+                report.set_outcome(Outcome {
+                    mode: Mode::Import,
+                    check: Check::Verified,
+                    features: vec![],
+                });
+                let mut value = Value::Object(crate::json::success(
+                    crate::json::CONVERT,
+                    json!({"path": "synthetic.f3d"}),
+                    &report,
+                ));
+                crate::json::ensure_reason(&mut value);
+                assert_eq!(value["ok"], !unplaced);
+                assert_eq!(value["missing_linked_components"]["count"], 2);
+                assert_eq!(value.get("completeness").is_some(), assembly);
+                assert_eq!(
+                    value["verification"]["status"],
+                    if unplaced { "partial" } else { "unverified" }
+                );
+                let message = crate::json::missing_links_message(&value).unwrap();
+                assert!(report
+                    .losses()
+                    .iter()
+                    .any(|loss| { loss.severity == Severity::Dropped && loss.detail == message }));
+                assert!(crate::batch::line(&value).starts_with("incomplete"));
+                assert_eq!(super::exit(&value), std::process::ExitCode::from(3));
+                let mut batch = json!({"ok": !unplaced, "results": [value]});
+                assert_eq!(
+                    super::exit(&batch),
+                    std::process::ExitCode::from(if unplaced { 1 } else { 3 })
+                );
+                // A failed file still takes priority over missing links in another result.
+                batch["ok"] = json!(false);
+                assert_eq!(super::exit(&batch), std::process::ExitCode::FAILURE);
+            }
+        }
+    }
+
+    #[test]
+    fn empty_placements_and_zero_missing_links_keep_exit_zero() {
+        use dutchman_core::{Completeness, Report};
+        use serde_json::{json, Value};
+
+        let mut report = Report::default();
+        report.record_missing_links(&[]);
+        report.set_completeness(Completeness {
+            placed: 2,
+            placed_empty: 1,
+            ..Default::default()
+        });
+        let mut value = Value::Object(crate::json::success(
+            crate::json::CONVERT,
+            json!({}),
+            &report,
+        ));
+        assert_eq!(value["ok"], true);
+        assert!(value.get("missing_linked_components").is_none());
+        assert_eq!(super::exit(&value), std::process::ExitCode::SUCCESS);
+        value["missing_linked_components"] = json!({"count": 0, "message": "No parts missing."});
+        assert_eq!(super::exit(&value), std::process::ExitCode::SUCCESS);
     }
 
     #[test]
@@ -3637,6 +3797,34 @@ mod partial_body_exit_tests {
     }
 
     #[test]
+    fn a_wrong_volume_returns_exit_code_three() {
+        let mut report = dutchman_core::Report::default();
+        report.record_missing_geometry(dutchman_core::MissingGeometry {
+            name: "Cover".to_owned(),
+            faces: 27,
+            solids: 1,
+            bodies: 1,
+            volumes: vec![dutchman_core::VolumeDifference {
+                body: None,
+                written: 895.0,
+                source: 1000.0,
+                from: dutchman_core::ShapeSource::DisplayMesh,
+            }],
+            ..dutchman_core::MissingGeometry::default()
+        });
+        report.set_outcome(dutchman_core::Outcome {
+            mode: dutchman_core::Mode::Import,
+            check: dutchman_core::Check::Verified,
+            features: vec![],
+        });
+        assert_partial(
+            &report,
+            "\"Cover\" has a volume of 895.000 mm³, but the source file's display mesh gives \
+             1000.000 mm³, so its shape may be wrong.",
+        );
+    }
+
+    #[test]
     fn missing_faces_return_exit_code_three_and_a_complete_result_zero() {
         let part = dutchman_core::MissingGeometry {
             name: "Cover".to_owned(),
@@ -3659,6 +3847,19 @@ mod partial_body_exit_tests {
         assert_partial(
             &report,
             "5 of 27 faces are missing from \"Cover\"; it opens as an open surface, not a solid.",
+        );
+        // Every face that was read is there, but the file's own preview shows more.
+        report.record_missing_geometry(dutchman_core::MissingGeometry {
+            preview_area: Some(dutchman_core::PreviewArea {
+                preview: dutchman_core::Area::from_mm2(900.0),
+                written: dutchman_core::Area::from_mm2(700.0),
+                stated: None,
+            }),
+            ..part.clone()
+        });
+        assert_partial(
+            &report,
+            "geometry is missing from \"Cover\": the preview in the file has an area of 900.0 mm², the result only 700.0 mm². Export the part as STEP from the program that made it to get the whole shape.",
         );
         // SolidCraft opens it whole after all.
         report.record_missing_geometry(part);

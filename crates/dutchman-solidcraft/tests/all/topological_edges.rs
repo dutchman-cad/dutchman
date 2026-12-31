@@ -13,6 +13,13 @@ use dutchman_core::{Model, Report, Writer};
 use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
 
+/// The projected document with every topology row whole, for a test that edits the rows.
+fn unshared_value(ir: &cadmpeg_ir::CadIr) -> Result<Value, serde_json::Error> {
+    let mut document = dutchman_core::ir_wire::to_value(ir)?;
+    dutchman_core::state_parts::unshare(&mut document);
+    Ok(document)
+}
+
 fn xyz(p: [f64; 3]) -> Value {
     json!({"x": p[0], "y": p[1], "z": p[2]})
 }
@@ -69,13 +76,15 @@ fn model(wire: &Value) -> Model {
         }
     }
     Model {
-        ir: dutchman_core::ir_wire::from_value(design).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(design).unwrap().into(),
         fidelity: None,
         name: "Synthetic edge selections".to_owned(),
         source_file: None,
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
     }
@@ -591,7 +600,7 @@ fn topological_sketch_wires_resolve_only_to_their_own_exact_curves() {
             .target_version(Some("0.44.1".parse().unwrap()))
             .verification(Verification::Off);
         let source = model(&wire);
-        let projected = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let projected = unshared_value(&source.ir).unwrap();
         let rows = projected["model"]["features"].as_array().unwrap();
         let rail = rows
             .iter()
@@ -724,7 +733,7 @@ fn topological_histories_keep_the_original_position_when_the_source_cannot_be_co
             if assembly {
                 source.assembly = Some(dutchman_core::Assembly {
                     own_part: None,
-                    parts: vec![part.clone()],
+                    parts: vec![part.clone()].into(),
                     definitions: Vec::new(),
                     identities: Vec::new(),
                     placements: vec![dutchman_core::Placement {
@@ -749,21 +758,25 @@ fn topological_histories_keep_the_original_position_when_the_source_cannot_be_co
                 .target_version(Some("0.44.1".parse().unwrap()))
                 .evaluator(std::sync::Arc::new(UnsoundOriginal));
             let (bytes, document, report) = written_model(&source, &writer);
+            // A design with everything at the root has no component list.
             let hidden: Vec<_> = document["components"]
                 .as_array()
-                .unwrap()
-                .iter()
+                .into_iter()
+                .flatten()
                 .filter(|component| component["history_hidden"] == true)
                 .map(|component| component["id"].clone())
                 .collect();
-            // An unmeasurable source solid now refuses replacement. Checkpoint backoff
-            // may retain an earlier prefix, but must drop the unproven sweep.
+            // An original that opens as an empty shell disproves nothing: the steps stay
+            // as not checked, the body they make is removed, and the original is shown.
+            let features = document["features"].as_array().unwrap();
             assert!(
-                !document["features"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|feature| feature["type"] == "sweep"),
+                features.iter().any(|feature| feature["type"] == "sweep"),
+                "{document}\n{report:?}"
+            );
+            assert!(
+                features.iter().any(|feature| feature["type"] == "remove"
+                    && feature["suppressed"] == false
+                    && feature["bodies"] == json!(["unit cube"])),
                 "{document}\n{report:?}"
             );
             let original = document["features"]
@@ -774,8 +787,12 @@ fn topological_histories_keep_the_original_position_when_the_source_cannot_be_co
                     feature["type"] == "import"
                         && feature["suppressed"] == false
                         && !hidden.contains(&feature["component"])
-                })
-                .unwrap();
+                });
+            assert!(
+                original.is_some(),
+                "no visible original, assembly {assembly}: {document}\n{report:?}"
+            );
+            let original = original.unwrap();
             // Compare the actual source payload, including its distant placement, with
             // an import-only conversion rather than trusting the evaluator's bounds.
             let (import_bytes, import_document, _) =
@@ -805,13 +822,13 @@ fn topological_histories_keep_the_original_position_when_the_source_cannot_be_co
                 report
                     .losses()
                     .iter()
-                    .any(|loss| loss.detail.contains("keeping the original geometry")),
+                    .any(|loss| loss.detail.contains("every step is kept: not checked")),
                 "{report:?}"
             );
         }
     }
-    // Ordinary histories also refuse replacement when checking finds an unmeasurable
-    // source solid. Explicitly disabling verification keeps the existing opt-out.
+    // Ordinary histories also show the original when checking cannot open its solid.
+    // Explicitly disabling verification keeps the existing opt-out.
     for verification in [Verification::Auto, Verification::Off] {
         let mut wire = sketch_wire_path(true);
         wire["model"]["features"]
@@ -830,7 +847,7 @@ fn topological_histories_keep_the_original_position_when_the_source_cannot_be_co
             assert!(
                 matches!(
                     &report.outcome().unwrap().check,
-                    dutchman_core::Check::Flattened(why) if why.contains("keeping the original geometry")
+                    dutchman_core::Check::Partial(why) if why.contains("every step is kept: not checked")
                 ),
                 "{report:?}"
             );

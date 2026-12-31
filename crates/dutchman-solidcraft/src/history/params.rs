@@ -25,6 +25,9 @@ const CONSTANTS: [&str; 2] = ["pi", "PI"];
 
 const MAX_EXPRESSION_BYTES: usize = 65_536;
 
+/// Parameters named in the note on those left out.
+const NAMED_UNHELD: usize = 20;
+
 /// The model's parameters as SolidCraft `params`, in source order, and the SolidCraft name of
 /// each one written, by CADIR parameter id. A parameter renamed (a name SolidCraft cannot use,
 /// or one another parameter already has, as when merged designs each have a `d1`) is renamed in
@@ -36,6 +39,28 @@ pub(crate) fn map(
     report: &mut Report,
 ) -> (Vec<Value>, BTreeMap<String, String>) {
     let parameters = crate::source_params::of(model);
+    let unheld = dutchman_core::design_history::unheld_parameters(&model.ir);
+    if !unheld.is_empty() {
+        let more = if unheld.len() > NAMED_UNHELD {
+            ", ..."
+        } else {
+            ""
+        };
+        report.push(
+            Severity::Dropped,
+            "parameters",
+            format!(
+                "{} left out, because their kind of value was not read or cannot be carried: {}{more}",
+                unheld.len(),
+                unheld
+                    .iter()
+                    .take(NAMED_UNHELD)
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
+    }
     let owners: BTreeMap<&str, &str> = parameters
         .iter()
         .filter_map(|p| Some((p.owner.as_ref()?.as_str(), p.owner_name.as_deref()?)))
@@ -575,10 +600,17 @@ impl<'a> Bindings<'a> {
             .map(|id| id.as_str())
             .filter(|id| candidates.contains(id) || global.is_some_and(|all| all.contains(id)));
         let first = matching.next();
+        // A Creo parameter that was left out is still named by those that depend on it; a
+        // parameter of the same name elsewhere is not it.
+        let left_out = p.dependencies.iter().any(|id| {
+            id.as_str().starts_with("creo:") && !self.parameters.contains_key(id.as_str())
+        });
         let id = if matching.next().is_some() {
             None
         } else if first.is_some() {
             first
+        } else if left_out {
+            return Err(format!("reference to parameter {word} not converted"));
         } else if candidates.len() == 1 {
             candidates.first().copied()
         } else {
@@ -661,11 +693,9 @@ impl<'a> Bindings<'a> {
                 }
                 out.truncate(out.trim_end().len());
             } else if reserved(word)
-                && !p.dependencies.iter().any(|id| {
-                    self.parameters
-                        .get(id.as_str())
-                        .is_some_and(|(dependency, _)| dependency.name == word)
-                })
+                && (!names_dependency(self, p, word)
+                    // `1 mm` stays a unit where a parameter is also named `mm`.
+                    || UNITS.contains(&word) && follows_number(expression, start))
             {
                 append(&mut out, word)?;
             } else {
@@ -891,7 +921,7 @@ fn literal(value: &ParameterValue) -> Option<String> {
 
 /// `name` if SolidCraft can use it as a parameter name and it is not taken, else a usable
 /// variant of it.
-fn usable_name(name: &str, taken: &BTreeSet<String>) -> String {
+pub(super) fn usable_name(name: &str, taken: &BTreeSet<String>) -> String {
     let mut base: String = name
         .chars()
         .map(|c| {
@@ -1028,6 +1058,84 @@ mod map_tests {
         row
     }
 
+    /// A Creo user parameter, or a dimension that a relation states over one.
+    fn creo_parameter(key: u32, name: &str, amount: Amount, text: &str, over: &[u32]) -> Value {
+        let mut row = design_parameter(key, Some(name), "", amount, None);
+        row["id"] = json!(format!("creo:relsym:parameter#{key}"));
+        let refs: Vec<Value> = over
+            .iter()
+            .map(|key| {
+                json!({"target": {"kind": "parameter",
+                    "value": format!("creo:relsym:parameter#{key}")}})
+            })
+            .collect();
+        row["definition"] = json!({"kind": "expression", "value": {"kind": "neutral",
+            "value": {"text": text, "refs": refs, "measures": []}}});
+        if !over.is_empty() {
+            row.as_object_mut().unwrap().remove("unit");
+        }
+        row
+    }
+
+    fn expressions(params: &[Value]) -> Vec<(&str, &str, &str)> {
+        params
+            .iter()
+            .map(|p| {
+                let field = |key: &str| p[key].as_str().unwrap();
+                (field("name"), field("expr"), field("unit"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn creo_relations_stay_formulas_over_their_user_parameters() {
+        let rows = vec![
+            creo_parameter(1, "plate_w", Amount::Real(40.0), "40", &[]),
+            creo_parameter(2, "d1", Amount::Length(40.0), "$0 * 1[mm]", &[1]),
+            creo_parameter(3, "d2", Amount::Length(20.0), "$0 / 2 * 1[mm]", &[1]),
+            // Names that are units to SolidCraft, beside a literal of that unit.
+            creo_parameter(4, "mm", Amount::Real(3.0), "3", &[]),
+            creo_parameter(5, "d3", Amount::Length(3.0), "$0 * 1[mm]", &[4]),
+        ];
+        let model = designed(cube(), vec![], rows, vec![]);
+        let (params, _) = map(&model, &mut Report::default());
+        assert_eq!(
+            expressions(&params),
+            [
+                ("plate_w", "40", ""),
+                ("d1", "plate_w * 1 mm", "mm"),
+                ("d2", "plate_w / 2 * 1 mm", "mm"),
+                ("p_mm", "3", ""),
+                ("d3", "p_mm * 1 mm", "mm"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_creo_dimension_of_no_read_kind_does_not_take_the_formulas_with_it() {
+        let mut unread = design_parameter(3, Some("d7"), "", Amount::None, None);
+        unread["id"] = json!("creo:featdefs:parameter#917:7");
+        unread.as_object_mut().unwrap().remove("kind");
+        unread.as_object_mut().unwrap().remove("unit");
+        let rows = vec![
+            creo_parameter(1, "plate_w", Amount::Real(40.0), "40", &[]),
+            creo_parameter(2, "d1", Amount::Length(40.0), "$0 * 1[mm]", &[1]),
+            unread,
+        ];
+        let model = designed(cube(), vec![], rows, vec![]);
+        let mut report = Report::default();
+        let (params, _) = map(&model, &mut report);
+        assert_eq!(
+            expressions(&params),
+            [("plate_w", "40", ""), ("d1", "plate_w * 1 mm", "mm")]
+        );
+        assert!(report.losses().iter().any(|loss| {
+            loss.subject == "parameters"
+                && loss.detail.starts_with("1 left out")
+                && loss.detail.ends_with(": d7")
+        }));
+    }
+
     #[test]
     fn angular_display_units_are_degrees_on_every_engine() {
         let model = with(
@@ -1044,6 +1152,43 @@ mod map_tests {
         let (params, _) = map(&model, &mut Report::default());
         assert_eq!(params[0]["unit"], "deg");
         assert_eq!(params[0]["expr"], "90 deg");
+    }
+
+    #[test]
+    fn a_demoted_angle_is_written_in_degrees() {
+        let base = design_parameter(1, Some("base"), "3 mm", Amount::Length(3.0), None);
+        let mut turn = design_parameter(2, Some("turn"), "", Amount::Angle(90.0), None);
+        turn["definition"] = json!({"kind": "expression", "value": {"kind": "neutral",
+            "value": {"text": "1[mm] + 1[deg]", "refs": [], "measures": []}}});
+        let cube_with_history = dutchman_core::Model {
+            ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
+            ..cube()
+        };
+        let mut model = designed(cube_with_history, vec![], vec![base, turn], vec![]);
+        // No step makes the cube, and a complete model says so.
+        let bodies: Vec<_> = model
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .map(|body| body.id.clone())
+            .collect();
+        for scope in &mut model.ir.design.scopes {
+            scope.unproduced.extend(bodies.iter().cloned());
+        }
+        let mut checks = Report::default();
+        dutchman_core::check_design(&mut model.ir, &mut checks).unwrap();
+        assert!(checks.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some("history/parameter-expression-kept-as-value")
+                && loss.subject == "parameter turn"
+        }));
+        let mut report = Report::default();
+        let (params, _) = map(&model, &mut report);
+        assert_eq!(
+            params.iter().find(|param| param["name"] == "turn"),
+            Some(&json!({"name": "turn", "expr": "90 deg", "unit": "deg", "model": false}))
+        );
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
     }
 
     #[test]
@@ -1110,7 +1255,7 @@ mod map_tests {
                 let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
                 wire["design"]["features"][0]["definition"]["operation"]["value"]
                     ["native_options"] = json!({"test:reference": {"kind": "integer", "value": {"kind": "parameter", "value": "f3d:model:parameter#1"}}});
-                model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+                *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
             }
             let (params, _) = map(&model, &mut Report::default());
             assert!(params.iter().any(|p| p["name"] == "unbounded"));

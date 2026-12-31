@@ -271,6 +271,90 @@ fn spherical_triangle(ctx: &Context, face: &Value, geometry: &Value) -> Option<V
     ])
 }
 
+fn loop_ids(face: &Value) -> Option<Vec<&str>> {
+    Some(
+        if face.pointer("/loops/kind").and_then(Value::as_str) == Some("classified") {
+            std::iter::once(face.pointer("/loops/outer")?.as_str())
+                .chain(
+                    face.pointer("/loops/inner")?
+                        .as_array()?
+                        .iter()
+                        .map(Value::as_str),
+                )
+                .collect::<Option<_>>()?
+        } else {
+            face.pointer("/loops/loops")?
+                .as_array()?
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<_>>()?
+        },
+    )
+}
+
+/// Whether the plane `face` can hold `p`: `false` only for a point off its surface or outside a
+/// trim that could be sampled. A surface or trim that cannot be read makes no claim.
+pub(super) fn holds(ctx: &Context, face: &Value, geometry: &Value, p: V3) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let surface: SurfaceGeometry = serde_json::from_value(geometry.clone()).ok()?;
+        // `None` when `p` is off the surface.
+        let Some((at, _)) = parameters(&surface, p) else {
+            return Some(false);
+        };
+        trim_holds(ctx, face, &surface, at)
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(true)
+}
+
+/// Whether the trim of `face` holds `at`; `None` when the trim cannot be sampled.
+fn trim_holds(
+    ctx: &Context,
+    face: &Value,
+    surface: &SurfaceGeometry,
+    at: [f64; 2],
+) -> Option<bool> {
+    let loop_ids = loop_ids(face)?;
+    if loop_ids.is_empty() || loop_ids.len() > 16 {
+        return None;
+    }
+    let mut odd = false;
+    let mut edge_count = 0usize;
+    for id in loop_ids {
+        let row = ctx.row("loops", id)?;
+        let coedges = row.pointer("/boundary/coedges")?.as_array()?;
+        edge_count = edge_count.checked_add(coedges.len())?;
+        if edge_count > MAX_EDGES {
+            return None;
+        }
+        let mut polygon: Vec<[f64; 2]> = Vec::new();
+        for id in coedges {
+            let coedge = ctx.row("coedges", id.as_str()?)?;
+            polygon.extend(edge_points(ctx, coedge, surface)?.0);
+        }
+        // A chord of a sampled arc can lie this far inside its arc.
+        let rim = polygon
+            .iter()
+            .zip(polygon.iter().cycle().skip(1))
+            .any(|(a, b)| {
+                let [x, y] = [b[0] - a[0], b[1] - a[1]];
+                let length = x.hypot(y);
+                let along = if length > 0.0 {
+                    (((at[0] - a[0]) * x + (at[1] - a[1]) * y) / (length * length)).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                (at[0] - a[0] - along * x).hypot(at[1] - a[1] - along * y) <= 0.01 + 0.05 * length
+            });
+        if rim {
+            return Some(true);
+        }
+        odd ^= inside(&polygon, at);
+    }
+    Some(odd)
+}
+
 fn pick(ctx: &Context, face: &Value, geometry: &Value, phase: f64) -> Option<V3> {
     let surface: SurfaceGeometry = serde_json::from_value(geometry.clone()).ok()?;
     if matches!(surface.solved(), Some(SolvedSurfaceGeometry::Sphere(_))) {
@@ -293,23 +377,7 @@ fn pick(ctx: &Context, face: &Value, geometry: &Value, phase: f64) -> Option<V3>
         SolvedSurfaceGeometry::Torus(_) => [true, true],
         _ => [false, false],
     };
-    let loop_ids: Vec<&str> =
-        if face.pointer("/loops/kind").and_then(Value::as_str) == Some("classified") {
-            std::iter::once(face.pointer("/loops/outer")?.as_str())
-                .chain(
-                    face.pointer("/loops/inner")?
-                        .as_array()?
-                        .iter()
-                        .map(Value::as_str),
-                )
-                .collect::<Option<_>>()?
-        } else {
-            face.pointer("/loops/loops")?
-                .as_array()?
-                .iter()
-                .map(Value::as_str)
-                .collect::<Option<_>>()?
-        };
+    let loop_ids = loop_ids(face)?;
     if loop_ids.is_empty() || loop_ids.len() > 16 {
         return None;
     }

@@ -15,7 +15,7 @@
         "additionalProperties": false,
         "properties": {
           "input": {
-            "description": "Absolute path of a .sc design (reads its adjacent <stem>.report.json), .report.json, or .failed.json. The original and design need not exist.",
+            "description": "Absolute path of a .sc design (reads its adjacent <stem>.report.json, or an older <stem>.failed.json when absent), .report.json, or .failed.json. The original and design need not exist.",
             "type": "string"
           }
         },
@@ -443,7 +443,7 @@
             "type": "boolean"
           },
           "verify_timeout": {
-            "description": "Seconds each SolidCraft check may run before the history is written unverified (default 120).",
+            "description": "Seconds the check of the saved design may take before it is reported as not confirmed (default 120). The checks made while the design is built have no time limit, so that every computer writes the same design.",
             "minimum": 1,
             "type": "integer"
           }
@@ -751,7 +751,7 @@
             "type": "boolean"
           },
           "verify_timeout": {
-            "description": "Seconds each SolidCraft check may run before the history is written unverified (default 120).",
+            "description": "Seconds the check of the saved design may take before it is reported as not confirmed (default 120). The checks made while the design is built have no time limit, so that every computer writes the same design.",
             "minimum": 1,
             "type": "integer"
           }
