@@ -73,6 +73,15 @@ fn report_configuration_fallback(
     if name == Some(requested) {
         return;
     }
+    if let (Some(name), [_]) = (name, model.ir.design.configurations.as_slice()) {
+        report.push_at(
+            Stage::Map,
+            Severity::Degraded,
+            format!("occurrence \"{}\"", occurrence.unwrap_or("unnamed")),
+            format!("configuration \"{requested}\" is not in the part's file; placed the only configuration there, \"{name}\", as SolidWorks does"),
+        );
+        return;
+    }
     let available = name
         .map(|name| format!("configuration \"{name}\""))
         .unwrap_or_else(|| "configuration whose identity could not be confirmed".to_owned());
@@ -1079,9 +1088,29 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_only_configuration_of_a_part_is_placed_under_any_name() {
+        let mut part = cube();
+        configured(&mut part, "Standard", &[], &[]);
+        let mut report = Report::default();
+        report_configuration_fallback(&part, "Default", Some("first"), &mut report);
+        assert_eq!(report.losses().len(), 1);
+        let detail = &report.losses()[0].detail;
+        assert!(
+            detail.contains("\"Default\" is not in the part's file"),
+            "{detail}"
+        );
+        assert!(detail.contains("\"Standard\""), "{detail}");
+        assert!(report.incomplete_message().is_none());
+        // Without a name in the file, it is not known how many there are.
+        part.ir.design.configurations[0].name = None;
+        report_configuration_fallback(&part, "Default", Some("first"), &mut report);
+        assert!(report.incomplete_message().is_some());
+    }
+
+    #[test]
     fn configuration_fallback_names_both_states_for_each_occurrence() {
         let mut part = cube();
-        configured(&mut part, "Saved", &[], &[]);
+        configured(&mut part, "Saved", &[], &["Other"]);
         let mut report = Report::default();
         report_configuration_fallback(&part, "Saved", Some("matching"), &mut report);
         assert!(report.losses().is_empty());
@@ -1138,7 +1167,7 @@ pub(super) mod tests {
             .unwrap()["storage"]["object"] = json!("Long");
         *source.ir = crate::test_products::read(&wire);
         let mut part = cube.clone();
-        configured(&mut part, "Default", &[], &[]);
+        configured(&mut part, "Default", &[], &["Short"]);
         let reads = Cell::new(0);
         let decode = |_: Format, path: &Path, _: &mut Report| {
             reads.set(reads.get() + 1);
