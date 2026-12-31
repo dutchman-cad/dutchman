@@ -1978,8 +1978,11 @@ pattern change, at that point in the timeline; the other bodies stay as the hist
 and later history continues on both. This requires SolidCraft 0.69 or newer, a complete stored
 state before the pattern, and one after it. When the pattern is the design's last step, the
 finished bodies are that second state. States that the reader only inferred, or that can lack
-changes, are not used. A body that the states do not show to be this component's, also because a
-later step may have moved it to this component, stops the history there. In a part of an assembly,
+changes, are not used. States can lack changes only from a certain step on: a pattern before that
+step in the design's timeline uses them, also in a part whose own history doesn't have the step.
+A body that the states do not show to be this component's, also because a
+later step may have moved it to this component, stops the history there. A PCB in the timeline moves
+no body. In a part of an assembly,
 a body the part does not end with counts as its own only when the states of the whole design give
 every body the pattern changes or adds to that component, and the pattern is a step of it too. A rectangular pattern with only its original slot
 keeps the native pattern because it makes no adjusted copies.
