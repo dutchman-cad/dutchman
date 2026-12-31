@@ -189,8 +189,9 @@ pub(crate) struct History {
     /// does not name it.
     pub(crate) open_cut_bodies: BTreeMap<u64, crate::verify::CutBody>,
     /// Ids of the resizes a thread wrote on a face only its input state gives. The point that
-    /// picks such a face can lie on its rim and take the flat face beside it, so each stays
-    /// only where a comparison confirmed the bodies ([`History::first_input_resize`]).
+    /// picks such a face can lie on its rim and take the flat face beside it, and a hole can be
+    /// narrowed far on the word of the stored states alone. So each stays only where a comparison
+    /// confirmed the bodies ([`History::first_input_resize`]).
     pub(crate) input_resizes: BTreeSet<u64>,
     /// Source features that became SolidCraft features or needed none.
     pub(crate) mapped: usize,

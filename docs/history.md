@@ -571,7 +571,8 @@ says it and the thread's major and minor diameters differ.
 A hole narrowed by more than 3 % is written only when the file proves it. The state stored right before
 the thread has to hold the hole's whole wall between two full circular rims, and the state stored right
 after has to hold a wall of the minor diameter (within 0.0001 mm in radius) over that whole stretch and
-none of the old size there. This works even when later steps cut the wall away. The size step then
+none of the old size there. This works even when later steps cut the wall away, and a shaft of about
+the same size on the hole's axis is not taken for the wall. The size step then
 stays only when a comparison with the original confirmed the bodies. Without that proof, the history
 stops before the thread with "the thread changed the size of its hole, and resizing a threaded hole this
 far is not supported yet". No step is written when the cylinder already has its size.

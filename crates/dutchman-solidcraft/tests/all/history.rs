@@ -42596,6 +42596,215 @@ fn imported_thread_without_input_keeps_the_unproven_note() {
     );
 }
 
+/// The records of `geometry` with its one body as a ring around the Y axis, 20 mm wide and 8 mm
+/// high, with a hole of radius `hole`. `name` starts the ids of its faces and edges; the wall of
+/// the hole is `face#0`.
+fn ring_records(geometry: &Value, name: &str, hole: f64) -> Value {
+    let mut g = geometry.clone();
+    let shell = g["shells"][0]["id"].clone();
+    g["shells"][0]["members"] = json!([]);
+    for arena in [
+        "faces", "loops", "coedges", "edges", "vertices", "points", "surfaces", "curves", "pcurves",
+    ] {
+        g[arena] = json!([]);
+    }
+    let id = |kind: &str, n: usize| format!("synthetic:{name}:{kind}#{n}");
+    let at = |x: f64, y: f64| json!({"x": x, "y": y, "z": 0.0});
+    let (axis, across) = (at(0.0, 1.0), at(1.0, 0.0));
+    let mut add = |arena: &str, row: Value| g[arena].as_array_mut().unwrap().push(row);
+    for (n, (radius, y)) in [(hole, 0.0), (hole, 8.0), (10.0, 0.0), (10.0, 8.0)]
+        .into_iter()
+        .enumerate()
+    {
+        add(
+            "points",
+            json!({"id": id("point", n), "position": at(radius, y)}),
+        );
+        add(
+            "vertices",
+            json!({"id": id("vertex", n), "point": id("point", n)}),
+        );
+        add(
+            "curves",
+            json!({"id": id("curve", n), "geometry": {"kind": "solved", "value": {
+                "kind": "circle", "center": at(0.0, y), "axis": axis, "ref_direction": across,
+                "radius": radius}}}),
+        );
+        add(
+            "edges",
+            json!({"id": id("edge", n), "carrier": {"curve": id("curve", n),
+                "param_range": [0.0, std::f64::consts::TAU]},
+                "ends": {"start": id("vertex", n), "end": id("vertex", n)}}),
+        );
+    }
+    let cylinder = |radius: f64| {
+        json!({"kind": "cylinder", "origin": at(0.0, 0.0), "axis": axis,
+            "ref_direction": across, "radius": radius})
+    };
+    let plane =
+        |y: f64| json!({"kind": "plane", "origin": at(0.0, y), "normal": axis, "u_axis": across});
+    // The wall of the hole, the outside, the bottom, and the top, each between two edges that it
+    // runs along forward or in reverse.
+    for (n, (surface, sense, edges)) in [
+        (
+            cylinder(hole),
+            "reversed",
+            [(0, "reversed"), (1, "forward")],
+        ),
+        (cylinder(10.0), "forward", [(2, "forward"), (3, "reversed")]),
+        (plane(0.0), "reversed", [(0, "forward"), (2, "reversed")]),
+        (plane(8.0), "forward", [(1, "reversed"), (3, "forward")]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        add(
+            "surfaces",
+            json!({"id": id("surface", n), "geometry": {"kind": "solved", "value": surface}}),
+        );
+        add(
+            "faces",
+            json!({"id": id("face", n), "shell": shell, "surface": id("surface", n),
+                "sense": sense, "loops": {"kind": "unspecified",
+                    "loops": [id("loop", 2 * n), id("loop", 2 * n + 1)]}}),
+        );
+        for (side, (edge, along)) in edges.into_iter().enumerate() {
+            let key = 2 * n + side;
+            // The other face on the same edge.
+            let next = [4, 6, 5, 7, 0, 2, 1, 3][key];
+            add(
+                "coedges",
+                json!({"id": id("coedge", key), "owner_loop": id("loop", key),
+                    "edge": id("edge", edge), "radial_next": id("coedge", next),
+                    "sense": along, "pcurves": []}),
+            );
+            add(
+                "loops",
+                json!({"id": id("loop", key), "face": id("face", n), "boundary": {
+                    "kind": "ring", "coedges": [id("coedge", key)], "vertex_uses": []}}),
+            );
+        }
+    }
+    g
+}
+
+/// A ring turned with a 10 mm hole, an M10x1 thread in the hole, whose record says so, and a cut
+/// that takes the hole out to 12 mm and leaves nothing of its wall. A state is stored after each
+/// step; `after` is the radius of the hole right after the thread.
+fn threaded_hole_bored_away(after: f64) -> Model {
+    let literal = |value: Value| json!({"kind": "literal", "value": value});
+    let xyz = |x: f64, y: f64| json!({"x": x, "y": y, "z": 0.0});
+    let seen = json!({"kind": "cylinder", "origin": xyz(0.0, 0.0), "axis": xyz(0.0, 1.0),
+        "ref_direction": xyz(1.0, 0.0), "radius": 5.0});
+    let thread = json!({"kind": "thread", "value": {
+        "face": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+            {"target": {"kind": "native", "value": {}},
+                "witness": {"curves": [], "surface": seen},
+                "resolved": [{"kind": "face", "value": "synthetic:ring:face#0"}]}]}},
+        "spec": {"standard": {"standard": "ISO Metric profile", "size": literal(json!("M10x1"))},
+            "major_diameter": literal(json!(10.0)), "minor_diameter": literal(json!(8.9)),
+            "pitch": literal(json!(1.0)), "modeled": literal(json!(false)),
+            "length": {"kind": "full"}},
+        "native_options": {"f3d:external": {"kind": "bool", "value": literal(json!(false))}},
+        "source_settings": {}}});
+    let mut bore = design_revolve(2, std::f64::consts::TAU);
+    bore["value"]["output"]["boolean"] =
+        json!({"kind": "apply", "op": {"kind": "cut"}, "targets": {"kind": "all"}});
+    let mut model = design_cube(
+        vec![
+            design_feature(1, "Turn", design_revolve(1, std::f64::consts::TAU)),
+            design_feature(2, "Thread", thread),
+            design_feature(3, "Bore", bore),
+        ],
+        &[(1, 1), (2, 3)],
+        None,
+    );
+    let mut wire = unshared_value(&model.ir).unwrap();
+    // The profiles: from 5 to 10 mm for the ring, and from 2 to 6 mm for the cut.
+    for (sketch, low, high) in [(1, 5.0, 10.0), (2, 2.0, 6.0)] {
+        for line in wire["design"]["sketch_entities"].as_array_mut().unwrap() {
+            if line["sketch"] != format!("se:design:sketch#{sketch}") {
+                continue;
+            }
+            for end in ["start", "end"] {
+                let point = &mut line["definition"]["value"]["value"][end];
+                point["u"] = json!(if point["u"] == 0.0 { low } else { high });
+                point["v"] = json!(if point["v"] == 0.0 { 0.0 } else { 8.0 });
+            }
+        }
+    }
+    let cube = wire["geometry"].clone();
+    wire["geometry"] = ring_records(&cube, "bored", 6.0);
+    wire["design"]["evaluations"] = [("ring", 5.0), ("ring", after), ("bored", 6.0)]
+        .into_iter()
+        .zip(1..)
+        .map(|((name, hole), n)| {
+            json!({"id": format!("se:design:evaluation#{n}"),
+                "scope": "se:design:product-definition#1", "status": "current",
+                "of": {"kind": "state", "value": {"kind": "after", "value": {
+                    "kind": "feature", "value": format!("se:design:feature#{n}")}}},
+                "content": {"base": {"kind": "empty"}, "delta": {
+                    "records": ring_records(&cube, name, hole), "removed": [], "names": [],
+                    "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
+        })
+        .collect();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn a_threaded_hole_that_the_states_do_not_show_narrowed_stops_the_history() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = convert(
+        &threaded_hole_bored_away(5.0),
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0)),
+    );
+    let outcome = report.outcome().unwrap();
+    let thread = outcome
+        .features
+        .iter()
+        .find(|feature| feature.kind == "cosmetic_thread")
+        .unwrap();
+    let reason = thread.reason.as_deref().unwrap_or_default();
+    assert!(
+        reason.contains("resizing a threaded hole this far is not supported yet"),
+        "{reason}: {report:?}"
+    );
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|feature| feature["type"] == "offset_face"));
+}
+
+#[test]
+fn a_threaded_hole_bored_away_later_is_narrowed_and_replays() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft_from_0_69() else {
+        return;
+    };
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::With(cli.clone()))
+        .replay(Verification::With(cli.clone()))
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0));
+    let model = threaded_hole_bored_away(4.45);
+    let (document, report) = convert(&model, &writer);
+    let resize = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["type"] == "offset_face")
+        .unwrap_or_else(|| panic!("{report:?} {document}"));
+    assert_eq!(resize["distance"], "0.55 mm");
+    assert!(
+        history_line(&report).contains("verified against the original in SolidCraft"),
+        "{report:?}"
+    );
+    evaluated(&cli, &written_with(&model, &writer).0);
+}
+
 #[test]
 fn drafts_require_selected_faces_on_the_target_body() {
     let _integration_test = crate::parallel_test();
