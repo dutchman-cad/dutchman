@@ -36,13 +36,15 @@ fn design(steps: &[&str], inserted: &[(&str, &str)]) -> Model {
         })
         .collect();
     Model {
-        ir,
+        ir: ir.into(),
         fidelity: None,
         name: "Synthetic".to_owned(),
         source_file: None,
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
     }
@@ -207,7 +209,7 @@ fn inserted_designs_of_one_name_share_the_reason_their_timeline_did_not_decode()
 fn holding(parts: Vec<Model>) -> crate::Assembly {
     crate::Assembly {
         own_part: None,
-        parts,
+        parts: parts.into(),
         definitions: Vec::new(),
         identities: Vec::new(),
         placements: Vec::new(),

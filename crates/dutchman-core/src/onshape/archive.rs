@@ -20,6 +20,8 @@ pub(super) struct Bundle {
     members: BTreeMap<String, Vec<u8>>,
     json: BTreeMap<String, Value>,
     failures: BTreeMap<String, String>,
+    /// Sketches whose solved records could not be read, by Part Studio folder and feature id.
+    unsolved: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 pub(crate) fn failure(detail: impl std::fmt::Display) -> Error {
@@ -34,6 +36,34 @@ pub(crate) fn failure(detail: impl std::fmt::Display) -> Error {
     Error::Decode(format!(
         "Onshape bundle: {detail}; download the bundle again with dutchman onshape fetch using the same Part Studio link, and try again"
     ))
+}
+
+/// Whether a manifest lists an assembly among its elements.
+fn lists_assembly(manifest: &Value) -> bool {
+    manifest
+        .get("elements")
+        .and_then(Value::as_array)
+        .is_some_and(|elements| {
+            elements
+                .iter()
+                .any(|element| element.get("type").and_then(Value::as_str) == Some("ASSEMBLY"))
+        })
+}
+
+/// Whether the bundle in `bytes` is an assembly. A bundle whose manifest cannot be read is not:
+/// its reader reports the reason.
+pub(crate) fn is_assembly(bytes: &[u8]) -> bool {
+    if directory(bytes).is_none() {
+        return false;
+    }
+    let Ok(mut zip) = zip::ZipArchive::new(Cursor::new(bytes)) else {
+        return false;
+    };
+    let Ok(member) = zip.by_name("manifest.json") else {
+        return false;
+    };
+    serde_json::from_reader(member.take(JSON_BYTES))
+        .is_ok_and(|manifest: Value| lists_assembly(&manifest))
 }
 
 impl Bundle {
@@ -160,15 +190,7 @@ impl Bundle {
             let Some(folder) = path.strip_suffix("manifest.json") else {
                 continue;
             };
-            let assembly = manifest
-                .get("elements")
-                .and_then(Value::as_array)
-                .is_some_and(|elements| {
-                    elements.iter().any(|element| {
-                        element.get("type").and_then(Value::as_str) == Some("ASSEMBLY")
-                    })
-                });
-            if assembly {
+            if lists_assembly(manifest) {
                 for element in super::rows(manifest, "elements").map_err(Error::Decode)? {
                     if element.get("type").and_then(Value::as_str) == Some("PARTSTUDIO") {
                         if let Some(id) = element
@@ -224,6 +246,7 @@ impl Bundle {
             members,
             json,
             failures,
+            unsolved: BTreeMap::new(),
         })
     }
 
@@ -236,6 +259,14 @@ impl Bundle {
 
     pub fn contains(&self, path: &str) -> bool {
         self.members.contains_key(path)
+    }
+
+    /// Every captured Part Studio's feature list response.
+    pub(super) fn feature_lists(&self) -> impl Iterator<Item = &Value> {
+        self.json
+            .iter()
+            .filter(|(path, _)| path.ends_with("/features.json"))
+            .map(|(_, response)| response)
     }
 
     pub(super) fn json(&self, path: &str) -> Result<&Value, Error> {
@@ -361,7 +392,9 @@ impl Bundle {
             }
         }
     }
-    /// Gives each Part Studio's sketches the geometry of its solved sketches, where captured.
+    /// Gives each Part Studio's sketches the geometry of its solved sketches, where captured,
+    /// and keeps why a sketch whose solved form shows it cannot be rebuilt is stopped. The
+    /// members' own bytes stay as fetched.
     pub(super) fn apply_solved_sketches(&mut self, report: &mut crate::Report) {
         let studios: Vec<(String, String)> = self
             .json
@@ -379,11 +412,19 @@ impl Bundle {
                 continue;
             };
             if let Some(response) = self.json.get(&solved) {
-                super::solved::apply(&mut history, response, report);
+                let stopped = super::solved::apply(&mut history, response, report);
+                let prefix = path.trim_end_matches("/features.json").to_owned();
+                self.unsolved.insert(prefix, stopped);
             }
             self.json.insert(path, history);
         }
     }
+
+    /// Why sketch `native` is stopped over its solved form, if it is.
+    pub(super) fn unsolved(&self, prefix: &str, native: &str) -> Option<&str> {
+        self.unsolved.get(prefix)?.get(native).map(String::as_str)
+    }
+
     pub(super) fn report_losses(&self, report: &mut crate::Report) {
         for (path, reason) in &self.failures {
             report.push_coded(

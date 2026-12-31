@@ -130,21 +130,26 @@ impl Step<'_> {
 /// The solids and surface models of `text`, in the order of their ids.
 pub(crate) fn items(text: &str) -> Option<Vec<Item>> {
     let step = parse(text)?;
-    Some(
-        step.records
-            .iter()
-            .filter(|(_, record)| record.is_item())
-            .map(|(id, record)| Item {
-                id: *id,
-                name: quoted(record.text)
-                    .and_then(|at| record.text.get(at))
-                    .unwrap_or_default()
-                    .replace("''", "'"),
-                faces: step.faces(*id).len(),
-                solid: record.kind() != SURFACES,
-            })
-            .collect(),
-    )
+    // In the order the representations list them, which is the order of `body_names`. One
+    // they don't list comes last, so that it never takes a listed body's name.
+    let listed: std::collections::BTreeMap<u64, usize> =
+        super::listed_items(text).into_iter().zip(0..).collect();
+    let mut items: Vec<Item> = step
+        .records
+        .iter()
+        .filter(|(_, record)| record.is_item())
+        .map(|(id, record)| Item {
+            id: *id,
+            name: quoted(record.text)
+                .and_then(|at| record.text.get(at))
+                .unwrap_or_default()
+                .replace("''", "'"),
+            faces: step.faces(*id).len(),
+            solid: record.kind() != SURFACES,
+        })
+        .collect();
+    items.sort_by_key(|item| listed.get(&item.id).copied().unwrap_or(usize::MAX));
+    Some(items)
 }
 
 /// Whether `text` holds an empty list closing a record, as a shell or surface model without
@@ -431,6 +436,17 @@ mod tests {
         assert_eq!(surfaces.matches("= EDGE_CURVE('',#").count(), 2);
         assert_eq!(surfaces.matches("= VERTEX_POINT('',#20)").count(), 2);
         assert_eq!(items(&surfaces).unwrap()[0].faces, 2);
+    }
+
+    #[test]
+    fn a_solid_no_representation_lists_comes_after_the_listed_ones() {
+        // Body names are matched to items by position, so the unlisted one, first by id, must
+        // not stand where a listed one's name is.
+        let text = "ISO-10303-21;\nDATA;\n#1=MANIFOLD_SOLID_BREP('Loose',#9);\n\
+#2=MANIFOLD_SOLID_BREP('Second',#9);\n#3=MANIFOLD_SOLID_BREP('First',#9);\n\
+#4=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#3,#2),#5);\nENDSEC;\nEND-ISO-10303-21;\n";
+        let names: Vec<_> = items(text).unwrap().into_iter().map(|i| i.name).collect();
+        assert_eq!(names, ["First", "Second", "Loose"]);
     }
 
     #[test]

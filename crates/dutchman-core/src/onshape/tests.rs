@@ -276,7 +276,6 @@ fn several_regions_keep_their_boundaries_and_never_expand_to_the_whole_sketch() 
 fn ambiguous_region_queries_get_specific_losses_and_keep_the_sketch() {
     for (case, reason) in [
         ("source", "another sketch"),
-        ("entity", "no solved source curve"),
         ("repeat", "repeats a source curve"),
         ("ids", "one boundary description"),
         ("disambiguation", "unique boundary"),
@@ -291,7 +290,6 @@ fn ambiguous_region_queries_get_specific_losses_and_keep_the_sketch() {
                 "source" => {
                     boundaries[0][0]["derivedFrom"]["operationId"] = json!(["different.wireOp"])
                 }
-                "entity" => boundaries[0][0]["derivedFrom"]["sketchEntityId"] = json!("absent"),
                 "repeat" => {
                     let repeated = boundaries[0].clone();
                     boundaries.as_array_mut().unwrap().push(repeated);
@@ -315,6 +313,28 @@ fn ambiguous_region_queries_get_specific_losses_and_keep_the_sketch() {
             report.losses()
         );
     }
+}
+
+// The other listed curves border one region on their stated sides, and the sketch holds no curve
+// of the missing id that could say otherwise. The reader takes that region and says so.
+#[test]
+fn a_region_query_with_one_curve_the_sketch_no_longer_holds_takes_the_region_of_the_others() {
+    let bytes = changed(|response| {
+        let query = selected(response);
+        let mut value = query::resolved(query).unwrap();
+        value["disambiguationData"][0]["entities"][0][0]["derivedFrom"]["sketchEntityId"] =
+            json!("absent");
+        replace_query(query, &value);
+    });
+    let (wire, report) = read(&bytes);
+    assert_eq!(kinds(&wire), ["sketch", "extrude"], "{:?}", report.losses());
+    assert!(
+        report.losses().iter().any(
+            |loss| loss.code.as_deref() == Some("onshape/sketch.region-missing-entity-assumed")
+        ),
+        "{:?}",
+        report.losses()
+    );
 }
 
 // Code-built container only: no downloaded document or stored CAD geometry.
@@ -1218,7 +1238,7 @@ fn two_part_studio(x: f64) -> Model {
             "instance_bodies":[]
         }));
     Model {
-        ir: crate::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: crate::ir_wire::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -1347,7 +1367,8 @@ fn elliptical_arc_regions_keep_the_source_interval_and_closing_chord() {
 }
 
 // Synthetic ellipse cut by two solved chords. Both sides of the middle region
-// use the same ellipse carrier, with distinct imprint intervals across its seam.
+// use the same ellipse carrier, with distinct imprint intervals across its seam. A vertex side is
+// -1 at the start of the kept part and 1 at its end.
 fn repeated_ellipse_region(response: &mut Value) {
     response["features"][0]["entities"] = json!([
         {"btType":"BTMSketchCurve-4","entityId":"oval","geometry":{
@@ -1388,8 +1409,8 @@ fn repeated_ellipse_region(response: &mut Value) {
             "operationId":[format!("{operation}.imprint")],"derivedFrom":source(name)},side])
     };
     value["disambiguationData"][0]["entities"] = json!([
-        ellipse(json!([vertex("upper", 1, 1), vertex("lower", 0, -1)])),
-        ellipse(json!([vertex("lower", 1, 1), vertex("upper", 0, -1)])),
+        ellipse(json!([vertex("upper", 1, -1), vertex("lower", 0, 1)])),
+        ellipse(json!([vertex("lower", 1, -1), vertex("upper", 0, 1)])),
         line("upper", -1),
         line("lower", 1)
     ]);
@@ -2327,8 +2348,7 @@ fn missing_thin_scope_side_thickness_or_direction_refuses_with_named_loss() {
         super::review::validate(result);
     }
     // With a second body in the rollback state, the Boolean scope says which body the wall
-    // joins: a scope naming a body the state lacks keeps the named loss, and one naming the
-    // wall's own target maps.
+    // joins. The wall keeps the named loss whether the state has that body or not.
     let with_second_body = |scope: &'static str| {
         super::review::edit(
             &stored_thin_bundle(false, false, "ADD", None),
@@ -2351,25 +2371,24 @@ fn missing_thin_scope_side_thickness_or_direction_refuses_with_named_loss() {
             },
         )
     };
+    // The step stops here whatever the reader makes of the wall, so this program names it.
     let thin_loss = |result: &super::review::ResultModel| {
-        result
-            .report()
-            .losses()
-            .iter()
-            .any(|l| l.code.as_deref() == Some("onshape/extrude.thin-not-supported"))
+        result.report().losses().iter().any(|l| {
+            l.code.as_deref() == Some("onshape/history.step-not-supported")
+                && l.detail
+                    .contains("thin walls from Onshape are not supported yet")
+        })
     };
-    let result = super::review::decode(&with_second_body("absent-body"));
-    assert!(thin_loss(&result));
-    super::review::validate(result);
-    // The established public fallback refuses thin-wall conversion wholesale.
-    // Check the codec's positive scope admission at its typed boundary.
-    let result = super::review::decode_codec(&with_second_body("body"));
-    assert_eq!(
-        super::review::wire(&result)["model"]["features"][2]["definition"]["value"]["kind"],
-        "extrude"
-    );
-    assert!(!thin_loss(&result));
-    super::review::validate(result);
+    for scope in ["absent-body", "body"] {
+        let result = super::review::decode(&with_second_body(scope));
+        assert_eq!(
+            super::review::wire(&result)["model"]["features"][2]["definition"]["value"]["kind"],
+            "native",
+            "{scope}"
+        );
+        assert!(thin_loss(&result), "{scope}");
+        super::review::validate(result);
+    }
 }
 
 #[test]

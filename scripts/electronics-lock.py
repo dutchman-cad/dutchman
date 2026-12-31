@@ -82,13 +82,15 @@ def main():
     program = 'dutchman-electronics' + ('.exe' if 'windows' in target else '')
     binaries = [name for name in files if Path(name).name == program]
     notices = [name for name in files if Path(name).name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING', 'NOTICE', 'THIRD-PARTY'))]
+    # A font's license asks for its author and source beside it.
+    beside = [name for name in files if Path(name).name.upper().startswith(('AUTHOR', 'SOURCE'))]
     if len(binaries) != 1 or not notices:
         raise ValueError('Module archive must contain one program and license/notice files; ask the module maintainers to include them')
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     (dest / program).write_bytes(files[binaries[0]])
     (dest / program).chmod(0o755)
-    for name in notices:
+    for name in notices + beside:
         relative = Path(name)
         if relative.is_absolute() or '..' in relative.parts:
             raise ValueError('Module notice path is not supported; ask the module maintainers to repackage it')

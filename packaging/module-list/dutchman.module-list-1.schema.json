@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dutchman-cad/dutchman/blob/main/docs/schemas/dutchman.module-list-1.schema.json",
+  "title": "dutchman.module-list/1",
+  "description": "The list of community modules: index.json in the public modules repository, and each of its entries as its own file, modules/<name>.json. Explained in docs/modules.md. Dutchman reads the list as untrusted input: it leaves out an entry that does not follow this schema and keeps the rest, and it ignores fields and platforms it does not know.",
+  "type": "object",
+  "required": ["schema", "modules"],
+  "properties": {
+    "schema": {"const": "dutchman.module-list/1"},
+    "modules": {
+      "type": "array",
+      "maxItems": 2000,
+      "description": "One entry per module. Two entries with one name are both left out.",
+      "items": {"$ref": "#/$defs/entry"}
+    }
+  },
+  "$defs": {
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ufeff]*$",
+      "description": "Plain text: no control characters (so no terminal escape codes) and no characters that reorder the text around them."
+    },
+    "extension": {
+      "type": "string",
+      "pattern": "^(?=.{1,16}$)[a-z0-9]+(\\.[a-z0-9]+)*$",
+      "description": "A file extension without the dot."
+    },
+    "file": {
+      "type": "object",
+      "required": ["url", "sha256", "size"],
+      "properties": {
+        "url": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^https://github\\.com/[^/?#]+/[^/?#]+/releases/download/[A-Za-z0-9._+-]+/[A-Za-z0-9._+-]+$",
+          "description": "A release file of the entry's own repository (the owner and repository must be the ones in `repository`). A file that ends in .zip, .tar.gz, or .tgz is an archive that holds exactly one file, the program, named dutchman-<name> (dutchman-<name>.exe on Windows); any other file is the program itself."
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9A-Fa-f]{64}$",
+          "description": "The SHA-256 of the downloaded file."
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 268435456,
+          "description": "The size of the downloaded file in bytes."
+        }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "required": [
+        "name", "display_name", "description", "author", "repository", "license",
+        "standing", "reads", "writes", "interface", "version", "files"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-z]([a-z0-9-]*[a-z0-9])?$",
+          "description": "The module's name. Its program is dutchman-<name>. `electronics` and the names of Dutchman's own programs are not allowed."
+        },
+        "display_name": {"$ref": "#/$defs/text", "maxLength": 80},
+        "description": {"$ref": "#/$defs/text", "maxLength": 500},
+        "author": {"$ref": "#/$defs/text", "maxLength": 100},
+        "repository": {
+          "type": "string",
+          "pattern": "^https://github\\.com/[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}$",
+          "description": "The module's public GitHub repository."
+        },
+        "license": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9.+() -]+$",
+          "description": "An SPDX license id or expression."
+        },
+        "standing": {
+          "enum": ["official", "community", "unverified"],
+          "description": "official: made and released by the Dutchman project. community: made by someone else, and its entry follows the rules in the modules repository. unverified: listed, and nothing more is claimed."
+        },
+        "reads": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {"$ref": "#/$defs/extension"},
+          "description": "The extensions of the files the module reads."
+        },
+        "writes": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {"$ref": "#/$defs/extension"},
+          "description": "The extensions of the files the module writes."
+        },
+        "interface": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The module interface the program speaks. Dutchman installs only a module whose interface is 1."
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "The module's version, in SemVer. The program's own `info` must report the same version."
+        },
+        "files": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 16,
+          "description": "The downloads, by platform id: x86_64-pc-windows-msvc, macos-universal, x86_64-unknown-linux-gnu, or aarch64-unknown-linux-gnu. A platform id Dutchman does not know is ignored.",
+          "additionalProperties": {"$ref": "#/$defs/file"}
+        },
+        "withdrawn": {
+          "type": ["object", "null"],
+          "required": ["reason"],
+          "properties": {
+            "reason": {"$ref": "#/$defs/text", "maxLength": 500}
+          },
+          "description": "Present when the module was taken off the list. Dutchman refuses to install it and warns whoever has it installed."
+        }
+      }
+    }
+  }
+}

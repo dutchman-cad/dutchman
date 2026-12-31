@@ -37,6 +37,8 @@ fn placed_twice() -> Model {
         source_file: Some("pair.iam".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
         assembly: Some(Assembly {
@@ -48,7 +50,7 @@ fn placed_twice() -> Model {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![part.clone()],
+            parts: vec![part.clone()].into(),
             placements: vec![
                 Placement {
                     unproven: false,
@@ -221,7 +223,7 @@ fn each_parts_history_is_reported() {
     part.name = "Ball".to_owned();
     let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
     wire["model"]["features"] = serde_json::json!([{"id": "f3d:model:feature#1", "ordinal": 0, "name": "Ball", "suppressed": false, "outputs": [wire["geometry"]["bodies"][0]["id"]], "definition": {"kind": "operation", "value": {"kind": "sphere", "value": {"center": {"x": 5.0, "y": 5.0, "z": 5.0}, "radius": 5.0, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": []}]);
-    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     assembly.parts.push(part);
     assembly.placements[1].part = 1;
     let (bytes, report) = written(&model);
@@ -260,7 +262,7 @@ fn folders_keep_mapped_history_and_its_suppressed_original() {
     let mut part = assembly.parts[0].clone();
     let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
     wire["model"]["features"] = serde_json::json!([{"id": "f3d:model:feature#1", "ordinal": 0, "name": "Ball", "suppressed": false, "outputs": [wire["geometry"]["bodies"][0]["id"]], "definition": {"kind": "operation", "value": {"kind": "sphere", "value": {"center": {"x": 5.0, "y": 5.0, "z": 5.0}, "radius": 5.0, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": []}]);
-    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     assembly.parts.push(part);
     assembly.placements[1].part = 1;
     let (bytes, _) = written(&model);
@@ -291,14 +293,15 @@ fn an_assembly_parts_unverified_history_can_be_kept_hidden_beside_its_original()
     let mut part = assembly.parts[0].clone();
     let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
     wire["model"]["features"] = serde_json::json!([{"id": "f3d:model:feature#1", "ordinal": 0, "name": "Ball", "suppressed": false, "outputs": [wire["geometry"]["bodies"][0]["id"]], "definition": {"kind": "operation", "value": {"kind": "sphere", "value": {"center": {"x": 5.0, "y": 5.0, "z": 5.0}, "radius": 5.0, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": []}]);
-    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     assembly.parts.push(part);
     assembly.placements[1].part = 1;
     for target in [
         "0.29.0", "0.30.0", "0.40.0", "0.41.0", "0.42.0", "0.43.0", "0.44.0", "0.45.0", "0.46.0",
         "0.47.0", "0.48.0", "0.49.0", "0.50.0", "0.51.0", "0.53.0", "0.54.0", "0.55.0", "0.56.0",
         "0.57.0", "0.58.0", "0.59.0", "0.60.0", "0.61.0", "0.62.0", "0.63.0", "0.64.0", "0.65.0",
-        "0.66.0", "0.67.0", "0.68.0", "0.69.0",
+        "0.66.0", "0.67.0", "0.68.0", "0.69.0", "0.70.0", "0.71.0", "0.72.0", "0.73.0", "0.74.0",
+        "0.75.0", "0.76.0", "0.77.0", "0.78.0",
     ] {
         let mut report = Report::default();
         let mut bytes = Vec::new();
@@ -423,7 +426,7 @@ fn a_part_with_no_bodies_is_an_empty_component_its_joints_still_join() {
                 }
             }
         }
-        empty.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *empty.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         empty.name = "Spacer".to_owned();
         assembly.parts.push(empty);
         assembly.placements[1].part = 1;
@@ -472,9 +475,9 @@ fn a_part_with_no_bodies_is_an_empty_component_its_joints_still_join() {
     assert!(report.losses().iter().any(|loss| {
         loss.subject == "part 2"
             && loss.severity == dutchman_core::Severity::Degraded
-            && loss
-                .detail
-                .starts_with("placed as an empty component: it has no bodies")
+            && loss.detail.starts_with(
+                "placed as an empty component: \"Spacer\": no bodies were found for it",
+            )
     }));
     let completeness = report.completeness().unwrap();
     assert_eq!(completeness.placed, 1);
@@ -498,12 +501,12 @@ fn empty_leaf_numbers_include_holders_and_are_stable_across_workers() {
             }
         }
     }
-    empty.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *empty.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     empty.name = "Synthetic empty leaf".into();
     let mut holder = empty.clone();
     holder.name = "Synthetic holder".into();
     holder.assembly = Some(Assembly {
-        parts: vec![empty],
+        parts: vec![empty].into(),
         ..top.clone()
     });
     top.parts.push(holder);
@@ -562,6 +565,34 @@ fn an_assembly_that_places_no_parts_is_written_as_an_empty_design() {
             "the assembly places no parts".to_owned()
         ))
     );
+}
+
+#[test]
+fn an_assembly_with_every_part_left_out_is_refused_instead_of_written_empty() {
+    let mut model = placed_twice();
+    if let Some(assembly) = &mut model.assembly {
+        assembly.parts.clear();
+        assembly.placements.clear();
+        assembly.left_out = ["lid", "base"]
+            .map(|name| dutchman_core::LeftOut {
+                part_without_file: None,
+                name: Some(name.to_owned()),
+                file: None,
+                reason: "no body matches the part".to_owned(),
+                stage: dutchman_core::Stage::Map,
+            })
+            .to_vec();
+    }
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let refused =
+        "none of the assembly's parts could be found or read (2: no body matches the part)";
+    assert!(writer.convertible(&model).unwrap_err().ends_with(refused));
+    let mut bytes = Vec::new();
+    let error = writer
+        .write(&model, &mut bytes, &mut Report::default())
+        .unwrap_err();
+    assert!(error.to_string().ends_with(refused), "{error}");
+    assert!(bytes.is_empty());
 }
 
 #[test]
@@ -688,6 +719,8 @@ fn nested() -> Model {
         source_file: Some("top.iam".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
         assembly: Some(Assembly {
@@ -699,7 +732,7 @@ fn nested() -> Model {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![pair, cube.clone()],
+            parts: vec![pair, cube.clone()].into(),
             placements: vec![
                 Placement {
                     unproven: false,
@@ -801,7 +834,7 @@ fn solidcraft_composes_nested_placements() {
     );
 }
 
-fn evaluate(cli: &Path, design: &[u8]) -> Vec<Value> {
+pub(crate) fn evaluate(cli: &Path, design: &[u8]) -> Vec<Value> {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("design.solidcraft");
     let output = dir.path().join("eval.json");
@@ -816,6 +849,43 @@ fn evaluate(cli: &Path, design: &[u8]) -> Vec<Value> {
     assert!(status.success());
     let result: Value = serde_json::from_str(&std::fs::read_to_string(output).unwrap()).unwrap();
     result["bodies"].as_array().unwrap().clone()
+}
+
+/// The name of each body SolidCraft lists for `design`, and whether it shows the body.
+pub(crate) fn listed(cli: &Path, design: &[u8]) -> Vec<(String, bool)> {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("design.solidcraft");
+    let script = dir.path().join("inspect.json");
+    let output = dir.path().join("inspect.out.json");
+    std::fs::write(&input, design).unwrap();
+    std::fs::write(
+        &script,
+        r#"[{"command": "document.inspect", "params": {}}]"#,
+    )
+    .unwrap();
+    let status = std::process::Command::new(cli)
+        .arg("run")
+        .arg(&script)
+        .arg("--in")
+        .arg(&input)
+        .arg("--results")
+        .arg("--json-out")
+        .arg(&output)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let results: Value = serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap();
+    results[0]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|body| {
+            (
+                body["name"].as_str().unwrap().to_owned(),
+                body["visible"].as_bool().unwrap(),
+            )
+        })
+        .collect()
 }
 
 /// A design (CADIR built here from the synthetic cube) whose component owns the cube and is
@@ -868,7 +938,7 @@ fn with_components(nested: bool) -> Model {
         serde_json::json!([placed(0, "block", 0.0), placed(1, "block", 30.0)])
     };
     let mut model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         name: "blocks".to_owned(),
         ..part
     };
@@ -921,7 +991,7 @@ fn with_sketches() -> Model {
     wire["model"]["parameters"] =
         serde_json::json!([parameter(1, "span", 20.0), parameter(2, "spare", 5.0)]);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -1057,7 +1127,7 @@ fn with_owned_sketch() -> Model {
         .unwrap()
         .sort_by_key(|row| row["definition"].as_str().unwrap().to_owned());
     let mut model = Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
         ..model
     };
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
@@ -1127,7 +1197,7 @@ fn with_sketch_of_a_component_without_bodies() -> Model {
     definitions[1]["sketches"] = serde_json::json!([ids[0]]);
     definitions.push(serde_json::json!({"id": "f3d:model:component#ghost", "kind": "part", "label": "Ghost", "bodies": [], "sketches": [ids[1]], "bom_properties": {}, "storage":{"kind":"embedded"}, "occurrences":[], "instance_bodies":[]}));
     let mut model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
@@ -1336,7 +1406,7 @@ fn jointed() -> Model {
         joint(1, side(Some(0)), side(Some(1))),
         joint(2, side(None), side(Some(9))),
     ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
@@ -1498,7 +1568,7 @@ fn hinged(kind: Value) -> Model {
             side(Some(1), facing(-10.0))
         ),
     ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
@@ -1668,6 +1738,37 @@ fn revolute_and_slider_joints_are_written_with_their_motion() {
 }
 
 #[test]
+fn a_slider_is_written_with_its_limits() {
+    let _integration_test = crate::parallel_test();
+    // B stands 4 mm up its axis and may travel from -5 to 20 mm.
+    let mut model = hinged(json!({"kind": "slider", "distance": 4.0}));
+    // It is placed there too: a joint's value is measured where its parts hold it.
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["occurrences"][1]["transform"][2][3] = json!(4.0);
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model.assembly = dutchman_core::local_assembly(&model).unwrap();
+    let joints = &mut model.assembly.as_mut().unwrap().joints;
+    let dutchman_core::Motion::Slider { distance, limits } = &mut joints[1].motion else {
+        panic!("the second joint is not a slider");
+    };
+    assert_eq!(*distance, 4.0);
+    *limits = Some((-5.0, 20.0));
+    let (bytes, _) = written(&model);
+    let joint = &document(&bytes)["assembly"]["joints"][1];
+    assert_eq!(joint["kind"], "slider");
+    assert_eq!(joint["values"], json!([4.0]));
+    assert_eq!(joint["limits"], json!([[-5.0, 20.0]]));
+    let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
+        return;
+    };
+    // SolidCraft opens it and drives it inside its limits: B's floor goes to 10 mm.
+    assert_eq!(
+        driven(&cli, &bytes, "Slider 1", 10.0),
+        [[0.0, 0.0, 0.0, 10.0, 10.0], [30.0, 0.0, 10.0, 40.0, 10.0]]
+    );
+}
+
+#[test]
 fn joint_offsets_keep_the_written_snaps_closed() {
     let _integration_test = crate::parallel_test();
     for (kind, expected_origin, angle) in [
@@ -1694,7 +1795,7 @@ fn joint_offsets_keep_the_written_snaps_closed() {
             // Start off the joint axis so each kind must place the unposed second part.
             wire["model"]["assembly_joints"][1]["operands"]["value"]["connectors"][1]["frame"][1]
                 [3] = json!(4.0);
-            model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+            *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
             model.assembly = dutchman_core::local_assembly(&model).unwrap();
             let (bytes, _) = written(&model);
             let doc = document(&bytes);
@@ -1795,7 +1896,7 @@ fn grounded_hinge() -> Model {
             [0.0, 0.0, 1.0, 7.0],
         ]);
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
@@ -1939,7 +2040,7 @@ fn a_joined_part_is_placed_where_its_joint_puts_it_not_where_it_was_stored() {
     let mut model = hinged(serde_json::json!({"kind": "revolute"}));
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["occurrences"][1]["transform"][0][3] = serde_json::json!(70.0);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     let placed = &model.assembly.as_ref().unwrap().placements;
     assert_eq!(placed[1].transform[0][3], 30.0, "{placed:?}");
@@ -1997,7 +2098,7 @@ fn a_placement_the_source_hides_is_written_hidden() {
     if let Some(assembly) = &mut outer.assembly {
         let mut inner = model.clone();
         inner.name = "pair".to_owned();
-        assembly.parts = vec![inner];
+        assembly.parts = vec![inner].into();
     }
     let document = document_of(&outer);
     let hidden = document["visibility"]["hidden_occurrences"]
@@ -2061,7 +2162,7 @@ fn flattened_parts_keep_helper_info_once_per_part() {
         {"id": "test:model:feature#helper", "ordinal": 0, "name": "Unused point", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "datum_point", "value": {"position": {"x": 0.0, "y": 0.0, "z": 0.0}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []},
         {"id": "test:model:feature#later", "ordinal": 1, "name": "Later", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Mystery", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}
     ]);
-    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = written(&model);
     let notes: Vec<_> = report
         .losses()
@@ -2189,7 +2290,7 @@ fn reference_sketch_choice_applies_to_single_parts_and_component_parts() {
     for assembly in [false, true] {
         let model = if assembly {
             let mut model = placed_twice();
-            model.assembly.as_mut().unwrap().parts = vec![part.clone()];
+            model.assembly.as_mut().unwrap().parts = vec![part.clone()].into();
             model
         } else {
             part.clone()
@@ -2281,13 +2382,13 @@ fn mixed_histories() -> Model {
     let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
     let sphere = serde_json::json!({"id": "test:model:feature#sphere", "ordinal": 0, "name": "Ball", "suppressed": false, "outputs": [wire["geometry"]["bodies"][0]["id"]], "definition": {"kind": "operation", "value": {"kind": "sphere", "value": {"center": {"x": 5.0, "y": 5.0, "z": 5.0}, "radius": 5.0, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": []});
     wire["model"]["features"] = serde_json::json!([sphere]);
-    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     assembly.parts.push(part.clone());
     wire["model"]["features"]
         .as_array_mut()
         .unwrap()
         .push(serde_json::json!({"id": "test:model:feature#later", "ordinal": 1, "name": "Later", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Mystery", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     assembly.parts.push(part.clone());
     // A restatement failure must retry serially and keep its Dropped note at this position.
     part.ir.geometry.faces.clear();
@@ -2419,7 +2520,7 @@ fn bound_components(mode: &str, stored: bool) -> Model {
     } else {
         json!([])
     };
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
@@ -2527,7 +2628,7 @@ fn missing_face_appearance_bindings_are_reported() {
     let mut model = bound_components("uniform", false);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["appearance_bindings"].as_array_mut().unwrap().push(json!({"id": "synthetic:test:appearance-binding#missing", "target": {"entity": {"kind": "face", "value": "f3d:brep/component.smb/brep:entity#missing"}}, "appearance": "synthetic:test:appearance#red", "channels": {}}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     let (_, report) = written(&model);
     assert!(
@@ -2700,6 +2801,48 @@ fn component_appearance_bindings_do_not_color_an_unpainted_namesake() {
     );
 }
 
+/// SolidCraft trims the names of imported bodies, so two components whose bodies differ only by
+/// a space need two names, and each look and hidden body must use the one its import states.
+#[test]
+fn components_whose_body_names_differ_by_a_space_keep_their_looks_and_visibility() {
+    let _integration_test = crate::parallel_test();
+    for stored in [false, true] {
+        let mut model = bound_components("body", stored);
+        let assembly = model.assembly.as_mut().unwrap();
+        assembly.parts[0].ir.geometry.bodies[0].name = Some("Rib".to_owned());
+        let mut padded = assembly.parts[0].clone();
+        padded.ir.geometry.bodies[0].name = Some("Rib ".to_owned());
+        padded.ir.geometry.bodies[0].visible = Some(false);
+        assembly.parts.push(padded);
+        assembly.placements[1].part = 1;
+        let (bytes, _) = written(&model);
+        if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
+            let bodies = listed(&cli, &bytes);
+            let shown: Vec<bool> = bodies.iter().map(|(_, visible)| *visible).collect();
+            assert_eq!(shown, [true, false], "{bodies:?}");
+        }
+        let doc = document(&bytes);
+        let names: Vec<&str> = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["type"] == "import" && f["suppressed"] == false)
+            .map(|f| f["body_names"][0].as_str().unwrap())
+            .collect();
+        assert_eq!(names.len(), 2, "{doc}");
+        assert!(names.iter().all(|name| *name == name.trim()), "{names:?}");
+        assert_eq!(names[0], "Rib");
+        assert_ne!(names[1], "Rib");
+        assert_eq!(doc["visibility"]["hidden_bodies"], json!([names[1]]));
+        for name in &names {
+            assert_eq!(
+                doc["appearances"]["bodies"][name]["color"],
+                json!([255, 0, 0])
+            );
+        }
+    }
+}
+
 fn occurrence_rows(o: &Value) -> dutchman_core::placement::Placement3x4 {
     std::array::from_fn(|r| std::array::from_fn(|c| o["transform"][c][r].as_f64().unwrap()))
 }
@@ -2715,7 +2858,7 @@ fn assert_proper_occurrences(doc: &Value) {
     }
 }
 
-fn definition_points(bytes: &[u8], component: &Value) -> Vec<[f64; 3]> {
+fn definition_model(bytes: &[u8], component: &Value) -> Model {
     let doc = document(bytes);
     let feature = doc["features"]
         .as_array()
@@ -2732,8 +2875,11 @@ fn definition_points(bytes: &[u8], component: &Value) -> Vec<[f64; 3]> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("definition.step");
     std::fs::write(&path, step).unwrap();
-    let model = read(Format::Step, &path, &mut Report::default()).unwrap();
-    model
+    read(Format::Step, &path, &mut Report::default()).unwrap()
+}
+
+fn definition_points(bytes: &[u8], component: &Value) -> Vec<[f64; 3]> {
+    definition_model(bytes, component)
         .ir
         .geometry
         .points
@@ -2820,6 +2966,671 @@ fn reflection_definitions_share_geometry_and_write_only_proper_occurrences() {
                 })
         }));
     }
+}
+
+/// An invented L plate, 40 x 20 plus 10 x 10, from Z = -4 to 0. The 4 x 4
+/// blind square hole has its mouth centered at (30, 10, 0) and stops at Z = -2.
+/// Unequal legs rule out vertical symmetry planes; the blind hole rules out the
+/// mid-thickness plane. All faces are planar, so signed tetrahedra give exact mass
+/// properties without a kernel, tessellation, or a bounding-box approximation.
+fn one_sided_plate() -> Model {
+    use std::collections::BTreeMap;
+    let mut wire =
+        dutchman_core::ir_wire::to_value(&cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
+    let outline = [
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 20.0],
+        [10.0, 20.0],
+        [10.0, 30.0],
+        [0.0, 30.0],
+    ];
+    let hole = [[28.0, 8.0], [32.0, 8.0], [32.0, 12.0], [28.0, 12.0]];
+    let mut positions = Vec::new();
+    for z in [-4.0, 0.0] {
+        positions.extend(outline.map(|[x, y]| [x, y, z]));
+    }
+    for z in [0.0, -2.0] {
+        positions.extend(hole.map(|[x, y]| [x, y, z]));
+    }
+    // Outward rings, including the clockwise inner boundary of the top face.
+    let mut rings = vec![
+        vec![(0..6).rev().collect::<Vec<_>>()],
+        vec![(6..12).collect(), (12..16).rev().collect()],
+        vec![(16..20).collect()],
+    ];
+    for i in 0..6 {
+        let j = (i + 1) % 6;
+        rings.push(vec![vec![i, j, j + 6, i + 6]]);
+    }
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        rings.push(vec![vec![12 + i, 12 + j, 16 + j, 16 + i]]);
+    }
+    let id = |kind: &str, n: usize| format!("synthetic:plate:{kind}#{n}");
+    let g = &mut wire["geometry"];
+    let shell = g["shells"][0]["id"].clone();
+    let mut arenas: BTreeMap<&str, Vec<Value>> = [
+        "points", "vertices", "curves", "edges", "coedges", "loops", "surfaces", "faces",
+    ]
+    .into_iter()
+    .map(|key| (key, Vec::new()))
+    .collect();
+    for (i, p) in positions.iter().enumerate() {
+        arenas
+            .get_mut("points")
+            .unwrap()
+            .push(json!({"id":id("point", i), "position":common::xyz(*p)}));
+        arenas
+            .get_mut("vertices")
+            .unwrap()
+            .push(json!({"id":id("vertex", i), "point":id("point", i)}));
+    }
+    let mut edges = BTreeMap::<(usize, usize), usize>::new();
+    let mut uses = BTreeMap::<usize, Vec<usize>>::new();
+    for (f, boundaries) in rings.iter().enumerate() {
+        let ring = &boundaries[0];
+        let [a, b, c] = [positions[ring[0]], positions[ring[1]], positions[ring[2]]];
+        let u = std::array::from_fn::<_, 3, _>(|i| b[i] - a[i]);
+        let v = std::array::from_fn::<_, 3, _>(|i| c[i] - b[i]);
+        let normal = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let length = normal.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let normal = normal.map(|x| x / length);
+        let length = u.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let axis = u.map(|x| x / length);
+        arenas.get_mut("surfaces").unwrap().push(json!({"id":id("surface", f), "geometry":{"kind":"solved", "value":{
+            "kind":"plane", "origin":common::xyz(a), "normal":common::xyz(normal), "u_axis":common::xyz(axis)}}}));
+        let mut loops = Vec::new();
+        for ring in boundaries {
+            let l = arenas["loops"].len();
+            loops.push(id("loop", l));
+            let mut coedges = Vec::new();
+            for (i, &from) in ring.iter().enumerate() {
+                let to = ring[(i + 1) % ring.len()];
+                let key = (from.min(to), from.max(to));
+                let next = edges.len();
+                let e = *edges.entry(key).or_insert(next);
+                if e == next {
+                    let a = positions[key.0];
+                    let b = positions[key.1];
+                    let d = std::array::from_fn::<_, 3, _>(|i| b[i] - a[i]);
+                    let length = d.iter().map(|x| x * x).sum::<f64>().sqrt();
+                    arenas.get_mut("curves").unwrap().push(json!({"id":id("curve", e), "geometry":{"kind":"solved", "value":{
+                        "kind":"line", "origin":common::xyz(a), "direction":common::xyz(d.map(|x| x / length))}}}));
+                    arenas
+                        .get_mut("edges")
+                        .unwrap()
+                        .push(json!({"id":id("edge", e),
+                        "carrier":{"curve":id("curve", e), "param_range":[0.0, length]},
+                        "ends":{"start":id("vertex", key.0), "end":id("vertex", key.1)}}));
+                }
+                let coedge = arenas["coedges"].len();
+                uses.entry(e).or_default().push(coedge);
+                coedges.push(id("coedge", coedge));
+                arenas.get_mut("coedges").unwrap().push(json!({"id":id("coedge", coedge),
+                    "owner_loop":id("loop", l), "edge":id("edge", e), "radial_next":id("coedge", coedge),
+                    "sense":if from == key.0 {"forward"} else {"reversed"}, "pcurves":[]}));
+            }
+            arenas
+                .get_mut("loops")
+                .unwrap()
+                .push(json!({"id":id("loop", l), "face":id("face", f),
+                "boundary":{"kind":"ring", "coedges":coedges, "vertex_uses":[]}}));
+        }
+        arenas.get_mut("faces").unwrap().push(json!({"id":id("face", f), "shell":shell,
+            "surface":id("surface", f), "sense":"forward", "loops":{"kind":"classified", "outer":loops[0], "inner":loops[1..]}}));
+    }
+    for pair in uses.values() {
+        assert_eq!(pair.len(), 2, "each edge must close between two faces");
+        arenas.get_mut("coedges").unwrap()[pair[0]]["radial_next"] = json!(id("coedge", pair[1]));
+        arenas.get_mut("coedges").unwrap()[pair[1]]["radial_next"] = json!(id("coedge", pair[0]));
+    }
+    for (arena, rows) in arenas {
+        g[arena] = json!(rows);
+    }
+    g["bodies"][0]["name"] = json!("One-sided plate");
+    let mut ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    ir.finalize();
+    Model {
+        ir: ir.into(),
+        preview: None,
+        linked_copies: Default::default(),
+        name: "One-sided plate".into(),
+        source_file: None,
+        source_step: None,
+        assembly: None,
+        fidelity: None,
+        configuration_geometry: Default::default(),
+        merge_bodies: false,
+        openscad: None,
+    }
+}
+
+/// Start at the cadmpeg model boundary, rather than constructing Dutchman's assembly
+/// by hand: definition slicing, pose selection, and the component tree all run too.
+fn plate_assembly(
+    part: Model,
+    placements: &[dutchman_core::placement::Placement3x4],
+    outer: Option<dutchman_core::placement::Placement3x4>,
+) -> Model {
+    let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
+    let body = wire["geometry"]["bodies"][0]["id"].clone();
+    let plate = "synthetic:plate:product-definition#part";
+    let holder = "synthetic:plate:product-definition#holder";
+    let file = "synthetic:plate:product-definition#file";
+    let occurrence = |i| format!("synthetic:plate:occurrence#{i}");
+    let children: Vec<_> = (0..placements.len()).map(occurrence).collect();
+    let top = occurrence(placements.len());
+    wire["model"]["product_definitions"] = json!([
+        {"id":plate, "kind":"part", "label":"One-sided plate", "bodies":[body],
+            "storage":{"kind":"embedded"}, "occurrences":[], "instance_bodies":[], "sketches":[], "bom_properties":{}},
+        {"id":holder, "kind":"assembly", "label":"Holder", "bodies":[],
+            "storage":{"kind":"embedded"}, "occurrences":if outer.is_some() {json!(children)} else {json!([])},
+            "instance_bodies":[], "sketches":[], "bom_properties":{}},
+        {"id":file, "kind":"assembly", "label":"Plate assembly", "bodies":[],
+            "storage":{"kind":"file", "document":{}}, "occurrences":if outer.is_some() {json!([top])} else {json!(children)},
+            "instance_bodies":[], "sketches":[], "bom_properties":{}}
+    ]);
+    let mut rows: Vec<_> = placements
+        .iter()
+        .enumerate()
+        .map(|(i, transform)| {
+            json!({"id":occurrence(i), "prototype":plate, "overrides":[], "transform":transform})
+        })
+        .collect();
+    if let Some(transform) = outer {
+        rows.push(json!({"id":top, "prototype":holder, "overrides":[], "transform":transform}));
+    }
+    wire["model"]["occurrences"] = json!(rows);
+    let mut model = Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+        name: "Plate assembly".into(),
+        source_file: Some("invented-plate-assembly.sldasm".into()),
+        ..part
+    };
+    let (volume, center) = plate_mass(&model);
+    assert!((volume - 3568.0).abs() < 1e-7);
+    assert_same_points(
+        &[center, plate_hole(&model)],
+        &[PLATE_CENTER, [30.0, 10.0, 0.0]],
+    );
+    model.assembly = dutchman_core::local_assembly(&model).unwrap();
+    assert!(model.assembly.is_some());
+    model
+}
+
+fn boundary_polygon(model: &Model, boundary_index: usize) -> Vec<[f64; 3]> {
+    use cadmpeg_ir::topology::Sense;
+    let g = &model.ir.geometry;
+    g.loops[boundary_index]
+        .coedges()
+        .iter()
+        .map(|id| {
+            let coedge = g.coedges.iter().find(|c| c.id == *id).unwrap();
+            let edge = g.edges.iter().find(|e| e.id == coedge.edge).unwrap();
+            let vertex = if coedge.sense == Sense::Forward {
+                edge.start()
+            } else {
+                edge.end()
+            }
+            .unwrap();
+            let vertex = g.vertices.iter().find(|v| v.id == *vertex).unwrap();
+            let p = g
+                .points
+                .iter()
+                .find(|p| p.id == vertex.point)
+                .unwrap()
+                .position()
+                .get();
+            [p.x, p.y, p.z]
+        })
+        .collect()
+}
+
+/// Integrate the actual written STEP's oriented boundary, including the hole's
+/// negative contribution. Signed tetrahedra also catch an inside-out mirrored shell.
+fn plate_mass(model: &Model) -> (f64, [f64; 3]) {
+    use cadmpeg_ir::geometry::SolvedSurfaceGeometry;
+    use dutchman_core::placement::IDENTITY;
+    let g = &model.ir.geometry;
+    for body in &g.bodies {
+        assert_eq!(
+            body.transform.map(|t| t.affine_rows()).unwrap_or(IDENTITY),
+            IDENTITY
+        );
+    }
+    // A vertex-only measurement would miss a reflection that moved the corners
+    // but left their carrier planes behind. Check the written carriers as well.
+    for face in &g.faces {
+        let plane = g
+            .surfaces
+            .iter()
+            .find(|s| s.id == face.surface)
+            .unwrap()
+            .geometry
+            .solved()
+            .and_then(|s| match s {
+                SolvedSurfaceGeometry::Plane(p) => Some(p),
+                _ => None,
+            })
+            .unwrap();
+        let origin = plane.origin().get();
+        let normal = plane.frame().axis().as_raw();
+        for id in face.loops.stated() {
+            let index = g.loops.iter().position(|l| l.id == *id).unwrap();
+            for [x, y, z] in boundary_polygon(model, index) {
+                let distance = (x - origin.x) * normal.x
+                    + (y - origin.y) * normal.y
+                    + (z - origin.z) * normal.z;
+                assert!(
+                    distance.abs() < 1e-7,
+                    "corner off its written plane: {distance}"
+                );
+            }
+        }
+    }
+    let mut volume = 0.0;
+    let mut moment = [0.0; 3];
+    for boundary_index in 0..model.ir.geometry.loops.len() {
+        let polygon = boundary_polygon(model, boundary_index);
+        let a = polygon[0];
+        for triangle in polygon[1..].windows(2) {
+            let [b, c] = [triangle[0], triangle[1]];
+            let v = (a[0] * (b[1] * c[2] - b[2] * c[1])
+                + a[1] * (b[2] * c[0] - b[0] * c[2])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                / 6.0;
+            volume += v;
+            for (i, moment) in moment.iter_mut().enumerate() {
+                *moment += v * (a[i] + b[i] + c[i]) / 4.0;
+            }
+        }
+    }
+    (volume, moment.map(|m| m / volume))
+}
+
+fn plate_hole(model: &Model) -> [f64; 3] {
+    // Only the mouth face has two rings. Identify the hole by geometry, not ids
+    // or arena order, which change when STEP is written and read back.
+    let face = model
+        .ir
+        .geometry
+        .faces
+        .iter()
+        .find(|f| f.loops.stated().count() == 2)
+        .unwrap();
+    let rings: Vec<_> = face
+        .loops
+        .stated()
+        .map(|id| {
+            let boundary_index = model
+                .ir
+                .geometry
+                .loops
+                .iter()
+                .position(|l| l.id == *id)
+                .unwrap();
+            boundary_polygon(model, boundary_index)
+        })
+        .collect();
+    let hole = rings.iter().find(|ring| ring.len() == 4).unwrap();
+    std::array::from_fn(|i| hole.iter().map(|p| p[i]).sum::<f64>() / 4.0)
+}
+
+fn move_plate_point(t: &dutchman_core::placement::Placement3x4, p: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| t[i][3] + (0..3).map(|j| t[i][j] * p[j]).sum::<f64>())
+}
+
+/// Follow written occurrences from the root, including every use of a shared
+/// definition. The resulting transforms come only from document.json.
+fn placed_plate_geometry(bytes: &[u8]) -> Vec<([f64; 3], [f64; 3], f64)> {
+    use dutchman_core::placement::{compose, IDENTITY};
+    let doc = document(bytes);
+    let mut pending = vec![(json!(0), IDENTITY)];
+    let mut placed = Vec::new();
+    let mut visits = 0;
+    while let Some((parent, world)) = pending.pop() {
+        visits += 1;
+        assert!(visits <= 100, "written occurrence tree must be finite");
+        for o in doc["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|o| o["parent"] == parent)
+        {
+            let component = &o["component"];
+            let t = compose(&world, &occurrence_rows(o));
+            if doc["features"].as_array().unwrap().iter().any(|f| {
+                f["component"] == *component && f["type"] == "import" && f["suppressed"] == false
+            }) {
+                let part = definition_model(bytes, component);
+                assert_eq!(part.ir.geometry.bodies.len(), 1);
+                let (volume, center) = plate_mass(&part);
+                placed.push((
+                    move_plate_point(&t, plate_hole(&part)),
+                    move_plate_point(&t, center),
+                    volume,
+                ));
+            }
+            pending.push((component.clone(), t));
+        }
+    }
+    placed.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+    placed
+}
+
+fn assert_plate_geometry(bytes: &[u8], report: &Report, expected: &[([f64; 3], [f64; 3])]) {
+    assert_proper_occurrences(&document(bytes));
+    let placed = placed_plate_geometry(bytes);
+    assert_eq!(placed.len(), expected.len());
+    // The report counts every written occurrence, a holder of parts included.
+    let occurrences = document(bytes)["occurrences"].as_array().unwrap().len();
+    assert_eq!(report.completeness().unwrap().placed, occurrences as u64);
+    for ((hole, center, volume), (want_hole, want_center)) in placed.iter().zip(expected) {
+        assert_same_points(&[*hole, *center], &[*want_hole, *want_center]);
+        assert!((volume - 3568.0).abs() < 1e-7, "signed volume: {volume}");
+    }
+    if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
+        let mut bodies = evaluate(&cli, bytes);
+        bodies.sort_by(|a, b| {
+            a["center_of_mass"][0]
+                .as_f64()
+                .unwrap()
+                .total_cmp(&b["center_of_mass"][0].as_f64().unwrap())
+        });
+        assert_eq!(bodies.len(), expected.len());
+        for (body, (_, want_center)) in bodies.iter().zip(expected) {
+            let center = std::array::from_fn(|i| body["center_of_mass"][i].as_f64().unwrap());
+            assert_same_points(&[center], &[*want_center]);
+            assert!(
+                (body["volume_mm3"].as_f64().unwrap() - 3568.0).abs() < 1e-6,
+                "{body}"
+            );
+        }
+    }
+}
+
+// Hand calculation: V = 4*(40*20 + 10*10) - 4*4*2 = 3568.
+// First moments: (66000, 42000, -7200) - 32*(30, 10, -1).
+const PLATE_CENTER: [f64; 3] = [4065.0 / 223.0, 2605.0 / 223.0, -448.0 / 223.0];
+const SHIFTED_MIRROR: dutchman_core::placement::Placement3x4 = [
+    [-1.0, 0.0, 0.0, 100.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+];
+
+#[test]
+fn reflected_one_sided_plate_places_its_hole_and_mass() {
+    let _integration_test = crate::parallel_test();
+    let model = plate_assembly(one_sided_plate(), &[SHIFTED_MIRROR], None);
+    let (bytes, report) = written(&model);
+    let [x, y, z] = PLATE_CENTER;
+    assert_plate_geometry(&bytes, &report, &[([70.0, 10.0, 0.0], [100.0 - x, y, z])]);
+}
+
+#[test]
+fn reflected_one_sided_plate_inside_a_turned_holder_places_its_hole_and_mass() {
+    let _integration_test = crate::parallel_test();
+    // Parent: (x,y,z) -> (200-y, 50+x, 10+z).
+    let outer = [
+        [0.0, -1.0, 0.0, 200.0],
+        [1.0, 0.0, 0.0, 50.0],
+        [0.0, 0.0, 1.0, 10.0],
+    ];
+    let model = plate_assembly(one_sided_plate(), &[SHIFTED_MIRROR], Some(outer));
+    let (bytes, report) = written(&model);
+    let [x, y, z] = PLATE_CENTER;
+    assert_plate_geometry(
+        &bytes,
+        &report,
+        &[([190.0, 120.0, 10.0], [200.0 - y, 150.0 - x, 10.0 + z])],
+    );
+}
+
+#[test]
+fn reflected_holder_mirrors_a_plate_and_cancels_an_inner_reflection() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::placement::{IDENTITY, MIRROR_X};
+    // The two child holes become 100-30 and 100-(-30), respectively.
+    let model = plate_assembly(
+        one_sided_plate(),
+        &[IDENTITY, MIRROR_X],
+        Some(SHIFTED_MIRROR),
+    );
+    let (bytes, report) = written(&model);
+    let [x, y, z] = PLATE_CENTER;
+    assert_plate_geometry(
+        &bytes,
+        &report,
+        &[
+            ([70.0, 10.0, 0.0], [100.0 - x, y, z]),
+            ([130.0, 10.0, 0.0], [100.0 + x, y, z]),
+        ],
+    );
+}
+
+#[test]
+fn two_reflected_plates_share_one_mirrored_definition_and_keep_their_geometry() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::placement::{IDENTITY, MIRROR_X};
+    let model = plate_assembly(
+        one_sided_plate(),
+        &[IDENTITY, MIRROR_X, SHIFTED_MIRROR],
+        None,
+    );
+    let (bytes, report) = written(&model);
+    let doc = document(&bytes);
+    let occurrences = doc["occurrences"].as_array().unwrap();
+    assert_eq!(occurrences.len(), 3);
+    assert_eq!(doc["components"].as_array().unwrap().len(), 2);
+    assert_ne!(occurrences[0]["component"], occurrences[1]["component"]);
+    assert_eq!(occurrences[1]["component"], occurrences[2]["component"]);
+    let [x, y, z] = PLATE_CENTER;
+    assert_plate_geometry(
+        &bytes,
+        &report,
+        &[
+            ([-30.0, 10.0, 0.0], [-x, y, z]),
+            ([30.0, 10.0, 0.0], [x, y, z]),
+            ([70.0, 10.0, 0.0], [100.0 - x, y, z]),
+        ],
+    );
+}
+
+#[test]
+fn a_mirrored_one_sided_plate_reports_geometry_only_instead_of_unmirrored_history() {
+    let _integration_test = crate::parallel_test();
+    // An actual recipe for the source: extrude the L from -4 to 0, then cut a
+    // square from the top down to -2. The mirrored definition must not keep it.
+    let outer = common::sketch_on(
+        1,
+        1,
+        "L outline",
+        [0.0, 0.0, -4.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+    );
+    let outline = [
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 20.0],
+        [10.0, 20.0],
+        [10.0, 30.0],
+        [0.0, 30.0],
+    ];
+    let lines = |n, ring: &[[f64; 2]]| {
+        ring.iter()
+            .enumerate()
+            .map(|(i, &a)| common::line(n, i as u32 + 1, a, ring[(i + 1) % ring.len()]))
+            .collect::<Vec<_>>()
+    };
+    let hole = [[28.0, -12.0], [32.0, -12.0], [32.0, -8.0], [28.0, -8.0]];
+    let inner = common::sketch_on(
+        2,
+        3,
+        "Blind hole",
+        [0.0; 3],
+        [0.0, 0.0, -1.0],
+        [1.0, 0.0, 0.0],
+    );
+    let outer_lines = lines(1, &outline);
+    let inner_lines = lines(2, &hole);
+    let sketch_feature = |n, sketch| {
+        common::feature(
+            n,
+            "Profile",
+            json!({"kind":"sketch", "value":common::sketch_id(sketch)}),
+        )
+    };
+    let part = common::with_design(
+        one_sided_plate(),
+        vec![
+            sketch_feature(1, 1),
+            common::feature(
+                2,
+                "Plate",
+                common::extrude(1, Some(common::blind(4.0)), common::new_body()),
+            ),
+            sketch_feature(3, 2),
+            common::feature(
+                4,
+                "Blind hole",
+                common::extrude(2, Some(common::blind(2.0)), common::cut()),
+            ),
+        ],
+        vec![(outer, outer_lines), (inner, inner_lines)],
+        vec![],
+    );
+    // Install history on the sliced part; it belongs to this definition only.
+    let mut model = plate_assembly(one_sided_plate(), &[SHIFTED_MIRROR], None);
+    model.assembly.as_mut().unwrap().parts[0] = part;
+    let (bytes, report) = written(&model);
+    let doc = document(&bytes);
+    let features = doc["features"].as_array().unwrap();
+    assert_eq!(features.len(), 1, "no stray sketches or editable copy");
+    assert_eq!(features[0]["type"], "import");
+    assert_eq!(features[0]["suppressed"], false);
+    assert!(report.losses().iter().any(|n| n.subject == "history"
+        && n.detail
+            .contains("mirrored definition written as imported geometry only")));
+    let [x, y, z] = PLATE_CENTER;
+    assert_plate_geometry(&bytes, &report, &[([70.0, 10.0, 0.0], [100.0 - x, y, z])]);
+}
+
+#[test]
+fn reflection_leaves_no_original_of_a_part_that_is_only_placed_mirrored() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::placement::{compose, MIRROR_X};
+    let mut model = placed_twice();
+    let a = model.assembly.as_mut().unwrap();
+    for placement in &mut a.placements {
+        placement.transform = compose(&placement.transform, &MIRROR_X);
+    }
+    let (bytes, report) = written(&model);
+    let doc = document(&bytes);
+    assert_proper_occurrences(&doc);
+    // The one component there is has both occurrences. Another would show without any.
+    let components = doc["components"].as_array().unwrap();
+    assert_eq!(components.len(), 1);
+    let occurrences = doc["occurrences"].as_array().unwrap();
+    assert_eq!(occurrences.len(), 2);
+    assert!(occurrences
+        .iter()
+        .all(|o| o["component"] == components[0]["id"]));
+    assert_eq!(report.completeness().unwrap().placed, 2);
+    if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
+        assert_eq!(evaluate(&cli, &bytes).len(), 2);
+    }
+}
+
+#[test]
+fn a_placement_left_out_names_its_own_file_when_parts_move_up() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::placement::MIRROR_X;
+    let mut model = placed_twice();
+    let a = model.assembly.as_mut().unwrap();
+    a.parts.push(a.parts[0].clone());
+    a.parts[0].source_file = Some("mirrored.ipt".to_owned());
+    a.parts[1].source_file = Some("scaled.ipt".to_owned());
+    // The original of the first part is left out, so the second one takes its place.
+    a.placements[0].transform = MIRROR_X;
+    a.placements[1].part = 1;
+    for (i, row) in a.placements[1].transform.iter_mut().enumerate() {
+        row[i] = 2.0;
+    }
+    let (_, report) = written(&model);
+    let completeness = report.completeness().unwrap();
+    assert_eq!(completeness.placed, 1);
+    let left_out: Vec<_> = completeness
+        .left_out
+        .iter()
+        .map(|group| (group.file.as_deref(), group.count))
+        .collect();
+    assert_eq!(left_out, [(Some("scaled.ipt"), 1)]);
+}
+
+/// A cube with one face on a surface that is the same plane, stated as a placed copy: it can be
+/// written, but has no mirrored form.
+fn no_mirrored_form(model: &mut Model) {
+    use cadmpeg_ir::geometry::{PlacedSurface, SolvedSurfaceGeometry, SurfaceGeometry};
+    let part = &mut model.assembly.as_mut().unwrap().parts[0];
+    let surface = &mut part.ir.geometry.surfaces[0];
+    let basis = surface.geometry.solved().unwrap().clone();
+    let placed = PlacedSurface::try_new(
+        Box::new(basis),
+        cadmpeg_ir::transform::Transform::identity(),
+    );
+    surface.geometry = SurfaceGeometry::Solved(SolvedSurfaceGeometry::Transformed(placed.unwrap()));
+}
+
+#[test]
+fn reflection_that_fails_keeps_the_original_and_makes_the_result_partial() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::placement::MIRROR_X;
+    let mut model = placed_twice();
+    no_mirrored_form(&mut model);
+    let a = model.assembly.as_mut().unwrap();
+    let name = a.parts[0].name.clone();
+    a.placements.truncate(1);
+    a.placements[0].transform = MIRROR_X;
+    let (bytes, report) = written(&model);
+    let doc = document(&bytes);
+    // The design is written, with the component as it is, which nothing places.
+    assert_eq!(doc["components"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["occurrences"].as_array().unwrap().len(), 0);
+    assert!(!doc["features"].as_array().unwrap().is_empty());
+    assert!(report
+        .losses()
+        .iter()
+        .any(|n| n.severity == dutchman_core::Severity::Dropped
+            && n.detail.starts_with(&format!(
+                "{name}: occurrences placed by a reflection are left out"
+            ))));
+    // This is what makes the result partial, with exit code 3.
+    let why = report.incomplete_message().unwrap();
+    assert!(why.contains(&format!("{name} (mirrored)")), "{why}");
+    let completeness = report.completeness().unwrap();
+    assert_eq!((completeness.placed, completeness.left_out_count()), (0, 1));
+}
+
+#[test]
+fn reflection_that_fails_leaves_the_other_placements() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::placement::MIRROR_X;
+    let mut model = placed_twice();
+    no_mirrored_form(&mut model);
+    model.assembly.as_mut().unwrap().placements[1].transform = MIRROR_X;
+    let (bytes, report) = written(&model);
+    let doc = document(&bytes);
+    assert_eq!(doc["components"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["occurrences"].as_array().unwrap().len(), 1);
+    assert!(report.incomplete_message().is_some());
+    let completeness = report.completeness().unwrap();
+    assert_eq!((completeness.placed, completeness.left_out_count()), (1, 1));
 }
 
 #[test]
@@ -3047,7 +3858,7 @@ fn composed_written_placements_equal_the_assemblys_world_placements() {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![inner, cube.clone()],
+            parts: vec![inner, cube.clone()].into(),
             placements: [(0, turned), (0, moved), (1, turned)]
                 .into_iter()
                 .map(|(part, transform)| Placement {
@@ -3107,7 +3918,7 @@ fn frame_with_cube_at(name: &str, y: f64) -> Model {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![cube.clone()],
+            parts: vec![cube.clone()].into(),
             placements: vec![Placement {
                 unproven: false,
                 hidden: false,
@@ -3152,7 +3963,7 @@ fn layout_variants_and_a_mirrored_instance_write_at_their_world_placements() {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![first, second],
+            parts: vec![first, second].into(),
             placements: [(0, turned), (1, moved), (1, reflected)]
                 .into_iter()
                 .map(|(part, transform)| Placement {
@@ -3231,6 +4042,8 @@ fn holder(
         source_file: Some("repeats.f3d".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
         assembly: Some(Assembly {
@@ -3245,7 +4058,7 @@ fn holder(
                 .map(|identity| Some(identity.to_owned()))
                 .collect(),
             definitions: Vec::new(),
-            parts,
+            parts: parts.into(),
             placements,
         }),
         ..cube.clone()
@@ -3433,7 +4246,7 @@ fn bound_components_with_wire(stored: bool) -> Model {
             .unwrap()
             .push(json!(body));
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
@@ -3578,7 +4391,7 @@ fn an_unwritable_sibling_keeps_the_written_bodys_appearance() {
                 .push(json!(body));
         }
         wire["model"]["appearance_bindings"].as_array_mut().unwrap().push(json!({"id": "synthetic:test:binding#unresolved-solid", "target": {"entity": {"kind":"body","value":body}}, "appearance": "synthetic:test:appearance#blue", "channels": {}}));
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         model.assembly = dutchman_core::local_assembly(&model).unwrap();
         let part = &model.assembly.as_ref().unwrap().parts[0];
         assert!(
@@ -3647,7 +4460,7 @@ fn a_geometry_free_assembly_keeps_its_empty_occurrences() {
             }
         }
     }
-    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    *model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
     model.assembly.as_mut().unwrap().parts[0].ir = model.ir.clone();
     SolidCraftWriter::new().convertible(&model).unwrap();
     let (bytes, report) = written(&model);
@@ -3663,6 +4476,214 @@ fn a_geometry_free_assembly_keeps_its_empty_occurrences() {
     assert!(document["features"].as_array().unwrap().is_empty());
     let completeness = report.completeness().unwrap();
     assert_eq!(completeness.placed_empty, 2);
+}
+
+/// [`placed_twice`] without any body, its part with the history and sketches of `drawn`.
+fn placing_sketches_only(drawn: &Model) -> Model {
+    let mut model = placed_twice();
+    model.ir.geometry.bodies.clear();
+    let part = &mut model.assembly.as_mut().unwrap().parts[0];
+    part.ir = drawn.ir.clone();
+    part.ir.geometry.bodies.clear();
+    part.ir.model.occurrences.clear();
+    model
+}
+
+/// A joined or projected curve makes no body, so the sketches beside it are still worth keeping.
+#[test]
+fn a_part_of_sketches_and_a_curve_keeps_its_sketches_and_names_the_curve() {
+    let _integration_test = crate::parallel_test();
+    let picked = |key: u32| {
+        serde_json::json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+            {"target": {"kind": "sketch", "value": format!("f3d:model:sketch#{key}")}}]}})
+    };
+    // The second is a curve whose construction the reader does not know.
+    for definition in [
+        json!({"kind": "intersection", "value": {"first": picked(1), "second": picked(2)}}),
+        json!({"kind": "native", "value": "sldprt:composite-curve"}),
+    ] {
+        let mut wire = dutchman_core::ir_wire::to_value(&with_sketches().ir).unwrap();
+        let curve = "f3d:model:feature#900";
+        wire["design"]["features"].as_array_mut().unwrap().push(
+            serde_json::json!({"id": curve, "name": "Joined", "definition": {"operation": {
+                "kind": "curve", "value": {
+                    "definition": definition,
+                    "native_options": {}, "source_settings": {}}}}}),
+        );
+        for container in wire["design"]["containers"].as_array_mut().unwrap() {
+            if let Some(members) = container
+                .pointer_mut("/value/members")
+                .and_then(Value::as_array_mut)
+            {
+                members.push(serde_json::json!({"kind": "feature", "value": curve}));
+                break;
+            }
+        }
+        let mut model = Model {
+            ir: dutchman_core::ir_wire::from_str(&wire.to_string())
+                .unwrap()
+                .into(),
+            assembly: None,
+            source_step: None,
+            ..with_sketches()
+        };
+        model.ir.geometry.bodies.clear();
+        model.ir.model.occurrences.clear();
+        let mut bytes = Vec::new();
+        let mut report = Report::default();
+        SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .write(&model, &mut bytes, &mut report)
+            .unwrap();
+        let kinds: Vec<_> = document(&bytes)["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["type"].clone())
+            .collect();
+        assert!(kinds.contains(&serde_json::json!("sketch")), "{kinds:?}");
+        // The curve is said to be missing, and is no reason to expect a solid.
+        let outcome = report.outcome().unwrap();
+        assert!(
+            outcome
+                .features
+                .iter()
+                .any(|step| step.name.as_deref() == Some("Joined") && step.reason.is_some()),
+            "{outcome:?}"
+        );
+        assert_eq!(report.incomplete_message(), None);
+    }
+}
+
+#[test]
+fn an_assembly_whose_parts_have_only_sketches_is_refused_instead_of_written_empty() {
+    let _integration_test = crate::parallel_test();
+    let model = placing_sketches_only(&with_sketches());
+    for (sketches, next) in [(true, "on their own"), (false, "Turn on sketches")] {
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .sketches(sketches);
+        let mut bytes = Vec::new();
+        let why = writer
+            .write(&model, &mut bytes, &mut Report::default())
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("only sketches, no bodies"), "{why}");
+        assert!(why.contains(next), "{why}");
+        assert!(writer.convertible(&model).unwrap_err().contains(next));
+        assert!(bytes.is_empty());
+    }
+}
+
+#[test]
+fn an_assembly_with_its_own_sketches_and_a_lost_solid_step_is_partial() {
+    let _integration_test = crate::parallel_test();
+    let mut model = with_sketches();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let boss = "f3d:design:feature#90";
+    let row = json!({"id": boss, "name": "Boss",
+        "definition": {"operation": {"kind": "native", "value": {"kind": "test:Extrude",
+            "native_options": {}, "source_settings": {}}}}});
+    let design = &mut wire["design"];
+    design["features"].as_array_mut().unwrap().push(row);
+    design["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind": "feature", "value": boss}));
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string())
+        .unwrap()
+        .into();
+    model.ir.geometry.bodies.clear();
+    for part in &mut model.assembly.as_mut().unwrap().parts {
+        part.ir.geometry.bodies.clear();
+    }
+    let (bytes, report) = written(&model);
+    let features = document(&bytes)["features"].clone();
+    assert!(!features.as_array().unwrap().is_empty());
+    let why = report.incomplete_message().unwrap();
+    assert!(why.contains("\"Boss\" isn't converted"), "{why}");
+}
+
+#[test]
+fn an_assembly_with_its_own_sketches_and_an_unread_shape_is_partial() {
+    let _integration_test = crate::parallel_test();
+    let mut model = with_sketches();
+    model.ir.geometry.bodies.clear();
+    for part in &mut model.assembly.as_mut().unwrap().parts {
+        part.ir.geometry.bodies.clear();
+        part.ir.design.features.clear();
+    }
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    for unread in [false, true] {
+        let mut report = Report::default();
+        if unread {
+            let severity = dutchman_core::Severity::Dropped;
+            report.push(severity, "decode", "a shape is damaged.");
+        }
+        let mut bytes = Vec::new();
+        writer.write(&model, &mut bytes, &mut report).unwrap();
+        assert!(!document(&bytes)["features"].as_array().unwrap().is_empty());
+        let said = report.incomplete_message().unwrap_or_default();
+        assert_eq!(said.contains("(a shape is damaged)"), unread, "{said}");
+    }
+}
+
+/// The parts of a parts package are STEP files, each with its own text.
+#[test]
+fn placed_step_files_without_a_shape_are_refused_instead_of_written_empty() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    for (entity, said) in [
+        ("LINE('',#2,#3)", "no solids or surfaces were found"),
+        (
+            "CLOSED_SHELL('',(#2))",
+            "none of the shapes in this STEP file",
+        ),
+    ] {
+        let mut model = placed_twice();
+        model.ir.geometry.bodies.clear();
+        let part = &mut model.assembly.as_mut().unwrap().parts[0];
+        part.ir.geometry.bodies.clear();
+        part.source_step = Some(format!(
+            "ISO-10303-21;DATA;#1={entity};ENDSEC;END-ISO-10303-21;"
+        ));
+        assert!(writer.convertible(&model).unwrap_err().contains(said));
+        let mut bytes = Vec::new();
+        let why = writer
+            .write(&model, &mut bytes, &mut Report::default())
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains(said), "{why}");
+        assert!(bytes.is_empty());
+    }
+}
+
+#[test]
+fn a_step_file_without_solids_or_surfaces_is_refused_instead_of_written_empty() {
+    let _integration_test = crate::parallel_test();
+    let curve = "ISO-10303-21;DATA;#1=LINE('',#2,#3);ENDSEC;END-ISO-10303-21;";
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let mut structure = placed_twice();
+    structure.ir.geometry.bodies.clear();
+    structure.assembly.as_mut().unwrap().parts[0]
+        .ir
+        .geometry
+        .bodies
+        .clear();
+    let mut single = structure.clone();
+    single.assembly = None;
+    single.ir.geometry.faces.clear();
+    single.ir.design.features.clear();
+    for mut model in [structure, single] {
+        model.source_step = Some(curve.to_owned());
+        let mut bytes = Vec::new();
+        let why = writer
+            .write(&model, &mut bytes, &mut Report::default())
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("no solids or surfaces were found"), "{why}");
+        assert!(bytes.is_empty());
+    }
 }
 
 // Synthetic writer boundary: supply already placed mesh vertices in document
@@ -3682,7 +4703,7 @@ fn fusion_placed_mesh(frames: &[[[f64; 4]; 3]]) {
     for placement in frames.iter().rev() {
         let mut parent = placed_twice();
         let assembly = parent.assembly.as_mut().unwrap();
-        assembly.parts = vec![child];
+        assembly.parts = vec![child].into();
         assembly.placements.truncate(1);
         assembly.placements[0].transform = *placement;
         child = parent;
@@ -3837,6 +4858,88 @@ fn fusion_mesh_keeps_decoded_move_coordinates() {
     fusion_placed_mesh(&[MESH_TRANSLATION, MESH_ROTATION, MESH_TRANSLATION]);
 }
 
+/// A design that places the block of [`placed_twice`] as a definition of its own, which holds a
+/// mesh too, in the definition's coordinates.
+fn placed_twice_with_a_mesh() -> Model {
+    use cadmpeg_ir::ids::ProductDefinitionId;
+    use cadmpeg_ir::math::Point3;
+    use cadmpeg_ir::products::{ProductDefinition, Storage};
+    use cadmpeg_ir::tessellation::{Meshed, Tessellation, TessellationId, TessellationMesh};
+
+    let mut model = placed_twice();
+    let definition = ProductDefinitionId::mint("synthetic:model:component#knob").unwrap();
+    let point = |x: f64, y: f64| Point3 { x, y, z: 0.0 };
+    let mesh = TessellationMesh::List {
+        vertices: vec![point(0.0, 0.0), point(4.0, 0.0), point(0.0, 4.0)],
+        triangles: vec![[0, 1, 2]],
+    };
+    let id = TessellationId::mint("synthetic:model:tessellation#knob").unwrap();
+    model.ir.model.tessellations.push(
+        Tessellation::new(id, mesh, Vec::new())
+            .unwrap()
+            .with_of(Meshed::definition(definition.clone())),
+    );
+    model
+        .ir
+        .model
+        .product_definitions
+        .push(ProductDefinition::new(
+            definition.clone(),
+            Storage::Embedded,
+        ));
+    model.assembly.as_mut().unwrap().definitions = vec![Some(definition.as_str().to_owned())];
+    model
+}
+
+/// A mesh of a linked design stands wherever that design is placed, not at the origin.
+#[test]
+fn a_mesh_of_a_placed_component_is_written_in_that_component() {
+    let _integration_test = crate::parallel_test();
+    let model = placed_twice_with_a_mesh();
+    let (bytes, _) = written(&model);
+    let doc = document(&bytes);
+    let steps = doc["features"].as_array().unwrap();
+    let meshes: Vec<_> = steps
+        .iter()
+        .filter(|f| f["type"] == "mesh_import")
+        .collect();
+    let solid = steps.iter().find(|f| f["type"] == "import").unwrap();
+    assert_eq!(meshes.len(), 1);
+    assert_eq!(meshes[0]["component"], solid["component"]);
+    assert_eq!(meshes[0]["suppressed"], false);
+    let places = doc["occurrences"].as_array().unwrap();
+    let placed = places
+        .iter()
+        .filter(|o| o["component"] == solid["component"]);
+    assert_eq!(placed.count(), 2);
+    assert_eq!(doc["components"].as_array().unwrap().len(), 1);
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let blob = meshes[0]["meshes"][0]["mesh_blob"].as_str().unwrap();
+    assert!(archive.by_name(blob).is_ok());
+}
+
+/// A mesh whose component is placed in the source but not written is named, not put at the origin.
+#[test]
+fn a_mesh_of_a_component_that_is_not_written_is_named() {
+    use cadmpeg_ir::ids::{OccurrenceId, ProductDefinitionId};
+    use cadmpeg_ir::products::Occurrence;
+
+    let _integration_test = crate::parallel_test();
+    let mut model = placed_twice_with_a_mesh();
+    model.assembly.as_mut().unwrap().definitions = Vec::new();
+    let id = OccurrenceId::mint("synthetic:model:occurrence#knob").unwrap();
+    let knob = ProductDefinitionId::mint("synthetic:model:component#knob").unwrap();
+    let occurrence = Occurrence::new(id, knob, None);
+    model.ir.model.occurrences.push(occurrence);
+    let (bytes, report) = written(&model);
+    let doc = document(&bytes);
+    let steps = doc["features"].as_array().unwrap();
+    assert!(!steps.iter().any(|f| f["type"] == "mesh_import"));
+    let named = |loss: &dutchman_core::Loss| loss.detail.starts_with("the mesh \"Mesh 1\"");
+    assert!(report.losses().iter().any(named));
+    assert!(report.incomplete_message().is_some());
+}
+
 #[test]
 fn assembly_display_meshes_do_not_duplicate_placed_solids() {
     let _integration_test = crate::parallel_test();
@@ -3878,4 +4981,597 @@ fn assembly_display_meshes_do_not_duplicate_placed_solids() {
         .unwrap()
         .iter()
         .any(|f| f["type"] == "mesh_import"));
+}
+
+/// One side of a mate as cadmpeg states it for SolidWorks: a plane or an axis of the block
+/// `key` places, in the block's own coordinates.
+fn mated(kind: &str, key: u32, at: [f64; 3], along: [f64; 3]) -> Value {
+    let xyz = |[x, y, z]: [f64; 3]| json!({"x": x, "y": y, "z": z});
+    let mut resolved = json!({"origin": xyz(at)});
+    let relation = if kind == "plane" {
+        resolved["normal"] = xyz(along);
+        resolved["x_axis"] = xyz([along[1], along[2], along[0]]);
+        json!({"kind": "coincident"})
+    } else {
+        resolved["direction"] = xyz(along);
+        json!({"kind": "axis_of"})
+    };
+    json!({"kind": kind, "after": [], "resolved_in": {}, "resolved": resolved,
+        "inputs": [{"role": {"subject": "whole", "relation": relation},
+            "reference": {"kind": "picks", "value": {"at": {"kind": "current"},
+                "picks": {"kind": "named", "value": [{
+                    "target": {"kind": "native", "value": {}},
+                    "native": {"codec": "sldprt", "value": {"kind": "text", "value": format!("{kind} {key}")}},
+                    "context": {"kind": "occurrence", "value": [{"occurrence": {"kind": "occurrence",
+                        "value": format!("f3d:model:occurrence#{key}")}}]}}]}}}}]})
+}
+
+/// The two blocks at the root (A at x 0–10, B at x 30–40) held by SolidWorks `mates`, each a
+/// name, a kind, and its two sides.
+fn mates_between_blocks(mates: &[(&str, Value, Value, Value)]) -> Model {
+    let mut model = with_components(false);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let literal = |value: Value| json!({"kind": "literal", "value": value});
+    let features: Vec<Value> = mates
+        .iter()
+        .enumerate()
+        .map(|(index, (name, kind, a, b))| {
+            let options = if kind["kind"] == "concentric" {
+                json!({"sldprt:lock_rotation": {"kind": "bool", "value": literal(json!(false))}})
+            } else {
+                json!({})
+            };
+            json!({"id": format!("sldprt:model:feature#mate-0-{index}"), "name": name,
+                "suppressed": literal(json!(false)),
+                "definition": {"operation": {"kind": "joint", "value": {
+                    "connectors": [a, b], "kind": kind, "alignment": {"kind": "opposed"},
+                    "native_options": options, "source_settings": {}}}}})
+        })
+        .collect();
+    let members: Vec<Value> = features
+        .iter()
+        .map(|feature| json!({"kind": "feature", "value": feature["id"]}))
+        .collect();
+    let design = &mut wire["design"];
+    design["scopes"] = json!([{"definition": "f3d:model:product-definition#root",
+        "roots": ["sldprt:model:container#mates"], "active_arrangements": [],
+        "occurrences": {}, "current": [], "unproduced": []}]);
+    design["containers"] = json!([{"kind": "ordered", "value": {
+        "id": "sldprt:model:container#mates", "kind": "timeline", "members": members,
+        "folders": [], "rollback": {"kind": "end"}}}]);
+    design["features"] = json!(features);
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.assembly = dutchman_core::local_assembly(&model).unwrap();
+    model
+}
+
+/// A pin along z through (20, 0) in the world, and the blocks' bottoms in one plane.
+fn hinge_mates() -> [(&'static str, Value, Value, Value); 2] {
+    let up = [0.0, 0.0, 1.0];
+    [
+        (
+            "Concentric1",
+            json!({"kind": "concentric"}),
+            mated("axis", 0, [20.0, 0.0, 3.0], up),
+            mated("axis", 1, [-10.0, 0.0, 8.0], up),
+        ),
+        (
+            "Coincident1",
+            json!({"kind": "coincident", "value": {}}),
+            mated("plane", 0, [0.0; 3], up),
+            mated("plane", 1, [4.0, 4.0, 0.0], [0.0, 0.0, -1.0]),
+        ),
+    ]
+}
+
+#[test]
+fn solidworks_mates_that_fix_a_joint_together_become_that_joint() {
+    let _integration_test = crate::parallel_test();
+    let model = mates_between_blocks(&hinge_mates());
+    let placed = |model: &Model| -> Vec<_> {
+        let assembly = model.assembly.as_ref().unwrap();
+        assembly.placements.iter().map(|p| p.transform).collect()
+    };
+    assert_eq!(placed(&model), placed(&with_components(false)));
+    let (bytes, report) = written(&model);
+    let doc = document(&bytes);
+    let joints = doc["assembly"]["joints"].as_array().unwrap();
+    assert_eq!(joints.len(), 1, "{joints:?}");
+    assert_eq!(joints[0]["kind"], "revolute");
+    assert_eq!(joints[0]["a"]["snap"]["origin"], json!([20.0, 0.0, 0.0]));
+    assert_eq!(joints[0]["b"]["snap"]["origin"], json!([-10.0, 0.0, 0.0]));
+    assert_eq!(report.joints().get("revolute"), Some(&1));
+    assert!(!report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("Concentric1") || loss.detail.contains("Coincident1")));
+}
+
+#[test]
+fn solidworks_mates_that_fix_no_joint_are_each_named_in_the_report() {
+    let _integration_test = crate::parallel_test();
+    let [pin, _] = hinge_mates();
+    let (bytes, report) = written(&mates_between_blocks(&[pin]));
+    assert!(document(&bytes).get("assembly").is_none());
+    let left_out: Vec<&str> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.subject == "joints")
+        .map(|loss| loss.detail.as_str())
+        .collect();
+    assert_eq!(
+        left_out,
+        ["joint 1: mate \"Concentric1\" is left out: it leaves its parts free to slide along an axis \
+          and turn about it, which is not a joint Dutchman writes yet"]
+    );
+}
+
+#[test]
+fn solidcraft_turns_a_part_about_the_hinge_its_mates_make() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
+        eprintln!("skipped: set {CLI_ENV} to drive the joints in SolidCraft");
+        return;
+    };
+    let hinge = written(&mates_between_blocks(&hinge_mates())).0;
+    assert_eq!(
+        driven(&cli, &hinge, "Revolute 1", 0.0),
+        [[0.0, 0.0, 0.0, 10.0, 10.0], [30.0, 0.0, 0.0, 40.0, 10.0]]
+    );
+    // B, the second side, is grounded: A swings the other way about (20, 0).
+    assert_eq!(
+        driven(&cli, &hinge, "Revolute 1", 90.0),
+        [[20.0, 10.0, 0.0, 30.0, 20.0], [30.0, 0.0, 0.0, 40.0, 10.0]]
+    );
+}
+
+/// The steps of a written design by name, with whether each is suppressed.
+fn suppressed_steps(document: &Value) -> Vec<(String, bool)> {
+    document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| {
+            (
+                step["name"].as_str().unwrap().to_owned(),
+                step["suppressed"].as_bool().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_part_that_ends_early_keeps_its_later_steps_suppressed_in_an_assembly() {
+    // Fusion's kind of end: the bar of the part's own timeline, before "Boss A".
+    let early = crate::history::rolled_back_history(Some("Boss A"), &[]);
+    let whole = crate::history::rolled_back_history(None, &[]);
+    for early_first in [true, false] {
+        let mut model = placed_twice();
+        let assembly = model.assembly.as_mut().unwrap();
+        assembly.parts = if early_first {
+            vec![early.clone(), whole.clone()].into()
+        } else {
+            vec![whole.clone(), early.clone()].into()
+        };
+        assembly.placements[1].part = 1;
+        let (bytes, report) = written(&model);
+        let document = document(&bytes);
+        // One timeline holds every part, so no marker may end it.
+        assert!(document.get("marker").is_none(), "{document}");
+        let off: Vec<(String, bool)> = suppressed_steps(&document)
+            .into_iter()
+            .filter(|(_, off)| *off)
+            .collect();
+        // Each part's stored shape follows its history suppressed, as in every history design.
+        let (stored, off): (Vec<_>, Vec<_>) = off
+            .into_iter()
+            .partition(|(name, _)| name == "Original geometry (imported)");
+        assert_eq!(stored.len(), 2, "{stored:?}");
+        assert_eq!(off.len(), 2, "{off:?}");
+        assert!(
+            off.iter().all(|(name, _)| name.starts_with("Boss ")),
+            "{off:?}"
+        );
+        // The two steps are neither rebuilt nor lost.
+        let parts = report.parts();
+        let part = &parts[usize::from(!early_first)];
+        assert_eq!(
+            (part.rebuilt, part.needing, part.total),
+            (2, 2, 4),
+            "{part:?}"
+        );
+        let lines = report.losses();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.detail.contains("2 of 2 features rebuilt")),
+            "{lines:?}"
+        );
+        let other = &parts[usize::from(early_first)];
+        assert_eq!((other.rebuilt, other.needing), (4, 4), "{other:?}");
+    }
+}
+
+#[test]
+fn a_freecad_body_alone_opens_at_the_step_the_source_ends_it() {
+    let _integration_test = crate::parallel_test();
+    if !Format::FreeCadDocument.can_convert() {
+        return;
+    }
+    // Body1 ends at 527 mm³ after two pads. In the first file two more pads follow, which would
+    // make it 617 mm³. A design of one body has a timeline of its own, so its marker ends it and
+    // the later steps stay in it, not suppressed. In the second file only a sketch follows: it
+    // changes no shape, so it stays live and no marker is written.
+    for (name, marker, steps) in [
+        (
+            "single_ends_early",
+            Some(4),
+            &[
+                "Body1S0", "Body1F0", "Body1S1", "Body1F1", "Body1S2", "Body1F2", "Body1S3",
+                "Body1F3",
+            ][..],
+        ),
+        (
+            "single_loose_sketch_after",
+            None,
+            &["Body1S0", "Body1F0", "Body1S1", "Body1F1", "Body1S2"],
+        ),
+    ] {
+        let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/part-ends")
+            .join(format!("{name}.FCStd"));
+        let model = read(Format::FreeCadDocument, &input, &mut Report::default()).unwrap();
+        let ends_at_its_mark = |doc: &Value| {
+            let written = doc.get("marker").and_then(Value::as_u64);
+            assert_eq!(written, marker, "{name}: {doc}");
+            let found = suppressed_steps(doc);
+            for step in steps {
+                assert!(
+                    found.contains(&((*step).to_owned(), false)),
+                    "{name}: {step}"
+                );
+            }
+        };
+        let unchecked = written(&model).0;
+        ends_at_its_mark(&document(&unchecked));
+        let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        let mut report = Report::default();
+        SolidCraftWriter::new()
+            .verification(Verification::With(cli.clone()))
+            .write(&model, &mut bytes, &mut report)
+            .unwrap();
+        ends_at_its_mark(&document(&bytes));
+        assert_eq!(report.incomplete_message(), None, "{name}");
+        // Without the check nothing else would notice a wrong shape.
+        for (how, design) in [("checked", &bytes), ("unchecked", &unchecked)] {
+            let bodies = evaluate(&cli, design);
+            assert_eq!(bodies.len(), 1, "{name}, {how}: {bodies:?}");
+            let volume = bodies[0]["volume_mm3"].as_f64().unwrap();
+            assert!((volume - 527.0).abs() < 1e-3, "{name}, {how}: {volume}");
+        }
+    }
+}
+
+/// What a part's own check says in [`freecad_parts_that_end_before_their_last_step_open_at_their_end`].
+#[derive(Clone, Copy, PartialEq)]
+enum EndCheck {
+    Verified,
+    /// The history stops and the report says so; the body is the stored shape.
+    Partial,
+}
+
+#[test]
+fn freecad_parts_that_end_before_their_last_step_open_at_their_end() {
+    use EndCheck::{Partial, Verified};
+    let _integration_test = crate::parallel_test();
+    if !Format::FreeCadDocument.can_convert() {
+        return;
+    }
+    // Body1 ends at 527 mm³ after two of its four steps; with all four it has 617 mm³.
+    for (name, volumes, parts) in [
+        (
+            "parts_first_ends_early",
+            &[527.0, 1176.0][..],
+            [("Body1", Verified), ("Body0", Verified)],
+        ),
+        (
+            "parts_second_ends_early",
+            &[527.0, 1176.0],
+            [("Body1", Verified), ("Body0", Verified)],
+        ),
+        // The first part has two bodies, and the second of them ends early.
+        (
+            "mixed_part_live_then_early",
+            &[527.0, 1176.0],
+            [("Body1", Verified), ("Body0", Verified)],
+        ),
+        // The later part places the body that ends early once more.
+        (
+            "later_part_links_the_body",
+            &[527.0, 1176.0],
+            [("Body1", Verified), ("Body0", Verified)],
+        ),
+        // The later part has a binder on a face of the body that ends early.
+        (
+            "later_part_binds_a_face",
+            &[150.0, 527.0],
+            [("Body1", Verified), ("Body2", Verified)],
+        ),
+        // Two fillets past the end, the second on an edge the first one makes. `Body1` ends at
+        // the same volume as `Body0`; with the fillets it has 1170.154 mm³. The first fillet
+        // does not map, which stops the history although it lies past the end.
+        (
+            "fillets_past_the_end",
+            &[1176.0],
+            [("Body1", Partial), ("Body0", Verified)],
+        ),
+    ] {
+        let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/part-ends")
+            .join(format!("{name}.FCStd"));
+        let model = read(Format::FreeCadDocument, &input, &mut Report::default()).unwrap();
+        let whole = parts.iter().all(|(_, check)| *check == Verified);
+        let ends_at_its_mark = |doc: &Value| {
+            assert!(doc.get("marker").is_none(), "{name}: {doc}");
+            let steps = suppressed_steps(doc);
+            for step in ["Body1S0", "Body1F0", "Body1S1", "Body1F1"] {
+                assert!(steps.contains(&(step.to_owned(), false)), "{name}: {step}");
+            }
+            for step in ["Body1S2", "Body1F2", "Body1S3", "Body1F3"] {
+                assert!(steps.contains(&(step.to_owned(), true)), "{name}: {step}");
+            }
+        };
+        let unchecked = written(&model).0;
+        if whole {
+            ends_at_its_mark(&document(&unchecked));
+        }
+        let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        let mut report = Report::default();
+        SolidCraftWriter::new()
+            .verification(Verification::With(cli.clone()))
+            .write(&model, &mut bytes, &mut report)
+            .unwrap();
+        // No part says "verified" with a wrong volume: every volume is right, and each part says
+        // exactly what is expected of it.
+        // The same holds without the check, where nothing else would notice a wrong shape.
+        for (how, design) in [("checked", &bytes), ("unchecked", &unchecked)] {
+            let mut found: Vec<f64> = evaluate(&cli, design)
+                .iter()
+                .map(|body| body["volume_mm3"].as_f64().unwrap())
+                .collect();
+            found.sort_by(f64::total_cmp);
+            found.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+            assert_eq!(found.len(), volumes.len(), "{name}, {how}: {found:?}");
+            for (found, wanted) in found.iter().zip(volumes) {
+                assert!(
+                    (found - wanted).abs() < 1e-3,
+                    "{name}, {how}: {found} for {wanted}"
+                );
+            }
+        }
+        for (part, expected) in parts {
+            let check = report
+                .parts()
+                .iter()
+                .find(|row| row.name == part)
+                .map(|row| &row.check);
+            let said = match check {
+                Some(dutchman_core::Check::Verified) => Some(Verified),
+                Some(dutchman_core::Check::Partial(_)) => Some(Partial),
+                _ => None,
+            };
+            assert!(said == Some(expected), "{name}: {part}: {check:?}");
+        }
+        if whole {
+            assert!(report.wrong_bodies().is_empty(), "{name}: {report:?}");
+            assert_eq!(report.incomplete_message(), None, "{name}");
+            ends_at_its_mark(&document(&bytes));
+        }
+    }
+}
+
+#[path = "../../../dutchman-core/tests/support/open_surfaces.rs"]
+mod surface_geometry;
+
+/// A synthetic part with optional separate sheets, placed translated and turned.
+fn box_and_sheet_assembly(sheets: usize, placements: usize) -> Model {
+    let part = surface_geometry::part(true, sheets);
+    let placed = (0..placements)
+        .map(|index| Placement {
+            unproven: false,
+            hidden: false,
+            name: Some(format!("Box placement {}", index + 1)),
+            part: 0,
+            transform: if index == 0 {
+                [[1., 0., 0., 100.], [0., 1., 0., 20.], [0., 0., 1., 0.]]
+            } else {
+                [
+                    [0., -1., 0., 200.],
+                    [1., 0., 0., 30. * index as f64],
+                    [0., 0., 1., 0.],
+                ]
+            },
+        })
+        .collect();
+    Model {
+        name: "Surface assembly".into(),
+        source_file: Some("surface-assembly.step".into()),
+        assembly: Some(Assembly {
+            own_part: None,
+            joints: Vec::new(),
+            left_out: Vec::new(),
+            held: Vec::new(),
+            joint_notes: Vec::new(),
+            stored_placements: Vec::new(),
+            identities: Vec::new(),
+            definitions: Vec::new(),
+            parts: vec![part.clone()].into(),
+            placements: placed,
+        }),
+        ..part
+    }
+}
+
+#[test]
+fn a_sheet_beside_a_box_is_named_without_shifting_translated_or_turned_placements() {
+    let _integration_test = crate::parallel_test();
+    let (box_bytes, box_report) = written(&box_and_sheet_assembly(0, 2));
+    let (mixed_bytes, mixed_report) = written(&box_and_sheet_assembly(1, 2));
+    let box_doc = document(&box_bytes);
+    let mixed_doc = document(&mixed_bytes);
+    assert_eq!(box_doc["occurrences"], mixed_doc["occurrences"]);
+    assert_eq!(box_doc["components"], mixed_doc["components"]);
+    let occurrences = mixed_doc["occurrences"].as_array().unwrap();
+    assert_eq!(occurrences.len(), 2);
+    assert_eq!(
+        occurrences[0]["transform"],
+        json!([
+            [1., 0., 0., 0.],
+            [0., 1., 0., 0.],
+            [0., 0., 1., 0.],
+            [100., 20., 0., 1.]
+        ])
+    );
+    assert_eq!(
+        occurrences[1]["transform"],
+        json!([
+            [0., 1., 0., 0.],
+            [-1., 0., 0., 0.],
+            [0., 0., 1., 0.],
+            [200., 30., 0., 1.]
+        ])
+    );
+    assert!(box_report.open_surfaces().is_empty());
+    assert_eq!(mixed_report.open_surfaces().len(), 1);
+    assert_eq!(mixed_report.open_surfaces()[0].names, ["Sheet 1"]);
+    assert!(mixed_report.incomplete_message().is_none());
+    // Both bodies really reach the written import, rather than merely being mentioned.
+    let mut archive = ZipArchive::new(Cursor::new(&mixed_bytes)).unwrap();
+    let steps: Vec<_> = archive
+        .file_names()
+        .filter_map(Result::ok)
+        .filter(|name| name.ends_with(".step"))
+        .map(|name| name.into_owned())
+        .collect();
+    let mut solids = 0;
+    let mut sheets = 0;
+    for name in steps {
+        let mut bytes = Vec::new();
+        archive
+            .by_name(&name)
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        let model = dutchman_core::read_bytes(
+            Format::Step,
+            Path::new(&name),
+            &bytes,
+            &mut Report::default(),
+        )
+        .unwrap();
+        for body in &model.ir.geometry.bodies {
+            match body.kind {
+                cadmpeg_ir::topology::BodyKind::Solid => solids += 1,
+                cadmpeg_ir::topology::BodyKind::Sheet => sheets += 1,
+                _ => {}
+            }
+        }
+    }
+    assert_eq!((solids, sheets), (1, 1));
+    if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
+        // The kernel also opens both solids in exactly the same world positions.
+        let mut before: Vec<_> = evaluate(&cli, &box_bytes)
+            .into_iter()
+            .filter(|body| body["volume_mm3"].as_f64().is_some_and(|v| v > 0.))
+            .map(|body| body["bbox"].clone())
+            .collect();
+        let mut after: Vec<_> = evaluate(&cli, &mixed_bytes)
+            .into_iter()
+            .filter(|body| body["volume_mm3"].as_f64().is_some_and(|v| v > 0.))
+            .map(|body| body["bbox"].clone())
+            .collect();
+        before.sort_by_key(ToString::to_string);
+        after.sort_by_key(ToString::to_string);
+        assert_eq!(before.len(), 2);
+        assert_eq!(before, after);
+    }
+}
+
+#[test]
+fn seven_placements_name_the_parts_two_open_surfaces_once() {
+    let _integration_test = crate::parallel_test();
+    let (bytes, report) = written(&box_and_sheet_assembly(2, 7));
+    assert_eq!(document(&bytes)["occurrences"].as_array().unwrap().len(), 7);
+    assert_eq!(report.open_surfaces().len(), 1);
+    assert_eq!(report.open_surfaces()[0].names, ["Sheet 1", "Sheet 2"]);
+    let notes: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(dutchman_core::OpenSurfaces::CODE))
+        .collect();
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0]
+        .detail
+        .contains("2 open surfaces are written beside"));
+}
+
+#[test]
+fn a_failed_solid_is_never_counted_as_a_source_sheet() {
+    let _integration_test = crate::parallel_test();
+    for sheets in [0, 1] {
+        let mut model = surface_geometry::part(true, sheets);
+        // Remove one of the box's faces, leaving its source kind Solid.
+        model.source_step = None;
+        model.fidelity = None;
+        let solid = model
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .find(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid)
+            .unwrap()
+            .id
+            .clone();
+        let shell = model
+            .ir
+            .geometry
+            .shells
+            .iter()
+            .find(|shell| {
+                model
+                    .ir
+                    .geometry
+                    .regions
+                    .iter()
+                    .any(|region| region.body == solid && region.id == shell.region)
+            })
+            .unwrap()
+            .id
+            .clone();
+        let face = model
+            .ir
+            .geometry
+            .faces
+            .iter()
+            .position(|face| face.shell == shell)
+            .unwrap();
+        model.ir.geometry.faces.remove(face);
+        let (_, report) = written(&model);
+        assert!(report.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some("geometry/solid-written-open")
+                && loss.severity == dutchman_core::Severity::Degraded
+        }));
+        if sheets == 0 {
+            assert!(report.open_surfaces().is_empty());
+        } else {
+            assert_eq!(report.open_surfaces().len(), 1);
+            assert_eq!(report.open_surfaces()[0].names, ["Sheet 1"]);
+        }
+    }
 }
