@@ -1547,7 +1547,7 @@ mod tests {
         let line = PcurveGeometry::Line(
             LinePcurve::try_new(Point2::new(0.0, 0.0), Point2::new(1.0, 0.0)).unwrap(),
         );
-        let on = |m: &cadmpeg_ir::topology::Topology, n: usize| {
+        let on = |m: &cadmpeg_ir::document::Topology, n: usize| {
             let ring = m.loops.iter().find(|l| l.id == m.coedges[n].owner_loop);
             let face = m.faces.iter().find(|f| f.id == ring.unwrap().face);
             face.unwrap().surface.clone()
