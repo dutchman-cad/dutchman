@@ -109,6 +109,22 @@ impl Frame {
                 }
                 json!({"kind":"nurbs","curve":curve})
             }
+            // The 3D sketch is written without this curve.
+            "not_carried" | "native" => {
+                let why = match geometry.get("why").and_then(Value::as_str) {
+                    Some(why) => why.to_owned(),
+                    None => {
+                        let native = geometry.get("native_kind").and_then(Value::as_str);
+                        format!(
+                            "source geometry \"{}\" has no neutral form",
+                            native.unwrap_or("unknown")
+                        )
+                    }
+                };
+                return Err(format!(
+                    "its 3D profile uses a curve the 3D sketch does not carry: {why}"
+                ));
+            }
             _ => {
                 return Err(format!(
                     "a 3D sketch extrude profile with {kind} geometry is not supported yet"
@@ -340,6 +356,30 @@ fn map_limited(
     Ok((key, json!({"type": "curves", "loops": loops})))
 }
 
+/// A closed 5 by 5 square of a 3D sketch, with `relations` on it.
+#[cfg(test)]
+pub(in crate::history) fn square(relations: Vec<Value>) -> Value {
+    let corners = [
+        [0.0, 0.0, 0.0],
+        [5.0, 0.0, 0.0],
+        [5.0, 5.0, 0.0],
+        [0.0, 5.0, 0.0],
+    ];
+    let xyz = |[x, y, z]: V3| json!({"x":x,"y":y,"z":z});
+    let next = corners.iter().cycle().skip(1);
+    json!({
+        "spatial_sketches":[{"id":"s","profiles":[{
+            "origin":xyz([0.0; 3]),"normal":xyz([0.0,0.0,1.0]),"u_axis":xyz([1.0,0.0,0.0]),
+            "boundary":(0..4).map(|i| json!({"entity":format!("e{i}"),"reversed":false})).collect::<Vec<_>>()
+        }]}],
+        "spatial_sketch_entities":corners.iter().zip(next).enumerate().map(|(i, (start, end))| {
+            json!({"id":format!("e{i}"),"sketch":"s","geometry":{
+                "kind":"line","start":xyz(*start),"end":xyz(*end)}})
+        }).collect::<Vec<_>>(),
+        "spatial_sketch_constraints":relations
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,24 +393,16 @@ mod tests {
         }
     }
 
-    fn square(relations: Vec<Value>) -> Value {
-        let corners = [
-            [0.0, 0.0, 0.0],
-            [5.0, 0.0, 0.0],
-            [5.0, 5.0, 0.0],
-            [0.0, 5.0, 0.0],
-        ];
-        let xyz = |[x, y, z]: V3| json!({"x":x,"y":y,"z":z});
-        json!({
-            "spatial_sketches":[{"id":"s","profiles":[{
-                "origin":xyz(corners[0]),"normal":xyz([0.0,0.0,1.0]),"u_axis":xyz([1.0,0.0,0.0]),
-                "boundary":(0..4).map(|i| json!({"entity":format!("e{i}"),"reversed":false})).collect::<Vec<_>>()
-            }]}],
-            "spatial_sketch_entities":(0..4).map(|i| json!({"id":format!("e{i}"),"sketch":"s","geometry":{
-                "kind":"line","start":xyz(corners[i]),"end":xyz(corners[(i+1)%4])
-            }})).collect::<Vec<_>>(),
-            "spatial_sketch_constraints":relations
-        })
+    #[test]
+    fn a_profile_names_the_curve_its_3d_sketch_left_out() {
+        let why = "ellipses and elliptical arcs in a 3D sketch are not supported yet";
+        let reason = frame()
+            .geometry(&json!({"kind":"not_carried","why":why}))
+            .unwrap_err();
+        assert_eq!(
+            reason,
+            format!("its 3D profile uses a curve the 3D sketch does not carry: {why}")
+        );
     }
 
     #[test]

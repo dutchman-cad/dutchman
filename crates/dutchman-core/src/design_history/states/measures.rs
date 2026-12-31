@@ -9,17 +9,20 @@
 //! Only Fusion's states are measured. What other formats store at a step has not been compared
 //! with their files yet.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use cadmpeg_core::decode::{DecodeArena, DecodeContext, DecodePolicy, ResourceLimits};
+use cadmpeg_core::parallelism::serially;
 use cadmpeg_ir::design::edit::state_view::ResolvedState;
 use cadmpeg_ir::design::evaluation::{Evaluation, EvaluationStatus, StateBase, StateDelta};
 use cadmpeg_ir::design::feature::{Feature, FeatureOperation, OperationFamily};
 use cadmpeg_ir::design::refs::RecordRef;
 use cadmpeg_ir::document::Topology;
-use cadmpeg_ir::geometry::SolvedSurfaceGeometry;
+use cadmpeg_ir::geometry::{SolvedCurveGeometry, SolvedSurfaceGeometry};
+use cadmpeg_ir::index::FastBuildHasher;
 use cadmpeg_ir::topology::BodyKind;
 use cadmpeg_ir::units::FinitePoint3;
 use cadmpeg_ir::CadIr;
@@ -39,13 +42,20 @@ struct Limits {
     state_records: usize,
     records: usize,
     faces: usize,
+    /// The records kept aside for bodies nobody has asked for yet. Past them a body is measured
+    /// at once, which changes no answer.
+    waiting: usize,
 }
 
 const LIMITS: Limits = Limits {
     state_records: 1_000_000,
     records: 20_000_000,
     faces: 200_000,
+    waiting: 200_000,
 };
+
+/// The faces from which on one pass is measured on several threads.
+const LARGE_PASS: usize = 64;
 
 /// How far apart (mm, and in each component of a unit direction) two carriers of one surface may
 /// be stored for the faces on them to count as one.
@@ -64,6 +74,22 @@ pub struct StoredBox {
     pub inner: Option<Corners>,
 }
 
+/// The area of a stored body. cadmpeg gives one also where it can't confirm which side of a
+/// face's edges the face lies on, and then gives the body no volume. The error it states is left
+/// out: it is a bound, and no area is taken to agree because of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StoredArea {
+    /// In square millimeters.
+    pub value: f64,
+    /// It rests on a face as the file states it, which nothing confirms. Such an area can show
+    /// that a body is the same, never that it is another.
+    pub declared: bool,
+    /// The body's box as cadmpeg gives it with that area, declared as well where the area is.
+    pub bounds: Option<Corners>,
+    /// The number of its faces as in [`MeasuredBody::faces`], known also for a body with tori.
+    pub faces: Option<(u64, u64)>,
+}
+
 /// A solid or sheet body of a stored state. A measure that isn't known is `None`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeasuredBody {
@@ -77,6 +103,7 @@ pub struct MeasuredBody {
     pub volume: Option<(f64, f64)>,
     /// The center of mass of a solid and the error stated for it, in millimeters.
     pub centroid: Option<([f64; 3], f64)>,
+    pub area: Option<StoredArea>,
     /// The number of separate pieces the body has.
     pub pieces: usize,
     /// The design ends with this body exactly as it is here: no later step changes it.
@@ -99,8 +126,9 @@ pub struct StoredStep {
     pub may_be_short: bool,
 }
 
-/// The stored states of one design, measured together the first time any of them is asked for
-/// and shared by all its components.
+/// The stored states of one design, read together the first time any of them is asked for and
+/// shared by all its components. A body is measured once a step it is stored after is asked for:
+/// a history often stops early, and the later states of its component are never looked at.
 pub struct DesignStates<'a> {
     design: &'a Model,
     qualifiers: Qualifiers,
@@ -108,7 +136,7 @@ pub struct DesignStates<'a> {
     measured: OnceLock<Measured>,
 }
 
-/// Everything measured, as plain values.
+/// What is stored after each step.
 #[derive(Debug, Default)]
 struct Measured {
     /// By the feature the state comes after.
@@ -131,11 +159,71 @@ struct Step {
 /// A body of a state.
 #[derive(Debug)]
 struct Held {
+    id: String,
     /// The definition that owns it, now.
     owner: String,
     /// The feature after which it first exists, when that is certain.
     born: Option<String>,
-    body: MeasuredBody,
+    /// See [`MeasuredBody::as_it_ends`].
+    as_it_ends: bool,
+    measures: Arc<Lazy>,
+}
+
+impl Held {
+    /// The body with its measures. `None` when measuring it failed altogether.
+    fn body(&self, ir: &CadIr) -> Option<MeasuredBody> {
+        let mut body = self.measures.of(ir)?.get(&self.id)?.clone();
+        body.as_it_ends = self.as_it_ends;
+        Some(body)
+    }
+}
+
+/// Bodies one component got or changed in one state, measured when the first of them is asked
+/// for.
+#[derive(Debug)]
+struct Lazy {
+    /// Their records, until they are measured.
+    records: Mutex<Option<Topology>>,
+    measured: OnceLock<Option<BTreeMap<String, MeasuredBody>>>,
+}
+
+impl Lazy {
+    fn new(records: Topology) -> Self {
+        Self {
+            records: Mutex::new(Some(records)),
+            measured: OnceLock::new(),
+        }
+    }
+
+    fn of(&self, ir: &CadIr) -> Option<&BTreeMap<String, MeasuredBody>> {
+        self.measured
+            .get_or_init(|| {
+                let records = self
+                    .records
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()?;
+                // Measuring is third-party code on file-controlled geometry, as decoding is.
+                let measured = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // The passes are many and most are short: worker threads would keep the
+                    // memory each one frees. One over many faces takes seconds, and its faces
+                    // don't depend on each other.
+                    if records.faces.len() < LARGE_PASS {
+                        serially(|| measure(ir, records))
+                    } else {
+                        measure(ir, records)
+                    }
+                }))
+                .ok()?;
+                Some(
+                    measured
+                        .into_iter()
+                        .map(|body| (body.id.clone(), body))
+                        .collect(),
+                )
+            })
+            .as_ref()
+    }
 }
 
 /// Whose bodies of a state to keep.
@@ -206,8 +294,8 @@ impl<'a> DesignStates<'a> {
                         held.owner == wanted && (!step.owners_unsure || built(held))
                     })
                 })
-                .map(|held| held.body.clone())
-                .collect(),
+                .map(|held| held.body(&self.design.ir))
+                .collect::<Option<_>>()?,
             counted: step.counted,
             complete,
             may_be_short: step.may_be_short,
@@ -247,9 +335,9 @@ impl<'a> DesignStates<'a> {
             if !fusion || ir.fragment || ir.design.evaluations.is_empty() {
                 return Measured::default();
             }
-            // Measuring is third-party code on file-controlled geometry, as decoding is.
+            // Resolving a state is third-party code on file-controlled geometry, as decoding is.
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                measure_all(ir, &self.qualifiers, self.limits)
+                read_all(ir, &self.qualifiers, self.limits)
             }))
             .unwrap_or_default()
         })
@@ -286,16 +374,18 @@ impl<'a> DesignStates<'a> {
 struct At<'a> {
     evaluation: &'a Evaluation,
     state: ResolvedState,
-    /// The measures of its bodies made so far.
-    known: BTreeMap<String, MeasuredBody>,
+    /// The measures of its bodies, made or waiting.
+    known: BTreeMap<String, Arc<Lazy>>,
     /// The bodies that are here as the design ends with them.
     ends: BTreeSet<String>,
+    /// Who holds the records here that the next state to be read changes, by their ids.
+    next: HashMap<&'a str, Option<String>>,
 }
 
-/// Measures every stored state of `ir`, from the last step back. Fusion states each state as a
+/// Reads every stored state of `ir`, from the last step back. Fusion states each state as a
 /// change of the next later one, so each is one change away from the state just resolved, and
 /// only the bodies the change touches need measuring.
-fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured {
+fn read_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured {
     let index = StateIndex::new(ir);
     let mut steps: Vec<(usize, &str, &Evaluation)> = index
         .outputs
@@ -323,12 +413,18 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
         .iter()
         .map(|body| body.id.as_str().to_owned())
         .collect();
-    let (mut records_left, mut faces_left) = (limits.records, limits.faces);
+    let mut records_left = limits.records;
+    let mut room = Room {
+        faces: limits.faces,
+        waiting: limits.waiting,
+    };
     let mut out = Measured::default();
     // The bodies each resolved state holds, whether or not it turns out to be evidence.
     let mut present: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut at: Option<At<'_>> = None;
-    for (rank, feature, evaluation) in steps {
+    let finished: OnceCell<Holders<'_>> = OnceCell::new();
+    let mut steps = steps.into_iter().peekable();
+    while let Some((rank, feature, evaluation)) = steps.next() {
         // Decided on the stated sizes: resolving a state copies all of its records.
         let size = stated_size(&index, evaluation, &mut sizes);
         let fits = size <= limits.state_records && size <= records_left;
@@ -341,7 +437,7 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
             at = None;
             continue;
         }
-        let resolved = match &at {
+        let resolved = serially(|| match &at {
             Some(at) => resolver.resolve_with_parent(
                 &at.evaluation.id,
                 &at.state,
@@ -349,7 +445,7 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
                 &chain_limits,
             ),
             None => resolver.resolve(&evaluation.id, &chain_limits),
-        };
+        });
         let Ok(state) = resolved else {
             at = None;
             continue;
@@ -358,7 +454,8 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
             evaluation.id.as_str(),
             crate::ir_retain::identities(state.records()).len(),
         );
-        let (mut known, ends) = carried(ir, at.take(), evaluation, &state);
+        let holders = holders(state.records());
+        let (mut known, ends) = carried(ir, &finished, at.take(), evaluation, &state, &holders);
         let here: BTreeSet<String> = state
             .records()
             .bodies
@@ -382,7 +479,9 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
                 .flatten()
                 .map(|body| body.as_str())
                 .collect();
-            if let Some(bodies) = step(ir, &state, &left_out, &ends, &mut known, &mut faces_left) {
+            if let Some(bodies) = step(
+                ir, &state, &holders, &left_out, &ends, &mut known, &mut room,
+            ) {
                 out.steps.insert(
                     feature.to_owned(),
                     Step {
@@ -400,20 +499,40 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
                 );
             }
         }
+        let next = steps
+            .peek()
+            .and_then(|(.., next)| next.content.as_ref())
+            .filter(|content| {
+                matches!(&content.base, StateBase::Evaluation(base) if *base == evaluation.id)
+            })
+            .map(|content| {
+                changed(&content.delta)
+                    .into_iter()
+                    .filter_map(|id| Some((id, holders.get(id)?.map(str::to_owned))))
+                    .collect()
+            })
+            .unwrap_or_default();
+        drop(holders);
         at = Some(At {
             evaluation,
             state,
             known,
             ends,
+            next,
         });
     }
     // Last, because a loss may name any body some state holds.
     let mut timelines = BTreeMap::new();
+    let rolled_back = if qualifiers.marker_open() {
+        rolled_back(ir)
+    } else {
+        HashMap::new()
+    };
     out.steps.retain(|feature, step| {
         let (assumed, timeline) = timelines.entry(step.scope.clone()).or_insert_with(|| {
             (
                 qualifiers.of(&step.scope, |body| held.contains(body)),
-                Timeline::read(&index, &step.scope, &present),
+                Timeline::read(&index, &step.scope, &present, &rolled_back),
             )
         });
         assumed
@@ -439,6 +558,28 @@ struct Timeline {
     several: BTreeSet<String>,
     /// The stored histories the ids of the bodies name.
     histories: BTreeSet<String>,
+    /// Where the last item stands that the file says is built, when no built item follows one it
+    /// says is rolled back.
+    built_through: Option<usize>,
+}
+
+/// Whether the file says each feature is rolled back, by the feature's native record. cadmpeg
+/// states where the marker stands in the timeline, but not which items' flags it read.
+fn rolled_back(ir: &CadIr) -> HashMap<&str, bool> {
+    let Some(native) = ir.native.namespace("f3d") else {
+        return HashMap::new();
+    };
+    native
+        .arenas()
+        .iter()
+        .filter(|(name, _)| name.as_str() == "design_parameter_scopes")
+        .flat_map(|(_, records)| records)
+        .filter_map(|record| {
+            let fields = record.fields().ok()?;
+            let flag = fields.get("tail_flags")?.get("rolled_back")?.as_bool()?;
+            Some((record.id(), flag))
+        })
+        .collect()
 }
 
 impl Timeline {
@@ -446,6 +587,7 @@ impl Timeline {
         index: &StateIndex<'_>,
         scope: &str,
         present: &BTreeMap<String, BTreeSet<String>>,
+        rolled_back: &HashMap<&str, bool>,
     ) -> Self {
         let features: HashMap<&str, &Feature> = index
             .ir
@@ -478,9 +620,18 @@ impl Timeline {
         // 0.7.11 can show some of them one state too late.
         let mut awaited: BTreeSet<&str> = BTreeSet::new();
         let mut gap = false;
+        let mut past_marker = false;
         for (rank, feature, place) in order {
             let id = feature.id.as_str();
             timeline.ranks.insert(id.to_owned(), rank);
+            let flag = feature.native_ref.as_ref();
+            match flag.and_then(|record| rolled_back.get(record.as_str())) {
+                Some(true) => past_marker = true,
+                // The two contradict each other, so neither says where the marker stands.
+                Some(false) if past_marker => timeline.built_through = None,
+                Some(false) => timeline.built_through = Some(rank),
+                None => {}
+            }
             let operation = &feature.definition.operation;
             let configuration = place.scope.active_configuration.as_ref();
             // Suppressed, or of a kind that changes no state.
@@ -533,6 +684,9 @@ impl Timeline {
         if self.late.contains(feature) {
             return false;
         }
+        if assumed.marker_open && self.built_through.is_none_or(|last| step.rank > last) {
+            return false;
+        }
         // cadmpeg inferred which state of a history stands after the feature.
         let inferred: Vec<&AssumedAt> = assumed
             .inferred
@@ -572,7 +726,7 @@ impl Timeline {
         step.may_be_short = self.several.contains(feature);
         step.owners_unsure |= self.last_giver.is_some_and(|giver| step.rank < giver);
         step.bodies.retain_mut(|held| {
-            let id = held.body.id.as_str();
+            let id = held.id.as_str();
             held.born = self.born.get(id).cloned().flatten();
             let ends = || ir.geometry.bodies.iter().any(|body| body.id.as_str() == id);
             !assumed.bodies.contains(id)
@@ -582,7 +736,7 @@ impl Timeline {
                     .chain(&short)
                     .any(|at| self.concerns(at, id))
                 && (!after_gap || ends())
-                && (held.body.as_it_ends || !after_short.iter().any(|at| self.concerns(at, id)))
+                && (held.as_it_ends || !after_short.iter().any(|at| self.concerns(at, id)))
         });
         !step.bodies.is_empty() || inferred.is_empty() && unborn.is_empty() && short.is_empty()
     }
@@ -600,8 +754,9 @@ impl Timeline {
 /// The kinds of a native timeline item that create, place, join or display occurrences, as
 /// cadmpeg names them. `CutPaste` and `CopyPaste` transfer occurrences; their relatives for
 /// bodies have kinds of their own.
-const OCCURRENCE_ITEMS: [&str; 8] = [
+pub(crate) const OCCURRENCE_ITEMS: [&str; 9] = [
     "f3d:NewComponent",
+    "f3d:DerivedComponent",
     "f3d:Ground",
     "f3d:MotionLink",
     "f3d:Canvas",
@@ -620,7 +775,7 @@ const BODY_ITEMS: [&str; 4] = [
 ];
 
 /// Whether an operation touches occurrences only: it leaves every body and its owner alone.
-fn only_occurrences(operation: &FeatureOperation) -> bool {
+pub(crate) fn only_occurrences(operation: &FeatureOperation) -> bool {
     match operation {
         FeatureOperation::Joint(_)
         | FeatureOperation::Place(_)
@@ -647,7 +802,7 @@ fn only_occurrences(operation: &FeatureOperation) -> bool {
 /// state of its own, and cadmpeg then gives the body its final owner at every earlier step
 /// without saying so. Only native items can: a body-to-component item, or one whose kind isn't
 /// known to do something else.
-fn gives_bodies(operation: &FeatureOperation) -> bool {
+pub(crate) fn gives_bodies(operation: &FeatureOperation) -> bool {
     match operation {
         FeatureOperation::Native { kind, .. } => {
             !OCCURRENCE_ITEMS.contains(&kind.as_str()) && !BODY_ITEMS.contains(&kind.as_str())
@@ -676,28 +831,28 @@ fn stores_several(operation: &FeatureOperation) -> bool {
 
 /// The measures and the final bodies of the state before that still hold in `state`: those of
 /// every body its change doesn't touch.
-fn carried(
-    ir: &CadIr,
+fn carried<'a>(
+    ir: &'a CadIr,
+    finished: &OnceCell<Holders<'a>>,
     before: Option<At<'_>>,
     evaluation: &Evaluation,
     state: &ResolvedState,
-) -> (BTreeMap<String, MeasuredBody>, BTreeSet<String>) {
+    holders: &Holders<'_>,
+) -> (BTreeMap<String, Arc<Lazy>>, BTreeSet<String>) {
     let nothing = (BTreeMap::new(), BTreeSet::new());
     let Some(content) = &evaluation.content else {
         return nothing;
     };
-    let holders = holders(state.records());
     match (&content.base, before) {
         (StateBase::Evaluation(base), Some(before)) if *base == before.evaluation.id => {
             let At {
-                state: later,
                 mut known,
                 mut ends,
+                next,
                 ..
             } = before;
-            let earlier = self::holders(later.records());
-            let touched = touched(&content.delta, &[&holders, &earlier]);
-            match touched {
+            let there = |id: &str| next.get(id).map(Option::as_deref);
+            match touched(&content.delta, holders, there) {
                 Some(touched) => {
                     known.retain(|body, _| !touched.contains(body.as_str()));
                     ends.retain(|body| !touched.contains(body.as_str()));
@@ -709,8 +864,9 @@ fn carried(
         // The design as it ends, with the change: what it doesn't touch is as it ends.
         (StateBase::Current(_), _) => {
             // A record only the finished design has is one the change takes away.
-            let finished = self::holders(&ir.geometry);
-            let Some(touched) = touched(&content.delta, &[&holders, &finished]) else {
+            let finished = finished.get_or_init(|| self::holders(&ir.geometry));
+            let there = |id: &str| finished.get(id).copied();
+            let Some(touched) = touched(&content.delta, holders, there) else {
                 return nothing;
             };
             let ends = state
@@ -727,52 +883,213 @@ fn carried(
     }
 }
 
-/// The measured bodies of `state` with their owners, measuring those not `known` yet. `None`
-/// when that would pass the limit on faces.
+/// What is left of the ceilings of a whole design.
+struct Room {
+    faces: usize,
+    waiting: usize,
+}
+
+/// The bodies of `state` with their owners, setting those not `known` yet aside to be measured.
+/// `None` when that would pass the limit on faces.
 fn step(
     ir: &CadIr,
     state: &ResolvedState,
+    holders: &Holders<'_>,
     left_out: &BTreeSet<&str>,
     ends: &BTreeSet<String>,
-    known: &mut BTreeMap<String, MeasuredBody>,
-    faces_left: &mut usize,
+    known: &mut BTreeMap<String, Arc<Lazy>>,
+    room: &mut Room,
 ) -> Option<Vec<Held>> {
     let records = state.records();
+    let owners = state.owners();
     let kept: Vec<&cadmpeg_ir::topology::Body> = records
         .bodies
         .iter()
         .filter(|body| body.kind != BodyKind::Wire && !left_out.contains(body.id.as_str()))
         .collect();
-    if kept
-        .iter()
-        .any(|body| !known.contains_key(body.id.as_str()))
-    {
-        let mut fresh = records.clone();
-        fresh.bodies.retain(|body| {
-            body.kind != BodyKind::Wire
-                && !left_out.contains(body.id.as_str())
-                && !known.contains_key(body.id.as_str())
-        });
-        crate::ir_retain::drop_unowned_shells(&mut fresh);
-        *faces_left = faces_left.checked_sub(fresh.faces.len())?;
-        for body in measure(ir, fresh) {
-            known.insert(body.id.clone(), body);
+    let mut unknown: BTreeMap<Option<&str>, BTreeSet<&str>> = BTreeMap::new();
+    for body in &kept {
+        if !known.contains_key(body.id.as_str()) {
+            let owner = owners.get(&body.id).map(|owner| owner.as_str());
+            unknown.entry(owner).or_default().insert(body.id.as_str());
         }
     }
-    let owners = state.owners();
+    let unknown: Vec<BTreeSet<&str>> = unknown.into_values().collect();
+    for groups in unknown.chunks(AT_ONCE) {
+        let groups: Vec<&BTreeSet<&str>> = groups.iter().collect();
+        for (fresh, bodies) in alone(records, holders, &groups).into_iter().zip(groups) {
+            room.faces = room.faces.checked_sub(fresh.faces.len())?;
+            let size = crate::ir_retain::identities(&fresh).len();
+            let lazy = Arc::new(Lazy::new(fresh));
+            match room.waiting.checked_sub(size) {
+                Some(left) => room.waiting = left,
+                None => {
+                    lazy.of(ir);
+                }
+            }
+            for body in bodies {
+                known.insert((*body).to_owned(), Arc::clone(&lazy));
+            }
+        }
+    }
     Some(
         kept.into_iter()
             .filter_map(|body| {
-                let mut found = known.get(body.id.as_str())?.clone();
-                found.as_it_ends = ends.contains(body.id.as_str());
+                let id = body.id.as_str();
                 Some(Held {
+                    id: id.to_owned(),
                     owner: owners.get(&body.id)?.as_str().to_owned(),
                     born: None,
-                    body: found,
+                    as_it_ends: ends.contains(id),
+                    measures: Arc::clone(known.get(id)?),
                 })
             })
             .collect(),
     )
+}
+
+/// The groups of bodies whose records are taken out of a state in one pass.
+const AT_ONCE: usize = 32;
+
+/// For each group of bodies, the records they are made of. A state holds the whole design, of
+/// which most steps change one body, so the others are not copied. Only a record that certainly
+/// belongs to a body outside the group is left out: one that several bodies share, or that no
+/// body holds directly, goes to every group.
+fn alone(records: &Topology, held: &Holders<'_>, groups: &[&BTreeSet<&str>]) -> Vec<Topology> {
+    let mut group_of: HashMap<&str, usize> = HashMap::new();
+    for (group, bodies) in groups.iter().enumerate() {
+        group_of.extend(bodies.iter().map(|body| (*body, group)));
+    }
+    // A construction, or a curve put together from others, can be made from a curve or a surface
+    // that another body's records hold.
+    let mut made: HashMap<&str, Made<'_>> = HashMap::new();
+    for surface in &records.surfaces {
+        if let Some(by) = surface.geometry.procedural_construction() {
+            made.entry(surface.id.as_str()).or_default().by = Some(by.as_str());
+        }
+    }
+    for curve in &records.curves {
+        if let Some(by) = curve.geometry.procedural_construction() {
+            made.entry(curve.id.as_str()).or_default().by = Some(by.as_str());
+        }
+        let joined = matches!(
+            curve.geometry.solved(),
+            Some(SolvedCurveGeometry::Composite { .. } | SolvedCurveGeometry::Transformed(_))
+        );
+        if joined {
+            made.entry(curve.id.as_str()).or_default().row = Some(Source::Curve(curve));
+        }
+    }
+    for row in &records.procedural_surfaces {
+        made.entry(row.id.as_str()).or_default().row = Some(Source::ProceduralSurface(row));
+    }
+    for row in &records.procedural_curves {
+        made.entry(row.id.as_str()).or_default().row = Some(Source::ProceduralCurve(row));
+    }
+    let mut starts: Vec<Vec<&str>> = vec![Vec::new(); groups.len()];
+    let mut shared: Vec<&str> = Vec::new();
+    for id in made.keys() {
+        match held.get(id) {
+            Some(Some(body)) => {
+                if let Some(start) = group_of.get(body).and_then(|at| starts.get_mut(*at)) {
+                    start.push(id);
+                }
+            }
+            _ => shared.push(id),
+        }
+    }
+    let mut read: HashMap<&str, Vec<String>> = HashMap::new();
+    let common = reached(shared, held, &made, &mut read);
+    let mut named: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (group, start) in starts.into_iter().enumerate() {
+        let own = reached(start, held, &made, &mut read);
+        for id in own.union(&common) {
+            // Its own records come anyway.
+            let owner = held.get(id).copied().flatten();
+            if owner.and_then(|body| group_of.get(body)) != Some(&group) {
+                named.entry(id).or_default().push(group);
+            }
+        }
+    }
+    let mut dealt = crate::ir_retain::deal(records, groups.len(), &|id, to| {
+        match held.get(id) {
+            Some(Some(body)) => to.extend(group_of.get(body)),
+            _ => to.extend(0..groups.len()),
+        }
+        if let (false, Some(others)) = (named.is_empty(), named.get(id)) {
+            to.extend(others);
+        }
+    });
+    for (kept, bodies) in dealt.iter_mut().zip(groups) {
+        kept.bodies.retain(|body| bodies.contains(body.id.as_str()));
+        crate::ir_retain::drop_unowned_shells(kept);
+    }
+    dealt
+}
+
+/// What a curve, a surface or a construction is made from.
+#[derive(Default)]
+struct Made<'t> {
+    /// The construction that makes it.
+    by: Option<&'t str>,
+    /// The row that names the others it is made from.
+    row: Option<Source<'t>>,
+}
+
+enum Source<'t> {
+    Curve(&'t cadmpeg_ir::geometry::Curve),
+    ProceduralSurface(&'t cadmpeg_ir::geometry::ProceduralSurface),
+    ProceduralCurve(&'t cadmpeg_ir::geometry::ProceduralCurve),
+}
+
+/// The records of single bodies that the records `from` are made from, however many steps away.
+/// `read` keeps what each row names, so that no row is written out twice.
+fn reached<'t>(
+    from: Vec<&'t str>,
+    held: &Holders<'t>,
+    made: &HashMap<&'t str, Made<'t>>,
+    read: &mut HashMap<&'t str, Vec<String>>,
+) -> BTreeSet<&'t str> {
+    let mut found = BTreeSet::new();
+    let mut seen: BTreeSet<&'t str> = from.iter().copied().collect();
+    let mut queue = from;
+    while let Some(id) = queue.pop() {
+        let Some((id, made)) = made.get_key_value(id) else {
+            continue;
+        };
+        if let Some(row) = &made.row {
+            let names = read.entry(id).or_insert_with(|| {
+                let value = match row {
+                    Source::Curve(row) => serde_json::to_value(row),
+                    Source::ProceduralSurface(row) => serde_json::to_value(row),
+                    Source::ProceduralCurve(row) => serde_json::to_value(row),
+                };
+                let mut names = Vec::new();
+                if let Ok(value) = value {
+                    crate::ir_retain::texts(value, &mut names);
+                }
+                names.retain(|name| matches!(held.get(name.as_str()), Some(Some(_))));
+                names
+            });
+            for name in &*names {
+                if let Some((name, _)) = held.get_key_value(name.as_str()) {
+                    found.insert(*name);
+                    if seen.insert(name) {
+                        queue.push(name);
+                    }
+                }
+            }
+        }
+        if let Some(by) = made.by {
+            if matches!(held.get(by), Some(Some(_))) {
+                found.insert(by);
+            }
+            if seen.insert(by) {
+                queue.push(by);
+            }
+        }
+    }
+    found
 }
 
 /// The most records `evaluation` can hold: those of the state it is stated from, and its own.
@@ -852,10 +1169,10 @@ fn is_current<'a>(
 }
 
 /// The body that holds each record, by the record's id. `None` for a record several share.
-type Holders<'t> = HashMap<&'t str, Option<&'t str>>;
+type Holders<'t> = HashMap<&'t str, Option<&'t str>, FastBuildHasher>;
 
 fn holders(records: &Topology) -> Holders<'_> {
-    let mut held: Holders<'_> = HashMap::new();
+    let mut held: Holders<'_> = HashMap::default();
     /// `id` is held by whatever holds `by`.
     fn hold<'t>(held: &mut Holders<'t>, id: &'t str, by: &str) {
         let Some(body) = held.get(by).copied() else {
@@ -920,24 +1237,29 @@ fn holders(records: &Topology) -> Holders<'_> {
     held
 }
 
-/// The bodies `delta` changes, going by who holds its records before and after. `None` when a
-/// record is shared or held by no body directly: then any body may have changed.
-fn touched<'t>(delta: &StateDelta, holders: &[&Holders<'t>]) -> Option<BTreeSet<&'t str>> {
+/// The ids of the records `delta` writes or takes away.
+fn changed(delta: &StateDelta) -> Vec<&str> {
+    let mut ids = crate::ir_retain::identities(&delta.records);
+    ids.extend(delta.removed.iter().map(record_id));
+    ids
+}
+
+/// The bodies `delta` changes, going by who holds its records `here` and in the state it is a
+/// change of. `None` when a record is shared or held by no body directly: then any body may have
+/// changed.
+fn touched<'t>(
+    delta: &StateDelta,
+    here: &'t Holders<'_>,
+    there: impl Fn(&str) -> Option<Option<&'t str>>,
+) -> Option<BTreeSet<&'t str>> {
     let mut bodies = BTreeSet::new();
-    let removed = delta.removed.iter().map(record_id);
-    for id in crate::ir_retain::identities(&delta.records)
-        .into_iter()
-        .chain(removed)
-    {
-        let mut found = false;
-        for held in holders {
-            if let Some(body) = held.get(id) {
-                bodies.insert((*body)?);
-                found = true;
-            }
-        }
-        if !found {
+    for id in changed(delta) {
+        let held = [here.get(id).copied(), there(id)];
+        if held.iter().all(Option::is_none) {
             return None;
+        }
+        for body in held.into_iter().flatten() {
+            bodies.insert(body?);
         }
     }
     Some(bodies)
@@ -976,6 +1298,7 @@ fn state_document(ir: &CadIr, records: Topology) -> CadIr {
 /// The measures of every body of `records`; each is unknown when cadmpeg can't make the pass.
 fn measure(ir: &CadIr, records: Topology) -> Vec<MeasuredBody> {
     let faces = face_counts(&records);
+    let tori = with_tori(&records);
     let whole = fully_stated(&records);
     let mut pieces: BTreeMap<String, usize> = BTreeMap::new();
     for region in &records.regions {
@@ -993,12 +1316,15 @@ fn measure(ir: &CadIr, records: Topology) -> Vec<MeasuredBody> {
             let known = body.kind != BodyKind::General && whole.contains(id);
             let row = found.remove(id).filter(|_| known).unwrap_or_default();
             let solid = body.kind == BodyKind::Solid;
+            let faces = faces.get(id).copied().filter(|_| known);
             MeasuredBody {
                 id: id.to_owned(),
                 bounds: row.bounds,
-                faces: faces.get(id).copied().filter(|_| known),
+                // SolidCraft counts a torus among the free-form faces.
+                faces: faces.filter(|_| !tori.contains(id)),
                 volume: row.volume.filter(|_| solid),
                 centroid: row.centroid.filter(|_| solid),
+                area: row.area.map(|area| StoredArea { faces, ..area }),
                 pieces: pieces.get(id).copied().unwrap_or(0),
                 as_it_ends: false,
             }
@@ -1006,12 +1332,28 @@ fn measure(ir: &CadIr, records: Topology) -> Vec<MeasuredBody> {
         .collect()
 }
 
-/// A body's box, and its volume and center of mass with the errors stated for them.
+/// The box and volume of each body of `records`.
+pub(super) fn shapes(ir: &CadIr, records: Topology) -> super::Shapes {
+    measure(ir, records)
+        .into_iter()
+        .map(|body| {
+            let shape = super::Shape {
+                bounds: body.bounds,
+                volume: body.volume,
+            };
+            (body.id, shape)
+        })
+        .collect()
+}
+
+/// A body's box, and its volume, center of mass and area with the errors stated for them.
 #[derive(Default)]
 struct Row {
     bounds: Option<StoredBox>,
     volume: Option<(f64, f64)>,
     centroid: Option<([f64; 3], f64)>,
+    /// Without its faces, which cadmpeg doesn't count as SolidCraft does.
+    area: Option<StoredArea>,
 }
 
 fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
@@ -1057,6 +1399,17 @@ fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
                             at.numeric_error().get() + at.model_uncertainty().get(),
                         )
                     });
+                // The sum over the faces, and unavailable when one of them has none.
+                let area = row
+                    .area()
+                    .as_ref()
+                    .and_then(Quantity::measured)
+                    .map(|area| StoredArea {
+                        value: area.value().value.get(),
+                        declared: area.reading() == Some(Reading::Declared),
+                        bounds: row.bbox().measured().map(|bounds| corners(bounds.value())),
+                        faces: None,
+                    });
                 let bounds = stored_box(row.bbox());
                 (
                     row.body().clone(),
@@ -1064,11 +1417,20 @@ fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
                         bounds,
                         volume,
                         centroid,
+                        area,
                     },
                 )
             })
             .collect(),
     )
+}
+
+fn corners(value: &BoxValue) -> Corners {
+    let corner = |point: FinitePoint3| {
+        let point = point.get();
+        [point.x, point.y, point.z]
+    };
+    (corner(value.min), corner(value.max))
 }
 
 /// The box as far as it is known; `None` when it rests on a face orientation nothing confirms,
@@ -1083,7 +1445,7 @@ fn stored_box(quantity: &Quantity<BoxValue>) -> Option<StoredBox> {
         let point = point.get();
         [point.x, point.y, point.z]
     };
-    let outer = (corner(value.min), corner(value.max));
+    let outer = corners(value);
     let inner = match value.kind {
         BoxKind::Tight => Some(outer),
         BoxKind::Conservative => value
@@ -1126,6 +1488,8 @@ enum Carrier {
     Cone([f64; 3], [f64; 3], f64),
     /// A center and a radius.
     Sphere([f64; 3], f64),
+    /// An axis direction, the center, and the radii of the ring and of the tube.
+    Torus([f64; 3], [f64; 3], f64, f64),
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -1151,6 +1515,7 @@ impl Carrier {
                 | SolvedSurfaceGeometry::Cylinder(_)
                 | SolvedSurfaceGeometry::Cone(_)
                 | SolvedSurfaceGeometry::Sphere(_)
+                | SolvedSurfaceGeometry::Torus(_)
         ) {
             return None;
         }
@@ -1190,6 +1555,12 @@ impl Carrier {
             SolvedSurfaceGeometry::Sphere(_) => {
                 Self::Sphere(triple("center")?, number("radius")?.abs())
             }
+            SolvedSurfaceGeometry::Torus(_) => Self::Torus(
+                triple("axis")?,
+                triple("center")?,
+                number("major_radius")?,
+                number("minor_radius")?.abs(),
+            ),
             _ => return None,
         })
     }
@@ -1207,9 +1578,48 @@ impl Carrier {
                 near(*a, *b) && near(*at, *to) && close(*angle, *other)
             }
             (Self::Sphere(at, r), Self::Sphere(to, s)) => near(*at, *to) && close(*r, *s),
+            (Self::Torus(a, at, ring, tube), Self::Torus(b, to, other, second)) => {
+                (near(*a, *b) || near(*a, b.map(|v| -v)))
+                    && near(*at, *to)
+                    && close(*ring, *other)
+                    && close(*tube, *second)
+            }
             _ => false,
         }
     }
+}
+
+/// The bodies with a face on a torus.
+fn with_tori(records: &Topology) -> BTreeSet<String> {
+    let surfaces: BTreeSet<&str> = records
+        .surfaces
+        .iter()
+        .filter(|surface| {
+            matches!(
+                surface.geometry.solved(),
+                Some(SolvedSurfaceGeometry::Torus(_))
+            )
+        })
+        .map(|surface| surface.id.as_str())
+        .collect();
+    let shells: BTreeSet<&str> = records
+        .faces
+        .iter()
+        .filter(|face| surfaces.contains(face.surface.as_str()))
+        .map(|face| face.shell.as_str())
+        .collect();
+    let regions: BTreeSet<&str> = records
+        .shells
+        .iter()
+        .filter(|shell| shells.contains(shell.id.as_str()))
+        .map(|shell| shell.region.as_str())
+        .collect();
+    records
+        .regions
+        .iter()
+        .filter(|region| regions.contains(region.id.as_str()))
+        .map(|region| region.body.as_str().to_owned())
+        .collect()
 }
 
 /// Each body's face count, with adjacent faces of one surface counted once, and as stored. A

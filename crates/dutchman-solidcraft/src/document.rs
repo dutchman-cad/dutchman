@@ -224,7 +224,8 @@ pub(crate) fn keep_sketches(doc: &mut Value, references: &History, model: &Model
 pub(crate) enum Live {
     /// The replayed history, as the design is written.
     History,
-    /// As `History`, for a history that already is the original geometry, which is left out.
+    /// As `History`, without the original geometry: for a history that already is that
+    /// geometry, and for replaying steps that build no body.
     Whole,
     /// The editable history, then a Remove of the bodies it made, then the original as one
     /// Import named for the feature it starts at, all in the part's own component.
@@ -352,6 +353,11 @@ pub(crate) fn history_design(
         kept.extend(moved);
         features = kept;
     }
+    debug_assert_eq!(
+        crate::history::order::forward(&features),
+        None,
+        "a step is written before what it uses"
+    );
     let next_id = if let Some(occ) = orig_occurrence {
         occ.saturating_add(1)
     } else if live == Live::Whole && wrap_in_occurrence {
@@ -373,7 +379,7 @@ pub(crate) fn history_design(
     // the original import appended after them.
     if let (Some(marker), true, Some(fields)) = (
         history.timeline_marker(),
-        matches!(live, Live::History | Live::Whole),
+        matches!(live, Live::History | Live::Whole) && !history.switched_off,
         doc.as_object_mut(),
     ) {
         fields.insert("marker".to_owned(), json!(marker));
@@ -520,6 +526,15 @@ pub(crate) fn editable_history_component(
         }
     }
     component
+}
+
+/// Whether `component` is an [`editable_history_component`].
+pub(crate) fn is_editable_history(component: &Value) -> bool {
+    component.get("history_hidden").and_then(Value::as_bool) == Some(true)
+        || component
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| name.starts_with("Editable history ("))
 }
 
 /// An Import feature holding the model's STEP restatement, in `component` (the root when
@@ -676,13 +691,15 @@ mod tests {
             .unwrap(),
         );
         Model {
-            ir,
+            ir: ir.into(),
             fidelity: None,
             name: "Synthetic".into(),
             source_file: None,
             assembly: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         }
@@ -715,7 +732,7 @@ mod tests {
         let part = model.clone();
         model.assembly = Some(dutchman_core::Assembly {
             own_part: None,
-            parts: vec![part],
+            parts: vec![part].into(),
             definitions: vec![],
             identities: vec![],
             placements: vec![],
@@ -806,12 +823,17 @@ mod history_tests {
 
     fn history() -> History {
         History {
+            split_names: Vec::new(),
+            group_names: Vec::new(),
             sketch_sources: Default::default(),
+            moved_sketches: Default::default(),
+            frames: Default::default(),
             default_bodies: Default::default(),
             stored_bodies: Default::default(),
             stored_results: Default::default(),
             stored_states: Default::default(),
             params: vec![json!({"name": "d1", "expr": "10 mm", "unit": "mm", "model": true})],
+            param_names: Default::default(),
             features: vec![
                 json!({"id": 1, "name": "Sketch1", "type": "sketch", "suppressed": false}),
                 json!({"id": 2, "name": "Extrude1", "type": "extrude", "sketch": 1, "suppressed": false}),
@@ -819,28 +841,54 @@ mod history_tests {
             looks: Default::default(),
             face_looks: Vec::new(),
             sheet_rules: Vec::new(),
+            frozen_notes: Default::default(),
             next_id: 3,
             pattern_replay_required: false,
             topological_replay_required: false,
+            tool_imports: Default::default(),
+            consumed: Default::default(),
             native_loft_replay_required: false,
+            input_resizes: Default::default(),
+            open_cut_bodies: Default::default(),
             mapped: 2,
             not_needed: 0,
             reapplied: 0,
             total: 2,
+            short_of_bodies: None,
             blends: Vec::new(),
+            next_ends: Default::default(),
+            next_groups: Default::default(),
+            next_planes: Default::default(),
+            late_joins: Default::default(),
+            hole_sides: Default::default(),
             hidden: Vec::new(),
             shown: Vec::new(),
             hides_absorbed: false,
             hidden_bodies: Vec::new(),
+            surface_bodies: Vec::new(),
             unconfirmed: Default::default(),
+            only_bodies: Default::default(),
+            assumed: Default::default(),
+            unsided: Default::default(),
+            holes_unknown: Default::default(),
+            overlap_unknown: Default::default(),
+            copies_unknown: Default::default(),
+            copies_adjusted: Default::default(),
+            wall_sides_unknown: Default::default(),
             measured: Default::default(),
             growth: Vec::new(),
             marker: None,
             stored_side: None,
+            end_row: None,
+            switched_off: false,
+            last_builder: None,
             stop: None,
+            other_timelines: false,
             replayed_bodies: None,
             rest_from: None,
             sources: Default::default(),
+            frozen: Vec::new(),
+            frozen_losses: Vec::new(),
         }
     }
 
@@ -860,6 +908,36 @@ mod history_tests {
             json!(looks.hidden_bodies)
         );
         assert!(doc["features"][0]["body_names"].is_array());
+    }
+
+    #[test]
+    fn a_hidden_body_the_import_cannot_name_is_reported_as_shown() {
+        let mut model = crate::testing::cube();
+        model.ir.geometry.bodies[0].visible = Some(false);
+        for step in ["no shape", ""] {
+            let mut report = Report::default();
+            let looks =
+                crate::history::imported_restated(&model, step, &mut report, false).unwrap();
+            assert!(looks.hidden_bodies.is_empty());
+            let named = report
+                .losses()
+                .iter()
+                .filter(|loss| {
+                    loss.code.as_deref() == Some(crate::CODE_BODY_SHOWN)
+                        && loss
+                            .detail
+                            .starts_with("1 body is shown that the source keeps")
+                })
+                .count();
+            assert_eq!(named, 1);
+        }
+        let mut report = Report::default();
+        let step = crate::step::restate(&model, &mut report).unwrap();
+        crate::history::imported_restated(&model, &step, &mut report, false).unwrap();
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("the source keeps hidden")));
     }
 
     #[test]
@@ -968,6 +1046,54 @@ mod history_tests {
     }
 
     #[test]
+    fn partial_history_keeps_hole_locations_before_the_hole() {
+        let model = crate::testing::cube();
+        let mut stopped = history();
+        stopped.features = vec![
+            json!({"id":1,"type":"sketch","name":"Locations"}),
+            json!({"id":2,"type":"hole","points":{"sketch":1,"ids":["p1"]}}),
+            json!({"id":3,"type":"sketch","name":"Reference"}),
+        ];
+        stopped.next_id = 4;
+        let doc = history_design(
+            &model,
+            &stopped,
+            "blobs/x.step",
+            Live::Partial,
+            SolidCraftVersion::V0_30_0,
+            false,
+        );
+        assert_eq!(doc["features"][0]["id"], 1);
+        assert_eq!(doc["features"][1]["id"], 2);
+        assert_eq!(doc["timeline_groups"][0]["features"], json!([3]));
+    }
+
+    #[test]
+    fn hole_location_sketch_stays_before_its_consumer_when_later_history_stops() {
+        let model = crate::testing::cube();
+        let mut stopped = history();
+        stopped.features = vec![
+            json!({"id":1,"type":"sketch","name":"Locations"}),
+            json!({"id":2,"type":"hole","points":{"sketch":1,"ids":["p"]}}),
+            json!({"id":3,"type":"sketch","name":"Unused"}),
+        ];
+        stopped.next_id = 4;
+        let doc = history_design(
+            &model,
+            &stopped,
+            "blobs/x.step",
+            Live::Partial,
+            SolidCraftVersion::V0_60_0,
+            false,
+        );
+        let features = doc["features"].as_array().unwrap();
+        assert_eq!(features[0]["id"], 1);
+        assert_eq!(features[1]["id"], 2);
+        assert_eq!(features.last().unwrap()["id"], 3);
+        assert_eq!(doc["timeline_groups"][0]["features"], json!([3]));
+    }
+
+    #[test]
     fn sketches_of_features_the_import_holds_go_in_one_folder_after_it() {
         let model = crate::testing::cube();
         let mut stopped = history();
@@ -1027,6 +1153,33 @@ mod history_tests {
         keeps_its_sketch_before_it(
             json!({"id": 5, "type": "hole", "points": {"sketch": 3, "ids": ["p1"]}}),
         );
+    }
+
+    #[test]
+    fn a_hole_sketch_that_is_also_an_open_cut_profile_stays_before_the_hole() {
+        let model = crate::testing::cube();
+        let mut stopped = history();
+        // The open cut builds from its own region sketch, not from the shared one.
+        stopped.features = vec![
+            json!({"id": 1, "type": "sketch", "name": "Shared"}),
+            json!({"id": 2, "type": "sketch", "name": "Outside cut region"}),
+            json!({"id": 3, "type": "extrude", "sketch": 2}),
+            json!({"id": 4, "type": "hole", "points": {"sketch": 1, "ids": ["p1"]}}),
+        ];
+        stopped.next_id = 5;
+        assert!(stopped.folded_sketches().is_empty());
+        let doc = history_design(
+            &model,
+            &stopped,
+            "blobs/x.step",
+            Live::Partial,
+            SolidCraftVersion::V0_60_0,
+            false,
+        );
+        let features = doc["features"].as_array().unwrap();
+        for (at, id) in [1, 2, 3, 4].into_iter().enumerate() {
+            assert_eq!(features[at]["id"], id);
+        }
     }
 
     #[test]
@@ -1382,6 +1535,10 @@ fn strip_outside_marks(features: &mut [Value]) {
     for fields in features.iter_mut().filter_map(Value::as_object_mut) {
         fields.remove(crate::history::OUTSIDE_BOUNDS);
         fields.remove(crate::history::OUTSIDE_TARGETS);
+        fields.remove(crate::history::SEVERAL_RESULT);
+        fields.remove(crate::history::OUTSIDE_NOTE);
+        fields.remove(crate::history::NEXT_RESULT);
+        fields.remove(crate::history::NAMES);
     }
 }
 
@@ -1390,7 +1547,7 @@ mod outside_mark_tests {
     #[test]
     fn designs_carry_no_outside_marks_and_keep_linked_data() {
         let mut features = vec![serde_json::json!({"_outside_bounds": {},
-            "_outside_targets": [], "_linked_design": {"hex": "00"}, "id": 1})];
+            "_outside_targets": [], "_several_result": true, "_outside_note": "", "_next_result": true, "_linked_design": {"hex": "00"}, "id": 1})];
         super::strip_outside_marks(&mut features);
         assert_eq!(
             features,

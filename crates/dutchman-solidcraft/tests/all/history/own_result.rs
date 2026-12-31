@@ -43,13 +43,13 @@ fn chamfer_lost_from_the_final_body(spec: &Value, records: &Value, stored: &[&st
         );
     }
     evaluations.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     // Stored states are read from Fusion designs only.
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
     let format = dutchman_core::Format::FusionArchive;
     let source = dutchman_core::read(format, &fixture, &mut Report::default()).unwrap();
-    model.ir.source = source.ir.source;
+    model.ir.source.clone_from(&source.ir.source);
     model
 }
 

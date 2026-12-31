@@ -462,6 +462,8 @@ fn read_design(
             format!("the design places components, but {reason}; it converts as stored"),
         ),
     }
+    // It waits while the other designs are read: their rows are not all held at once.
+    part.ir.release_history();
     Ok(part)
 }
 
@@ -724,7 +726,7 @@ mod tests {
                 .map(|row| json!({"id": row["prototype"], "storage": {"kind": "external"}}))
                 .collect(),
         );
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         model
     }
 

@@ -173,7 +173,7 @@ The entry sets `"file_first": true`: SolidCraft picks the file before it shows t
 File > Open and drag-and-drop, which already have a path, go straight to the form. The up axis lists its options as `oneOf` entries of `const` and
 `title`, so the host's dropdown shows the titles and sends the value. The schemas use the
 #2829 command contract field shapes and reject unknown fields.
-Defaults retain the CLI's history and visibility behavior; the automatic up axis keeps the file's axes unless the source states Y-up, which the plugin's host-read files do not yet. Include
+Defaults retain the CLI's history and visibility behavior; the automatic up axis stands SolidWorks parts and assemblies up, which are Y-up, as the command line does. It keeps the file's axes for a Fusion design, since the export folder that can state Y-up is not read here. Include
 hidden bodies bypasses Dutchman's source visibility filter, which can expose intermediate
 FreeCAD shapes and consumed Fusion bodies. Stand up adds a +90° X rotation (+Y to +Z)
 to a wrapper occurrence only after mapping and checks, preserving editable local features.
@@ -262,16 +262,20 @@ check the `wasm-tools print` import parsing in `scripts/package-plugin.sh` when 
 The script writes `dutchman.wasm` (the manifest's `runtime.module`),
 `plugin.json` and `dutchman-plugin.zip` with both files at its top, and fails unless the
 component imports `craft:plugin` interfaces only, or if `dutchman.wasm` is over 67,000,000
-bytes (`PLUGIN_WASM_MAX_BYTES`; 1.2x the 55.7 MB of 0.3.0). SolidCraft compiles the module
-when a file is first opened, so it must not grow unnoticed.
+bytes (`PLUGIN_WASM_MAX_BYTES`), just below the 64 MiB (67,108,864 bytes) SolidCraft loads at
+most. SolidCraft compiles the module when a file is first opened, so it must not grow unnoticed.
+
+Before that, `scripts/shrink-plugin.sh` runs `wasm-opt -Oz` from a pinned binaryen release over
+the core module, because rustc's size settings alone leave it above SolidCraft's limit. It
+downloads the Linux x86_64 build once and checks it against its SHA-256; on another system,
+install binaryen and name its `wasm-opt` in `WASM_OPT`. It enables only the WebAssembly features
+rustc emits, since `-all` adds types the host may not accept. On the 0.3.0 module it saved 13%
+and left the first open as fast as before.
 
 Where the bytes are (0.3.0 core module, 55.8 MB: 54.0 MB code in 78,950 functions, 1.7 MB
 data, no debug or name sections): cadmpeg_ir 19.2 MB (serde `Deserialize` code over
 `serde_json`), cadmpeg_codec_f3d 7.3 MB, `core` 6.2 MB, serde_json 4.3 MB, the SolidWorks
-codec 3.3 MB, Inventor 2.7 MB, serde 2.7 MB. `wasm-opt -Oz` (binaryen, installable with
-`cargo install wasm-opt`; limited to the features rustc emits, since `-all` adds GC types
-the host may not accept) takes it to 48.4 MB, but first open stayed within noise
-(46.2 s to 44.6 s, 5.0 to 6.2 GB peak), so release builds do not run it. A real cut needs less
+codec 3.3 MB, Inventor 2.7 MB, serde 2.7 MB. A real cut needs less
 code in cadmpeg_ir's serde impls.
 
 The Onshape bundle reader adds about 0.6 MB: `dutchman.wasm` went from 54,577,965 to

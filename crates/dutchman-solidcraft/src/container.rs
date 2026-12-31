@@ -1,6 +1,7 @@
 //! SolidCraft's design container: a zip holding `document.json`, `container.json` and
 //! content-addressed payloads under `blobs/`, laid out as SolidCraft writes it.
 
+use std::borrow::Cow;
 use std::io::{Cursor, Write};
 
 use dutchman_core::Error;
@@ -116,8 +117,11 @@ impl Container {
 
     /// Adds `document` and the container stamp, and returns the finished container.
     pub(crate) fn finish(mut self, document: &Value) -> Result<Vec<u8>, Error> {
-        let mut document = document.clone();
-        self.expand_imports(&mut document)?;
+        // Only a split payload changes the document: a large one is not copied otherwise.
+        let mut document = Cow::Borrowed(document);
+        if !self.split_steps.is_empty() {
+            self.expand_imports(document.to_mut())?;
+        }
         validate_numbers(&document, "document", "")?;
         let options = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
@@ -133,9 +137,6 @@ impl Container {
     }
 
     fn expand_imports(&self, document: &mut Value) -> Result<(), Error> {
-        if self.split_steps.is_empty() {
-            return Ok(());
-        }
         let mut next = document
             .get("next_id")
             .and_then(Value::as_u64)

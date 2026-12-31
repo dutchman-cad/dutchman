@@ -14,3 +14,9 @@ rustflags = ["-C", "target-feature=+crt-static"]
 
 [target.aarch64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# The Linux program's allocator gives freed memory back at once. Its default keeps it for ten
+# seconds, and a conversion that drops one large view after another then holds several of them:
+# 1508 MB instead of 920 MB on one assembly, for the same processor time.
+[env]
+JEMALLOC_SYS_WITH_MALLOC_CONF = "dirty_decay_ms:0,muzzy_decay_ms:0"

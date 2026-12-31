@@ -4,18 +4,27 @@
 //! earlier feature changes afterwards, Onshape solves the sketch again and states the result
 //! only in `sketches.json`. Every later reader of a sketch entity sees the solved numbers,
 //! because they replace the outdated ones in the feature list before it is read.
+//!
+//! Where the solved sketch shows that the listed one is wrong and Dutchman cannot read it whole,
+//! the sketch is stopped as well as named: outdated sizes are not the design's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 
 use serde_json::{Map, Value};
 
-use super::{boolean_field, coordinate, number, rows, suppression, text, Mapping};
+use super::{boolean_field, coordinate, number, rows, sketch, suppression, text, Mapping};
 use crate::{Report, Severity};
 
 /// How far two statements of one position can lie apart and still agree, in meters. Angles and
 /// directions use the same number.
 const AGREEMENT: f64 = 1e-9;
+/// Bundle coordinates are meters; history rows are in millimeters.
+const MM: f64 = 1000.0;
+/// How far two readings of a history row can lie apart and still agree, in millimeters.
+const ROW_AGREEMENT: f64 = AGREEMENT * MM;
+/// How far the sweep between an arc's solved ends can lie from its solved sweep, in radians.
+const SWEEP_AGREEMENT: f64 = 1e-6;
 
 /// The entity rows of one solved sketch. A row whose id repeats is not usable.
 type Solved<'a> = BTreeMap<&'a str, Option<&'a Value>>;
@@ -23,10 +32,16 @@ type Solved<'a> = BTreeMap<&'a str, Option<&'a Value>>;
 type Fields = Vec<(&'static str, f64)>;
 
 /// Writes the solved geometry of `response` over the outdated geometry in `history`. Ids, roles,
-/// constraints, and construction state stay as the feature list states them.
-pub(super) fn apply(history: &mut Value, response: &Value, report: &mut Report) {
+/// constraints, and construction state stay as the feature list states them. Returns why each
+/// sketch that must not be rebuilt is stopped, by feature id.
+pub(super) fn apply(
+    history: &mut Value,
+    response: &Value,
+    report: &mut Report,
+) -> BTreeMap<String, String> {
+    let mut stopped = BTreeMap::new();
     let Ok(sketches) = rows(response, "sketches") else {
-        return;
+        return stopped;
     };
     let mut solved = BTreeMap::<&str, Option<Solved<'_>>>::new();
     for sketch in sketches {
@@ -50,27 +65,45 @@ pub(super) fn apply(history: &mut Value, response: &Value, report: &mut Report) 
             .or_insert(Some(by_id));
     }
     if solved.is_empty() {
-        return;
+        return stopped;
     }
     let features = history.get_mut("features").and_then(Value::as_array_mut);
     for feature in features.into_iter().flatten() {
         if feature.get("btType").and_then(Value::as_str) == Some("BTMSketch-151") {
-            apply_sketch(feature, &solved, report);
+            if let Some((native, reason)) = apply_sketch(feature, &solved, report) {
+                stopped.insert(native, reason);
+            }
         }
     }
+    stopped
 }
 
 fn apply_sketch(
     feature: &mut Value,
     solved: &BTreeMap<&str, Option<Solved<'_>>>,
     report: &mut Report,
-) {
+) -> Option<(String, String)> {
     let Ok(native) = text(feature, "featureId").map(str::to_owned) else {
-        return;
+        return None;
     };
     let suppressed = suppression(feature) == Ok(true);
     let subject = text(feature, "name").map_or_else(|_| native.clone(), str::to_owned);
-    let solution = solved.get(native.as_str()).and_then(Option::as_ref);
+    let stored = solved.get(native.as_str());
+    let solution = stored.and_then(Option::as_ref);
+    let mut stop = match (stored, solution) {
+        (Some(None), _) => {
+            Some("the solved sketch is stored more than once; fetch a new bundle".to_owned())
+        }
+        (_, Some(solution)) => solution
+            .iter()
+            .find(|(_, row)| row.is_none())
+            .map(|(id, _)| {
+                format!("the solved sketch states entity {id} more than once; fetch a new bundle")
+            }),
+        _ => None,
+    };
+    let mut moved = false;
+    let mut unproved = None;
     let mut unread = BTreeMap::<String, BTreeSet<String>>::new();
     let entities = feature.get_mut("entities").and_then(Value::as_array_mut);
     for entity in entities.into_iter().flatten() {
@@ -80,13 +113,48 @@ fn apply_sketch(
         let result = solution
             .ok_or_else(|| "the solved sketch is missing or repeated".to_owned())
             .and_then(|solution| solve(entity, find(solution, &id)?, solution));
-        if let Err(reason) = result {
-            unread.entry(reason).or_default().insert(id);
+        // An entity whose listed form is not supported yet keeps its own reason.
+        let readable = sketch::geometry(entity).ok();
+        let row = solution.and_then(|solution| Some((find(solution, &id).ok()?, solution)));
+        let away = readable
+            .as_ref()
+            .zip(row)
+            .is_some_and(|(geometry, (row, solution))| {
+                contradicted(entity, geometry, row, solution)
+            });
+        match result {
+            Ok(changed) => {
+                if away {
+                    stop.get_or_insert_with(|| {
+                        unsupported(&id, "its solved curve and solved points disagree")
+                    });
+                }
+                moved |= changed && readable.is_some();
+                // A solved spline states no control points, so only its ends are proven.
+                if spline_entity(entity) && readable.is_some() {
+                    unproved.get_or_insert(id);
+                }
+            }
+            Err(reason) => {
+                if away {
+                    stop.get_or_insert_with(|| unsupported(&id, &reason));
+                } else if readable.is_some() {
+                    unproved.get_or_insert_with(|| id.clone());
+                }
+                unread.entry(reason).or_default().insert(id);
+            }
         }
+    }
+    // Solved and listed curves in one sketch would no longer meet.
+    if let (None, true, Some(id)) = (&stop, moved, &unproved) {
+        stop = Some(format!(
+            "the solved sketch differs from the drawn one, and the solved form of entity {id} is \
+             missing or not supported yet"
+        ));
     }
     // Onshape does not solve a suppressed sketch.
     if suppressed {
-        return;
+        return None;
     }
     for (reason, ids) in unread {
         report.push_coded(
@@ -99,6 +167,18 @@ fn apply_sketch(
             ),
         );
     }
+    stop.map(|reason| (native, reason))
+}
+
+fn unsupported(id: &str, reason: &str) -> String {
+    format!("the solved form of sketch entity {id} is not supported yet: {reason}")
+}
+
+fn spline_entity(entity: &Value) -> bool {
+    matches!(
+        entity.pointer("/geometry/btType").and_then(Value::as_str),
+        Some("BTCurveGeometrySpline-118" | "BTCurveGeometryControlPointSpline-2197")
+    )
 }
 
 fn find<'a>(solution: &Solved<'a>, id: &str) -> Mapping<&'a Value> {
@@ -116,7 +196,8 @@ struct Changes {
     geometry: Fields,
 }
 
-fn solve(entity: &mut Value, row: &Value, solution: &Solved<'_>) -> Mapping<()> {
+/// Writes the solved numbers into `entity`, and says whether any of them changed.
+fn solve(entity: &mut Value, row: &Value, solution: &Solved<'_>) -> Mapping<bool> {
     let changes = changes(entity, row, solution)?;
     let agrees = |listed: Option<&Value>, fields: &Fields| {
         fields.iter().all(|(key, value)| {
@@ -129,7 +210,7 @@ fn solve(entity: &mut Value, row: &Value, solution: &Solved<'_>) -> Mapping<()> 
     if agrees(Some(&*entity), &changes.entity)
         && (changes.geometry.is_empty() || agrees(entity.get("geometry"), &changes.geometry))
     {
-        return Ok(());
+        return Ok(false);
     }
     let entity = entity
         .as_object_mut()
@@ -142,7 +223,7 @@ fn solve(entity: &mut Value, row: &Value, solution: &Solved<'_>) -> Mapping<()> 
         write(geometry, changes.geometry);
     }
     write(entity, changes.entity);
-    Ok(())
+    Ok(true)
 }
 
 /// `Changes` holds finite numbers only.
@@ -248,6 +329,9 @@ fn arc(
     let first = nearest_turn(angle(start), coordinate(entity, "startParam")?);
     let span = coordinate(row, "endParameter")? - coordinate(row, "startParameter")?;
     let sweep = nearest_turn(angle(end) - first, span);
+    if (sweep - span).abs() > SWEEP_AGREEMENT {
+        return Err("its solved ends and solved sweep disagree".into());
+    }
     Ok(Changes {
         entity: vec![("startParam", first), ("endParam", first + sweep)],
         geometry: vec![
@@ -343,6 +427,73 @@ fn pair(row: &Value, key: &str) -> Mapping<[f64; 2]> {
         .filter(|vector| vector.is_object())
         .ok_or_else(|| format!("the solved {key} is missing"))?;
     Ok([coordinate(vector, "x")?, coordinate(vector, "y")?])
+}
+
+/// Whether a solved point, or a solved ellipse radius, is away from where `geometry` has it.
+fn contradicted(entity: &Value, geometry: &Value, row: &Value, solution: &Solved<'_>) -> bool {
+    let at = |point: Option<&Value>| Some([number(point?, "u").ok()?, number(point?, "v").ok()?]);
+    let clockwise = entity
+        .pointer("/geometry/clockwise")
+        .and_then(Value::as_bool)
+        == Some(true);
+    let [start, end] = match geometry.get("kind").and_then(Value::as_str) {
+        Some("line") => [at(geometry.get("start")), at(geometry.get("end"))],
+        Some("arc") => {
+            let [a, b] = [
+                arc_end(geometry, "start_angle"),
+                arc_end(geometry, "end_angle"),
+            ];
+            // A clockwise arc is stated from Onshape's end point to its start point.
+            if clockwise {
+                [b, a]
+            } else {
+                [a, b]
+            }
+        }
+        Some("nurbs") => {
+            let poles = geometry
+                .pointer("/curve/poles/points")
+                .and_then(Value::as_array);
+            [
+                at(poles.and_then(|poles| poles.first())),
+                at(poles.and_then(|poles| poles.last())),
+            ]
+        }
+        _ => [None, None],
+    };
+    let points = [
+        ("startPointId", start),
+        ("endPointId", end),
+        ("centerId", at(geometry.get("center"))),
+    ];
+    let away = points.into_iter().any(|(key, stated)| {
+        let solved = text(entity, key)
+            .ok()
+            .and_then(|key| find(solution, key).ok())
+            .and_then(|point| pair(point, "position2d").ok());
+        matches!((stated, solved), (Some([u, v]), Some([x, y]))
+            if (u - x * MM).abs() > ROW_AGREEMENT || (v - y * MM).abs() > ROW_AGREEMENT)
+    });
+    let resized = [("major_radius", "radius"), ("minor_radius", "minorRadius")]
+        .into_iter()
+        .any(|(key, stored)| {
+            matches!(
+                (number(geometry, key), row.get("geometry").map(|g| number(g, stored))),
+                (Ok(a), Some(Ok(b))) if (a - b * MM).abs() > ROW_AGREEMENT
+            )
+        });
+    away || resized
+}
+
+/// Where the arc `geometry` is at its angle `key`.
+fn arc_end(geometry: &Value, key: &str) -> Option<[f64; 2]> {
+    let angle = number(geometry, key).ok()?;
+    let radius = number(geometry, "radius").ok()?;
+    let center = geometry.get("center")?;
+    Some([
+        number(center, "u").ok()? + radius * angle.cos(),
+        number(center, "v").ok()? + radius * angle.sin(),
+    ])
 }
 
 #[cfg(test)]
