@@ -7599,6 +7599,9 @@ fn map_feature(
         {
             modify::mirror(feature, definition, ctx).map(Mapped::Feature)
         }
+        Some("pattern") if modify::mirrors_a_made_body(feature, definition, ctx).is_some() => {
+            modify::mirror_made_body(feature, definition, ctx).map(Mapped::Feature)
+        }
         Some("pattern") if definition.get("compute").and_then(Value::as_str) == Some("adjust")
             && !pattern::adjust_is_identity(definition) => {
             let mapped = base::adjusted_pattern(feature, ctx)?;
