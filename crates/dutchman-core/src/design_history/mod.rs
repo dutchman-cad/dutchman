@@ -265,7 +265,7 @@ pub const CODE_PROJECTED: &str = "design-history/projected";
 pub const CODE_ONLY_BODY: &str = "design-history/target-body-inferred";
 /// A target body that the source leaves unread, taken from a timeline that holds only one.
 pub const CODE_INFERRED_TARGET: &str = CODE_ONLY_BODY;
-/// The regions an extrude used, proved from the bodies stored around it.
+/// The regions an extrude or a revolve used, proved from the bodies stored around it.
 pub const CODE_STORED_REGION: &str = "design-history/profile-region-from-body";
 /// A removed face of a shell that no input state holds, found by its producer and surface.
 pub const CODE_PRODUCED_FACE: &str = "design-history/face-from-producer";
@@ -1042,8 +1042,8 @@ struct Plan<'a> {
     owners: BTreeMap<String, Option<String>>,
     /// Whether the source saved at least one body and every saved body is a solid.
     saved_solids_only: bool,
-    /// The sketch regions of each extrude whose picks name none, or why the stored bodies
-    /// settle no single choice.
+    /// The sketch regions of each extrude or revolve whose picks name none, or why the stored
+    /// bodies settle no single choice.
     stored_regions: BTreeMap<String, Result<Vec<Value>, String>>,
 }
 

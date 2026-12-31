@@ -1,13 +1,16 @@
-//! Extrudes that pick an unnamed part of a sketch, on synthetic boxes built in code.
+//! Extrudes and revolves that pick an unnamed part of a sketch, on synthetic boxes and tubes
+//! built in code.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::collections::BTreeSet;
+use std::f64::consts::TAU;
 
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
 use crate::design_history::tests::{
-    blind, cut, design_only, extrude, feature, feature_id, new_body, sketch_id, square_sketch,
+    blind, cut, design_only, extrude, feature, feature_id, new_body, output, revolve, sketch_id,
+    square_sketch,
 };
 use crate::design_history::{project, CODE_STORED_REGION};
 use crate::Report;
@@ -176,6 +179,7 @@ fn regions_with(ir: &CadIr, mut report: Report) -> Result<Vec<Vec<u64>>, String>
         .unwrap();
     let Some(found) = row
         .pointer("/definition/value/value/profile/value/value/regions")
+        .or_else(|| row.pointer("/definition/value/value/construction/value/profile/value/regions"))
         .and_then(Value::as_array)
     else {
         return Err(said);
@@ -347,4 +351,280 @@ fn a_state_too_large_to_read_whole_still_shows_the_bodies_asked_for() {
     // An edge that also bounds a face of the next body hides what is beside it.
     bodies[4]["coedges"][0]["edge"] = bodies[3]["coedges"][0]["edge"].clone();
     assert_eq!(after(&bodies, Some(third)), None);
+}
+
+/// `operation` as a new body from `shapes`, with `after` as the bodies stored after it.
+fn first_step(shapes: &[[f64; 4]], operation: Value, after: &[Value]) -> CadIr {
+    let ir = design_only(
+        vec![feature(1, "Part", unnamed(operation))],
+        vec![rectangles(1, shapes)],
+        None,
+    );
+    stored(&ir, [state(1, 1, after)].into_iter())
+}
+
+/// `operation` on the body `before`, which an earlier extrude made.
+fn second_step(shapes: &[[f64; 4]], operation: Value, before: &Value, after: &[Value]) -> CadIr {
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(2, Some(blind(5.)), new_body())),
+            feature(2, "Step", unnamed(operation)),
+        ],
+        vec![square_sketch(2, 1), rectangles(2, shapes)],
+        None,
+    );
+    let before = std::slice::from_ref(before);
+    stored(&ir, [state(1, 1, before), state(2, 2, after)].into_iter())
+}
+
+fn join() -> Value {
+    json!({"kind": "apply", "op": {"kind": "join"}})
+}
+
+/// The solid between two radii about the Y axis, from `low` to `high` along it, as the body
+/// `name`.
+fn tube(name: &str, [inner, outer]: [f64; 2], [low, high]: [f64; 2]) -> Value {
+    let mut wire = block(name, [0.; 3], [1.; 3]);
+    let shell = wire["shells"][0]["id"].clone();
+    for arena in [
+        "points", "vertices", "curves", "edges", "surfaces", "coedges", "loops", "faces",
+    ] {
+        wire[arena] = json!([]);
+    }
+    let id = |arena: &str, key: usize| format!("synthetic:{name}:{arena}#{key}");
+    let xyz = |[x, y, z]: Corner| json!({"x": x, "y": y, "z": z});
+    let up = xyz([0., 1., 0.]);
+    let across = xyz([1., 0., 0.]);
+    let mut add = |arena: &str, row: Value| wire[arena].as_array_mut().unwrap().push(row);
+    // Circles 0 and 1 bound the outer side and 2 and 3 the inner one, the lower one first.
+    // Faces 0 and 1 are the flat ends, 2 the outer side and 3 the inner one.
+    for (k, (radius, y)) in [(outer, low), (outer, high), (inner, low), (inner, high)]
+        .into_iter()
+        .enumerate()
+    {
+        add(
+            "points",
+            json!({"id": id("point", k), "position": xyz([radius, y, 0.])}),
+        );
+        add(
+            "vertices",
+            json!({"id": id("vertex", k), "point": id("point", k)}),
+        );
+        add(
+            "curves",
+            json!({"id": id("curve", k), "geometry": {"kind": "solved",
+            "value": {"kind": "circle", "center": xyz([0., y, 0.]), "axis": up,
+                "ref_direction": across, "radius": radius}}}),
+        );
+        add(
+            "edges",
+            json!({"id": id("edge", k),
+            "carrier": {"curve": id("curve", k), "param_range": [0., TAU]},
+            "ends": {"start": id("vertex", k), "end": id("vertex", k)}}),
+        );
+        for (key, other, face, forward) in [
+            (k, k + 4, k % 2, (k % 2 == 1) == (k < 2)),
+            (k + 4, k, 2 + k / 2, (k % 2 == 0) == (k < 2)),
+        ] {
+            add(
+                "coedges",
+                json!({"id": id("coedge", key), "owner_loop": id("loop", key),
+                "edge": id("edge", k), "radial_next": id("coedge", other),
+                "sense": if forward { "forward" } else { "reversed" }, "pcurves": []}),
+            );
+            add(
+                "loops",
+                json!({"id": id("loop", key), "face": id("face", face),
+                "boundary": {"kind": "ring", "coedges": [id("coedge", key)],
+                    "vertex_uses": []}}),
+            );
+        }
+    }
+    for (k, y) in [low, high].into_iter().enumerate() {
+        add(
+            "surfaces",
+            json!({"id": id("surface", k), "geometry": {"kind": "solved",
+            "value": {"kind": "plane", "origin": xyz([0., y, 0.]), "normal": up,
+                "u_axis": across}}}),
+        );
+    }
+    for (k, radius) in [(2, outer), (3, inner)] {
+        add(
+            "surfaces",
+            json!({"id": id("surface", k), "geometry": {"kind": "solved",
+            "value": {"kind": "cylinder", "origin": xyz([0., 0., 0.]), "axis": up,
+                "ref_direction": across, "radius": radius}}}),
+        );
+    }
+    for (k, loops) in [[0, 2], [1, 3], [4, 5], [6, 7]].into_iter().enumerate() {
+        add(
+            "faces",
+            json!({"id": id("face", k), "shell": shell, "surface": id("surface", k),
+            "sense": if k == 0 || k == 3 { "reversed" } else { "forward" },
+            "loops": {"kind": "unspecified", "loops": loops.map(|key| id("loop", key))}}),
+        );
+    }
+    wire
+}
+
+/// A revolve about the Y axis, which lies in the sketch plane.
+fn spun(span: Value, boolean: Value) -> Value {
+    let mut step = revolve(1, span);
+    step["value"]["output"] = output(boolean);
+    step
+}
+
+/// Two regions on one side of the axis.
+const BESIDE: [[f64; 4]; 2] = [[2., 0., 6., 10.], [8., 0., 12., 4.]];
+
+#[test]
+fn a_full_turn_tells_which_region_was_used() {
+    for (after, used) in [
+        (tube("part", [2., 6.], [0., 10.]), FIRST),
+        (tube("part", [8., 12.], [0., 4.]), SECOND),
+    ] {
+        let step = spun(blind(TAU), new_body());
+        let ir = first_step(&BESIDE, step, &[after]);
+        assert_eq!(regions(&ir).unwrap(), [used]);
+        // The mapper is told to ask for a check of the result.
+        let (model, _) = project(&ir, &mut Report::default()).unwrap();
+        assert!(model.to_string().contains("\"profile_from_bodies\":true"));
+    }
+}
+
+#[test]
+fn a_full_turn_that_changes_a_body_tells_its_region() {
+    let intersect = json!({"kind": "apply", "op": {"kind": "intersect"}});
+    let part = |radii| tube("part", radii, [0., 10.]);
+    let touching = [[2., 0., 6., 10.], [6., 0., 12., 10.]];
+    let away = [[6., 0., 12., 10.], [14., 0., 16., 10.]];
+    // The entity ids are those of the outer side of each region.
+    for (shapes, boolean, before, after, used, unused) in [
+        (away, join(), part([2., 6.]), part([2., 12.]), 101, 111),
+        (touching, cut(), part([2., 12.]), part([6., 12.]), 103, 111),
+        (
+            touching,
+            intersect,
+            part([2., 12.]),
+            part([6., 12.]),
+            111,
+            103,
+        ),
+    ] {
+        let step = spun(blind(TAU), boolean);
+        let found = regions(&second_step(&shapes, step, &before, &[after])).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains(&used) && !found[0].contains(&unused),
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_join_over_material_that_was_there_is_not_guessed() {
+    let shapes = [[2., 0., 6., 10.], [6., 0., 12., 10.]];
+    let before = tube("part", [2., 6.], [0., 10.]);
+    let after = tube("part", [2., 12.], [0., 10.]);
+    let step = spun(blind(TAU), join());
+    let said = regions(&second_step(&shapes, step, &before, &[after])).unwrap_err();
+    assert!(
+        said.contains("2 choices of the sketch's closed regions fit"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_revolve_that_no_regions_make_is_refused() {
+    let after = [tube("part", [2., 4.], [0., 10.])];
+    let step = spun(blind(TAU), new_body());
+    let said = regions(&first_step(&BESIDE, step, &after)).unwrap_err();
+    assert!(
+        said.contains("no combination of the sketch's closed regions matches"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_region_and_its_mirror_image_across_the_axis_are_not_told_apart() {
+    let after = [tube("part", [2., 6.], [0., 10.])];
+    let step = || spun(blind(TAU), new_body());
+    let both = [[2., 0., 6., 10.], [-6., 0., -2., 10.]];
+    let said = regions(&first_step(&both, step(), &after)).unwrap_err();
+    assert!(said.contains("regions on both sides of its axis"), "{said}");
+    // A region across the axis that is somewhere else leaves no doubt.
+    let apart = [[2., 0., 6., 10.], [-5., 12., -3., 14.]];
+    assert_eq!(
+        regions(&first_step(&apart, step(), &after)).unwrap(),
+        [FIRST]
+    );
+}
+
+#[test]
+fn a_part_turn_and_an_axis_off_the_sketch_plane_are_refused_as_before() {
+    let after = [tube("part", [2., 6.], [0., 10.])];
+    let whole = first_step(&BESIDE, spun(blind(TAU), new_body()), &after);
+    assert_eq!(regions(&whole).unwrap(), [FIRST]);
+    let refused = |step: Value| {
+        let said = regions(&first_step(&BESIDE, step, &after)).unwrap_err();
+        assert!(said.contains(TODAY), "{said}");
+    };
+    for span in [
+        // Part turns to one side and to both, one that stops just short, and one to a face.
+        blind(1.),
+        json!({"kind": "symmetric", "measure": "total",
+            "amount": {"kind": "literal", "value": 1.}}),
+        blind(TAU - 0.1),
+        json!({"kind": "between", "start": {"kind": "at_origin"}, "end": {"kind": "next"}}),
+    ] {
+        refused(spun(span, new_body()));
+    }
+    // The axis leaves the sketch plane.
+    let mut step = spun(blind(TAU), new_body());
+    step["value"]["axis"]["resolved"]["direction"] = json!({"x": 0., "y": 0., "z": 1.});
+    refused(step);
+}
+
+#[test]
+fn a_revolve_without_readable_stored_bodies_is_refused_as_before() {
+    let step = || spun(blind(TAU), new_body());
+    let ir = design_only(
+        vec![feature(1, "Part", unnamed(step()))],
+        vec![rectangles(1, &BESIDE)],
+        None,
+    );
+    let said = regions(&ir).unwrap_err();
+    assert!(said.contains(TODAY), "{said}");
+    let mut part = tube("part", [2., 6.], [0., 10.]);
+    let readable = first_step(&BESIDE, step(), std::slice::from_ref(&part));
+    assert_eq!(regions(&readable).unwrap(), [FIRST]);
+    part["surfaces"][2]["geometry"] = json!({"kind": "solved", "value": {"kind": "unknown"}});
+    let said = regions(&first_step(&BESIDE, step(), &[part])).unwrap_err();
+    assert!(said.contains(TODAY), "{said}");
+}
+
+#[test]
+fn a_turned_body_that_passes_the_sketch_beyond_the_region_is_refused() {
+    let after = [tube("part", [2., 7.], [0., 10.])];
+    let said = regions(&first_step(&BESIDE, spun(blind(TAU), new_body()), &after)).unwrap_err();
+    assert!(
+        said.contains("no combination of the sketch's closed regions matches"),
+        "{said}"
+    );
+}
+
+#[test]
+fn an_assumed_body_proves_no_region_of_a_revolve() {
+    let after = [tube("part", [2., 6.], [0., 10.])];
+    let ir = first_step(&BESIDE, spun(blind(TAU), new_body()), &after);
+    assert_eq!(regions(&ir).unwrap(), [FIRST]);
+    let mut report = Report::default();
+    report.push_coded(
+        crate::Severity::Degraded,
+        "history",
+        "f3d/history.state-body-inherited",
+        "bodies in a wording that is not known".to_owned(),
+    );
+    let said = regions_with(&ir, report).unwrap_err();
+    assert!(said.contains(TODAY), "{said}");
 }

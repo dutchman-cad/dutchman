@@ -991,25 +991,36 @@ fn final_shape_is_the_original(report: &Value) -> bool {
         && identity_note(report).is_none()
 }
 
-/// The rebuilt extrudes whose sketch region nothing checked against the source. They replay,
-/// but one could sweep the wrong region, so the card says how many rather than leave it to
-/// the JSON report.
+/// The rebuilt extrudes and revolves whose sketch region nothing checked against the source.
+/// They replay, but one could sweep the wrong region, so the card says how many rather than
+/// leave it to the JSON report.
 fn region_note(report: &Value) -> Option<String> {
-    let count = report
+    let unchecked: Vec<&Value> = report
         .pointer("/history/features")?
         .as_array()?
         .iter()
         .filter(|feature| feature.get("profile_unverified") == Some(&Value::Bool(true)))
-        .count();
-    match count {
+        .collect();
+    let of = |kind: &str| {
+        unchecked
+            .iter()
+            .all(|feature| feature.get("kind").and_then(Value::as_str) == Some(kind))
+    };
+    let step = if of("revolve") {
+        "revolve"
+    } else if of("extrude") {
+        "extrude"
+    } else {
+        "step"
+    };
+    match unchecked.len() {
         0 => None,
-        1 => Some(
-            "1 rebuilt extrude may use the wrong sketch region; it couldn't be checked against \
+        1 => Some(format!(
+            "1 rebuilt {step} may use the wrong sketch region; it couldn't be checked against \
              the source."
-                .to_owned(),
-        ),
+        )),
         n => Some(format!(
-            "{n} rebuilt extrudes may use the wrong sketch region; it couldn't be checked against \
+            "{n} rebuilt {step}s may use the wrong sketch region; it couldn't be checked against \
              the source."
         )),
     }
@@ -1404,6 +1415,11 @@ mod tests {
             .ends_with("1 rebuilt extrude may use the wrong sketch region; it couldn't be checked against the source."));
         assert!(outcome(&report(&[true, true]))
             .ends_with("2 rebuilt extrudes may use the wrong sketch region; it couldn't be checked against the source."));
+        let mut mixed = report(&[true, true]);
+        mixed["history"]["features"][0]["kind"] = Value::from("revolve");
+        assert!(outcome(&mixed).contains("2 rebuilt steps may use the wrong sketch region"));
+        mixed["history"]["features"][1]["kind"] = Value::from("revolve");
+        assert!(outcome(&mixed).contains("2 rebuilt revolves may use the wrong sketch region"));
     }
 
     #[test]

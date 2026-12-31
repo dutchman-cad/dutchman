@@ -1896,7 +1896,7 @@ pub(super) const REVOLVE_KEYS: &[&str] = &[
 /// Face profiles retain their input membership proof; sketch profiles retain their carrier.
 // Preserve an explicitly native profile as a refusal operand, rather than losing
 // the entire extrude and the stored-body fallback diagnostics with it.
-fn native_profile(selection: &Value) -> Option<Value> {
+pub(super) fn native_profile(selection: &Value) -> Option<Value> {
     if selection.pointer("/at/kind")?.as_str()? != "input" || selection.get("native").is_some() {
         return None;
     }
@@ -2983,7 +2983,7 @@ pub(super) fn revolve(
         operation.get("profile"),
         operation.get("output").unwrap_or(&Value::Null),
     )?;
-    let operation = &with_sole_region(operation, sketches, None)?;
+    let operation = &with_sole_region(operation, sketches, plan.stored_regions.get(feature))?;
     let (selected, mut dependencies) = match operation.get("profile") {
         Some(profile)
             if profile.pointer("/picks/kind").and_then(Value::as_str) != Some("unread") =>
@@ -3011,6 +3011,11 @@ pub(super) fn revolve(
     }
     // A revolve names its profile without the planar wrapper an extrude puts around it.
     construction.insert("profile".to_owned(), selected);
+    // The proof compares the bodies next to the sketch plane only, so the mapper has to ask for
+    // a check of the whole result.
+    if plan.stored_regions.get(feature).is_some_and(Result::is_ok) {
+        construction.insert("profile_from_bodies".to_owned(), json!(true));
+    }
     if let Some(axis) = operation.get("axis") {
         // The design states a construction; only what it resolved to is read.
         let resolved = axis.get("resolved");

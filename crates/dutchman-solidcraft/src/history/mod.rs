@@ -10529,6 +10529,24 @@ mod tests {
     }
 
     #[test]
+    fn a_revolve_of_regions_proved_from_stored_bodies_still_needs_a_check() {
+        let source = json!({"sketches": [{"id": "a"}], "sketch_entities": [circle_in("a")]});
+        let feature = json!({"id": "f", "name": "Turn"});
+        for (proved, expected) in [(json!(true), true), (Value::Null, false)] {
+            let mut ctx = with_sketches(&source, &[("a", 1)]);
+            let definition = json!({"op": "new_body", "construction": {"kind": "resolved",
+                "value": {"solid": true, "profile": {"kind": "sketch", "value": "a"},
+                    "profile_from_bodies": proved,
+                    "axis": {"origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                        "direction": {"x": 0.0, "y": 1.0, "z": 0.0}},
+                    "extent": {"kind": "one_sided", "termination":
+                        {"kind": "angle", "angle": std::f64::consts::TAU}}}}});
+            revolve::map(&feature, &definition, &mut ctx).unwrap();
+            assert_eq!(ctx.profile_unverified, expected);
+        }
+    }
+
+    #[test]
     fn a_shell_finds_a_face_of_the_extrude_mapped_before_it() {
         let design = json!({"features": [{"id": "shell", "definition": {"operation":
                 {"kind": "shell", "value": {"thickness": {"kind": "one_side", "value":
