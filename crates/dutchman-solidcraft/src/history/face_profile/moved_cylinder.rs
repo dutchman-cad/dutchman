@@ -11,11 +11,9 @@ use super::super::sketch::{cross, dot, unit, V3};
 use super::super::Context;
 use super::{
     boundaries, cylinder_carrier, cylinder_pick, norm, plane, samples, scale, sub, EntryFace,
-    Proof, Replay, ANGLE, NEAR, TAU,
+    Proof, Replay, ANGLE, MOVE_NOT_FLAT, NEAR, TAU,
 };
 
-/// The refusal of a face that is not planar, as `face_profile` words it.
-pub(in crate::history) const NOT_PLANAR: &str = "a face that is not planar cannot be moved yet";
 const CLOSES_HOLE: &str = "its distance would close the hole, which is not supported yet";
 const USES_UP_BOSS: &str = "its distance would use up the round boss, which is not supported yet";
 const SIDE_UNKNOWN: &str = "its input does not say whether a cylindrical face is a hole or a boss, so its distance cannot be checked; this is not supported yet";
@@ -32,7 +30,7 @@ pub(in crate::history) fn offset_points(
 ) -> Result<Moved, String> {
     let why = match super::planar_points(feature, value, ctx) {
         Ok(points) => return Ok((points, None)),
-        Err(why) if why == NOT_PLANAR => why,
+        Err(why) if why == MOVE_NOT_FLAT => why,
         Err(why) => return Err(why),
     };
     // Every face must be a whole cylinder; anything else refuses the step as a whole.
@@ -91,10 +89,15 @@ pub(in crate::history) fn offset_points(
         placements: Vec::new(),
         cylindrical_terminal: true,
         // Also what tells [`moves_others`] that this proof is an Offset Face.
-        transform_refusal: Some(NOT_PLANAR),
+        transform_refusal: Some(MOVE_NOT_FLAT),
         input_faces: Vec::new(),
         inferred_target: false,
         inferred_body: false,
+        mirrored_start: None,
+        world_side: false,
+        inferred_point_side: false,
+        datum_entry: false,
+        carried: None,
     };
     let pending = EntryFace {
         point: origin,
@@ -136,7 +139,7 @@ pub(super) fn moves_others(
     replay: &Replay,
     matched: &[(usize, usize)],
 ) -> Result<bool, String> {
-    if proof.transform_refusal != Some(NOT_PLANAR) {
+    if proof.transform_refusal != Some(MOVE_NOT_FLAT) {
         return Ok(false);
     }
     for face in &proof.faces {
@@ -268,7 +271,7 @@ mod tests {
         ] {
             assert_eq!(
                 current(&model, &faces, 1.0),
-                Err(NOT_PLANAR.to_owned()),
+                Err(MOVE_NOT_FLAT.to_owned()),
                 "{faces:?}"
             );
         }

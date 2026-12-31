@@ -247,62 +247,79 @@ fn load(record_path: &Path) -> Result<Design, String> {
     } else {
         folder.join(source)
     };
-    let mut candidates = vec![source.clone()];
-    if let Some(original) = record
-        .pointer("/source/original_path")
-        .and_then(Value::as_str)
-    {
-        let original = PathBuf::from(original);
-        if original.is_absolute() {
-            candidates.push(original);
-        }
-    }
-    let folders = crate::sync_state::read()
-        .folders
-        .into_iter()
-        .map(|f| f.output)
-        .chain(crate::from_solidcraft::remembered_folders());
-    for output in folders {
-        if let Ok(relative) = record_path.strip_prefix(&folder) {
-            let other_record = output.join(relative);
-            if other_record != record_path {
-                if let Ok(bytes) = std::fs::File::open(&other_record).and_then(|file| {
-                    let mut bytes = Vec::new();
-                    file.take((1 << 20) + 1).read_to_end(&mut bytes)?;
-                    Ok(bytes)
-                }) {
-                    if bytes.len() > 1 << 20 {
-                        continue;
-                    }
-                    if let Ok(other) = serde_json::from_slice::<Value>(&bytes) {
-                        if other.get("source") == record.get("source") {
-                            if let Some(path) =
-                                other.pointer("/source/path").and_then(Value::as_str)
-                            {
-                                candidates.push(output.join(path));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let source = if is_onshape(&source) {
-        // A missing Onshape snapshot still requires an explicit fetch.
-        source
-    } else {
-        candidates
-            .iter()
-            .find(|p| p.is_file())
-            .cloned()
-            .unwrap_or(source)
-    };
+    let source = find_source(record_path, &folder, &record, source, || {
+        crate::sync_state::read()
+            .folders
+            .into_iter()
+            .map(|f| f.output)
+            .chain(crate::from_solidcraft::remembered_folders())
+            .collect()
+    });
     Ok(Design {
         output: folder.join(file),
         folder,
         record,
         source,
     })
+}
+
+/// The source a record names: the recorded path, else the path it was first converted from, else
+/// the one that a record of the same source in another output folder leads to. `outputs` lists
+/// those folders; it reads one file per earlier conversion, so only a missing source asks for it.
+fn find_source(
+    record_path: &Path,
+    folder: &Path,
+    record: &Value,
+    source: PathBuf,
+    outputs: impl FnOnce() -> Vec<PathBuf>,
+) -> PathBuf {
+    use std::io::Read;
+    // A missing Onshape snapshot still requires an explicit fetch.
+    if is_onshape(&source) || source.is_file() {
+        return source;
+    }
+    let original = record
+        .pointer("/source/original_path")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute() && path.is_file());
+    if let Some(original) = original {
+        return original;
+    }
+    let Ok(relative) = record_path.strip_prefix(folder) else {
+        return source;
+    };
+    for output in outputs() {
+        let other_record = output.join(relative);
+        if other_record == record_path {
+            continue;
+        }
+        let Ok(bytes) = std::fs::File::open(&other_record).and_then(|file| {
+            let mut bytes = Vec::new();
+            file.take((1 << 20) + 1).read_to_end(&mut bytes)?;
+            Ok(bytes)
+        }) else {
+            continue;
+        };
+        if bytes.len() > 1 << 20 {
+            continue;
+        }
+        let Ok(other) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        if other.get("source") != record.get("source") {
+            continue;
+        }
+        let found = other
+            .pointer("/source/path")
+            .and_then(Value::as_str)
+            .map(|path| output.join(path))
+            .filter(|path| path.is_file());
+        if let Some(found) = found {
+            return found;
+        }
+    }
+    source
 }
 
 /// How a design's source stands against its record.
@@ -1196,6 +1213,31 @@ mod windows_acceptance_tests {
                 .unwrap();
         }
         assert_eq!(rows.0, 4);
+    }
+
+    #[test]
+    fn earlier_outputs_are_listed_only_for_a_missing_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let (here, there) = (dir.path().join("here"), dir.path().join("there"));
+        std::fs::create_dir(&here).unwrap();
+        std::fs::create_dir(&there).unwrap();
+        let record = serde_json::json!({"source": {"path": "part.sldprt"}});
+        let path = here.join("part.link.json");
+        std::fs::write(there.join("part.link.json"), record.to_string()).unwrap();
+        let source = here.join("part.sldprt");
+        let listed = std::cell::Cell::new(0);
+        let look = || {
+            find_source(&path, &here, &record, source.clone(), || {
+                listed.set(listed.get() + 1);
+                vec![here.clone(), there.clone()]
+            })
+        };
+        std::fs::write(&source, b"synthetic").unwrap();
+        assert_eq!((look(), listed.get()), (source.clone(), 0));
+        std::fs::remove_file(&source).unwrap();
+        assert_eq!((look(), listed.get()), (source.clone(), 1));
+        std::fs::write(there.join("part.sldprt"), b"synthetic").unwrap();
+        assert_eq!((look(), listed.get()), (there.join("part.sldprt"), 2));
     }
 
     #[test]

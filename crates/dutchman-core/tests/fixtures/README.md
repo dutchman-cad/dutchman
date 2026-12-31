@@ -1,7 +1,8 @@
 # Test fixtures
 
 Every file here is a synthetic test input from cadmpeg (<https://github.com/cadmpeg/cadmpeg>,
-Apache-2.0; its donated FreeCAD corpus is CC0-1.0), or a CC0 CAD Fixture Recipes model.
+Apache-2.0; its donated FreeCAD corpus is CC0-1.0), a CC0 CAD Fixture Recipes model, or a CC0
+model made for these tests, as its row says.
 None is a real design.
 
 The CLI test `oversized_input_reports_size_cap_and_next_step` creates a sparse,
@@ -18,6 +19,14 @@ geometry. It uses no external design or fixture file.
 | `container_metadata_only.f3d` | A Fusion archive with container metadata and no geometry. | Copied unchanged from cadmpeg `main` at `5f01055eb1fd`, same folder. |
 | `design_sketch_constraints.f3d` | A Fusion design whose history is one sketch on XY: an arc, points, dimensions and two parameters. | Copied unchanged from cadmpeg `main` at `5d345a29ccd6`, same folder. |
 | `design_copy_paste.f3d` | A Fusion design placing one component twice (a copy and paste), whose component does not list its bodies. | Copied unchanged from cadmpeg `main` at `5d345a29ccd6`, same folder as the other Fusion files. |
+| `fusion_split_body_plane.f3d` | A Fusion design of a 40 x 30 x 10 mm box split into two bodies (4500 and 7500 mm³) by a construction plane 15 mm from YZ, with "Extend Splitting Tool" on. | Built from a new empty design through the Fusion API in Fusion 2706.1.17 for the cadmpeg project's Fusion control suite (cadmpeg issue #4149), as `splitbody_plane_on.f3d`, and dedicated CC0-1.0 (SHA-256 `9d6da1a8…958de025`). |
+| `fusion_split_face_plane.f3d` | The same box with its top face split by the same plane: one body of 12000 mm³ and seven faces. | Built from a new empty design through the Fusion API in Fusion 2706.1.17 for the cadmpeg project's Fusion control suite (cadmpeg issue #4149), as `splitface_plane_on.f3d`, and dedicated CC0-1.0 (SHA-256 `483f3379…5e454825`). |
+| `fusion_split_body_origin.f3d` | A Fusion design of two boxes, one of them split by the YZ origin plane: three bodies of 8000 mm³. | Built from a new empty design through the Fusion API in Fusion 2706.1.17 for the cadmpeg project's Fusion control suite (cadmpeg issue #4149), as `splitbody_origin.f3d`, and dedicated CC0-1.0 (SHA-256 `5e2672f4…5d9190e4`). |
+| `fusion_split_extended_reaches.f3d` | A Fusion design of a 40 x 30 x 10 mm box split at 15 mm from YZ by the flat face of a second box that reaches past it, with "Extend Splitting Tool" on: pieces of 4500 and 7500 mm³ beside the tool box. | Built from a new empty design through the Fusion API in Fusion 2707.1.38 for these tests, and dedicated CC0-1.0 (SHA-256 `a523a9f6…ed414d09`). |
+| `fusion_split_extended_short.f3d` | The same with a tool face that covers only 20 of the box's 30 mm, with "Extend Splitting Tool" on: the same two pieces. Fusion refuses this split with the setting off. | Built from a new empty design through the Fusion API in Fusion 2707.1.38 for these tests, and dedicated CC0-1.0 (SHA-256 `6d0c63e2…401896bc`). |
+| `fusion_split_extended_two_posts.f3d` | A Fusion design of a plate with two posts, split by a flat face that covers one post only, with "Extend Splitting Tool" on: both posts are cut off, pieces of 1000, 1000, and 14000 mm³ beside the tool box. | Built from a new empty design through the Fusion API in Fusion 2707.1.38 for these tests, and dedicated CC0-1.0 (SHA-256 `8c0947c9…2520ba91`). |
+| `fusion_sketch_3d_fixed.f3d` | A Fusion design of a 3D sketch of two lines, 30 mm up Z and then 20 mm along X, the first one fixed, and a 2 mm circle swept along them. | Built from a new empty design through the Fusion API in Fusion 2707.1.38 for these tests, and dedicated CC0-1.0 (SHA-256 `b7f5d728…fdecb5c6`). |
+| `fusion_sketch_on_cylinder.f3d` | A Fusion design of a 40 mm cylinder 30 mm long with a line projected along Y onto its wall as two arcs, a pipe along one of them, and a 5 mm box. | Built from a new empty design through the Fusion API in Fusion 2707.1.38 for these tests, and dedicated CC0-1.0 (SHA-256 `4507eb35…4e6842d2`). |
 | `extrude_two_sided_signs.f3d` | A Fusion design (CC0-1.0, by tommrazek) of seven two-sided extrudes, each with a stored state. | Copied unchanged from cadmpeg's corpus, `corpus/f3d/` at `main` `8763b86798` (SHA-256 `0678d40f…d49f25`). |
 | `joint_revolute_limits.f3d` | A Fusion design (CC0-1.0, by tommrazek) of two components with one extruded body each, joined by a revolute joint. | As above (SHA-256 `b8b10e17…7eb7a`). |
 | `joint_revolute_angle_offset_limits.f3d` | A Fusion design (CC0-1.0) of a 40 x 30 x 10 mm box and a 10 mm cube, joined by a revolute joint about Z with the angle offset 20 degrees and the limits -30 to 60 degrees, driven to 25 degrees. Its joint frames are aligned. | Copied unchanged from cadmpeg's corpus, `corpus/f3d/` in cadmpeg PR #5006 (SHA-256 `fa671e24…4e32d63`). |
@@ -26,10 +35,12 @@ geometry. It uses no external design or fixture file.
 | `synthetic_assembly.easm` | A synthetic eDrawings assembly holding two bodies, three leaf instances, a group nested in a group, a turned shell instance and a display state hiding one instance, all in the one file. | Same folder and writer as `synthetic_cube.eprt`. |
 | `synthetic_sw_assembly.easm` | A synthetic eDrawings assembly in the dialect SolidWorks writes directly (stream version 18.00): three bodies, a part two groups deep, a two-body part, a second part re-using that body set, a shell instance taken from another body, a hidden group and a hidden part (default display state), a part hidden by default and a part with a colour override. | Same folder and writer as `synthetic_cube.eprt`, from cadmpeg's eDrawings test builder. |
 | `solidworks_cube.sldprt` | A SolidWorks part holding one solid 10 mm cube (one body, six faces) as a Parasolid partition in an authored native envelope, with no feature history. | Generated at cadmpeg `f4f0e51c299a556c3359be91e9e325100c25b0eb` (see below). |
+| `solidworks_cube_default.sldprt` | The same cube, in a part that lists one configuration, "Default". | Generated by `create_solidworks_assembly.py` (see below). |
 | `body_history.sldprt` | A SolidWorks part with a one-triangle body and an encoder-generated Keywords history summary, deliberately ignored by cadmpeg#2608 because SolidWorks does not store native history there. | Copied unchanged from cadmpeg `892efade6b496a0af7ac409568d4b165644b88d4`, `crates/cadmpeg-codec-sldprt/tests/golden/fixtures/authored_complete_history.sldprt` (introduced in PR #286, commit `3134762abc`). |
 | `container_metadata.sldprt` | An authored SolidWorks native envelope with a synthetic metadata token and no geometry. | Generated with cadmpeg's test helpers at the same commit (see below). |
 | `core_design_product.FCStd` | A FreeCAD document: exact geometry (five bodies, 22 faces), persistent names, sketch constraints, design properties, a product link and a spreadsheet. | Copied unchanged from cadmpeg's corpus, `corpus/freecad_fcstd/fixtures/` at `main` `377eb82352dd`: authored in FreeCAD 1.1.1 by the cadmpeg project and dedicated CC0-1.0 (`corpus/manifest.toml`, SHA-256 `69c6aa00…989ba`). |
 | `design_history.FCStd` | A FreeCAD PartDesign Body with constrained sketches, an additive Pad, a subtractive Pocket and an edge Fillet. | As above (SHA-256 `c71da85e…ea0d7`). |
+| `spreadsheet_dimension.FCStd` | A FreeCAD 0.21.2 PartDesign Body with a sketch and a Pad, whose sketch width reads a cell of a spreadsheet that comes last in the document. | Copied unchanged from cadmpeg's corpus, `corpus/freecad_fcstd/fixtures/named_constraint_0.21.2_N11a.FCStd`, dedicated CC0-1.0 (`corpus/manifest.toml`, SHA-256 `73cd885c…7de61`). |
 | `product_assembly.FCStd` | A FreeCAD Assembly with groups, nested, array and external occurrences, grounding, and a limited revolute joint. | As above (SHA-256 `b8e0e92c…d8340`). |
 | `freecad_preexisting_error.FCStd` | A FreeCAD 1.1.4 PartDesign Body with a sketch, a Pad and a Fillet whose 500 mm radius fails to recompute: FreeCAD saved that Fillet (labelled "Edge rounding") as `Invalid="1"` with an `Error` message. | Authored for this project in FreeCAD 1.1.4 with a short script (a rectangle sketch, a 5 mm Pad, a 500 mm Fillet on two edges) and dedicated CC0-1.0 (SHA-256 `639895849738afbaf930972323b3c73151b6a9f265c1ecb4e29f9616d134a1b4`). |
 | `inventor_parameter_expressions.ipt` | An Inventor 2016 part: a 40 x 25 x 30 mm block with two through holes (6 and 12 mm; 25758.85 mm³, one body, eight faces), whose user parameters (`Width` = 40 mm, `Height` = Width / 2, `Hole` = 6 mm) and model parameters `d0` to `d6` carry expressions that read each other. | Purpose-made in Inventor Professional 2016 for CC0 CAD fixtures, with the author fields neutral and the file cleaned of builder names, and dedicated CC0-1.0 (SHA-256 `15c8e413…c53fe`). |
@@ -42,6 +53,16 @@ scrubbed in place:
 | File | What it is | SHA-256 |
 |---|---|---|
 | `P01a.AD_PRT` | P01a: a 20 x 30 mm rectangle sketch extruded 10 mm. | `c29e5781a594201b8ed4eec4768f6a99489d66891d4c02eb6428476c020f6f73` |
+
+`freecad-own-links/` contains our own CC0-1.0 files, authored in FreeCAD 1.1.4. Each has an
+Assembly with links to a PartDesign Body, a 20 by 30 by 10 mm block:
+
+| File | Purpose | SHA-256 |
+|---|---|---|
+| `linked_body_own_file.FCStd` | One link, 60 mm along X, to a Body of the same file; a second Body, a 5 mm cube, has no link. | `547c99c9b70eb57f6295b0c2599c1537ff591f82f2345b4ba1eea9892b282e01` |
+| `linked_body_twice.FCStd` | Two links to one Body of the same file, 60 and 120 mm along X. | `1f00659ff452b07dbe9d9abba2afb0b3148e19fa3768ba106045a69f75a64fbe` |
+| `linked_body_other_file.FCStd` | A link to the Body of `linked_body_part.FCStd`, 60 mm along X, beside a 5 mm cube of this file. | `f91fec1df75e5554c4a1549f2078949fb34eaa00495eaea94fe3c9c86f5dc958` |
+| `linked_body_part.FCStd` | The block the previous file links. | `de543a723e3ae4b42d55437a373cbc053c94e10edd46b7350fc4cc4c0c4baeb5` |
 
 `freecad-1.1.4-A01/` contains unchanged CC0-1.0 CAD Fixture Recipes booklet 1.30 files,
 authored in FreeCAD 1.1.4 (`generated/freecad-1.1.4/manifest.json`):
@@ -211,6 +232,18 @@ project root selection and recursive resolution; no third-party design supplied 
 and an embedded cube reference. It covers matching a local holder's neutral source name
 to a saved sub-assembly file when choosing project roots.
 
+`flexible_cubes.sldasm` is `placed_cubes.sldasm` with authored configuration ids: the second
+cube names a configuration that its part does not have, as a flexible part does.
+
+`solidworks_cube_default.sldprt` holds the geometry of `solidworks_cube.sldprt` unchanged. The same
+generator adds an authored list of one configuration, "Default", and leaves out the empty history
+summary that cadmpeg wrote. Tests copy it under the name `solidworks_cube.sldprt`, which the
+assemblies place. `solidworks_cube.sldprt` itself names no configuration.
+
+`suppressed_part.sldasm` is `placed_cubes.sldasm` with its suppressed reference naming another
+part file, `left_out.sldprt`. No such file is stored; a test writes a copy of the cube under
+that name.
+
 ## Onshape bundles
 
 `onshape-plate-fillet.onshape-bundle`, `onshape-revolve.onshape-bundle`,
@@ -227,6 +260,10 @@ sample, or third-party design was used. Run `python3 onshape.py` to regenerate, 
 The plate is 20 × 10 × 2 mm with one 1 mm vertical-edge fillet; the ring is a full
 turn of a 5–10 mm radial rectangle; the hole has a 2 mm bore through a plate below
 XY. The unsupported custom feature is a synthetic no-op after the plate.
+
+`onshape-grooves.onshape-bundle` is an invented disk (radius 30, height 20 mm) with two round and
+two V grooves, turned in one step; `onshape.py --only onshape-grooves` makes it. SolidCraft CLI
+0.69.2 made its STEP another way, from a cylinder with each groove cut out of it.
 
 `onshape-default-plane-regions.onshape-bundle` is generated from scratch by
 `onshape-regions.py` with SolidCraft CLI 0.43.0: an invented 20 × 10 mm rectangle
@@ -273,10 +310,15 @@ Regenerate only this fixture with `python3 onshape-derived.py --cli /path/to/sol
 The repeated-carrier tests in `src/onshape/tests.rs` rebuild the default-plane
 bundle in memory with a generic ellipse and two solved chords. They encode
 intersection-order witnesses independently, including ambiguous endpoints and an
-outside region with an unlisted hole. Thin-wall tests in `tests/onshape.rs` and
-`dutchman-solidcraft/tests/onshape.rs` rebuild the synthetic plate bundle in memory;
-the replay test uses a generic circle and checks analytic annulus volumes. No
-private bundle geometry or identifiers enter these tests.
+outside region with an unlisted hole. Thin-wall tests in `tests/all/onshape.rs` rebuild
+the synthetic plate bundle in memory. No private bundle geometry or identifiers enter
+these tests.
+
+The thin-wall writer tests in `dutchman-solidcraft/tests/all/onshape.rs` take only the
+STEP member of that synthetic plate bundle, as the final geometry. Their design records
+are written in code: a 20 by 10 mm rectangle or a circle of radius 5 mm, a 2 mm
+extrusion, and one-sided, symmetric, or unequal wall thicknesses. The circle replay
+compares the kernel volume with the analytic annulus volume.
 
 The `onshape_regions.rs` test helper builds a synthetic 20 mm square frame,
 circular hole and optional divider meeting the interiors of opposite frame edges.
@@ -752,6 +794,11 @@ Document.xml strings authored for issue #919. They cover sketch references,
 spreadsheet aliases, expressions, and Assembly3/Assembly4 markers. No external
 CAD file supplies their contents.
 
+`tests/onshape_design.rs` builds assembly bundles in memory by duplicating the
+synthetic Part Studio members above and adding invented instances, references and
+occurrence transforms. These regressions originate in #1711; no captured CAD
+design or network response is used.
+
 The truncated-script tests in `src/openscad.rs` build synthetic OpenSCAD text inline:
 an unclosed module body, an unterminated string, and a call ending after an argument's
 equals sign. No external designs or files are used.
@@ -760,6 +807,20 @@ The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs
 `seam_model`, built from `generated_unit_cube.f3d` with synthetic repeated bodies,
 private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
 and dimensions are invented in code; no additional native file is stored.
+
+The unread split option tests in `dutchman-solidcraft/tests/all/history.rs` build 10 mm boxes
+from `cadmpeg_ir::examples::unit_cube()`, halved in height by body transforms, with synthetic
+design operations and recorded states. No external CAD files are used or stored.
+
+Imported-base face-extrude checkpoint tests construct a generic cube and timeline in
+`crates/dutchman-solidcraft/tests/all/history.rs`, with a later extrude and an optional
+design evaluation after the earlier face extrude. Recorded evaluator responses are
+synthetic. Core after-state tests build empty topology records in code; no native
+files or private design data are used.
+
+The crossing-outline test in `tests/onshape_design.rs` redraws the sketch of the code-built
+plate bundle above as two overlapping rectangles, and as a bow tie, with invented sizes. Its
+sketch-region query has the spelling Onshape stores for a whole sketch.
 
 The mirrored-placement checks in `crates/dutchman-solidcraft/tests/all/assembly.rs`
 build an invented L plate with a square blind hole entirely in code. The boundary

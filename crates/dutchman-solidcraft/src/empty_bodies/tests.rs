@@ -149,13 +149,15 @@ fn a_surface_model_that_gains_nothing_stays_as_written_and_is_named() {
 
 fn cube_model() -> Model {
     Model {
-        ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+        preview: None,
+        ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
         fidelity: None,
         name: "Synthetic cube".to_owned(),
         source_file: None,
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
     }
@@ -444,15 +446,46 @@ fn solidcraft_shows_every_face_of_the_rewritten_body() {
     assert_eq!(after["bodies"][0]["faces"], 3, "{after}");
 }
 
-/// A cube, a one-face solid and a faceless one in one import, and a part that is only faceless.
-fn assembly_with_empty_bodies() -> Vec<u8> {
+/// The STEP text of a cube, a one-face solid and a faceless one.
+fn solids_with_a_gap() -> String {
     let text = two_solids(true);
     let data = text.rfind("ENDSEC;").unwrap();
-    let three = format!(
+    format!(
         "{}#900003 = CLOSED_SHELL('',());\n#900004 = MANIFOLD_SOLID_BREP('Gap',#900003);\n{}",
         &text[..data],
         &text[data..]
-    );
+    )
+}
+
+#[test]
+fn a_body_left_out_of_one_import_stays_in_another_of_the_same_text() {
+    let container = Container::new(solids_with_a_gap().as_bytes()).unwrap();
+    let blob = container.step_blob().to_owned();
+    let original = json!({"id": 2, "type": "import", "name": "Original", "component": 1,
+        "file": "part.step", "step": "", "step_blob": blob, "suppressed": true});
+    let design = container
+        .finish(
+            &json!({"format": crate::FORMAT, "name": "Box", "units": "mm", "next_id": 3,
+            "params": [], "components": [{"id": 1, "name": "Box", "parent": 0}],
+            "features": [
+                {"id": 1, "type": "import", "name": "Base", "component": 1, "file": "base.step",
+                    "step": "", "step_blob": blob, "body_names": ["Cube", "Shim", "Gap"],
+                    "suppressed": false},
+                original]}),
+        )
+        .unwrap();
+    let (written, _) = without_solidcraft(&design);
+    let (doc, items) = design_of(&written.unwrap());
+    assert_eq!(doc["features"][0]["body_names"], json!(["Cube", "Shim"]));
+    assert_ne!(doc["features"][0]["step_blob"], json!(blob));
+    assert_eq!(doc["features"][1], original);
+    // Two items of the repaired import, and still all three of the original.
+    assert_eq!(items.len(), 5);
+}
+
+/// A cube, a one-face solid and a faceless one in one import, and a part that is only faceless.
+fn assembly_with_empty_bodies() -> Vec<u8> {
+    let three = solids_with_a_gap();
     let empty = "ISO-10303-21;\nDATA;\n#1 = CLOSED_SHELL('',());\n\
 #2 = MANIFOLD_SOLID_BREP('Lid',#1);\nENDSEC;\nEND-ISO-10303-21;\n";
     let mut container = Container::empty();
@@ -547,18 +580,174 @@ fn sketches_alone_do_not_make_up_for_an_empty_solid() {
     assert!(without_solidcraft(&design).0.is_err());
 }
 
+fn held(names: &[&str], whole: bool, warned: bool) -> Held {
+    Held {
+        names: names.iter().map(|name| (*name).to_owned()).collect(),
+        whole,
+        warned,
+    }
+}
+
 #[test]
 fn only_the_imports_that_may_hold_a_suspect_are_searched() {
     let imports = [
-        (BTreeSet::from(["Good".to_owned()]), false),
-        (BTreeSet::from(["Odd".to_owned()]), false),
-        (BTreeSet::new(), true),
+        held(&["Good"], true, false),
+        held(&["Odd"], true, false),
+        held(&[], false, true),
     ];
     let unmeasured = [("Odd (2)".to_owned(), false)];
     assert_eq!(candidates(&imports, &unmeasured), [1, 2]);
     // A proven empty body that no import names may be in any of them.
     let lost = [("Elsewhere".to_owned(), true)];
     assert_eq!(candidates(&imports, &lost), [2, 0, 1]);
+}
+
+#[test]
+fn a_warned_import_that_names_no_suspect_is_searched_only_while_one_is_unexplained() {
+    let odd = |names: &[&str]| -> Vec<(String, bool)> {
+        names
+            .iter()
+            .map(|name| ((*name).to_owned(), false))
+            .collect()
+    };
+    let imports = [
+        held(&["Odd"], true, true),
+        held(&["Good"], true, true),
+        held(&["Body1"], true, true),
+        held(&["Body1", "Lid"], true, true),
+    ];
+    assert_eq!(candidates(&imports, &odd(&["Odd"])), [0]);
+    // Two parts have a body of that name, so both are searched, whichever is the empty one.
+    assert_eq!(candidates(&imports, &odd(&["Body1"])), [2, 3]);
+    assert_eq!(candidates(&imports, &odd(&["Body1", "Body1 (2)"])), [2, 3]);
+    // One more of that name than imports that hold it: another import may hold it.
+    assert_eq!(
+        candidates(&imports, &odd(&["Body1", "Body1 (2)", "Body1 (3)"])),
+        [2, 3, 0, 1]
+    );
+    // A name that no import holds, as that of another placement.
+    assert_eq!(
+        candidates(&imports, &odd(&["Odd", "Good (A/B)"])),
+        [0, 1, 2, 3]
+    );
+    // An import that doesn't name all its bodies may hold any.
+    let unnamed = [held(&["Odd"], true, true), held(&["Good"], false, true)];
+    assert_eq!(candidates(&unnamed, &odd(&["Odd"])), [0, 1]);
+}
+
+#[test]
+fn a_body_that_opens_empty_alone_is_a_suspect_of_the_design() {
+    // What a probe looks for is what the design's own bodies are asked for.
+    for (faces, extent, unmeasured) in [None, Some(0), Some(6)]
+        .into_iter()
+        .flat_map(|faces| [None, Some(false), Some(true)].map(|extent| (faces, extent)))
+        .flat_map(|(faces, extent)| [false, true].map(|unmeasured| (faces, extent, unmeasured)))
+    {
+        let seen = Seen {
+            faces,
+            extent,
+            unmeasured,
+        };
+        if seen.suspect() || seen.proven_empty() {
+            assert!(seen.unplaced(), "{seen:?}");
+        }
+    }
+}
+
+/// Shows each solid as [`Stub`] does, warns of every import, and records what it opens alone.
+#[derive(Debug)]
+struct Warns {
+    stub: Stub,
+    alone: std::sync::Mutex<Vec<String>>,
+}
+
+impl SolidCraftEvaluator for Warns {
+    fn evaluate(&self, design: &[u8], limit: Duration, label: &str) -> Result<Value, String> {
+        let (doc, items) = design_of(design);
+        if label == "empty-body" {
+            let faces: Vec<_> = items.iter().map(|item| item.faces.to_string()).collect();
+            self.alone.lock().unwrap().push(faces.join(","));
+        }
+        let mut result = self.stub.evaluate(design, limit, label)?;
+        if let Some(names) = rows(&doc, "features")
+            .map(|feature| feature.get("body_names").and_then(Value::as_array))
+            .collect::<Option<Vec<_>>>()
+        {
+            for (body, name) in result["bodies"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .zip(names.into_iter().flatten())
+            {
+                body["name"] = name.clone();
+            }
+        }
+        result["timeline"] = rows(&doc, "features")
+            .map(|feature| json!({"id": feature["id"], "warning": "an edge is off its face"}))
+            .collect();
+        Ok(result)
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        limit: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.stub.run(design, commands, limit, label)
+    }
+}
+
+/// The imports opened alone, by their faces, when the solid with two faces opens empty beside
+/// a good one of one face, each in its own import under these names; and the losses said.
+fn opened_alone(empty: &str, good: &str) -> (Vec<String>, Vec<String>) {
+    let solid = |faces: &str| {
+        format!(
+            "ISO-10303-21;\nDATA;\n#1 = CLOSED_SHELL('',({faces}));\n\
+             #2 = MANIFOLD_SOLID_BREP('Solid',#1);\n#3 = ADVANCED_FACE('',(),#5,.T.);\n\
+             #4 = ADVANCED_FACE('',(),#5,.T.);\nENDSEC;\nEND-ISO-10303-21;\n"
+        )
+    };
+    let mut container = Container::empty();
+    let one = container.add_step(solid("#3,#4").as_bytes()).unwrap();
+    let two = container.add_step(solid("#3").as_bytes()).unwrap();
+    let import = |id: u64, name: &str, blob: &str| {
+        json!({"id": id, "type": "import", "name": format!("Import{id}"), "file": "part.step",
+            "step": "", "step_blob": blob, "suppressed": false, "body_names": [name]})
+    };
+    let design = container
+        .finish(
+            &json!({"format": crate::FORMAT, "name": "Parts", "units": "mm", "next_id": 3,
+            "params": [], "features": [import(1, empty, &one), import(2, good, &two)]}),
+        )
+        .unwrap();
+    let host = Warns {
+        stub: Stub {
+            solids: Shape::Empty,
+            surfaces: Shape::Empty,
+            only_faces: Some(2),
+        },
+        alone: std::sync::Mutex::default(),
+    };
+    let filled = fill(&host, Duration::from_secs(60), &design).unwrap();
+    let mut report = Report::default();
+    filled.report(&mut report);
+    let mut alone = host.alone.lock().unwrap().clone();
+    alone.dedup();
+    let codes = report.losses().iter().filter_map(|loss| loss.code.clone());
+    (alone, codes.collect())
+}
+
+#[test]
+fn a_warning_alone_does_not_have_an_import_searched() {
+    let (alone, codes) = opened_alone("Odd", "Good");
+    assert_eq!(alone, ["2"]);
+    assert!(codes.contains(&LEFT_OUT.to_owned()), "{codes:?}");
+    // The same body is found where the other import has one of that name.
+    let (alone, same) = opened_alone("Body1", "Body1");
+    assert_eq!(alone, ["2", "1"]);
+    assert_eq!(same, codes);
 }
 
 #[test]
@@ -648,4 +837,286 @@ fn a_probe_that_times_out_counts_as_a_search_stopped_early() {
         coded(&report, "geometry/empty-body-search-stopped").len(),
         1
     );
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("SolidCraft ran out of time after ")));
+}
+
+/// Refuses some solids, and with one of them its whole import, as SolidCraft does.
+#[derive(Debug)]
+struct Refuses {
+    solids: &'static [&'static str],
+    /// It stored the bodies earlier and shows them without their error, except on a first opening.
+    stored: bool,
+    first_openings: std::sync::atomic::AtomicUsize,
+}
+
+impl Refuses {
+    fn new(solids: &'static [&'static str], stored: bool) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            solids,
+            stored,
+            first_openings: Default::default(),
+        })
+    }
+
+    fn open(&self, design: &[u8], checks: bool) -> Value {
+        let mut archive = zip::ZipArchive::new(Cursor::new(design)).unwrap();
+        let doc: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let (mut bodies, mut timeline) = (Vec::new(), Vec::new());
+        for (_, id, path) in imports(&doc) {
+            let items = step::items(&step_text(&mut archive, &path).unwrap()).unwrap();
+            let refused = items
+                .iter()
+                .find(|item| checks && self.solids.contains(&item.name.as_str()));
+            timeline.push(json!({"id": id, "type": "BaseFeature", "name": "Parts",
+                "error": refused.map(|item| format!("body `{}`: refused:\nTest 0", item.name))}));
+            if refused.is_none() {
+                bodies.extend(items.iter().map(|item| {
+                    json!({"name": item.name, "faces": item.faces, "volume_mm3": 1.0,
+                        "area_mm2": 6.0, "bbox": {"min": [0, 0, 0], "max": [1, 1, 1]}})
+                }));
+            }
+        }
+        json!({"bodies": bodies, "timeline": timeline})
+    }
+}
+
+impl SolidCraftEvaluator for Refuses {
+    fn saw_refusal(&self) -> bool {
+        self.stored
+    }
+
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        Ok(self.open(design, !self.stored))
+    }
+
+    fn first_opening(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        self.first_openings
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(self.open(design, true))
+    }
+
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no commands expected".to_owned())
+    }
+}
+
+/// The cube, a shim, and a peg.
+fn three_solids() -> String {
+    let text = two_solids(true);
+    let data = text.rfind("ENDSEC;").unwrap();
+    let peg =
+        "#900003 = CLOSED_SHELL('',(#900000));\n#900004 = MANIFOLD_SOLID_BREP('Peg',#900003);";
+    format!("{}{peg}\n{}", &text[..data], &text[data..])
+}
+
+#[test]
+fn a_refused_solid_is_left_out_and_the_others_of_its_import_stay() {
+    // Also when SolidCraft shows the refused one again, because it stored it earlier.
+    for stored in [false, true] {
+        let host = Refuses::new(&["Shim"], stored);
+        let writer = SolidCraftWriter::new().evaluator(host.clone());
+        let mut report = Report::default();
+        let written = writer
+            .check_opening(design_importing(&three_solids()), &mut report, None)
+            .unwrap();
+        let names: Vec<String> = design_of(&written)
+            .1
+            .into_iter()
+            .map(|item| item.name)
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(names.contains(&"Peg".to_owned()) && !names.contains(&"Shim".to_owned()));
+        let said = coded(&report, "geometry/refused-body-left-out");
+        assert!(
+            said.len() == 1
+                && said[0].contains("\"Shim\"")
+                && said[0].contains("body `Shim`: refused")
+                && !said[0].contains("Test 0"),
+            "{said:?}"
+        );
+        assert!(report.incomplete_message().is_some());
+        // One opening finds them, however many bodies there are.
+        let openings = &host.first_openings;
+        assert_eq!(openings.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+}
+
+#[test]
+fn a_part_lacks_only_the_solid_that_was_refused() {
+    let model = crate::testing::cubes(3);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let names = ["Cube", "Shim", "Peg"];
+    for (body, name) in wire["geometry"]["bodies"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(names)
+    {
+        body["name"] = json!(name);
+    }
+    let ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let model = Model {
+        ir: ir.into(),
+        ..model
+    };
+    let host = Refuses::new(&["Shim"], false);
+    let writer = SolidCraftWriter::new().evaluator(host);
+    let (mut written, mut report) = (Vec::new(), Report::default());
+    writer.write(&model, &mut written, &mut report).unwrap();
+    assert_eq!(design_of(&written).1.len(), 2);
+    let missing: Vec<_> = report.missing_geometry().collect();
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert_eq!((missing[0].bodies, missing[0].bodies_missing), (3, 1));
+    assert_eq!((missing[0].faces, missing[0].faces_missing), (18, 6));
+    assert_eq!(missing[0].missing_bodies[0].name, "Shim");
+}
+
+#[test]
+fn several_refused_solids_are_found_in_one_opening() {
+    let host = Refuses::new(&["Shim", "Peg"], true);
+    let writer = SolidCraftWriter::new().evaluator(host.clone());
+    let mut report = Report::default();
+    let written = writer
+        .check_opening(design_importing(&three_solids()), &mut report, None)
+        .unwrap();
+    assert_eq!(design_of(&written).1.len(), 1);
+    assert_eq!(coded(&report, "geometry/refused-body-left-out").len(), 2);
+    let openings = &host.first_openings;
+    assert_eq!(openings.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
+fn an_import_without_a_good_solid_stays_for_the_report_to_name() {
+    let design = design_importing(&three_solids());
+    let all = design_of(&design).1;
+    let cube: &'static str = Box::leak(all[0].name.clone().into_boxed_str());
+    let solids: &'static [&'static str] = Box::leak(Box::new([cube, "Shim", "Peg"]));
+    let writer = SolidCraftWriter::new().evaluator(Refuses::new(solids, true));
+    let mut report = Report::default();
+    let written = writer
+        .check_opening(design.clone(), &mut report, None)
+        .unwrap();
+    assert_eq!(written, design);
+    assert!(coded(&report, "geometry/refused-body-left-out").is_empty());
+}
+
+#[test]
+fn a_design_without_a_refused_solid_costs_no_further_opening() {
+    let design = design_importing(&three_solids());
+    let host = Refuses::new(&[], false);
+    let writer = SolidCraftWriter::new().evaluator(host.clone());
+    let mut report = Report::default();
+    let written = writer
+        .check_opening(design.clone(), &mut report, None)
+        .unwrap();
+    assert_eq!(written, design);
+    let openings = &host.first_openings;
+    assert_eq!(openings.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[test]
+fn equal_imports_with_a_refused_solid_are_both_repaired() {
+    let text = three_solids();
+    let mut container = Container::empty();
+    let blob = container.add_step(text.as_bytes()).unwrap();
+    let import = |id: u64| {
+        json!({"id": id, "type": "import", "name": format!("Parts {id}"), "file": "parts.step",
+            "step": "", "step_blob": blob, "suppressed": false})
+    };
+    let design = container
+        .finish(
+            &json!({"format": crate::FORMAT, "name": "Parts", "units": "mm", "next_id": 3,
+            "params": [], "features": [import(1), import(2)]}),
+        )
+        .unwrap();
+    let rest = drop_refused(
+        Refuses::new(&["Shim"], true).as_ref(),
+        Duration::from_secs(60),
+        &design,
+    )
+    .unwrap();
+    assert!(rest.leaves_out());
+    let items = design_of(&rest.bytes.unwrap()).1;
+    assert_eq!(items.len(), 4);
+    assert!(items.iter().all(|item| item.name != "Shim"));
+}
+
+#[test]
+fn a_part_of_an_assembly_without_its_refused_solid_is_not_whole() {
+    // Its parts are measured afterwards, so nothing is recorded as missing here.
+    let writer = SolidCraftWriter::new().evaluator(Refuses::new(&["Shim"], true));
+    let mut report = Report::default();
+    writer
+        .check_opening_recording(design_importing(&three_solids()), &mut report, None, false)
+        .unwrap();
+    assert!(report.missing_geometry().next().is_none());
+    let said = report.incomplete_message().unwrap();
+    assert!(said.contains("SolidCraft refused it"), "{said}");
+}
+
+/// Stops in the middle of an opening.
+#[derive(Debug)]
+struct Stops;
+
+impl SolidCraftEvaluator for Stops {
+    fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        Ok(json!({"bodies": [], "timeline": [
+            {"id": 1, "error": "body `A`: refused"},
+            {"id": 2, "error": "out of memory"}]}))
+    }
+
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no commands expected".to_owned())
+    }
+}
+
+#[test]
+fn a_search_that_stops_leaves_nothing_out_and_says_so() {
+    let design = design_importing(&three_solids());
+    let rest = drop_refused(&Stops, Duration::from_secs(60), &design).unwrap();
+    assert!(rest.bytes.is_none() && !rest.leaves_out());
+    let mut report = Report::default();
+    rest.report(&mut report);
+    let said = coded(&report, "geometry/refused-body-search-stopped");
+    assert_eq!(said.len(), 1);
+}
+
+#[test]
+fn a_body_named_like_a_stop_is_still_a_refusal() {
+    for name in ["Memory card", "Timeout switch", "a ` crashed ` b"] {
+        assert!(!stopped(&format!("body `{name}`: not a valid solid")));
+    }
+    for why in [
+        "out of memory",
+        "ran out of time after 60 s",
+        "body `A`: timed out",
+        "worker `a` crashed in `b`",
+    ] {
+        assert!(stopped(why), "{why}");
+    }
+}
+
+/// Answers for one import only.
+#[derive(Debug)]
+struct Forgets;
+
+impl SolidCraftEvaluator for Forgets {
+    fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        Ok(json!({"bodies": [], "timeline": [{"id": 1, "error": "body `A`: refused"}]}))
+    }
+
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no commands expected".to_owned())
+    }
+}
+
+#[test]
+fn an_answer_that_lacks_a_body_leaves_nothing_out() {
+    let design = design_importing(&three_solids());
+    let rest = drop_refused(&Forgets, Duration::from_secs(60), &design).unwrap();
+    assert!(rest.bytes.is_none() && !rest.leaves_out() && rest.unsearched == 1);
 }

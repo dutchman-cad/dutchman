@@ -71,3 +71,37 @@ fn unsupported_relationships_are_named_even_without_shapes() {
         );
     }
 }
+
+/// FreeCAD writes these two properties on every object, most of them empty.
+#[test]
+fn an_empty_list_is_no_unsupported_relationship() {
+    for (kind, property) in [
+        (
+            "PartDesign::Pad",
+            r#"<Property name="ExpressionEngine" type="App::PropertyExpressionEngine" status="67108864"><ExpressionEngine count="0"></ExpressionEngine></Property>"#,
+        ),
+        (
+            "Sketcher::SketchObject",
+            r#"<Property name="ExternalGeometry" type="App::PropertyLinkSubList" status="16777216"><LinkSubList count="0"></LinkSubList></Property>"#,
+        ),
+    ] {
+        let mut report = Report::default();
+        let _ = read_bytes(
+            Format::FreeCadDocument,
+            Path::new("synthetic.FCStd"),
+            &document(kind, property),
+            &mut report,
+        );
+        let named: Vec<_> = report
+            .losses()
+            .iter()
+            .filter(|loss| {
+                matches!(
+                    loss.code.as_deref(),
+                    Some("freecad/expression-binding" | "freecad/sketch-reference")
+                )
+            })
+            .collect();
+        assert!(named.is_empty(), "{kind}: {named:?}");
+    }
+}

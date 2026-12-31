@@ -20,6 +20,8 @@ class ElectronicsLockTests(unittest.TestCase):
             archive.writestr('module/dutchman-electronics.exe', b'synthetic executable')
             if license:
                 archive.writestr('module/LICENSE', b'synthetic license')
+            archive.writestr('module/AUTHOR-font.txt', b'synthetic author')
+            archive.writestr('module/README.md', b'synthetic text')
         data = data.getvalue()
         checksum = checksum or hashlib.sha256(data).hexdigest()
         with tempfile.TemporaryDirectory() as folder:
@@ -29,7 +31,8 @@ class ElectronicsLockTests(unittest.TestCase):
             with patch.object(MODULE, 'LOCK', lock), patch.object(MODULE, 'download', return_value=b'wrong' if mismatch else data), patch('sys.argv', ['script', 'fetch', 'windows', str(root / 'out')]):
                 MODULE.main()
             self.assertEqual((root / 'out/dutchman-electronics.exe').read_bytes(), b'synthetic executable')
-            self.assertTrue((root / 'out/THIRD-PARTY/dutchman-electronics/module/LICENSE').exists())
+            notices = sorted(path.name for path in (root / 'out/THIRD-PARTY/dutchman-electronics/module').iterdir())
+            self.assertEqual(notices, ['AUTHOR-font.txt', 'LICENSE'])
 
     def test_stages_program_and_license(self):
         self.fetch()

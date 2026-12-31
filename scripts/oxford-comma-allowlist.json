@@ -105,11 +105,6 @@
     "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
   },
   {
-    "path": "docs/freecad.md",
-    "text": ", linear and ",
-    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
-  },
-  {
     "path": "docs/fusion.md",
     "text": ", unfold and ",
     "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
@@ -222,11 +217,6 @@
   {
     "path": "docs/sldprt.md",
     "text": ", out-of-plane or ",
-    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
-  },
-  {
-    "path": "docs/solidworks-macro-validation.md",
-    "text": ", surface and ",
     "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
   },
   {

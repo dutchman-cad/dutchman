@@ -858,7 +858,11 @@ fn unchecked_missing(report: &Value) -> bool {
         || report
             .pointer("/verification/reason")
             .and_then(Value::as_str)
-            .is_some_and(|reason| reason.contains("retained features replay in SolidCraft"));
+            .is_some_and(|reason| reason.contains("retained features replay in SolidCraft"))
+        // Only opening the design in SolidCraft finds these.
+        || ["edge_gaps", "failed_steps", "wrong_bodies"]
+            .iter()
+            .any(|found| report.get(*found).is_some());
     !checked_geometry && !checked
 }
 
@@ -892,6 +896,12 @@ pub fn outcome(report: &Value) -> String {
         }
     }
     if let Some(message) = json::incomplete_message(report) {
+        text.push_str(&format!(" {message}"));
+    }
+    if let Some(message) = report
+        .pointer("/unchecked_steps/message")
+        .and_then(Value::as_str)
+    {
         text.push_str(&format!(" {message}"));
     }
     if report.get("retried_after_low_memory") == Some(&Value::Bool(true))
@@ -1129,34 +1139,24 @@ fn body_difference(message: &str) -> Option<String> {
 /// The parts at their design's origin because their placement could not be read. Among
 /// hundreds of losses a warning goes unseen, so this one stays in the sentence always shown.
 fn identity_note(report: &Value) -> Option<String> {
-    const SHOWN: usize = 3;
-    let parts: Vec<&str> = report
-        .pointer("/part_positions/assumed")?
-        .as_array()?
-        .iter()
-        .filter(|part| part.get("reason").and_then(Value::as_str) == Some("identity"))
-        .filter_map(|part| part.get("part").and_then(Value::as_str))
-        .collect();
-    let mut shown = parts
-        .iter()
-        .take(SHOWN)
-        .map(|name| (*name).to_owned())
-        .collect::<Vec<_>>();
-    let names = if parts.len() > SHOWN {
-        shown.push(format!("{} more", parts.len() - SHOWN));
-        dutchman_core::join_list(&shown, dutchman_core::Conjunction::And)
-    } else {
-        shown.join(", ")
-    };
-    match parts.len() {
-        0 => None,
-        1 => Some(format!(
-            "1 part may not be where the source has it, because its placement could not be read: {names}."
-        )),
-        n => Some(format!(
+    Some(match json::assumed_parts(report, "identity")? {
+        (1, name) => format!(
+            "1 part may not be where the source has it, because its placement could not be read: {name}."
+        ),
+        (n, names) => format!(
             "{n} parts may not be where the source has them, because their placement could not be read: {names}."
-        )),
-    }
+        ),
+    })
+}
+
+fn has_frozen_step(report: &Value) -> bool {
+    report
+        .pointer("/history/features")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row.get("status").and_then(Value::as_str) == Some("frozen"))
+        })
 }
 
 /// Where the editable features of a partial history end and the imported body begins, from the
@@ -1170,6 +1170,7 @@ fn rest_imported(report: &Value) -> Option<dutchman_core::RestImported> {
             "not_needed" => FeatureStatus::NotNeeded,
             "left_out" => FeatureStatus::LeftOut,
             "blocked" => FeatureStatus::Blocked,
+            "frozen" => FeatureStatus::Frozen,
             _ => return None,
         };
         Some((
@@ -1215,6 +1216,10 @@ fn outcome_without_memory_note(report: &Value) -> String {
     );
     match field("/mode") {
         Some("partial_history") => match (rest_imported(report), counts) {
+            (None, (Some(m), Some(t))) if has_frozen_step(report) => format!(
+                "Partial editable history, {}; one step is a frozen shape.",
+                history(m, t)
+            ),
             (Some(rest), _) => rest.sentence(),
             (None, (Some(m), Some(t))) => format!(
                 "Partial editable history, {}; the rest is one imported body.",
@@ -1223,6 +1228,21 @@ fn outcome_without_memory_note(report: &Value) -> String {
             _ => "Partial editable history; the rest is one imported body.".to_owned(),
         },
         Some("history") => {
+            // Wrong bodies, misplaced parts, edges off their faces, steps that don't rebuild, and
+            // what differs from a script are said once, after this sentence; they say nothing about
+            // the history's own check.
+            if (json::wrong_body_message(report).is_some()
+                || json::misplaced_part_message(report).is_some()
+                || json::edge_gap_message(report).is_some()
+                || json::failed_step_message(report).is_some()
+                || json::script_difference_message(report).is_some())
+                && field("/verification/reason") == json::incomplete_message(report).as_deref()
+            {
+                return match counts {
+                    (Some(m), Some(t)) => format!("Editable history, {}.", history(m, t)),
+                    _ => "Editable history.".to_owned(),
+                };
+            }
             let check = match (field("/verification/status"), field("/verification/reason")) {
                 (Some("verified"), _) => {
                     if field("/output/format").is_some_and(|format| format.starts_with("freecad-"))
@@ -2032,6 +2052,12 @@ mod plain_note_tests {
         assert!(!outcome(&report).contains(UNCHECKED_MISSING));
         assert!(!outcome(&json!({"ok":true,"mode":"import","verify":false}))
             .contains(UNCHECKED_MISSING));
+        // A step that fails is known because SolidCraft opened the design.
+        let steps = json!({"ok":false, "output":{"path":"result.sc"}, "mode":"history",
+            "failed_steps":{"message":"1 step does not rebuild.","steps":[]},
+            "reason":{"kind":"incomplete","code":"steps_do_not_rebuild","stage":"write"}});
+        assert!(outcome(&steps).starts_with(INCOMPLETE_WRITTEN));
+        assert!(!outcome(&steps).contains(UNCHECKED_MISSING));
     }
 
     #[test]
