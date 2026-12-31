@@ -379,25 +379,43 @@ impl Lookup {
                 .members
                 .iter()
                 .skip_while(|id| *id != step)
-                .any(|id| self.can_move(id, chain))
+                .any(|id| self.moves_in(history, id, chain))
         });
-        after
-            || histories
-                .iter()
-                .filter(|history| own.is_none_or(|own| own.definition != history.definition))
-                .any(|history| {
-                    let datums = holds(&history, datum);
-                    history.members.iter().any(|id| {
-                        if datums {
-                            return self.can_move(id, chain);
-                        }
-                        self.movers.contains_key(id)
-                            && self
-                                .named
-                                .get(id)
-                                .is_some_and(|named| !named.is_disjoint(carriers))
-                    })
+        after || self.moved_by_others(histories, own, datum, chain, carriers)
+    }
+
+    /// [`Self::moved_since`] for the steps of the histories other than `own`.
+    fn moved_by_others(
+        &self,
+        histories: &[ScopeHistory],
+        own: Option<&ScopeHistory>,
+        datum: &str,
+        chain: &BTreeSet<&str>,
+        carriers: &BTreeSet<String>,
+    ) -> bool {
+        histories
+            .iter()
+            .filter(|history| own.is_none_or(|own| own.definition != history.definition))
+            .any(|history| {
+                let datums = history.members.iter().any(|id| id == datum);
+                history.members.iter().any(|id| {
+                    if datums {
+                        return self.moves_in(history, id, chain);
+                    }
+                    self.movers.contains_key(id)
+                        && !history.rolled_back.contains(id)
+                        && self
+                            .named
+                            .get(id)
+                            .is_some_and(|named| !named.is_disjoint(carriers))
                 })
+            })
+    }
+
+    /// [`Self::can_move`] for a step of `history`. The positions the design has now are those
+    /// before the steps it is rolled back by.
+    fn moves_in(&self, history: &ScopeHistory, id: &str, chain: &BTreeSet<&str>) -> bool {
+        !history.rolled_back.contains(id) && self.can_move(id, chain)
     }
 
     /// How a datum of the component `there` moves into the coordinates of `here`, for `step`.
@@ -434,6 +452,46 @@ impl Lookup {
         let chain = tree.chains(components);
         let carriers = tree.carriers(components[0], components[1]);
         self.moved_since(histories, (step, datum), &chain, &carriers)
+    }
+
+    /// Whether one of the steps `shown` runs before or after `step` with nothing between the two
+    /// that can move one of the `components`, so that they were at one place for both.
+    pub fn still_with(
+        &self,
+        histories: &[ScopeHistory],
+        tree: &Tree<'_>,
+        (step, datum): (&str, &str),
+        components: [Option<&str>; 2],
+        shown: &BTreeSet<&str>,
+    ) -> bool {
+        let chain = tree.chains(components);
+        if shown.is_empty() || chain.iter().any(|id| self.posed.contains(*id)) {
+            return false;
+        }
+        let Some((history, at)) = histories.iter().find_map(|history| {
+            let at = history.members.iter().position(|id| id == step)?;
+            Some((history, at))
+        }) else {
+            return false;
+        };
+        // What another history moves has no stated order against these steps.
+        let carriers = tree.carriers(components[0], components[1]);
+        if self.moved_by_others(histories, Some(history), datum, &chain, &carriers) {
+            return false;
+        }
+        let reaches = |ids: &mut dyn Iterator<Item = &String>| {
+            for id in ids {
+                if shown.contains(id.as_str()) {
+                    return true;
+                }
+                if self.moves_in(history, id, &chain) {
+                    return false;
+                }
+            }
+            false
+        };
+        reaches(&mut history.members.iter().take(at).rev())
+            || reaches(&mut history.members.iter().skip(at.saturating_add(1)))
     }
 
     /// Every way a solved plane of the component `there` can move into the coordinates of `here`
