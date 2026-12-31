@@ -1148,11 +1148,13 @@ pub(super) fn mirrors_a_made_body(
         [body] => Some(body.clone()),
         _ => None,
     };
-    let (body, copy) = (sole(seed)?, sole(own)?);
-    if !states.same_until(seed, own, &body)
-        || !states.unchanged_by(own, &body)
-        || !super::made_together::picked_later(source, &[copy.as_str()].into(), ctx)
-    {
+    let copy = sole(own)?;
+    // The states are compared last: that reads all of their records.
+    if !super::made_together::picked_later(source, &[copy.as_str()].into(), ctx) {
+        return None;
+    }
+    let body = sole(seed)?;
+    if !states.same_until(seed, own, &body) || !states.unchanged_by(own, &body) {
         return None;
     }
     let mut names = ctx
@@ -1182,14 +1184,14 @@ fn repeated_later(id: &str, ctx: &Context) -> bool {
     })
 }
 
-/// Maps the mirror `source` that [`mirrors_a_made_body`] describes as a mirror of the body.
+/// Maps the mirror `source` as a mirror of the body that [`mirrors_a_made_body`] found, and names
+/// its copy.
 pub(super) fn mirror_made_body(
     source: &Value,
     definition: &Value,
+    (body, copy): &(String, String),
     ctx: &mut Context,
 ) -> Result<Value, String> {
-    let (body, copy) =
-        mirrors_a_made_body(source, definition, ctx).ok_or("it doesn't mirror one made body")?;
     let pattern = definition
         .get("pattern")
         .ok_or("its mirror plane is missing")?;
@@ -1199,12 +1201,12 @@ pub(super) fn mirror_made_body(
         v3(pattern.get("plane_normal")).ok_or("its mirror plane normal is not resolved")?;
     let plane = plane(origin, normal)?;
     let unnamed = ctx.unnamed_bodies;
-    let name = super::made_together::name_sole(source, &copy, unnamed, ctx)
+    let name = super::made_together::name_sole(source, copy, unnamed, ctx)
         .ok_or("no free name was found for its copy")?;
     Ok(mirror_feature(
         source,
         ctx,
-        &[body],
+        &[body.clone()],
         &plane,
         false,
         Some(vec![name]),
@@ -4159,7 +4161,7 @@ mod tests {
             let definition = super::super::operation(feature);
             let found = mirrors_a_made_body(feature, definition, &ctx)?;
             assert_eq!(found, ("Block".to_owned(), RIGHT.to_owned()));
-            let made = mirror_made_body(feature, definition, &mut ctx).unwrap();
+            let made = mirror_made_body(feature, definition, &found, &mut ctx).unwrap();
             assert!(!ctx.unnamed_bodies);
             let named = &ctx.generated_bodies.last().unwrap();
             assert_eq!(named.0, (step(3), RIGHT.to_owned()));
