@@ -50,6 +50,8 @@ const MIRROR: &str = "at which plane it mirrors";
 const FACE_END: &str = "at which face it starts or ends";
 const PATH: &str = "how its copies are spaced";
 const BEND: &str = "the bend values of its sheet";
+const AXIS: &str = "about which axis it turns";
+const PICKS: &str = "which faces or edges it takes";
 
 /// A loss about a step, with what decides whether its reading is a new one.
 struct Said<'a> {
@@ -82,7 +84,7 @@ const ALWAYS: IsNew = |_| true;
 
 /// Losses that name the step they are about, by its id or by the id of its source record, what
 /// the decoder assumed, and when that reading is a new one.
-const NAMED: [(&str, &str, IsNew); 32] = [
+const NAMED: [(&str, &str, IsNew); 39] = [
     ("/feature.profile-lengthened-line-assumed", REGION, ALWAYS),
     ("/feature.profile-parts-outline-assumed", REGION, ALWAYS),
     // Regions that were never compared are the ones stated before. The others can hold further
@@ -218,6 +220,19 @@ const NAMED: [(&str, &str, IsNew); 32] = [
         ALWAYS,
     ),
     ("/feature.contour-rule-radius-assumed", BEND, ALWAYS),
+    // Its sketch is not in the file. The end faces it makes are read as its profile.
+    ("/feature.extrude-profile-cap-assumed", REGION, ALWAYS),
+    // Such a ring did not close before.
+    ("/feature.profile-line-direction-assumed", REGION, ALWAYS),
+    // The settings of such an extrude were not read before.
+    ("/feature.extrude-prefix-byte-assumed", END, ALWAYS),
+    ("/feature.revolve-axis-transition-assumed", AXIS, ALWAYS),
+    ("/feature.revolve-axis-stored-line-assumed", AXIS, ALWAYS),
+    // A pick with such a slot stayed unread before.
+    ("/feature.working-body-slot-assumed", PICKS, ALWAYS),
+    // Not an assumption of the decoder: the file selects more than the picks it could state, and
+    // a blend is written from those.
+    ("/feature.operand-set-incomplete", PICKS, ALWAYS),
 ];
 
 /// Whether a section of a loft states how the loft leaves it, other than freely, or the

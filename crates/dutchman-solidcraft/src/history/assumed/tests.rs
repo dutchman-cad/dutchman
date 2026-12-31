@@ -77,6 +77,13 @@ fn a_loss_that_names_a_step_counts_for_that_step_alone() {
         "feature.mirror-plane-frame-assumed",
         "feature.mirror-plane-stored-frame-assumed",
         "feature.mirror-plane-result-assumed",
+        "feature.extrude-profile-cap-assumed",
+        "feature.profile-line-direction-assumed",
+        "feature.extrude-prefix-byte-assumed",
+        "feature.revolve-axis-transition-assumed",
+        "feature.revolve-axis-stored-line-assumed",
+        "feature.working-body-slot-assumed",
+        "feature.operand-set-incomplete",
     ] {
         let code = format!("f3d/{code}");
         for detail in [
