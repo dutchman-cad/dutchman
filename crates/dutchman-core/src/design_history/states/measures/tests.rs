@@ -1019,6 +1019,21 @@ fn a_body_whose_direction_nothing_confirms_keeps_its_area() {
     assert_eq!((area.faces, found[0].faces), (Some((6, 6)), Some((6, 6))));
 }
 
+#[test]
+fn a_body_with_a_face_that_has_no_area_has_none() {
+    use cadmpeg_ir::geometry::{SolvedSurfaceGeometry, SurfaceGeometry};
+    let ir = design(|_, _| Vec::new());
+    let mut records = ir.geometry.clone();
+    records.surfaces[0].geometry =
+        SurfaceGeometry::Solved(SolvedSurfaceGeometry::Unknown { record: None });
+    let found = super::measure(&ir, records);
+    let [body] = found.as_slice() else {
+        panic!("{found:?}");
+    };
+    // The area of the other five faces is not the area of the body.
+    assert_eq!((body.area, body.volume, body.faces), (None, None, None));
+}
+
 /// Fails when a new pin words a loss about the states in a way that isn't understood here, or has
 /// a new code for one: the states would then quietly stop being used.
 #[test]
