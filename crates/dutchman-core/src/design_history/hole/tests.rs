@@ -1394,6 +1394,8 @@ struct Stored {
     no_output: bool,
     /// Another component builds the second body.
     other_component: bool,
+    /// The hole has a cosmetic thread with the minor diameter 3.994 mm.
+    threaded: bool,
 }
 
 /// The projected 4 mm hole at (5, 5), whose target the source leaves unread, beside stored
@@ -1427,6 +1429,10 @@ fn beside_states(stored: Stored) -> (Value, Report) {
                 "resolved_in": {}, "resolved": xyz([5.0, 5.0, 10.0])}]});
             hole["targets"] = json!({"kind": "selected", "at": {"kind": "input"},
                 "picks": {"kind": "unread"}});
+            if stored.threaded {
+                hole["thread"] = json!({"minor_diameter": lit(json!(3.994)),
+                    "modeled": lit(json!(false))});
+            }
         }),
     )));
     let ir = design_only(features, vec![square_sketch(1, 1), hole_sketch()], None);
@@ -1579,6 +1585,28 @@ fn a_state_that_omits_bodies_settles_the_body_that_has_the_holes_wall() {
 }
 
 #[test]
+fn the_wall_of_a_threads_size_settles_the_body_of_a_tapped_hole() {
+    let narrower = Stored {
+        omits: true,
+        wall: Some(1.997),
+        ..Stored::default()
+    };
+    let (row, report) = beside_states(Stored {
+        threaded: true,
+        ..narrower
+    });
+    assert_eq!(row["kind"], "hole", "{:?}", report.losses());
+    assert_eq!(
+        row["value"]["targets"],
+        json!({"kind": "bodies", "value": [FIRST]})
+    );
+    // The row keeps the drill size; the writer decides which of the two the bore gets.
+    assert_eq!(row["value"]["shape"]["diameter"], 4.0);
+    let plain = stopped_by(narrower);
+    assert!(plain.contains("not cylinders and cones"), "{plain}");
+}
+
+#[test]
 fn a_state_that_omits_bodies_leaves_the_timeline_to_prove_the_one_body() {
     let incomplete = Stored {
         omits: true,
@@ -1684,7 +1712,9 @@ fn a_tapped_hole_is_known_by_a_wall_of_its_drill_size_or_of_its_threads_size() {
 
     // Drilled at 4.2 mm, with a thread of the minor diameter 4.194 mm.
     let row = json!({"placements": [directed(DOWN)], "shape": {"diameter": 4.2}});
-    let thread = |modeled: bool| json!({"thread": {"minor_diameter": lit(json!(4.194)), "modeled": lit(json!(modeled))}});
+    let thread = |modeled: bool| {
+        json!({"thread": {"minor_diameter": lit(json!(4.194)), "modeled": lit(json!(modeled))}})
+    };
     let minor = super::cosmetic_minor(&thread(false));
     assert_eq!(minor, Some(4.194));
     assert_eq!(super::cosmetic_minor(&thread(true)), None);
