@@ -216,6 +216,28 @@ impl<'a> Pastes<'a> {
         part: &Around<'_>,
     ) -> Result<(), String> {
         let keep = part.keep;
+        // The steps that take a body out, with those bodies and their owners.
+        let mut cuts = Vec::new();
+        for feature in &design.features {
+            let Some((id, entry)) = rows.get_key_value(feature.id.as_str()) else {
+                continue;
+            };
+            if idle(entry.row) {
+                continue;
+            }
+            let mut taken = index.taken.get(id).cloned().unwrap_or_default();
+            if let Some(operation) = paste_operation(feature)?.filter(is_cut) {
+                for body in paste_sources(&operation).unwrap_or_default() {
+                    taken.entry(body).or_insert(None);
+                }
+            }
+            if !taken.is_empty() {
+                cuts.push((id, taken));
+            }
+        }
+        if cuts.is_empty() {
+            return Ok(());
+        }
         // The steps known to work on each body, and whether the part has them.
         let mut steps_of: BTreeMap<&str, Vec<(&str, bool)>> = BTreeMap::new();
         for (step, changed) in &index.feature_bodies {
@@ -241,24 +263,16 @@ impl<'a> Pastes<'a> {
             })
             .filter_map(|feature| (part.step_owner)(feature.id.as_str()))
             .collect();
-        for feature in &design.features {
-            let Some((id, entry)) = rows.get_key_value(feature.id.as_str()) else {
-                continue;
-            };
-            if idle(entry.row) {
-                continue;
-            }
+        for (id, taken) in cuts {
             let shown = index.taken.get(id);
-            let mut taken = shown.cloned().unwrap_or_default();
-            if let Some(operation) = paste_operation(feature)?.filter(is_cut) {
-                for body in paste_sources(&operation).unwrap_or_default() {
-                    taken.entry(body).or_insert(None);
-                }
-            }
             // The bodies that go of which a step of the part is known to work on.
             let mut gone: BTreeSet<String> = BTreeSet::new();
             let (mut missed, mut unsure, mut foreign) = (false, false, false);
             for (body, owner) in taken {
+                // The part is rid of it since an earlier step.
+                if self.departed.contains(&body) {
+                    continue;
+                }
                 let mut lines = index.holders(&body);
                 if lines.iter().any(|body| bodies.contains(&body.as_str())) {
                     continue;
@@ -287,7 +301,7 @@ impl<'a> Pastes<'a> {
                     missed = true;
                 } else if !elsewhere && owner.is_none_or(|owner| open.contains(&owner)) {
                     unsure = true;
-                } else {
+                } else if !elsewhere {
                     foreign = true;
                 }
             }
@@ -377,7 +391,8 @@ impl<'a> Pastes<'a> {
     }
 
     /// Refuses the steps of `keep` that use a body which left the part. A step that brings one
-    /// back holds it as a stored body and needs nothing of it.
+    /// back holds it as a stored body, and one that takes it out becomes a removal: neither needs
+    /// anything of it.
     fn refuse_departed(
         &mut self,
         design: &Design,
@@ -389,7 +404,10 @@ impl<'a> Pastes<'a> {
         }
         for feature in &design.features {
             let id = feature.id.as_str();
-            if !keep.contains_key(id) || self.stored.contains_key(id) {
+            if !keep.contains_key(id)
+                || self.stored.contains_key(id)
+                || self.removed.contains_key(id)
+            {
                 continue;
             }
             let row = serde_json::to_value(feature).map_err(|err| err.to_string())?;

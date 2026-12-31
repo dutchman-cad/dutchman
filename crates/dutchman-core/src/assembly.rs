@@ -6349,7 +6349,9 @@ fn typed_part(
     history_slice::refuse(&mut ir.design, &taken.refused)?;
     history_slice::keep_as_stored(&mut ir.design, &taken.pasted, refused)?;
     history_slice::note_pastes(&mut ir.design, &taken.paste_notes)?;
-    history_slice::take_out(&mut ir.design, &taken.removed, refused)?;
+    let mut removed = taken.removed.clone();
+    removed.retain(|id, _| !taken.refused.contains_key(id));
+    history_slice::take_out(&mut ir.design, &removed, refused)?;
     history_slice::put_back(&mut ir.design, &taken.put_back, refused)?;
     for feature in &mut ir.design.features {
         if let Some(row) = taken.datums.get(feature.id.as_str()) {
@@ -9364,7 +9366,7 @@ mod tests {
         for (states, stops) in [
             // The finished design has the body in the other component.
             (&[(2, first), (3, before), (4, after)][..], false),
-            // It does not, and the states show that a step of the other component made it.
+            // It does not, and a step of the other component is known to work on it.
             (&[(2, first), (3, before), (4, after), (5, ends)][..], false),
             // Nothing shows who made it.
             (&[(3, before), (4, after), (5, ends)][..], true),
@@ -9393,9 +9395,6 @@ mod tests {
                 assert!(step.contains("does not show whether that body"), "{step}");
             } else {
                 assert_eq!(step, None);
-                let note = own.next().unwrap();
-                assert!(note.contains("Paste takes a body out"), "{note}");
-                assert!(note.contains("may keep an extra body"), "{note}");
             }
             assert_eq!(own.next(), None);
         }
@@ -9465,25 +9464,53 @@ mod tests {
     #[test]
     fn a_body_that_leaves_and_comes_back_is_removed_and_then_stored() {
         let cube = ("cube", BLOCK);
-        let [block, _] = Pasting {
-            steps: vec![
-                block_step(),
-                stores(2, PASTED_INTO, &["away"]),
-                stores(3, BLOCK, &["home"]),
-            ],
-            states: &[
-                (1, &[cube, ("gone", BLOCK)][..]),
-                (2, &[cube, ("away", PASTED_INTO)][..]),
-                (3, &[cube, ("home", BLOCK)][..]),
-            ],
+        // The step that moves the body out can be the other component's or the part's own.
+        for owner in [PASTED_INTO, BLOCK] {
+            let [block, _] = Pasting {
+                steps: vec![
+                    block_step(),
+                    stores(2, owner, &["away"]),
+                    stores(3, BLOCK, &["home"]),
+                ],
+                states: &[
+                    (1, &[cube, ("gone", BLOCK)][..]),
+                    (2, &[cube, ("away", PASTED_INTO)][..]),
+                    (3, &[cube, ("home", BLOCK)][..]),
+                ],
+            }
+            .slices();
+            let block = block.unwrap();
+            assert_eq!(step_in(&block, 2).unwrap().0["kind"], "delete_bodies");
+            let (back, _) = step_in(&block, 3).unwrap();
+            assert_eq!(back["kind"], "stored", "{back}");
+            assert_eq!(back["value"]["bodies"], json!(["synthetic:home:body#0"]));
+            assert!(!stored_states_text(&block).contains("synthetic:away:"));
         }
-        .slices();
-        let block = block.unwrap();
-        assert_eq!(step_in(&block, 2).unwrap().0["kind"], "delete_bodies");
-        let (back, _) = step_in(&block, 3).unwrap();
-        assert_eq!(back["kind"], "stored", "{back}");
-        assert_eq!(back["value"]["bodies"], json!(["synthetic:home:body#0"]));
-        assert!(!stored_states_text(&block).contains("synthetic:away:"));
+    }
+
+    #[test]
+    fn a_body_that_moves_on_from_another_component_leaves_its_part_once() {
+        let cube = ("cube", BLOCK);
+        for owner in [PASTED_INTO, BLOCK] {
+            let [block, _] = Pasting {
+                steps: vec![
+                    block_step(),
+                    stores(2, owner, &["away"]),
+                    stores(3, THIRD, &["far"]),
+                ],
+                states: &[
+                    (1, &[cube, ("gone", BLOCK)][..]),
+                    (2, &[cube, ("away", PASTED_INTO)][..]),
+                    (3, &[cube, ("far", THIRD)][..]),
+                ],
+            }
+            .slices();
+            let block = block.unwrap();
+            assert_eq!(step_in(&block, 2).unwrap().0["kind"], "delete_bodies");
+            assert_eq!(step_in(&block, 3), None);
+            let states = stored_states_text(&block);
+            assert!(!states.contains("synthetic:away:"), "{states}");
+        }
     }
 
     #[test]

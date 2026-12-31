@@ -1459,9 +1459,11 @@ impl<'a> StateIndex<'a> {
     }
 
     /// Whether the stored state that shows `other` holds `body` too, under its own id: then
-    /// `other` is not that body.
+    /// `other` is not that body. A state that may only hold `body` because the design ends with
+    /// it shows nothing.
     pub fn beside(&self, other: &StateBody, body: &str) -> bool {
         other.id != body
+            && !self.doubts.inherits(body)
             && self
                 .evaluations
                 .ids
