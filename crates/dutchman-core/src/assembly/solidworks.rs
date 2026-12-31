@@ -569,7 +569,8 @@ pub(super) mod tests {
     fn omissions(rows: Vec<Value>) -> (Completeness, Report) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("Present.sldprt"), []).unwrap();
-        let cube = cube();
+        let mut cube = cube();
+        configured(&mut cube, "Default", &[], &[]);
         let mut all = vec![occurrence(0, "Present.sldprt", json!({"kind":"root"}))];
         all.extend(rows);
         let mut source = assembly(&cube, all);

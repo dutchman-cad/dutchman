@@ -2758,7 +2758,7 @@ fn solidworks_folder_shows_the_plan_and_hides_inventor_settings() {
     let dir = tempfile::tempdir().unwrap();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dutchman-core/tests/fixtures");
     for (source, name) in [
-        ("solidworks_cube.sldprt", "solidworks_cube.sldprt"),
+        ("solidworks_cube_default.sldprt", "solidworks_cube.sldprt"),
         ("placed_cubes.sldasm", "main.SLDASM"),
     ] {
         std::fs::copy(fixtures.join(source), dir.path().join(name)).unwrap();

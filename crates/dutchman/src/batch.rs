@@ -2855,7 +2855,7 @@ mod tests {
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../dutchman-core/tests/fixtures");
             let root = std::fs::read(fixtures.join(root_fixture)).unwrap();
             let nested = std::fs::read(fixtures.join("placed_cubes.sldasm")).unwrap();
-            let cube = std::fs::read(fixtures.join("solidworks_cube.sldprt")).unwrap();
+            let cube = std::fs::read(fixtures.join("solidworks_cube_default.sldprt")).unwrap();
             let entries: Vec<(&str, &[u8])> = vec![
                 ("assemblies/root.SLDASM", &root),
                 ("assemblies/placed_cubes.SLDASM", &nested),

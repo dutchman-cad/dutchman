@@ -35,23 +35,46 @@ fn placed_cubes_places_the_two_unsuppressed_cubes_only() {
         .any(|loss| loss.subject == "suppressed components"));
 }
 
+/// Reads the assembly `name` beside a copy of the part `cube`, under the name it places.
+#[cfg(feature = "solidworks")]
+fn read_beside(name: &str, cube: &str) -> Report {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(fixtures.join(name), dir.path().join(name)).unwrap();
+    let part = dir.path().join("solidworks_cube.sldprt");
+    std::fs::copy(fixtures.join(cube), part).unwrap();
+    let mut report = Report::default();
+    let model = read(
+        Format::SolidWorksAssembly,
+        &dir.path().join(name),
+        &mut report,
+    )
+    .unwrap();
+    assert_eq!(model.assembly.unwrap().completeness().placed, 2);
+    report
+}
+
+/// The cube's file names no configuration, so it is not known whether it holds the one that the
+/// assembly places.
+#[cfg(feature = "solidworks")]
+#[test]
+fn a_part_that_names_no_configuration_makes_the_design_incomplete() {
+    let report = read_beside("placed_cubes.sldasm", "solidworks_cube.sldprt");
+    let missing: Vec<_> = report.missing_geometry().collect();
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert_eq!(
+        missing[0].configuration_not_found.as_deref(),
+        Some("Default")
+    );
+    assert!(report.incomplete_message().is_some());
+}
+
 /// A flexible part comes over with the shape of its own file, so it is named as incomplete. The
 /// other cube is the same part, and nothing is said of it.
 #[cfg(feature = "solidworks")]
 #[test]
 fn a_flexible_part_is_named_and_the_design_is_incomplete() {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let read = |name: &str| {
-        let mut report = Report::default();
-        let model = read(
-            Format::SolidWorksAssembly,
-            &fixtures.join(name),
-            &mut report,
-        )
-        .unwrap();
-        assert_eq!(model.assembly.unwrap().completeness().placed, 2);
-        report
-    };
+    let read = |name: &str| read_beside(name, "solidworks_cube_default.sldprt");
 
     let report = read("flexible_cubes.sldasm");
     let missing: Vec<_> = report.missing_geometry().collect();
