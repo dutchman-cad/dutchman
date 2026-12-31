@@ -10676,10 +10676,10 @@ mod tests {
         assert_eq!(edges.len(), 4, "{input}");
         for edge in edges {
             for at in ["start", "end"] {
-                // The unit cube reaches from 0 to 1 along every axis.
-                assert!(near_mm(&edge[at]["y"], 1.0), "{edge}");
+                // The cube reaches from 0 to 10 mm along every axis.
+                assert!(near_mm(&edge[at]["y"], 10.0), "{edge}");
                 let x = &edge[at]["x"];
-                assert!(near_mm(x, 8.0) || near_mm(x, 7.0), "{edge}");
+                assert!(near_mm(x, 8.0) || near_mm(x, -2.0), "{edge}");
             }
         }
         // None of the other component's bodies is an input of the part.
