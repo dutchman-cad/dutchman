@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use serde::Deserialize;
+use serde_json::Value;
 
 macro_rules! texts {
     ($($(#[$doc:meta])* $variant:ident => $id:literal $([$($arg:ident),+])?,)*) => {
@@ -47,6 +48,33 @@ macro_rules! texts {
 }
 
 texts! {
+    FusionSuggestTitle => "fusion_exporter.suggest_title",
+    FusionSuggestBody => "fusion_exporter.suggest_body",
+    FusionSuggestUse => "fusion_exporter.use",
+    FusionSuggestNotNow => "fusion_exporter.not_now",
+    FusionSuggestElsewhere => "fusion_exporter.elsewhere",
+    FusionGuideTitle => "fusion_exporter.title",
+    FusionGuideHow => "fusion_exporter.how",
+    FusionGuideInstall => "fusion_exporter.install",
+    FusionGuideUpdate => "fusion_exporter.update",
+    FusionGuideCheckUpdates => "fusion_exporter.check_updates",
+    FusionGuideLatest => "fusion_exporter.latest" [version],
+    FusionGuideVersion => "fusion_exporter.version" [version],
+    FusionGuideReleases => "fusion_exporter.releases",
+    FusionGuideSolidCraft => "fusion_exporter.solidcraft",
+    FusionGuideDone => "fusion_exporter.done",
+    FusionGuideTodo => "fusion_exporter.todo",
+    FusionGuideUnknown => "fusion_exporter.unknown",
+    FusionGuideUnchecked => "fusion_exporter.unchecked",
+    FusionGuideTellUs => "fusion_exporter.tell_us",
+    FusionGuideReportNote => "fusion_exporter.report_note",
+    FusionGuideStep1 => "fusion_exporter.step1",
+    FusionGuideStep2 => "fusion_exporter.step2",
+    FusionGuideStep3 => "fusion_exporter.step3",
+    FusionGuideStep4 => "fusion_exporter.step4",
+    FusionGuideStep5 => "fusion_exporter.step5",
+    FusionGuideStep6 => "fusion_exporter.step6",
+    FusionGuideStep7 => "fusion_exporter.step7",
     PlainNote0 => "result.note_0",
     PlainNote1 => "result.note_1",
     PlainNote2 => "result.note_2",
@@ -72,6 +100,22 @@ texts! {
     PlainNote24 => "result.note_24",
     PlainNote25 => "result.note_25",
     PlainNote26 => "result.note_26",
+    PlainNote27 => "result.note_27",
+    PlainNote28 => "result.note_28",
+    PlainNote29 => "result.note_29",
+    PlainNote30 => "result.note_30",
+    PlainNote31 => "result.note_31",
+    PlainNote32 => "result.note_32",
+    PlainNote33 => "result.note_33",
+    PlainNote34 => "result.note_34",
+    PlainNote35 => "result.note_35",
+    PlainNote36 => "result.note_36",
+    PlainNote37 => "result.note_37",
+    PlainNote38 => "result.note_38",
+    PlainNote39 => "result.note_39",
+    PlainNote40 => "result.note_40",
+    PlainNote41 => "result.note_41",
+    PlainNote42 => "result.note_42",
     ResultReportFile => "result.reportfile",
     ResultJoinTitle => "result.jointitle",
     ResultJoinButton => "result.joinbutton",
@@ -87,7 +131,14 @@ texts! {
     ResultHistoryPartial => "result.history_partial" [rebuilt, total],
     ResultHistoryPartialReapplied => "result.history_partial_reapplied" [rebuilt, total, count],
     ResultHistoryPartialBare => "result.history_partial_bare",
+    ResultHistoryPartialFrozen => "result.history_partial_frozen" [rebuilt, total],
     ResultConvertedIntro => "result.converted_intro",
+    ResultWrittenIncomplete => "result.written_incomplete",
+    ResultUncheckedMissing => "result.unchecked_missing",
+    ResultMissingLinks => "result.missing_links",
+    ResultMissingGeometry => "result.missing_geometry",
+    ResultMissingPositions => "result.missing_positions",
+    ResultMissingParts => "result.missing_parts",
     ResultStatusFailed => "result.status_failed",
     ResultStatusNotSupported => "result.status_not_supported",
     ResultStatusNoHistory => "result.status_no_history",
@@ -550,6 +601,8 @@ texts! {
     OnshapeLifeboatWaitingToOpen => "onshape_lifeboat.waiting_to_open",
     OnshapeLifeboatNotStarted => "onshape_lifeboat.not_started",
     OnshapeLifeboatDownload => "onshape_lifeboat.download",
+    OnshapeLifeboatInstallNote => "onshape_lifeboat.install_note",
+    OnshapeLifeboatFinishInstaller => "onshape_lifeboat.finish_installer",
     OnshapeLifeboatQueued => "onshape_lifeboat.queued",
     OnshapeLifeboatRunningOf => "onshape_lifeboat.running_of" [done, total],
     OnshapeLifeboatRunning => "onshape_lifeboat.running" [done],
@@ -1104,6 +1157,7 @@ texts! {
     SyncLoginCannotRemove => "sync_login.cannot_remove" [path, reason],
     SyncLoginRegFailed => "sync_login.reg_failed" [status],
     SyncLoginCannotRunReg => "sync_login.cannot_run_reg" [reason],
+    SyncLoginMoveToApplications => "sync_login.move_to_applications",
     SyncLoginNoHome => "sync_login.no_home",
     SyncArgsAddUsage => "sync_args.add_usage",
     SyncArgsCannotAdd => "sync_args.cannot_add" [folder, reason],
@@ -1274,6 +1328,92 @@ texts! {
     AddinsWriteFailed => "addins.write_failed" [detail],
     AddinsInUse => "addins.in_use" [program],
     AddinsScript => "addins.script" [detail],
+    ModulesHeading => "modules.heading",
+    ModulesExplain => "modules.explain",
+    ModulesSearchHint => "modules.search_hint",
+    ModulesSearchLabel => "modules.search_label",
+    ModulesCheckAgain => "modules.check_again",
+    ModulesLoading => "modules.loading",
+    ModulesDownloadsOffSaved => "modules.downloads_off_saved" [variable, age],
+    ModulesDownloadsOffNone => "modules.downloads_off_none" [variable],
+    ModulesSavedCopy => "modules.saved_copy" [age],
+    ModulesListFailed => "modules.list_failed" [detail],
+    ModulesAgeLess => "modules.age_less",
+    ModulesAgeMinute => "modules.age_minute" [count],
+    ModulesAgeMinutes => "modules.age_minutes" [count],
+    ModulesAgeHour => "modules.age_hour" [count],
+    ModulesAgeHours => "modules.age_hours" [count],
+    ModulesAgeDay => "modules.age_day" [count],
+    ModulesAgeDays => "modules.age_days" [count],
+    ModulesLeftOut => "modules.left_out" [note],
+    ModulesEmpty => "modules.empty",
+    ModulesNoMatch => "modules.no_match",
+    ModulesByLine => "modules.by_line" [version, author],
+    ModulesStandingLine => "modules.standing_line" [standing],
+    ModulesStandingOfficial => "modules.standing_official",
+    ModulesStandingCommunity => "modules.standing_community",
+    ModulesStandingUnverified => "modules.standing_unverified",
+    ModulesReads => "modules.reads" [list],
+    ModulesWrites => "modules.writes" [list],
+    ModulesNothing => "modules.nothing",
+    ModulesRepository => "modules.repository",
+    ModulesRepositoryAccessible => "modules.repository_accessible" [name],
+    ModulesInstalled => "modules.installed" [version],
+    ModulesInstalledNoVersion => "modules.installed_no_version",
+    ModulesUpdateAvailable => "modules.update_available" [version],
+    ModulesWithdrawnRow => "modules.withdrawn_row" [reason],
+    ModulesWithdrawnWarning => "modules.withdrawn_warning" [name],
+    ModulesWithdrawnAdvice => "modules.withdrawn_advice",
+    ModulesCannotOther => "modules.cannot_other",
+    ModulesCannotNoDownload => "modules.cannot_no_download",
+    ModulesCannotNeedsList => "modules.cannot_needs_list",
+    ModulesNotOurs => "modules.not_ours" [name],
+    ModulesNotOursRemove => "modules.not_ours_remove" [name],
+    ModulesInstall => "modules.install",
+    ModulesInstallAccessible => "modules.install_accessible" [name],
+    ModulesUpdate => "modules.update",
+    ModulesUpdateAccessible => "modules.update_accessible" [name],
+    ModulesRemove => "modules.remove",
+    ModulesRemoveAccessible => "modules.remove_accessible" [name],
+    ModulesUnlistedHeading => "modules.unlisted_heading",
+    ModulesUnlistedVersion => "modules.unlisted_version" [name, version],
+    ModulesUnlistedNoVersion => "modules.unlisted_no_version" [name],
+    ModulesElectronicsNote => "modules.electronics_note",
+    ModulesConfirmInstallTitle => "modules.confirm_install_title" [name],
+    ModulesConfirmUpdateTitle => "modules.confirm_update_title" [name],
+    ModulesConfirmRemoveTitle => "modules.confirm_remove_title" [name],
+    ModulesFactVersion => "modules.fact_version" [value],
+    ModulesFactMadeBy => "modules.fact_made_by" [value],
+    ModulesFactRepository => "modules.fact_repository" [value],
+    ModulesFactLicense => "modules.fact_license" [value],
+    ModulesFactDownload => "modules.fact_download" [size],
+    ModulesFactReplaces => "modules.fact_replaces" [version],
+    ModulesBefore => "modules.before",
+    ModulesWarningOfficial => "modules.warning_official",
+    ModulesWarningOther => "modules.warning_other",
+    ModulesRemoveBody => "modules.remove_body",
+    ModulesCancel => "modules.cancel",
+    ModulesChecking => "modules.checking" [name],
+    ModulesInstalling => "modules.installing" [name],
+    ModulesRemoving => "modules.removing" [name],
+    ModulesDoneInstalled => "modules.done_installed" [name, version],
+    ModulesDoneUpdated => "modules.done_updated" [name, old, version],
+    ModulesNotRecorded => "modules.not_recorded" [name],
+    ModulesDoneRemoved => "modules.done_removed" [name],
+    ModulesDoneCurrent => "modules.done_current" [name, installed, listed],
+    ModulesFailedInstall => "modules.failed_install" [name, detail],
+    ModulesFailedRemove => "modules.failed_remove" [name, detail],
+    ModulesStopped => "modules.stopped",
+    ModulesNoFolder => "modules.no_folder",
+    ModulesChangedRemove => "modules.changed_remove" [name],
+    ModulesDownloadsOffInstall => "modules.downloads_off_install" [variable],
+    ModulesReasonNoConnection => "modules.reason_no_connection",
+    ModulesReasonListNoConnection => "modules.reason_list_no_connection",
+    ModulesReasonMismatch => "modules.reason_mismatch",
+    ModulesReasonChanged => "modules.reason_changed",
+    ModulesDetailEnglish => "modules.detail_english" [detail],
+    ModulesWaitBusy => "modules.wait_busy",
+    ModulesCheckAgainOff => "modules.check_again_off" [variable],
 
     Activity => "activity.title",
     OpenActivityLog => "activity.open_file",
@@ -1599,6 +1739,22 @@ fn check_text_in(locale: Locale, source: &str) -> String {
     source.to_owned()
 }
 
+/// The short cause in the window's language, when what is wrong is something missing; the
+/// converter's details follow unchanged and say every other cause.
+pub(crate) fn incomplete_cause(locale: Locale, report: &Value) -> Option<&'static str> {
+    let id = match report.pointer("/reason/code").and_then(Value::as_str) {
+        Some("missing_linked_components") => Text::ResultMissingLinks,
+        Some("missing_geometry") => Text::ResultMissingGeometry,
+        Some("unplaced_parts") => Text::ResultMissingPositions,
+        Some("parts_without_files") => Text::ResultMissingParts,
+        _ if report.get("missing_linked_components").is_some() => Text::ResultMissingLinks,
+        _ if report.get("missing_geometry").is_some() => Text::ResultMissingGeometry,
+        _ if dutchman::json::missing_parts_message(report).is_some() => Text::ResultMissingParts,
+        _ => return None,
+    };
+    Some(text(locale, id))
+}
+
 pub(crate) fn result_text(source: &str) -> String {
     result_text_in(current_locale(), source)
 }
@@ -1858,9 +2014,21 @@ fn history_summary_in(locale: Locale, source: &str) -> Option<String> {
     if source == text(Locale::En, Text::ResultHistoryPartialBare) {
         return Some(text(locale, Text::ResultHistoryPartialBare).to_owned());
     }
-    let counts = source
-        .strip_prefix("Partial editable history, ")?
-        .strip_suffix("; the rest is one imported body.")?;
+    let counts = source.strip_prefix("Partial editable history, ")?;
+    let numeric = |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    if let Some(counts) = counts.strip_suffix("; one step is a frozen shape.") {
+        let (rebuilt, total) = counts
+            .strip_suffix(" features rebuilt")?
+            .split_once(" of ")?;
+        return (numeric(rebuilt) && numeric(total)).then(|| {
+            format(
+                locale,
+                Text::ResultHistoryPartialFrozen,
+                &[("rebuilt", rebuilt), ("total", total)],
+            )
+        });
+    }
+    let counts = counts.strip_suffix("; the rest is one imported body.")?;
     let (counts, reapplied) = match counts.split_once(", ") {
         Some((counts, tail)) => (
             counts,
@@ -1871,7 +2039,6 @@ fn history_summary_in(locale: Locale, source: &str) -> Option<String> {
     let (rebuilt, total) = counts
         .strip_suffix(" features rebuilt")?
         .split_once(" of ")?;
-    let numeric = |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
     if !numeric(rebuilt) || !numeric(total) {
         return None;
     }
@@ -1921,6 +2088,22 @@ fn board_text_in(locale: Locale, source: &str) -> String {
         Text::PlainNote24,
         Text::PlainNote25,
         Text::PlainNote26,
+        Text::PlainNote27,
+        Text::PlainNote28,
+        Text::PlainNote29,
+        Text::PlainNote30,
+        Text::PlainNote31,
+        Text::PlainNote32,
+        Text::PlainNote33,
+        Text::PlainNote34,
+        Text::PlainNote35,
+        Text::PlainNote36,
+        Text::PlainNote37,
+        Text::PlainNote38,
+        Text::PlainNote39,
+        Text::PlainNote40,
+        Text::PlainNote41,
+        Text::PlainNote42,
         Text::ResultReportFile,
         Text::ResultJoinTitle,
         Text::ResultJoinButton,
@@ -2044,6 +2227,7 @@ mod tests {
             "Partial editable history, 2 of 3 features rebuilt; the rest is one imported body.",
             "Partial editable history, 43 of 235 features rebuilt, 76 kept and re-applied to the final body; the rest is one imported body.",
             "Partial editable history; the rest is one imported body.",
+            "Partial editable history, 2 of 3 features rebuilt; one step is a frozen shape.",
             dutchman::present::SEND_CONVERTED_INTRO,
         ] {
             assert_eq!(result_text_in(Locale::En, source), source);
@@ -2344,6 +2528,15 @@ mod tests {
     fn button_and_column_header_strings_stay_within_length_budget() {
         const MAX_CHARS: usize = 43;
         let controls = [
+            Text::FusionSuggestUse,
+            Text::FusionSuggestNotNow,
+            Text::FusionGuideHow,
+            Text::FusionGuideInstall,
+            Text::FusionGuideUpdate,
+            Text::FusionGuideCheckUpdates,
+            Text::FusionGuideTellUs,
+            Text::FusionGuideReleases,
+            Text::FusionGuideSolidCraft,
             Text::BatchCancel,
             Text::BatchConfirm,
             Text::BatchOpen,
@@ -2856,5 +3049,29 @@ mod tests {
         // No English at all shows the id, never an empty label.
         assert_eq!(lookup(&catalogs, Locale::De, "a.missing"), "a.missing");
         assert_eq!(lookup(&Catalogs::default(), Locale::En, "a.done"), "a.done");
+    }
+
+    #[test]
+    fn a_cause_that_is_nothing_missing_gets_no_missing_parts_line() {
+        let cause = |report: serde_json::Value| super::incomplete_cause(super::Locale::En, &report);
+        for code in ["steps_do_not_rebuild", "wrong_bodies", "misplaced_parts"] {
+            assert_eq!(cause(serde_json::json!({"reason": {"code": code}})), None);
+        }
+        assert_eq!(
+            cause(serde_json::json!({"reason": {"code": "parts_without_files"}})),
+            Some(super::text(
+                super::Locale::En,
+                super::Text::ResultMissingParts
+            ))
+        );
+        let left_out = serde_json::json!({"ok": true, "completeness":
+            {"placed": 1, "placed_empty": 0, "left_out": [{"file": "part.sldprt", "count": 1}]}});
+        assert_eq!(
+            cause(left_out),
+            Some(super::text(
+                super::Locale::En,
+                super::Text::ResultMissingParts
+            ))
+        );
     }
 }

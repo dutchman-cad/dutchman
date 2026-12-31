@@ -7,16 +7,19 @@ use cadmpeg_ir::geometry::analytic::{
     CircleCurve, ConeSurface, CylinderSurface, DegenerateCurve, EllipseCurve, HyperbolaCurve,
     LineCurve, ParabolaCurve, PlaneSurface, SphereSurface, TorusSurface,
 };
+use cadmpeg_ir::geometry::procedural_curves::ProceduralCurveDefinition;
+use cadmpeg_ir::geometry::procedural_surfaces::ProceduralSurfaceDefinition;
 use cadmpeg_ir::geometry::{
     CurveGeometry, SolvedCurveGeometry, SolvedSurfaceGeometry, SurfaceGeometry,
 };
+use cadmpeg_ir::ids::{CurveId, SurfaceId};
 use cadmpeg_ir::math::{Point3, Vector3};
 use cadmpeg_ir::topology::{LoopBoundary, Sense};
 use cadmpeg_ir::transform::Transform;
-use cadmpeg_ir::units::FinitePoint3;
 use cadmpeg_ir::units::OrthonormalFrame3;
+use cadmpeg_ir::units::{FinitePoint3, FiniteVector3};
 use dutchman_core::placement::{compose, rigid, MIRROR_X};
-use dutchman_core::{Assembly, Error, MissingGeometry, Model, Report, Severity};
+use dutchman_core::{Assembly, Error, MissingGeometry, Model, Parts, Report, Severity};
 
 // Bound expansion when both parities of nested component definitions are needed.
 const MAX_DEFINITIONS: usize = 100_000;
@@ -27,6 +30,9 @@ struct Copies<'a> {
     joints: bool,
     reflected: usize,
     definitions: usize,
+    /// The source parts already shared with the result, by address: each is shared once, so
+    /// every part of the result stays its own (progress counts parts by address).
+    shared: BTreeSet<usize>,
 }
 
 pub(crate) fn prepare(
@@ -39,6 +45,7 @@ pub(crate) fn prepare(
         joints,
         reflected: 0,
         definitions: 0,
+        shared: BTreeSet::new(),
     };
     let assembly = copies.assembly(assembly, false, 0)?;
     if copies.reflected != 0 {
@@ -95,7 +102,7 @@ impl Copies<'_> {
                 .collect();
             needed.extend(originals);
         }
-        let mut parts = Vec::new();
+        let mut parts = Parts::default();
         let mut definitions = Vec::new();
         let mut identities = Vec::new();
         let mut indices = BTreeMap::new();
@@ -114,51 +121,69 @@ impl Copies<'_> {
                         "mirrored assembly needs more than 100000 component definitions".to_owned(),
                     ));
                 }
-                let mut copy = own_data(part);
-                if mirrored {
-                    copy.name = format!("{} (mirrored)", part.name);
-                }
-                if let Some(sub) = &part.assembly {
-                    copy.assembly = Some(self.assembly(sub, mirrored, depth + 1)?);
-                } else if mirrored {
-                    if let Err(error) = reflect(&mut copy) {
-                        // Occurrences of this definition are left out by the writer. The design
-                        // then has at least the original, though nothing may place it.
-                        let mut kept = "";
-                        if let Entry::Vacant(original) = indices.entry((index, false)) {
-                            original.insert(parts.len());
-                            definitions.push(source.definitions.get(index).cloned().flatten());
-                            identities.push(source.identities.get(index).cloned().flatten());
-                            parts.push(own_data(part));
-                            kept = "; the component itself is kept, not mirrored and not placed";
+                // A leaf written as it is read is shared, not copied: an assembly's geometry
+                // and history are held once. A part that changes is copied: a mirrored one,
+                // one holding a sub-assembly, or one with configuration snapshots to drop.
+                let unchanged = !mirrored
+                    && part.assembly.is_none()
+                    && part
+                        .configuration_geometry
+                        .keys()
+                        .all(|key| dutchman_core::is_writer_key(key))
+                    && self.shared.insert(std::ptr::from_ref(part) as usize);
+                let copy = if unchanged {
+                    None
+                } else {
+                    let mut copy = own_data(part, mirrored);
+                    if mirrored {
+                        copy.name = format!("{} (mirrored)", part.name);
+                    }
+                    if let Some(sub) = &part.assembly {
+                        copy.assembly = Some(self.assembly(sub, mirrored, depth + 1)?);
+                    } else if mirrored {
+                        if let Err(error) = reflect(&mut copy) {
+                            // Occurrences of this definition are left out by the writer. The
+                            // design then has at least the original, though nothing may place it.
+                            let mut kept = "";
+                            if let Entry::Vacant(original) = indices.entry((index, false)) {
+                                original.insert(parts.len());
+                                definitions.push(source.definitions.get(index).cloned().flatten());
+                                identities.push(source.identities.get(index).cloned().flatten());
+                                parts.push(own_data(part, false));
+                                kept =
+                                    "; the component itself is kept, not mirrored and not placed";
+                            }
+                            self.report.push(
+                                Severity::Dropped,
+                                "placements",
+                                format!(
+                                    "{}: occurrences placed by a reflection are left out: {error}{kept}",
+                                    part.name
+                                ),
+                            );
+                            let bodies = part.ir.geometry.bodies.len() as u64;
+                            self.report.record_missing_geometry(MissingGeometry {
+                                name: format!("{} (mirrored)", part.name),
+                                bodies_missing: bodies,
+                                bodies,
+                                ..MissingGeometry::default()
+                            });
+                            continue;
                         }
-                        self.report.push(
-                            Severity::Dropped,
-                            "placements",
-                            format!(
-                                "{}: occurrences placed by a reflection are left out: {error}{kept}",
+                        if !part.ir.design.features.is_empty()
+                            || !part.ir.design.sketches.is_empty()
+                        {
+                            self.report.push(Severity::Degraded, "history", format!(
+                                "{}: mirrored definition written as imported geometry only; reflecting its feature history is not supported yet",
                                 part.name
-                            ),
-                        );
-                        let bodies = part.ir.geometry.bodies.len() as u64;
-                        self.report.record_missing_geometry(MissingGeometry {
-                            name: format!("{} (mirrored)", part.name),
-                            bodies_missing: bodies,
-                            bodies,
-                            ..MissingGeometry::default()
-                        });
-                        continue;
+                            ));
+                        }
+                        copy.ir.design.features.clear();
+                        copy.ir.design.sketches.clear();
+                        copy.ir.design.parameters.clear();
                     }
-                    if !part.ir.design.features.is_empty() || !part.ir.design.sketches.is_empty() {
-                        self.report.push(Severity::Degraded, "history", format!(
-                            "{}: mirrored definition written as imported geometry only; reflecting its feature history is not supported yet",
-                            part.name
-                        ));
-                    }
-                    copy.ir.design.features.clear();
-                    copy.ir.design.sketches.clear();
-                    copy.ir.design.parameters.clear();
-                }
+                    Some(copy)
+                };
                 indices.insert((index, mirrored), parts.len());
                 definitions.push(if mirrored {
                     None
@@ -171,7 +196,10 @@ impl Copies<'_> {
                 } else {
                     identity
                 });
-                parts.push(copy);
+                match copy {
+                    Some(copy) => parts.push(copy),
+                    None => parts.push_shared(&source.parts, index),
+                }
             }
         }
         let mut placements = source.placements.clone();
@@ -187,9 +215,15 @@ impl Copies<'_> {
                         self.reflected += 1;
                     }
                 }
-                // The writer drops these while preserving occurrence indices for joint paths.
+                // The writer drops these while preserving occurrence indices for joint paths. The
+                // report names their file, so they have to follow their part to its new place.
                 Err(_) => {
                     p.transform = t;
+                    p.part = indices
+                        .get(&(p.part, false))
+                        .or_else(|| indices.get(&(p.part, true)))
+                        .copied()
+                        .unwrap_or(usize::MAX);
                 }
             }
         }
@@ -223,7 +257,7 @@ impl Copies<'_> {
 
 /// A copy of a model without the parts it places. Those are prepared one by one: copying them
 /// here would keep a whole throwaway copy at every level.
-fn own_data(part: &Model) -> Model {
+fn own_data(part: &Model, mirrored: bool) -> Model {
     Model {
         ir: part.ir.clone(),
         fidelity: part.fidelity.clone(),
@@ -231,7 +265,15 @@ fn own_data(part: &Model) -> Model {
         source_file: part.source_file.clone(),
         assembly: None,
         source_step: part.source_step.clone(),
-        configuration_geometry: Default::default(),
+        // A mirrored definition keeps no history, so none with other components' steps either.
+        configuration_geometry: part
+            .configuration_geometry
+            .iter()
+            .filter(|(key, _)| !mirrored && dutchman_core::is_writer_key(key))
+            .map(|(key, ir)| (key.clone(), ir.clone()))
+            .collect(),
+        preview: None,
+        linked_copies: Default::default(),
         merge_bodies: part.merge_bodies,
         openscad: part.openscad.clone(),
     }
@@ -398,6 +440,116 @@ fn curve(source: &SolvedCurveGeometry) -> Reflected<SolvedCurveGeometry> {
     })
 }
 
+/// Whether a surface has only its construction to say its shape.
+fn unsolved(geometry: &SurfaceGeometry) -> bool {
+    matches!(
+        geometry.solved(),
+        None | Some(SolvedSurfaceGeometry::Unknown { .. })
+    )
+}
+
+/// Mirrors the constructions of `part` and returns the surfaces that keep theirs: walls swept
+/// along a curve, with no solved surface. Their base curves are mirrored with the other curves.
+/// A piece of a curve keeps its construction too: the whole curve is mirrored with the others and
+/// keeps its parameters. STEP needs the whole curve where the piece's solved form is a stretched
+/// circle or parabola. Every other construction describes a curve or surface that is mirrored
+/// in its solved form, so it is let go, with what only it was made from.
+fn reflect_constructions(part: &mut Model) -> Result<BTreeSet<SurfaceId>, Error> {
+    let geometry = &mut part.ir.geometry;
+    let mut swept = BTreeSet::new();
+    for row in &geometry.procedural_surfaces {
+        if let ProceduralSurfaceDefinition::Extrusion(wall) = row.definition() {
+            if wall.revision_form().is_none() {
+                swept.insert(row.id.as_str().to_owned());
+            }
+        }
+    }
+    let mut kept = BTreeSet::new();
+    let mut walls = BTreeSet::new();
+    for s in &mut geometry.surfaces {
+        let Some(construction) = s.geometry.procedural_construction() else {
+            continue;
+        };
+        if unsolved(&s.geometry) {
+            if swept.contains(construction.as_str()) {
+                kept.insert(construction.as_str().to_owned());
+                walls.insert(s.id.clone());
+            }
+        } else if let Some(solved) = s.geometry.solved().cloned() {
+            s.geometry = SurfaceGeometry::Solved(solved);
+        }
+    }
+    let mirrorable: BTreeSet<&CurveId> = geometry
+        .curves
+        .iter()
+        .filter(|c| {
+            c.geometry
+                .solved()
+                .is_some_and(|solved| curve(solved).is_ok())
+        })
+        .map(|c| &c.id)
+        .collect();
+    let pieces: BTreeSet<String> = geometry
+        .procedural_curves
+        .iter()
+        .filter(|row| match row.definition() {
+            ProceduralCurveDefinition::Subset(piece) => mirrorable.contains(piece.source()),
+            _ => false,
+        })
+        .map(|row| row.id.as_str().to_owned())
+        .collect();
+    for c in &mut geometry.curves {
+        if c.geometry
+            .procedural_construction()
+            .is_some_and(|id| !pieces.contains(id.as_str()))
+        {
+            if let Some(solved) = c.geometry.solved().cloned() {
+                c.geometry = CurveGeometry::Solved(solved);
+            }
+        }
+    }
+    // What still names its construction has no other shape: mirroring refuses it by name.
+    let named: BTreeSet<&str> = geometry
+        .surfaces
+        .iter()
+        .filter_map(|s| s.geometry.procedural_construction())
+        .map(|id| id.as_str())
+        .chain(
+            geometry
+                .curves
+                .iter()
+                .filter_map(|c| c.geometry.procedural_construction())
+                .map(|id| id.as_str()),
+        )
+        .collect();
+    let drop = geometry
+        .procedural_surfaces
+        .iter()
+        .map(|row| row.id.as_str())
+        .chain(geometry.procedural_curves.iter().map(|row| row.id.as_str()))
+        .filter(|id| !named.contains(id))
+        .map(str::to_owned)
+        .collect();
+    dutchman_core::drop_constructions(geometry, &drop).map_err(failure)?;
+    for row in &mut geometry.procedural_surfaces {
+        if !kept.contains(row.id.as_str()) {
+            continue;
+        }
+        row.edit_definition(|definition| -> Result<(), Error> {
+            let ProceduralSurfaceDefinition::Extrusion(wall) = definition else {
+                return Ok(());
+            };
+            let direction = FiniteVector3::new(flip_vector(wall.direction().get()))
+                .ok_or_else(|| failure("direction is not finite"))?;
+            wall.set_direction(direction);
+            let position = wall.native_position().map(point).transpose()?;
+            wall.set_native_position(position);
+            Ok(())
+        })?;
+    }
+    Ok(walls)
+}
+
 /// Mirrors the part across the YZ plane in its own carriers: points, curves and surfaces are
 /// rebuilt from mirrored parameters (no carrier holds a reflecting transform, which STEP
 /// readers refuse), and loops and faces are reoriented so every solid keeps outward faces
@@ -409,8 +561,15 @@ fn reflect(part: &mut Model) -> Result<(), Error> {
                 .ok_or_else(|| failure("point is not finite"))?,
         );
     }
+    let walls = reflect_constructions(part)?;
     let mut flipped = BTreeSet::new();
     for s in &mut part.ir.geometry.surfaces {
+        if walls.contains(&s.id) {
+            // Its base curve keeps its parameters and its direction is mirrored, which turns
+            // its normal against the solid, as for a free-form surface.
+            flipped.insert(s.id.clone());
+            continue;
+        }
         let basis = s
             .geometry
             .solved()
@@ -426,7 +585,14 @@ fn reflect(part: &mut Model) -> Result<(), Error> {
             .geometry
             .solved()
             .ok_or_else(|| failure(format!("curve {} has no solved carrier", c.id)))?;
-        c.geometry = CurveGeometry::Solved(curve(basis)?);
+        let mirrored = curve(basis)?;
+        c.geometry = match c.geometry.procedural_construction().cloned() {
+            Some(construction) => CurveGeometry::Procedural {
+                construction,
+                cache: Some(mirrored),
+            },
+            None => CurveGeometry::Solved(mirrored),
+        };
     }
     part.ir.geometry.pcurves.clear();
     for coedge in &mut part.ir.geometry.coedges {
@@ -621,5 +787,142 @@ mod tests {
         {
             assert_eq!(after.sense, reverse(before.sense));
         }
+    }
+
+    /// The cube placed once at `transform`.
+    fn placed(transform: [[f64; 4]; 3]) -> Assembly {
+        Assembly {
+            own_part: None,
+            parts: vec![crate::testing::cube()].into(),
+            definitions: Vec::new(),
+            identities: Vec::new(),
+            placements: vec![dutchman_core::Placement {
+                unproven: false,
+                hidden: false,
+                name: None,
+                part: 0,
+                transform,
+            }],
+            joints: Vec::new(),
+            left_out: Vec::new(),
+            held: Vec::new(),
+            joint_notes: Vec::new(),
+            stored_placements: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_unchanged_part_is_shared_and_a_mirrored_one_is_copied() {
+        let plain = placed(dutchman_core::placement::IDENTITY);
+        let admitted = prepare(&plain, true, &mut Report::default()).unwrap();
+        assert!(std::ptr::eq(&plain.parts[0], &admitted.parts[0]));
+
+        // Placed both ways, the original stays, shared, and its mirrored copy is added.
+        let mut both = placed(MIRROR_X);
+        both.placements
+            .extend(placed(dutchman_core::placement::IDENTITY).placements);
+        let admitted = prepare(&both, true, &mut Report::default()).unwrap();
+        assert_eq!(admitted.parts.len(), 2);
+        assert!(std::ptr::eq(&both.parts[0], &admitted.parts[0]));
+        assert!(!std::ptr::eq(&both.parts[0], &admitted.parts[1]));
+        assert_eq!(admitted.placements[1].part, 0);
+        let copy = format!("{} (mirrored)", both.parts[0].name);
+        assert_eq!(admitted.parts[admitted.placements[0].part].name, copy);
+
+        // Only placed mirrored, the copy is all there is: SolidCraft would show an original that
+        // nothing places as a body the source does not have.
+        let mirrored = placed(MIRROR_X);
+        let admitted = prepare(&mirrored, true, &mut Report::default()).unwrap();
+        assert_eq!(admitted.parts.len(), 1);
+        assert!(!std::ptr::eq(&mirrored.parts[0], &admitted.parts[0]));
+        assert_eq!(admitted.parts[admitted.placements[0].part].name, copy);
+    }
+
+    /// A part with engraved lettering, mirrored: the walls have only a construction, which is
+    /// mirrored with them. A piece of a curve stays a piece of the mirrored whole curve. Where
+    /// the whole curve can't be mirrored, the piece is mirrored in its solved form and the
+    /// construction goes, since no curve would own it any more.
+    #[test]
+    fn a_mirrored_part_keeps_swept_walls_and_no_unowned_construction() {
+        use serde_json::{json, Value};
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../dutchman-core/tests/fixtures/synthetic_cube.ipt");
+        let mut model = dutchman_core::read(
+            dutchman_core::Format::InventorPart,
+            &path,
+            &mut Report::default(),
+        )
+        .unwrap();
+        let wall = model.ir.geometry.faces[0].surface.as_str().to_owned();
+        let edge = model.ir.geometry.edges[0].curve().unwrap().to_string();
+        let other = model.ir.geometry.edges[1].curve().unwrap().to_string();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let geometry = &mut wire["geometry"];
+        let copied = |geometry: &Value, of: &str, name: String| {
+            let curves = geometry["curves"].as_array().unwrap();
+            let mut row = curves.iter().find(|c| c["id"] == of).unwrap().clone();
+            row["id"] = json!(name);
+            row
+        };
+        let directrix = copied(geometry, &edge, format!("{wall}:directrix"));
+        let whole = copied(geometry, &edge, format!("{edge}:whole"));
+        let mut lost = copied(geometry, &other, format!("{other}:lost"));
+        lost["geometry"] = json!({"kind": "solved", "value": {"kind": "unknown"}});
+        let curves = geometry["curves"].as_array_mut().unwrap();
+        curves.push(directrix);
+        curves.push(whole);
+        curves.push(lost);
+        for row in geometry["surfaces"].as_array_mut().unwrap() {
+            if row["id"] == json!(wall) {
+                row["geometry"] = json!({"kind": "solved", "value": {"kind": "unknown"}});
+            }
+        }
+        geometry["procedural_surfaces"] = json!([{"id": format!("{wall}:construction"),
+            "surface": wall, "definition": {"kind": "extrusion",
+                "directrix": format!("{wall}:directrix"),
+                "direction": {"x": 2.0, "y": 0.5, "z": -1.0}}}]);
+        let piece = |of: &str, source: String| {
+            json!({"id": format!("{of}:construction"), "curve": of, "definition": {
+                "kind": "subset", "source": source, "parameter_range": [0.0, 10.0], "sense": true}})
+        };
+        geometry["procedural_curves"] = json!([
+            piece(&edge, format!("{edge}:whole")),
+            piece(&other, format!("{other}:lost"))
+        ]);
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let sense = model.ir.geometry.faces[0].sense;
+        let curves = model.ir.geometry.curves.len();
+
+        reflect(&mut model).unwrap();
+        let geometry = &model.ir.geometry;
+        assert_eq!(geometry.faces[0].sense, reverse(sense));
+        let [kept] = geometry.procedural_curves.as_slice() else {
+            panic!("one piece keeps its construction");
+        };
+        assert_eq!(kept.id.as_str(), format!("{edge}:construction"));
+        assert_eq!(
+            geometry.curves.len(),
+            curves - 1,
+            "only the lost curve goes"
+        );
+        assert!(!geometry
+            .curves
+            .iter()
+            .any(|c| c.id.as_str().ends_with(":lost")));
+        let [row] = geometry.procedural_surfaces.as_slice() else {
+            panic!("the wall keeps its construction");
+        };
+        let ProceduralSurfaceDefinition::Extrusion(swept) = row.definition() else {
+            panic!("the wall stays swept");
+        };
+        assert_eq!(unit(swept.direction().get()), [-2.0, 0.5, -1.0]);
+        let at = |id: &str| {
+            let curve = geometry.curves.iter().find(|c| c.id.as_str() == id);
+            curve.unwrap().geometry.solved().cloned()
+        };
+        assert_eq!(at(swept.directrix().as_str()), at(&edge));
+        assert_eq!(at(&format!("{edge}:whole")), at(&edge));
+        // Every construction has its owner, or the design can't be written.
+        dutchman_core::ir_wire::to_string(&model.ir).unwrap();
     }
 }

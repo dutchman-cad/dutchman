@@ -25,14 +25,15 @@ pub(crate) fn sphere(
     let center = v3(definition.get("center")).ok_or("its center is malformed")?;
     let radius = length(definition.get("radius"), "radius")?;
     let operation = operation(definition.get("op"))?;
-    Ok(primitive(
+    primitive(
         feature,
+        definition,
         ctx,
         operation,
         "sphere",
         "Sphere",
         json!({"center": center, "radius": mm(radius)}),
-    ))
+    )
 }
 
 /// Maps a torus feature whose operation is `definition`.
@@ -52,14 +53,15 @@ pub(crate) fn torus(
     let major = length(definition.get("major_radius"), "major radius")?;
     let minor = length(definition.get("minor_radius"), "minor radius")?;
     let operation = operation(definition.get("op"))?;
-    Ok(primitive(
+    primitive(
         feature,
+        definition,
         ctx,
         operation,
         "torus",
         "Torus",
         json!({"center": center, "major": mm(major), "minor": mm(minor)}),
-    ))
+    )
 }
 
 /// Maps a coil feature whose operation is `definition`: a section swept along a helix.
@@ -207,7 +209,7 @@ pub(crate) fn coil(
         }
     }
     let Some(inner) = inner else {
-        return Ok(primitive(feature, ctx, operation, "coil", "Coil", fields));
+        return primitive(feature, definition, ctx, operation, "coil", "Coil", fields);
     };
     if operation != "new_body" || shape != "circular" || inner >= size {
         return Err("its hollow section is malformed".to_owned());
@@ -224,7 +226,7 @@ pub(crate) fn coil(
         hollow.insert("section_size".to_owned(), json!(mm(inner)));
     }
     let earlier_bodies = ctx.builds;
-    let mut outer = primitive(feature, ctx, operation, "coil", "Coil", fields);
+    let mut outer = primitive(feature, definition, ctx, operation, "coil", "Coil", fields)?;
     // The cut names the outer coil's body, so it leaves every other body alone.
     match outer.get("body_names") {
         Some(names) => {
@@ -250,7 +252,7 @@ pub(crate) fn coil(
     }
     // The cut comes last and keeps the source name, so later features follow both.
     ctx.extra.push(outer);
-    Ok(primitive(feature, ctx, "cut", "coil", "Coil", hollow))
+    primitive(feature, definition, ctx, "cut", "coil", "Coil", hollow)
 }
 
 /// SolidCraft 0.19 measures start angles from world X projected normal to the axis.
@@ -339,15 +341,16 @@ pub(crate) fn block(
     let (low, extent) = box_bounds(definition)?;
     let operation = operation(definition.get("op"))?;
     let [length_x, width_y, height_z] = extent;
-    Ok(primitive(
+    primitive(
         feature,
+        definition,
         ctx,
         operation,
         "box",
         "Box",
         json!({"corner": low, "length": mm(length_x), "width": mm(width_y),
                "height": mm(height_z)}),
-    ))
+    )
 }
 
 /// The feature frame of a placed primitive (`kind` names it in reasons): three rows of a 3×4
@@ -402,14 +405,15 @@ pub(crate) fn placed(
     let operation = operation(definition.get("op"))?;
     if kind == "cylinder" {
         let radius = length(solid.get("radius"), "radius")?;
-        return Ok(primitive(
+        return primitive(
             feature,
+            definition,
             ctx,
             operation,
             "cylinder",
             "Cylinder",
             json!({"base": base, "axis": axis, "radius": mm(radius), "height": mm(height)}),
-        ));
+        );
     }
     if !crate::VersionGate::ConePrimitive.supported(ctx.target_version) {
         return Err(format!(
@@ -426,25 +430,30 @@ pub(crate) fn placed(
     if bottom == 0.0 && top == 0.0 {
         return Err("its radii are malformed".to_owned());
     }
-    Ok(primitive(
+    primitive(
         feature,
+        definition,
         ctx,
         operation,
         "cone",
         "Cone",
         json!({"base": base, "axis": axis, "radius": mm(bottom), "top_radius": mm(top),
                "height": mm(height)}),
-    ))
+    )
 }
 
+/// Writes the feature. A coil keeps the bodies its Boolean names as its own `targets`; the other
+/// kinds have no such field, and SolidCraft reads the feature's `participants` for them.
 fn primitive(
     feature: &Value,
+    definition: &Value,
     ctx: &mut Context,
     operation: &'static str,
     kind: &str,
     default_name: &str,
     fields: Value,
-) -> Value {
+) -> Result<Value, String> {
+    let targets = super::targets::listed(feature, definition, ctx)?;
     let body_names = body_names(feature, ctx, operation);
     let id = ctx.id();
     ctx.builds = true;
@@ -460,8 +469,16 @@ fn primitive(
         if let Some(names) = body_names {
             out.insert("body_names".to_owned(), json!(names));
         }
+        if let Some(targets) = targets {
+            let field = if kind == "coil" {
+                "targets"
+            } else {
+                "participants"
+            };
+            out.insert(field.to_owned(), json!(targets));
+        }
     }
-    out
+    Ok(out)
 }
 
 fn length(value: Option<&Value>, what: &str) -> Result<f64, String> {

@@ -593,7 +593,14 @@ fn an_unreadable_archive_suggests_recovery_in_text_and_json() {
     assert_eq!(report["error"]["stage"], "decode");
     assert_eq!(report["error"]["upstream"], "cadmpeg");
     let message = report["error"]["message"].as_str().unwrap();
-    assert_text_error_with_progress(&text, &input, &format!("dutchman: {message}"));
+    // A damaged archive also gets the way out for someone who still has the design in Fusion.
+    assert_eq!(
+        stderr.lines().collect::<Vec<_>>(),
+        [
+            format!("dutchman: {message}"),
+            format!("dutchman: {}", dutchman::fusion_advice::HINT),
+        ]
+    );
     assert!(!output.exists());
 }
 
@@ -722,6 +729,30 @@ fn convert_leaves_no_file_when_the_input_has_no_geometry() {
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("no geometry could be read"), "{stderr}");
+    assert!(!output.exists(), "no output file is created on failure");
+}
+
+#[test]
+fn convert_says_a_design_without_geometry_is_empty_in_text_and_json() {
+    let _integration_test = crate::parallel_test();
+    let input = fixture("empty_export.step");
+    let output = scratch("no-shapes.solidcraft");
+
+    let text = dutchman(&["convert", &input, output.to_str().unwrap()]);
+    assert_eq!(text.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&text.stderr);
+    assert!(stderr.contains("contains no shapes"), "{stderr}");
+
+    let out = dutchman(&["convert", "--json", &input, output.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let report = json_of(&out);
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["error"]["cause"], "empty_export");
+    assert_eq!(report["error"]["stage"], "input");
+    assert!(report["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("contains no shapes"));
     assert!(!output.exists(), "no output file is created on failure");
 }
 
@@ -1223,8 +1254,10 @@ fn formats_describes_the_included_board_module() {
             ".PrjPcb",
             ".kicad_pcb",
             "bundled with the app and command-line packages",
-            "KiCad 9 and 10",
-            "20241229",
+            "KiCad 4 to 10",
+            "Eagle `.brd` (also from Fusion Electronics)",
+            "IPC-2581",
+            "ODB++",
         ] {
             assert!(text.contains(expected), "missing {expected}: {text}");
         }
@@ -3770,28 +3803,31 @@ fn neutral_view_curves_keep_placement_visibility_and_source_layers() {
     assert!(text.contains("2\nVIEW_0_Front_CENTER\n70\n0\n62\n7\n6\nCENTER\n"));
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn an_estimate_above_free_memory_does_not_refuse() {
     let _integration_test = crate::parallel_test();
-    let Some(available) = dutchman::choices::available_memory() else {
-        return;
-    };
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("synthetic.step");
     let output = dir.path().join("never-written.sc");
-    // Sparse metadata is enough for the estimator; no design bytes are read or allocated.
-    std::fs::File::create(&input)
-        .unwrap()
-        .set_len(available.saturating_add(2_000_000_000))
-        .unwrap();
-    let out = dutchman(&[
-        "convert",
-        input.to_str().unwrap(),
-        output.to_str().unwrap(),
-        "--preset",
-        "full",
-        "--json",
-    ]);
+    // The estimator takes the file's size and the stated free memory; no design bytes are read.
+    let file = std::fs::File::create(&input).unwrap();
+    file.set_len(dutchman_core::MAX_INPUT_BYTES + 1).unwrap();
+    drop(file);
+    let out = dutchman_with(
+        &[
+            "convert",
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            "--preset",
+            "full",
+            "--json",
+        ],
+        &[
+            ("DUTCHMAN_TEST_MEMORY", "100000000,500000000"),
+            ("DUTCHMAN_SOLIDCRAFT_SEARCH", "none"),
+        ],
+    );
     assert_eq!(
         out.status.code(),
         Some(1),
@@ -4485,7 +4521,8 @@ fn diagnose_ranks_the_failing_part_first_and_part_reproduces_it_alone() {
         .unwrap()
         .contains(&format!("--part {first}")));
 
-    // That part alone fails; the others convert.
+    // That part alone fails; the others convert, and none of them is blamed for the link whose
+    // shape is not read. A part without geometry of its own is refused, never written empty.
     let scratch = tempfile::tempdir().unwrap();
     for (number, _) in &names {
         let output = scratch.path().join(format!("part{number}.sc"));
@@ -4511,7 +4548,17 @@ fn diagnose_ranks_the_failing_part_first_and_part_reproduces_it_alone() {
         if failing.contains(number) {
             assert_eq!(result["ok"], false, "{result}");
             assert_eq!(result["error"]["kind"], "restate");
-        } else if !is_container {
+        } else if is_container {
+            assert_eq!(result["ok"], false, "part {number}: {result}");
+            assert!(
+                matches!(
+                    result["error"]["kind"].as_str(),
+                    Some("assembly" | "no_geometry")
+                ),
+                "part {number}: {result}"
+            );
+            assert!(!output.exists());
+        } else {
             assert_eq!(result["ok"], true, "part {number}: {result}");
             assert!(output.is_file());
         }
@@ -5103,10 +5150,12 @@ fn a_conversion_the_machine_cannot_finish_stops_early_naming_the_largest_parts()
     assert!(stderr.contains("dutchman diagnose"), "{stderr}");
     assert!(stderr.contains("--part N"), "{stderr}");
     assert!(!output.exists());
-    // The override converts anyway; so does converting one part.
+    // The override converts anyway; so does converting one part. The whole design lacks a
+    // linked file and the shape of a link that shows another link, the part alone does not.
     let mut forced = args.to_vec();
     forced.push("--no-memory-check");
-    assert!(dutchman_with(&forced, &env).status.success());
+    assert_eq!(dutchman_with(&forced, &env).status.code(), Some(3));
+    assert!(output.is_file());
     let mut one = args.to_vec();
     one.extend(["--part", leaf.as_str()]);
     assert!(dutchman_with(&one, &env).status.success());
@@ -5451,8 +5500,10 @@ fn automatic_assembly_workers_use_the_synthetic_free_memory_budget() {
         ],
         &[("DUTCHMAN_TEST_MEMORY", "100000000,500000000")],
     );
-    assert!(
-        out.status.success(),
+    // The design is written; the shape of a link that shows another link is not read yet.
+    assert_eq!(
+        out.status.code(),
+        Some(3),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
@@ -7100,6 +7151,87 @@ fn convert_all_preserves_colliding_outputs_and_reports_the_rename() {
                 requested.to_str().unwrap()
             );
             assert!(dutchman::batch::text(&report, false).contains("saved as"));
+        }
+    }
+}
+
+/// Written out, an assembly without its part files would be an empty design that looks
+/// finished.
+#[test]
+fn an_assembly_without_any_of_its_part_files_is_refused() {
+    let _integration_test = crate::parallel_test();
+    for (assembly, part) in [
+        ("freecad-1.1.4-A01/A01a.FCStd", "P01a"),
+        ("alibre-asm-cc0/asm_two.AD_ASM", "asm_box"),
+    ] {
+        if assembly.ends_with(".FCStd") && !cfg!(feature = "freecad") {
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // Parts are also looked for in the folders above the assembly's own.
+        let folder = dir.path().join("a/b/c/d");
+        std::fs::create_dir_all(&folder).unwrap();
+        let input = folder.join(std::path::Path::new(assembly).file_name().unwrap());
+        std::fs::copy(fixture(assembly), &input).unwrap();
+        let mut targets = vec![("solidcraft", "sc")];
+        if cfg!(feature = "freecad") {
+            targets.push(("freecad", "FCMacro"));
+        }
+        for (target, extension) in targets {
+            let output = dir.path().join(format!("assembly.{extension}"));
+            let out = dutchman(&[
+                "convert",
+                input.to_str().unwrap(),
+                output.to_str().unwrap(),
+                "--to",
+                target,
+                "--no-verify",
+                "--no-memory-check",
+                "--json",
+                "--quiet",
+            ]);
+            let report = json_of(&out);
+            assert_eq!(out.status.code(), Some(1), "{assembly}: {report}");
+            assert_eq!(report["ok"], false, "{assembly}: {report}");
+            let message = report["error"]["message"].as_str().unwrap();
+            assert!(
+                message.contains("none of the assembly's parts could be found or read"),
+                "{assembly}: {message}"
+            );
+            assert!(message.contains(part), "{assembly}: {message}");
+            assert!(!output.exists(), "{assembly}: {target}");
+        }
+    }
+}
+
+#[test]
+fn fusion_exporter_hint_is_text_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("unreadable.f3d");
+    std::fs::write(&input, b"synthetic unreadable archive").unwrap();
+    for flags in [
+        vec![],
+        vec!["--json"],
+        vec!["--quiet"],
+        vec!["--json", "--quiet"],
+    ] {
+        let mut args = vec!["convert", input.to_str().unwrap(), "--no-verify"];
+        args.extend(flags.iter().copied());
+        let out = dutchman(&args);
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            stderr.matches(dutchman::fusion_advice::HINT).count(),
+            usize::from(flags.is_empty()),
+            "{stderr}"
+        );
+        if flags.contains(&"--json") {
+            let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(report["ok"], false);
+            assert_eq!(
+                report["fusion_exporter"]["install_command"],
+                "dutchman addin install fusion"
+            );
         }
     }
 }

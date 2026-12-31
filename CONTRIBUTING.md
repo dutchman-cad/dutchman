@@ -4,9 +4,12 @@ Thank you for helping. Dutchman converts native CAD files into SolidCraft design
 native files is done by [cadmpeg](https://github.com/cadmpeg/cadmpeg). Bug reports, small
 synthetic test files and pull requests are all welcome.
 
+[@raykholo](https://github.com/raykholo) maintains Dutchman and decides what is merged; see [MAINTAINERS.md](MAINTAINERS.md).
+
 ## Where to start
 
-Open a pull request when you're ready. For a bigger change, a short comment on the issue first
+Issues aren't assigned or claimed here, so there's no need to ask for one: open a pull request
+when you're ready. For a bigger change, a short comment on the issue first
 helps avoid two people building the same thing; it isn't a reservation.
 
 Pick a CAD program below, then an unchecked item on its parent issue, and open a pull

@@ -644,12 +644,13 @@ fn solidworks_assembly_resolves_parts_and_keeps_reader_losses() {
             .count(),
         1
     );
+    // The file is the assembly container, so its components are placed directly.
     let assembly = model.assembly.unwrap();
-    let parts = assembly.parts[0].assembly.as_ref().unwrap();
-    assert_eq!(parts.placements.len(), 2);
-    assert_eq!(parts.parts.len(), 1);
+    assert_eq!(assembly.placements.len(), 2);
+    assert_eq!(assembly.parts.len(), 1);
+    assert!(assembly.parts[0].assembly.is_none());
     assert_eq!(
-        parts.placements[1].transform,
+        assembly.placements[1].transform,
         [
             [0.0, -1.0, 0.0, 30.0],
             [1.0, 0.0, 0.0, 0.0],
@@ -1201,5 +1202,32 @@ fn a_fusion_file_cut_anywhere_says_it_looks_incomplete_and_to_export_again() {
                 "cut at {cut}: '{word}' in: {message}"
             );
         }
+    }
+}
+
+/// Fusion counts the limits of a joint from its angle offset, and the pinned cadmpeg states them
+/// that way. One with cadmpeg #5006 counts them from where the two frames coincide and in its own
+/// sense, here -80 to 10 degrees. So this fails when the pin moves to it: the writers then have to
+/// count from the offset themselves, in the same merge, or a written range is off by the offset
+/// (Dutchman #1942).
+#[test]
+fn the_pin_states_a_joints_limits_from_its_angle_offset() {
+    let path = fixture("joint_revolute_angle_offset_limits.f3d");
+    let model = read(Format::FusionArchive, &path, &mut Report::default()).unwrap();
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let limits: Vec<&serde_json::Value> = wire["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|feature| {
+            feature.pointer("/definition/operation/value/kind/value/limits/0/limits")
+        })
+        .collect();
+    let [limits] = limits.as_slice() else {
+        panic!("one joint with limits: {limits:?}")
+    };
+    for (end, expected) in [("min", -30.0), ("max", 60.0)] {
+        let found = limits[end]["value"].as_f64().unwrap().to_degrees();
+        assert!((found - expected).abs() < 1e-6, "{limits}");
     }
 }
