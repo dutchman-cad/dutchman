@@ -436,9 +436,11 @@ fn primitives_and_partial_primitive_revolves_share_the_input_target_proof() {
             .unwrap()
             .unwrap();
             assert_eq!(piece.revolve["value"]["op"], "cut");
+            assert_eq!(piece.revolve["value"]["proven_target"], "a");
         } else {
             let (row, _) = super::project(&value, "consumer", &plan, &binder).unwrap();
             assert_eq!(row["value"]["op"], "cut");
+            assert_eq!(row["value"]["proven_target"], "a");
         }
         let mut multiple = Plan::new(&empty).unwrap();
         multiple.input_topologies = vec![json!({"input_of":"consumer","bodies":["a","b"]})];

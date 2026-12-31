@@ -205,7 +205,7 @@ pub(super) fn piece(
     // their own parameters.
     binder.take();
     let Frame { origin, x, z, .. } = frame(value)?;
-    let (op, None) = scope(value, feature, plan)? else {
+    let (op, None, proven_target) = scope(value, feature, plan)? else {
         return Err("a Boolean targeting only some input bodies is not supported yet".into());
     };
     let positive = |stated: Option<&Value>, what: &str| {
@@ -257,19 +257,21 @@ pub(super) fn piece(
         x[2] * z[0] - x[0] * z[2],
         x[0] * z[1] - x[1] * z[0],
     ];
+    let mut revolve = json!({
+        "construction": {"kind": "resolved", "value": {
+            "profile": {"kind": "sketch", "value": sketch},
+            "axis": {"origin": xyz(origin), "direction": xyz(z)},
+            "extent": {"kind": "one_sided",
+                "termination": {"kind": "angle", "angle": longitude}}}},
+        "op": op});
+    carry(&mut revolve, proven_target);
     Ok(Some(Piece {
         sketch: json!({"id": sketch, "name": name, "profiles": [boundary],
             "placement": {"kind": "resolved", "frame": {
                 "origin": xyz(origin), "normal": xyz(normal), "u_axis": xyz(x)}}}),
         entities,
         bound,
-        revolve: json!({"kind": "revolve", "value": {
-            "construction": {"kind": "resolved", "value": {
-                "profile": {"kind": "sketch", "value": sketch},
-                "axis": {"origin": xyz(origin), "direction": xyz(z)},
-                "extent": {"kind": "one_sided",
-                    "termination": {"kind": "angle", "angle": longitude}}}},
-            "op": op}}),
+        revolve: json!({"kind": "revolve", "value": revolve}),
     }))
 }
 
@@ -360,15 +362,27 @@ fn sweep(body: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Resul
     }
 }
 
-/// The Boolean of the primitive `value`, and the bodies it is limited to.
-fn scope(value: &Value, feature: &str, plan: &Plan) -> Result<boolean_scope::Scope, String> {
+/// A Boolean, the bodies it is limited to, and the one body of its stored input state where its
+/// target list is unread.
+type Scope<'p> = (&'static str, Option<Value>, Option<&'p str>);
+
+/// The Boolean of the primitive `value` and what it changes.
+fn scope<'p>(value: &Value, feature: &str, plan: &'p Plan) -> Result<Scope<'p>, String> {
     let output = value.get("output").ok_or("its result is malformed")?;
     match boolean_scope::named(output, feature, plan)? {
-        Some(scope) => Ok(scope),
+        Some((op, targets)) => Ok((op, targets, None)),
         None => {
+            let proven_target = super::ops::proven_solid_target(output, feature, plan);
             let output = super::ops::settle_stored_body(output, feature, plan);
-            Ok((super::ops::required_op(&output)?, None))
+            Ok((super::ops::required_op(&output)?, None, proven_target))
         }
+    }
+}
+
+/// Adds the proven target, if any, to the fields of a history row.
+fn carry(row: &mut Value, proven_target: Option<&str>) {
+    if let (Some(body), Some(fields)) = (proven_target, row.as_object_mut()) {
+        fields.insert("proven_target".into(), json!(body));
     }
 }
 
@@ -401,7 +415,7 @@ pub(super) fn project(
             .and_then(|v| binder.number(v))
     };
     let radial = |v: &Value| radial(v, binder);
-    let (op, targets) = scope(value, feature, plan)?;
+    let (op, targets, proven_target) = scope(value, feature, plan)?;
     let mut row = match label {
         "sphere" | "torus" => {
             if bounds(label, body, binder)?.is_some() {
@@ -461,6 +475,7 @@ pub(super) fn project(
     };
     if let Some(fields) = row.get_mut("value") {
         boolean_scope::insert(fields, targets);
+        carry(fields, proven_target);
     }
     Ok((row, Vec::new()))
 }
