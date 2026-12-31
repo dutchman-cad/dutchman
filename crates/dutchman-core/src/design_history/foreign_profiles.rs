@@ -65,9 +65,7 @@ pub(crate) fn row(held: &Topology, by: &Placement3x4, feature: &str) -> Option<V
     let outward = outward?;
     for body in &mut held.bodies {
         body.transform = Transform::affine(compose(by, &placement(body.transform.as_ref())));
-        if body.transform.is_none() {
-            return None;
-        }
+        body.transform?;
     }
     let mut row = super::states::sampled(&held)?;
     let fields = row.as_object_mut()?;
