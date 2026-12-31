@@ -91,8 +91,9 @@ pub(crate) const STEP_IDLE: (f64, f64) = (1e-7, 1e-6);
 pub(crate) const STEP_CHANGE_RELATIVE: f64 = 1e-6;
 
 /// A body the source stores with an area and without a volume: the relative difference in area,
-/// beyond the error stated for it, up to which a replayed body can be the same one. SolidCraft
-/// integrates the area on the exact surfaces, so only rounding separates the two.
+/// beyond the error stated for it, up to which a replayed body can be the same one. Only rounding
+/// separates the two where SolidCraft measures on the exact surfaces. Where it measures its mesh,
+/// the area of a curved body is off by more, and the comparison says nothing.
 pub(crate) const STORED_AREA_RELATIVE: f64 = 1e-6;
 
 /// The largest error, as a share of it, a stored area may have to count for anything.

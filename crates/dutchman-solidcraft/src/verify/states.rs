@@ -1117,6 +1117,37 @@ mod tests {
     }
 
     #[test]
+    fn every_body_without_a_box_has_to_agree_in_what_is_known_of_it() {
+        // One body has a volume and no box, the other only an area.
+        let (sound, far) = cube_at(50.0);
+        let sound = MeasuredBody {
+            bounds: None,
+            centroid: None,
+            ..sound
+        };
+        let (open, got) = unconfirmed(700.0);
+        let replay = [got, far];
+        // The first fits both replayed bodies, and has to leave the one the second needs.
+        assert_eq!(
+            against(&[sound.clone(), open.clone()], &replay),
+            Agreement::Compatible
+        );
+        // The area of one body doesn't excuse the volume of another.
+        let mut other = sound.clone();
+        other.volume = Some((900.0, 0.001));
+        assert!(why(against(&[other, open.clone()], &replay)).contains("volume is 1000"));
+        // Nor does it stand for a body of which nothing is known, or whose own area is off.
+        let mut unknown = open.clone();
+        unknown.area = None;
+        assert_eq!(
+            against(&[open.clone(), unknown], &replay),
+            Agreement::Unknown
+        );
+        let (off, _) = unconfirmed(650.0);
+        assert_eq!(against(&[open, off], &replay), Agreement::Unknown);
+    }
+
+    #[test]
     fn a_stored_volume_decides_without_the_area() {
         let (mut want, mut got) = unconfirmed(600.0);
         want.volume = Some((900.0, 0.001));
