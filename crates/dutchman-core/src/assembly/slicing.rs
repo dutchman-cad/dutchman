@@ -12,6 +12,27 @@ use crate::{History, ModelIr};
 /// The arena of history bodies: bodies only an earlier history state holds.
 const HISTORY_BODIES: &str = "history_bodies";
 
+/// Dependency rows only, never a full document. No Deref or conversion to Value is offered:
+/// a step mapper cannot accept a view that has lost numbers and stored states.
+pub(crate) struct BodyRows {
+    document: Value,
+}
+
+impl BodyRows {
+    pub(crate) fn new(document: Value) -> Self {
+        Self { document }
+    }
+
+    pub(super) fn index(&self) -> Result<Index<'_>, String> {
+        Index::names_only(&self.document)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn document(&self) -> &Value {
+        &self.document
+    }
+}
+
 /// The rows component slices are taken from: the document's own, and the history rows projected
 /// from it, which stay shared with the model.
 pub(super) struct Source {
@@ -159,6 +180,7 @@ pub(super) struct Refused {
 }
 
 pub(super) struct Index<'a> {
+    names_only: bool,
     pub document: &'a Value,
     /// A model holding only the entries the topology rows share, for reading a row whole.
     shared: Value,
@@ -219,6 +241,7 @@ impl<'a> Index<'a> {
         }
         Self {
             document,
+            names_only: false,
             shared: Value::Null,
             worlds: super::worlds::Worlds::of_document(document),
             rows: BTreeMap::new(),
@@ -291,6 +314,22 @@ impl<'a> Index<'a> {
             index.arena("features", rows);
         }
         index
+    }
+
+    /// The only entry for reduced body rows. Full-document readers cannot accept BodyRows.
+    pub fn names_only(document: &'a Value) -> Result<Self, String> {
+        let mut index = Self::value(document)?;
+        index.names_only = true;
+        Ok(index)
+    }
+
+    /// Refuse numeric readers before they can mistake a dropped value for an absent fact.
+    pub fn require_numbers(&self, what: &str) -> Result<(), String> {
+        if self.names_only {
+            Err(format!("cannot read {what}: names-only body rows left out geometry numbers and attribute values; use the full document"))
+        } else {
+            Ok(())
+        }
     }
 
     pub fn value(document: &'a Value) -> Result<Self, String> {

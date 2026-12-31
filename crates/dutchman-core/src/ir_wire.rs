@@ -9,6 +9,7 @@
 //! from the design layer (`design_history::project`), and `from_value` leaves them out again.
 
 use cadmpeg_ir::CadIr;
+use serde::ser::Error as _;
 use serde_json::Value;
 
 /// `ir` as a JSON document.
@@ -33,12 +34,42 @@ pub fn to_value_with_report(
 /// # Errors
 /// Returns an error if the document cannot be serialized.
 pub fn model_to_value(ir: &crate::ModelIr) -> Result<Value, serde_json::Error> {
-    let history = ir.history();
-    let rows = match std::sync::Arc::try_unwrap(history) {
+    with_rows(ir, history_rows(ir))
+}
+
+fn history_rows(ir: &crate::ModelIr) -> Option<Value> {
+    match std::sync::Arc::try_unwrap(ir.history()) {
         Ok(own) => own.into_rows(),
         Err(shared) => shared.rows().cloned(),
-    };
-    with_rows(ir, rows)
+    }
+}
+
+pub(crate) use crate::assembly::slicing::BodyRows;
+
+/// The rows of [`shapes_to_value`], to look up which of them some bodies are made of. The rows
+/// of the geometry and of the attributes hold their texts only: they are followed by the names
+/// in them, and the part is built from the typed document.
+///
+/// # Errors
+/// Returns an error if the document cannot be serialized.
+pub(crate) fn body_rows(ir: &CadIr) -> Result<BodyRows, serde_json::Error> {
+    let mut model = serde_json::to_value(&ir.model)?;
+    if let Some(Value::Array(rows)) = model.get_mut("attributes") {
+        let whole = std::mem::take(rows);
+        *rows = whole
+            .into_iter()
+            .filter_map(crate::ir_texts::only_texts)
+            .collect();
+    }
+    // Values are moved in: `json!` would copy each of them.
+    let mut document = serde_json::Map::new();
+    document.insert(
+        "geometry".to_owned(),
+        crate::ir_texts::to_texts(&ir.geometry)?
+            .unwrap_or_else(|| Value::Object(Default::default())),
+    );
+    document.insert("model".to_owned(), model);
+    Ok(BodyRows::new(Value::Object(document)))
 }
 
 /// The geometry and the model rows of `ir` as [`to_value`] states them, without the history rows
@@ -60,7 +91,7 @@ pub fn shapes_to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
 /// # Errors
 /// Returns an error if the document cannot be serialized.
 pub fn with_rows(ir: &CadIr, rows: Option<Value>) -> Result<Value, serde_json::Error> {
-    Ok(finished(ir, serde_json::to_value(ir)?, rows))
+    finished(ir, serde_json::to_value(ir)?, rows)
 }
 
 /// [`with_rows`] without the records of the stored states: an evaluation is there for what it
@@ -93,43 +124,48 @@ pub fn without_states(ir: &CadIr, rows: Option<Value>) -> Result<Value, serde_js
     if let Some(design) = document.get_mut("design").and_then(Value::as_object_mut) {
         design.insert("evaluations".to_owned(), Value::Array(evaluated));
     }
-    Ok(finished(ir, document, rows))
+    finished(ir, document, rows)
 }
 
 /// `document`, the JSON of `ir`, with the rows its readers expect beside the document's own.
-fn finished(ir: &CadIr, mut document: Value, rows: Option<Value>) -> Value {
+fn finished(
+    ir: &CadIr,
+    mut document: Value,
+    rows: Option<Value>,
+) -> Result<Value, serde_json::Error> {
     if let (Some(model), Some(Value::Object(rows))) = (
         document.get_mut("model").and_then(Value::as_object_mut),
         rows,
     ) {
         model.extend(rows);
     }
-    parameter_history(ir, &mut document);
+    parameter_history(ir, &mut document)?;
     onshape_history(&mut document);
-    let joints = design_joints(&mut document);
+    let joints = design_joints(&mut document)?;
     if let (Some(model), false) = (
         document.get_mut("model").and_then(Value::as_object_mut),
         joints.is_empty(),
     ) {
         model.insert("assembly_joints".to_owned(), Value::Array(joints));
     }
-    document
+    Ok(document)
 }
 
 /// Parameter rows use the same complete scope read as the parameter list and binder.
 /// Angles in the model-history view are radians; the public list uses degrees.
-fn parameter_history(ir: &CadIr, document: &mut Value) {
+fn parameter_history(ir: &CadIr, document: &mut Value) -> Result<(), serde_json::Error> {
     if ir.design.parameters.is_empty() {
-        return;
+        return Ok(());
     }
     // Read from the document built so far: ReadView::new would serialize it again. The view
     // borrows nothing, so the document is lent to it instead of copied.
     let view = crate::ir_read::ReadView::from_document(std::mem::take(document));
-    let rows = parameter_rows(ir, &view);
-    *document = view.into_document();
+    let rows = parameter_rows(ir, &view).map_err(serde_json::Error::custom)?;
+    *document = view.into_document().map_err(serde_json::Error::custom)?;
     if let Some(model) = document.get_mut("model").and_then(Value::as_object_mut) {
         model.insert("parameters".to_owned(), Value::Array(rows));
     }
+    Ok(())
 }
 
 /// The parameter rows the JSON view of `ir` states, or `None` when it states none.
@@ -138,12 +174,13 @@ pub(crate) fn parameters(ir: &CadIr) -> Result<Option<Vec<Value>>, serde_json::E
         return Ok(None);
     }
     // The parameter reader reads the design layer only, and none of its stored states.
-    let design = crate::design_history::history_design(ir)?;
-    let view = crate::ir_read::ReadView::from_document(serde_json::json!({ "design": design }));
-    Ok(Some(parameter_rows(ir, &view)))
+    let view = crate::ir_read::ReadView::new(ir)?;
+    Ok(Some(
+        parameter_rows(ir, &view).map_err(serde_json::Error::custom)?,
+    ))
 }
 
-fn parameter_rows(ir: &CadIr, view: &crate::ir_read::ReadView) -> Vec<Value> {
+fn parameter_rows(ir: &CadIr, view: &crate::ir_read::ReadView) -> Result<Vec<Value>, String> {
     use crate::contents::ParameterAmount;
     use serde_json::json;
 
@@ -159,10 +196,10 @@ fn parameter_rows(ir: &CadIr, view: &crate::ir_read::ReadView) -> Vec<Value> {
             ))
         })
         .collect();
-    let mut parameters = crate::design_history::parameters_in(view);
+    let mut parameters = crate::design_history::parameters_in(view)?;
     parameters.sort_by_key(|parameter| positions.get(&parameter.id).copied().unwrap_or(0));
     let mut ordinals = std::collections::BTreeMap::new();
-    parameters
+    Ok(parameters
         .into_iter()
         .map(|parameter| {
             let next = ordinals.entry(parameter.owner.clone()).or_insert(0_u64);
@@ -190,7 +227,7 @@ fn parameter_rows(ir: &CadIr, view: &crate::ir_read::ReadView) -> Vec<Value> {
             }
             row
         })
-        .collect()
+        .collect())
 }
 
 /// The history arenas of the Onshape bundle reader. It builds its own model-history rows from
@@ -244,7 +281,7 @@ pub(crate) const HISTORY_ARENAS: [&str; 7] = [
 
 /// The joint rows the assembly mappers read, from each scope of the design layer. A joint that
 /// can't be read is a row that says why, so the report names every joint that isn't written.
-fn design_joints(document: &mut Value) -> Vec<Value> {
+fn design_joints(document: &mut Value) -> Result<Vec<Value>, serde_json::Error> {
     let scopes: Vec<String> = document
         .pointer("/design/scopes")
         .and_then(Value::as_array)
@@ -254,13 +291,14 @@ fn design_joints(document: &mut Value) -> Vec<Value> {
         .map(str::to_owned)
         .collect();
     if scopes.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     // Each definition is read once: a reading already covers all of its scopes.
     let mut read_already = std::collections::BTreeSet::new();
     use crate::ir_read::Fallback;
     // The document is lent to the view, not copied.
     let view = crate::ir_read::ReadView::from_document(std::mem::take(document));
+    let whole = view.document().map_err(serde_json::Error::custom)?;
     let rows = scopes
         .iter()
         .filter(|definition| read_already.insert(definition.as_str()))
@@ -274,11 +312,11 @@ fn design_joints(document: &mut Value) -> Vec<Value> {
                 }
                 Some(Fallback::Incomplete(reason)) => reason,
             };
-            crate::joints::unread(view.document(), definition, &reason)
+            crate::joints::unread(whole, definition, &reason)
         })
         .collect();
-    *document = view.into_document();
-    rows
+    *document = view.into_document().map_err(serde_json::Error::custom)?;
+    Ok(rows)
 }
 
 /// [`to_value`], as text.
@@ -463,6 +501,76 @@ mod tests {
         assert_eq!(
             document["model"]["sketches"],
             document["native"]["onshape"]["sketches"]
+        );
+    }
+
+    /// The rows without the history, the native records and the stored states cut the same part,
+    /// and are those of the whole document, for a file of each kind of reader.
+    #[test]
+    fn body_rows_cut_the_same_part_as_the_whole_document() {
+        let mut with_native = 0_usize;
+        for name in [
+            "design_copy_paste.f3d",
+            "extrude_two_sided_signs.f3d",
+            "joint_revolute_limits.f3d",
+            "design_history.FCStd",
+            "product_assembly.FCStd",
+            "body_history.sldprt",
+            "inventor_parameter_expressions.ipt",
+            "synthetic_cube.ipt",
+            "onshape-hole.onshape-bundle",
+            "placed_cubes.sldasm",
+            "synthetic_cube.eprt",
+            "synthetic_assembly.easm",
+            "openscad/cube_with_hole.scad",
+        ] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures")
+                .join(name);
+            let format = crate::Format::from_path(&path).unwrap();
+            // Some readers are optional features of this crate.
+            if !format.can_convert() {
+                continue;
+            }
+            let model = crate::read(format, &path, &mut crate::Report::default()).unwrap();
+            let mut whole = model_to_value(&model.ir).unwrap();
+            let reduced = body_rows(&model.ir).unwrap();
+            let rows = reduced.document();
+            // Every row names what it names in the whole document.
+            let texts = crate::ir_texts::only_texts(whole["geometry"].clone())
+                .unwrap_or_else(|| serde_json::json!({}));
+            assert_eq!(rows["geometry"], texts, "{name}");
+            assert!(rows.get("native").is_none() && rows.get("design").is_none());
+            if let Some(rows) = whole["model"].get_mut("attributes") {
+                let texts = crate::ir_texts::only_texts(rows.take());
+                *rows = texts.unwrap_or_else(|| serde_json::json!([]));
+            }
+            // The history rows of the whole document are not among them.
+            for (arena, rows) in rows["model"].as_object().unwrap() {
+                assert_eq!(rows, &whole["model"][arena], "{name}: {arena}");
+            }
+            if whole["native"]
+                .as_object()
+                .is_some_and(|native| !native.is_empty())
+            {
+                with_native += 1;
+            }
+
+            for body in &model.ir.geometry.bodies {
+                let ids = [body.id.as_str()];
+                let whole = model_to_value(&model.ir).unwrap();
+                let before =
+                    crate::assembly::geometry_only_full(&model, &whole, &ids, "Body".into());
+                let after = crate::with_bodies(&model, &ids, "Body".into());
+                match (before, after) {
+                    (Ok(before), Ok(after)) => assert_eq!(*before.ir, *after.ir, "{name}"),
+                    (before, after) => assert_eq!(before.err(), after.err(), "{name}"),
+                }
+            }
+        }
+        assert!(
+            with_native > 3,
+            "the samples have native records to leave out"
         );
     }
 

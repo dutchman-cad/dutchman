@@ -64,6 +64,7 @@ pub use input_edges::{resolved_blend_input, BlendStates, FeatureOrder};
 #[allow(dead_code)] // Internal port boundary; converters retain their existing readers.
 mod ir_read;
 mod ir_retain;
+mod ir_texts;
 pub use ir_retain::drop_constructions;
 pub mod ir_wire;
 mod joints;
@@ -855,7 +856,7 @@ fn missing_linked_component_names(
 /// The part of `model` holding only `bodies` (CADIR body ids) and what they are made of, named
 /// `name`; why it cannot stand alone, else.
 pub fn with_bodies(model: &Model, bodies: &[&str], name: String) -> Result<Model, String> {
-    let document = crate::ir_wire::shapes_to_value(&model.ir).map_err(|err| err.to_string())?;
+    let document = crate::ir_wire::body_rows(&model.ir).map_err(|err| err.to_string())?;
     assembly::geometry_only(model, &document, bodies, name)
 }
 
@@ -870,7 +871,7 @@ pub fn with_body_parts<T>(
     model: &Model,
     each: impl FnOnce(&TakePart<'_>) -> T,
 ) -> Result<T, String> {
-    let document = crate::ir_wire::shapes_to_value(&model.ir).map_err(|err| err.to_string())?;
+    let document = crate::ir_wire::body_rows(&model.ir).map_err(|err| err.to_string())?;
     assembly::geometry_parts(model, &document, each)
 }
 

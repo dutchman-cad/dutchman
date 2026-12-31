@@ -58,18 +58,18 @@ fn list<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], String> {
 }
 
 fn timeline(scope: Scope<'_>, record: &Value) -> Result<Timeline, String> {
-    let configurations: Vec<&Value> = scope.design.rows("configurations").iter().collect();
+    let configurations: Vec<&Value> = scope.design.rows("configurations")?.iter().collect();
     if let Some(reason) = crate::design_history::configuration::overridden(&configurations, record)
     {
         return Err(reason);
     }
-    if scope.design.rows("containers").len() > MAX_RECORDS
-        || scope.design.rows("features").len() > MAX_RECORDS
+    if scope.design.rows("containers")?.len() > MAX_RECORDS
+        || scope.design.rows("features")?.len() > MAX_RECORDS
     {
         return Err("the design has too many records".to_owned());
     }
     let mut containers = BTreeMap::new();
-    for container in scope.design.rows("containers") {
+    for container in scope.design.rows("containers")? {
         if containers.len() >= MAX_RECORDS {
             return Err("the design has too many containers".to_owned());
         }
@@ -80,7 +80,7 @@ fn timeline(scope: Scope<'_>, record: &Value) -> Result<Timeline, String> {
     }
     let mut features = BTreeSet::new();
     let mut duplicates = BTreeSet::new();
-    for feature in scope.design.rows("features") {
+    for feature in scope.design.rows("features")? {
         if features.len() >= MAX_RECORDS {
             return Err("the design has too many features".to_owned());
         }
@@ -95,7 +95,7 @@ fn timeline(scope: Scope<'_>, record: &Value) -> Result<Timeline, String> {
         duplicates,
         independent: scope
             .design
-            .rows("features")
+            .rows("features")?
             .iter()
             .filter(|feature| super::independent_group_feature(feature))
             .filter_map(|feature| text(feature, "id"))

@@ -843,6 +843,93 @@ fn a_design_past_the_limits_leaves_its_earliest_states_unmeasured() {
     assert_eq!(known(all), [false, true, true]);
 }
 
+/// Keep the full-walk baseline for any future incremental walk, including every budget.
+#[test]
+fn last_first_middle_requests_match_a_full_walk_without_revisiting_states() {
+    let part = model(chain());
+    let cube = crate::ir_retain::identities(&part.ir.geometry).len();
+    for limits in [
+        LIMITS,
+        Limits { faces: 6, ..LIMITS },
+        Limits {
+            faces: 11,
+            ..LIMITS
+        },
+        Limits {
+            faces: 12,
+            ..LIMITS
+        },
+        Limits {
+            records: 2 * cube,
+            ..LIMITS
+        },
+        Limits {
+            state_records: cube,
+            ..LIMITS
+        },
+    ] {
+        let mut full = states(&part, &[]);
+        full.limits = limits;
+        let baseline = super::read_all(&part.ir, &full.qualifiers, limits);
+        full.measured.set(baseline).unwrap();
+        let expected = [1, 2, 3].map(|n| full.after(&part, &feature_id(n)));
+        for order in [[3, 1, 2], [1, 2, 3], [2, 3, 1]] {
+            super::STATE_VISITS.with(|visits| visits.borrow_mut().clear());
+            let mut queried = states(&part, &[]);
+            queried.limits = limits;
+            for n in order.into_iter().chain(order) {
+                assert_eq!(
+                    queried.after(&part, &feature_id(n)),
+                    expected[(n - 1) as usize],
+                    "{limits:?}, feature {n}"
+                );
+            }
+            super::STATE_VISITS.with(|visits| {
+                let visits = visits.borrow();
+                assert_eq!(visits.len(), 3);
+                assert!(visits.values().all(|count| *count == 1), "{visits:?}");
+            });
+        }
+    }
+}
+
+/// The last answer depends on whether the record limits admit the first state's bodies.
+/// Merely settling a suffix would change which losses are understood for the whole scope.
+#[test]
+fn a_last_states_evidence_depends_on_earlier_states_admitted_by_the_limits() {
+    let part = model(chain());
+    let second = "synthetic:second:body#0";
+    let text = format!("the states after its timeline items hold the current bodies {second} as the current geometry does, also before the item that makes them: x.");
+    let losses = [("history.state-body-inherited", text.as_str())];
+    let cube = crate::ir_retain::identities(&part.ir.geometry).len();
+    let last = |limits| {
+        let mut measured = states(&part, &losses);
+        measured.limits = limits;
+        measured.after(&part, &feature_id(3))
+    };
+    let known = last(LIMITS).unwrap();
+    assert_eq!(ids(&known), [CUBE]);
+    assert!(!known.counted);
+    // The second cube exists only in the first state. If it is not resolved, the loss
+    // names a body that was never seen, making even the last state unusable.
+    assert_eq!(
+        last(Limits {
+            state_records: cube,
+            ..LIMITS
+        }),
+        None
+    );
+    assert_eq!(
+        last(Limits {
+            records: 2 * cube,
+            ..LIMITS
+        }),
+        None
+    );
+    // A face refusal happens after collecting present bodies, unlike a record refusal.
+    assert_eq!(last(Limits { faces: 6, ..LIMITS }), Some(known));
+}
+
 #[test]
 fn adjacent_faces_of_one_surface_count_once() {
     let ir = design(|_, _| Vec::new());

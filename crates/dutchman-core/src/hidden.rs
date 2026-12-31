@@ -796,7 +796,8 @@ pub(crate) mod tests {
             for bodies in ids.iter().map(std::slice::from_ref).chain([ids.as_slice()]) {
                 let name = "Part".to_owned();
                 let expected =
-                    crate::assembly::geometry_only(&model, &whole, bodies, name.clone()).unwrap();
+                    crate::assembly::geometry_only_full(&model, &whole, bodies, name.clone())
+                        .unwrap();
                 let part = crate::with_bodies(&model, bodies, name).unwrap();
                 let wire = |part: &Model| crate::ir_wire::model_to_value(&part.ir).unwrap();
                 assert_eq!(wire(&part), wire(&expected));

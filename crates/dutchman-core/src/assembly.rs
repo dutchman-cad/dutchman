@@ -28,7 +28,7 @@ mod revolve_axis;
 mod shared_bodies;
 mod shared_change;
 mod sketch_instance;
-mod slicing;
+pub(crate) mod slicing;
 mod solidworks;
 mod solved_plane;
 mod stored_states;
@@ -5525,6 +5525,17 @@ fn only_indexed(
 /// `model` reduced to `bodies` and the geometry they reach, named `name`.
 pub(crate) fn geometry_only(
     model: &Model,
+    document: &crate::ir_wire::BodyRows,
+    bodies: &[&str],
+    name: String,
+) -> Result<Model, String> {
+    let slices = document.index()?;
+    slice(model, &slices, bodies, HistoryOwner::Unknown, name, false)
+}
+
+#[cfg(test)]
+pub(crate) fn geometry_only_full(
+    model: &Model,
     document: &Value,
     bodies: &[&str],
     name: String,
@@ -5537,10 +5548,10 @@ pub(crate) fn geometry_only(
 /// `document`.
 pub(crate) fn geometry_parts<T>(
     model: &Model,
-    document: &Value,
+    document: &crate::ir_wire::BodyRows,
     each: impl FnOnce(&crate::TakePart<'_>) -> T,
 ) -> Result<T, String> {
-    let slices = slicing::Index::value(document)?;
+    let slices = document.index()?;
     Ok(each(&|bodies, name| {
         slice(model, &slices, bodies, HistoryOwner::Unknown, name, false)
     }))
@@ -5583,6 +5594,9 @@ fn slice(
     name: String,
     history: bool,
 ) -> Result<Model, String> {
+    if history {
+        slices.require_numbers("feature history (geometry and attribute values)")?;
+    }
     let document = slices.document;
     let wire = document
         .get("model")
@@ -7795,6 +7809,37 @@ mod tests {
             None,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_step_needing_numbers_cannot_read_names_only_body_rows() {
+        let mut model =
+            (*cached_part(&mut SolidWorksReads::new(), &std::cell::Cell::new(0))).clone();
+        model.ir = cadmpeg_ir::examples::unit_cube().unwrap().into();
+        let full = serde_json::to_value(&model.ir.geometry).unwrap();
+        assert!(full["points"][0]["position"]["x"].is_number());
+        let rows = crate::ir_wire::body_rows(&model.ir).unwrap();
+        assert!(rows.document()["geometry"]["points"][0]
+            .get("position")
+            .is_none());
+        let index = rows.index().unwrap();
+        let number = "geometry.points.position.x";
+        let why = index.require_numbers(number).unwrap_err();
+        assert!(why.contains(number), "{why}");
+        let why = slice(
+            &model,
+            &index,
+            &[],
+            HistoryOwner::Unknown,
+            "Synthetic part".to_owned(),
+            true,
+        )
+        .unwrap_err();
+        assert!(why.contains("feature history"), "{why}");
+        assert!(
+            why.contains("names-only") && why.contains("geometry numbers"),
+            "{why}"
+        );
     }
 
     #[test]

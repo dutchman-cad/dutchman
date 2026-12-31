@@ -65,8 +65,10 @@ pub fn bodies(model: &Model) -> Vec<BodyEntry> {
 
 /// The product definitions that state a design scope, in arena order.
 fn scopes(view: &crate::ir_read::ReadView) -> Vec<String> {
+    // Every view has the design rows, so none are left out here.
     view.design()
         .rows("scopes")
+        .unwrap_or_default()
         .iter()
         .filter_map(|row| row.get("definition").and_then(|d| d.as_str()))
         .map(str::to_owned)
@@ -102,6 +104,7 @@ pub fn suppressed(model: &Model) -> BTreeSet<u64> {
                 let flagged = view
                     .design()
                     .rows("features")
+                    .unwrap_or_default()
                     .iter()
                     .find(|row| row.get("id").and_then(|v| v.as_str()) == Some(id))
                     .and_then(|row| row.get("suppressed"))

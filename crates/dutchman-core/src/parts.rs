@@ -394,6 +394,7 @@ pub fn history_length(model: &Model) -> usize {
     let scopes: Vec<String> = view
         .design()
         .rows("scopes")
+        .unwrap_or_default()
         .iter()
         .filter_map(|row| row.get("definition").and_then(Value::as_str))
         .map(str::to_owned)
@@ -940,7 +941,7 @@ fn cut_reader_rows(model: &mut Model, order: &[(String, bool)], number: usize) {
 fn timeline(model: &Model) -> Option<(String, Vec<String>)> {
     let view = crate::ir_read::ReadView::new(&model.ir).ok()?;
     let mut found = None;
-    for scope in view.design().rows("scopes") {
+    for scope in view.design().rows("scopes").ok()? {
         let definition = scope.get("definition").and_then(Value::as_str)?;
         for timeline in crate::design_history::timeline_read(&view, definition) {
             if found.is_some() {
@@ -1134,13 +1135,14 @@ mod tests {
     fn names(model: &Model) -> Vec<String> {
         let view = crate::ir_read::ReadView::new(&model.ir).unwrap();
         let mut named = Vec::new();
-        for scope in view.design().rows("scopes") {
+        for scope in view.design().rows("scopes").unwrap() {
             let definition = scope["definition"].as_str().unwrap();
             for timeline in crate::design_history::timeline_read(&view, definition) {
                 for id in timeline.members {
                     let feature = view
                         .design()
                         .rows("features")
+                        .unwrap()
                         .iter()
                         .find(|row| row["id"] == id.as_str())
                         .unwrap();

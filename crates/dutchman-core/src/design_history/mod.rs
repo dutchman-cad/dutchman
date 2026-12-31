@@ -124,7 +124,7 @@ pub fn parameters(ir: &CadIr) -> Vec<Parameter> {
     let Ok(view) = crate::ir_read::ReadView::of_parameters(ir) else {
         return Vec::new();
     };
-    parameters_in(&view)
+    parameters_in(&view).unwrap_or_default()
 }
 
 /// The names of the Creo parameters [`parameters`] leaves out because their kind of value is
@@ -144,13 +144,14 @@ pub fn unheld_parameters(ir: &CadIr) -> Vec<String> {
 }
 
 /// The parameters of every scope in `view`.
-pub(crate) fn parameters_in(view: &crate::ir_read::ReadView) -> Vec<Parameter> {
-    view.design()
-        .rows("scopes")
+pub(crate) fn parameters_in(view: &crate::ir_read::ReadView) -> Result<Vec<Parameter>, String> {
+    Ok(view
+        .design()
+        .rows("scopes")?
         .iter()
         .filter_map(|scope| text(scope, "definition"))
         .flat_map(|definition| parameters_read(view, definition))
-        .collect()
+        .collect())
 }
 
 /// The design parameters of one scope, complete or none.
@@ -188,7 +189,12 @@ pub fn sketch_owners(ir: &CadIr) -> BTreeMap<String, String> {
     let Ok(view) = crate::ir_read::ReadView::new(ir) else {
         return owners;
     };
-    for scope in view.design().rows("scopes") {
+    // These arenas are always included by ReadView::new.
+    let (Ok(scopes), Ok(sketches)) = (view.design().rows("scopes"), view.design().rows("sketches"))
+    else {
+        return owners;
+    };
+    for scope in scopes {
         let Some(definition) = text(scope, "definition") else {
             continue;
         };
@@ -196,7 +202,7 @@ pub fn sketch_owners(ir: &CadIr) -> BTreeMap<String, String> {
             .into_iter()
             .flat_map(|timeline| timeline.members)
             .collect();
-        for sketch in view.design().rows("sketches") {
+        for sketch in sketches {
             if let (Some(id), Some(owner)) = (text(sketch, "id"), text(sketch, "owner")) {
                 if members.contains(owner) {
                     owners.insert(id.to_owned(), definition.to_owned());
