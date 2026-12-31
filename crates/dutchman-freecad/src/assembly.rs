@@ -70,6 +70,20 @@ pub(crate) fn finish(
         // The converted joints carry the same resolved paths, frames and motions as the
         // SolidCraft output, through sub-assemblies too.
         for (index, joint) in assembly.joints.iter().enumerate() {
+            if let Motion::Slider {
+                limits: Some(_), ..
+            } = joint.motion
+            {
+                report.push(
+                    Severity::Degraded,
+                    "joints",
+                    format!(
+                        "FreeCAD joint {}: a slider's limits are not written yet, so it can move \
+                         further than in the original",
+                        index + 1
+                    ),
+                );
+            }
             match converted(joint, index) {
                 Ok(Converted::Pair(row)) => rows.push(row),
                 Ok(Converted::Ground(path)) => held.push(path),
@@ -255,6 +269,13 @@ fn operand(connector: &Value, paths: &BTreeMap<String, Vec<usize>>) -> Result<Ve
     let container = operand
         .get("container")
         .ok_or("the operand has no container")?;
+    // The component below the named occurrence is stated by key alone.
+    if operand.get("native_keys").is_some() {
+        return Err(
+            "nested or subelement joint operands are not supported yet in FreeCAD output"
+                .to_owned(),
+        );
+    }
     if container.get("kind").and_then(Value::as_str) != Some("occurrence") {
         return Err(
             "root and external CADIR operands are not supported yet in FreeCAD output".to_owned(),

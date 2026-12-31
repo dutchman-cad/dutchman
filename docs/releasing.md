@@ -4,7 +4,7 @@ Releases ship the files built by their final release candidate. A candidate is a
 `vX.Y.Z-rc.N` on a `main` commit; it runs the full release build. When one is good, the release
 tag `vX.Y.Z` on the same commit promotes those files into a draft in about five minutes.
 Candidate tags run the full release build; stable tags promote without recompiling. PRs
-run fast Linux checks; full CI on the exact commit remains a release prerequisite.
+run the quick checks, and the merge queue the slow ones; full CI on the exact commit remains a release prerequisite.
 
 ## Pause scheduled runs during a release
 
@@ -15,7 +15,7 @@ gh variable set RELEASE_WINDOW --body 1 -R dutchman-cad/dutchman
 ```
 
 While it is `1`, scheduled workflow runs skip all jobs, including result and issue
-reporting jobs. Manual (`workflow_dispatch`), push (including tags), pull request
+reporting jobs. The one exception is `release-retry.yml`, which restarts the release itself. Manual (`workflow_dispatch`), push (including tags), pull request
 and merge group runs keep their usual behavior. This does not stop runs already
 in progress. Only `1` pauses schedules. An unset variable or any other value allows schedules as usual;
 CI warns on scheduled runs when a nonempty value other than `1` is set. An
@@ -59,6 +59,19 @@ A minor release, `0.X.0`, carries any of:
 Release notes get a "Breaking changes" section whenever there is a breaking change. Version
 1.0.0 is when Dutchman promises stability; until then the rule above applies.
 
+A patch release can come from its own branch, such as `release-0.6.x`. The next minor release comes
+from `main`, so a fix that only reaches the release branch would be lost there. Every pull request
+into a `release-*` branch therefore has one of these lines in its description:
+
+- `On main: #1234`, the open or merged pull request that brings the fix to `main`, or, until there
+  is one, an open issue with the next release's blocker label, such as `0.7-blocker`;
+- `Not needed on main: <reason>`, when `main` can't have the fault, or the change belongs to this
+  release only (a version bump, for example).
+
+CI checks the line with `scripts/check-release-line.py`. After editing the description, run the
+`release-notes` job again. Before the final release, go through the branch's commits since the last
+tag and check that each named pull request has merged or its issue still blocks the next release.
+
 Run `python3 scripts/check-version-claims.py` after changing SolidCraft versions or version
 claims. The release-notes CI job checks the README, format guides, installed skills, and
 pending changelog fragments against `NEWEST_SOLIDCRAFT` and `DEFAULT_SOLIDCRAFT` in
@@ -68,7 +81,7 @@ them the newest or the default. Published changelog entries are not checked.
 1. Refresh the SolidCraft window alongside the cadmpeg pin. `WINDOW_OLDEST` records the
    exact oldest release from the rolling 14-day window, never below the internal
    `OLDEST_SOLIDCRAFT` floor (0.18.2). `NEWEST_SOLIDCRAFT` names only the newest known
-   minor, currently `[0, 69]`; a patch release requires no Dutchman constant or docs update.
+   minor, currently `[0, 78]`; a patch release requires no Dutchman constant or docs update.
    Choose the oldest release and newest minor from SolidCraft's release dates, then run
    `GITHUB_TOKEN=... scripts/solidcraft-window.sh 0.40.0 0.50` with a read-only GitHub token.
    The script reads the authenticated GitHub releases list, selects the highest published
@@ -119,16 +132,37 @@ them the newest or the default. Published changelog entries are not checked.
    fails when a shown image has no alt text or its file is not committed.
    Preview the full body with
    `python3 scripts/release-notes.py X.Y.Z`; it adds the downloads, install commands, and
-   a link to the CHANGELOG on `main` (its entry for the release is added after the tag, step 7;
+   a link to the CHANGELOG on `main` (its entry for the release is added after the tag, step 8;
    once it exists, the link points at the entry). Documentation-only, so it starts no full build.
-4. Compare the candidate with earlier releases first: convert the public FreeCAD files and check each
+4. Compare CPU time and memory with the last release, before the Mac builds start. The candidate
+   tag in the next step starts them, so a slowdown found later costs a whole new candidate. Convert
+   all large designs with the last release's published program (from its GitHub release, not a
+   local build) and with a release build of the commit to tag:
+
+   ```sh
+   python3 scripts/release-compare.py --old last-release/dutchman --new candidate/dutchman @large-designs.txt
+   ```
+
+   `large-designs.txt` has one `name<tab>path` line per design. The list and the script's output
+   stay out of the repository and the pull request when a design is private.
+   No design may go above 1.2 times in Dutchman's own CPU time or memory without a named reason:
+   fix it, or write down which change causes it and why it is worth it. The script repeats a
+   design over the limit before it counts, and ignores differences of up to 5 seconds and 200 MB.
+   Wall time is no measure: SolidCraft's checks have time limits, so how far they get, and how long
+   a conversion takes, depends on the machine's load. SolidCraft's CPU time is shown apart for the
+   same reason.
+   `ENDED DIFFERENTLY` (a crash, a missing output, or another number of rebuilt features) needs a
+   named reason too. `NOT COMPARABLE` means a program stopped for lack of memory and the two had
+   different amounts to work with (held + free in its message): it says nothing about either
+   program, so run that design again with the same amount of memory for both.
+5. Compare the candidate with earlier releases first: convert the public FreeCAD files and check each
    against the best result any release reached. A file that does worse blocks the tag unless
    `corpus/below-best.toml` lists it with a reason, so a pull request reviews every exception.
    Then tag a candidate and push it: `git tag vX.Y.Z-rc.1 <commit> && git push origin vX.Y.Z-rc.1`.
    `release-build.yml` runs the full build (see "Release candidates" below) and keeps the
    release files for 30 days. If it finds a problem, fix it in a pull request and tag
    `vX.Y.Z-rc.2` on the new `main` commit; each candidate keeps its own build. Candidates install over each other (the MSI allows same-version upgrades).
-5. Cut the release: tag the candidate commit that passed with `vX.Y.Z` (no `-rc`) and push the
+6. Cut the release: tag the candidate commit that passed with `vX.Y.Z` (no `-rc`) and push the
    tag: `git tag vX.Y.Z <commit> && git push origin vX.Y.Z`. `release.yml` selects
    the newest successful candidate run on exactly that SHA, requires all artifacts including
    the plugin, verifies checksums, the exact file set and Linux `--version`, and creates a draft.
@@ -155,19 +189,20 @@ them the newest or the default. Published changelog entries are not checked.
    and rewrites `.SRCINFO`; commit the three files. Publishing to the AUR (`dutchman-bin`) needs
    the maintainer's AUR account: copy `PKGBUILD`, `.SRCINFO`, `dutchman.desktop` and
    `dutchman.svg` into the AUR repository and push.
-6. crates.io: releases ship as GitHub release archives only, until the core API settles. The
+7. crates.io: releases ship as GitHub release archives only, until the core API settles. The
    crates.io `dutchman` crate stays the 0.0.1 placeholder. When crates are published, the
    order matters: `dutchman` depends on `dutchman-core` and `dutchman-solidcraft`, so those go
    first (`cargo publish -p dutchman-core`, then `-p dutchman-solidcraft`, then `-p dutchman`).
    Both are `publish = false` today, and publishing them makes their APIs public. Run
    `cargo publish --dry-run -p <crate>` before each.
-7. After the release is published: in a documentation-only pull request, run
+8. After the release is published: in a documentation-only pull request, run
    `python3 scripts/changelog.py release X.Y.Z` to fold the fragments into a dated `CHANGELOG.md`
    entry (use `--date YYYY-MM-DD` to override today), review it, add any known issue, and stage
    the deleted fragments. It follows the release tag, so it builds nothing.
 
-In short: bump pull request, notes pull request, `vX.Y.Z-rc.1`, fixes, and `rc.2`, `vX.Y.Z` on
-the chosen candidate's commit, draft in about five minutes, publish, fold the CHANGELOG.
+In short: bump pull request, notes pull request, the comparison with the last release,
+`vX.Y.Z-rc.1`, fixes, and `rc.2`, `vX.Y.Z` on the chosen candidate's commit, draft in about five
+minutes, publish, fold the CHANGELOG.
 
 If a release cannot be drafted because its candidate files are gone (they expire after 30
 days) or the candidate run cannot be used, tag a new candidate on the commit, wait for it to
@@ -192,8 +227,8 @@ builds, since it publishes nothing.
 | Tag `v0.0.0-rc.dryrun*` | The same, without the version check (for measuring) |
 | Release tag `vX.Y.Z` | Promotion only, without release builds; the release waits only for green CI on the exact release commit (`scripts/require-green-ci.py`, described below), never for reported-only jobs such as the Docker image build; independently, `release.yml` promotes the candidate's files into a draft release |
 | Tag `v0.0.0-dryrun*` | The same, but no release is created and the elapsed time is logged |
-| Pull request (including packaging changes and labels) | Linux checks in `ci.yml`, including the same SolidCraft round trips as the merge queue; docs-only changes use focused docs tests. The macOS test runs only when the pull request touches macOS-specific code or packaging (a path naming macOS, Darwin, a `.plist`, `.dmg`, or `.icns`, or a `target_os = "macos"` line) |
-| Merge queue group | The Linux set, required by `ci-result`: tests, lints, and SolidCraft round trips in 0.18.2 and the newest release, and the `wasm` builds of the core and the plugin, for every code change; the two small placement checks when conversion code or the cadmpeg pin changed; the plugin size and host checks when the plugin, its packaging, or the pin changed. The full matrix runs on every push to main |
+| Pull request (including packaging changes and labels) | The quick checks in `ci.yml`: formatting, Clippy, the Linux tests, and the release notes and version gates; docs-only changes use focused docs tests. The slow checks wait for the merge queue, except on a release branch, when CI or Cargo files change, or with the `ci-full` label (see [Merge queue](merge-queue.md)). The macOS test runs only when the pull request touches macOS-specific code or packaging (a path naming macOS, Darwin, a `.plist`, `.dmg`, or `.icns`, or a `target_os = "macos"` line) |
+| Merge queue group | Required by `ci-result`: the Linux tests, lints, and SolidCraft round trips in 0.18.2 and the newest release, and the `wasm` builds of the core and the plugin, for every code change; the two small placement checks when conversion code or the cadmpeg pin changed; the pin corpus comparison when the pin changed; the plugin size and host checks when the plugin, its packaging, or the pin changed; the Windows tests when platform code changed; the Rust 1.89 build when a Cargo file changed. The full matrix runs on every push to main |
 | Push to `main` | `ci.yml` only, one run at a time, and the newest commit's run waits next. Jobs the merge queue passed on the same commit (formatting, Clippy, the Linux tests, the SolidCraft round trips, the `wasm` builds) are not repeated (`scripts/queue-passed.py`), except that Clippy and the Linux tests run when the Cargo files changed since the last finished main run; it saves the debug Rust caches that pull requests restore |
 | Run by hand (`gh workflow run ci.yml --ref <branch>`) | Full queue matrix, including placements and release builds |
 | Run by hand (`gh workflow run release-build.yml --ref <branch>`) | Release builds only |
@@ -202,7 +237,7 @@ builds, since it publishes nothing.
 The release gate accepts a commit in two ways, so the release need not wait for CI to run again on the tag:
 
 - `ci-result` passed in a push run on that commit, on main or on the tag. That is the full matrix.
-- `ci-result` passed in the merge queue's run on that commit, which is the Linux set, and the Windows, macOS, and ARM tests each passed. Main runs one CI run at a time, so a newer commit's run can replace a waiting one. For each system, the oldest result on the release commit, or on a newer main commit that contains it, decides: green passes, red blocks, and a canceled or skipped job leaves it to the next run. A later green doesn't make up for an earlier red, because the fix may be in the later commit. If the red was a flaky test, rerun that job.
+- `ci-result` passed in the merge queue's run on that commit, which is the Linux set (and Windows for some changes), and the Windows, macOS, and ARM tests each passed. Main runs one CI run at a time, so a newer commit's run can replace a waiting one. For each system, the oldest result on the release commit, or on a newer main commit that contains it, decides: green passes, red blocks, and a canceled or skipped job leaves it to the next run. A later green doesn't make up for an earlier red, because the fix may be in the later commit. If the red was a flaky test, rerun that job.
 
 A pull request's own run never counts.
 
@@ -239,9 +274,10 @@ request. See [the plugin notes](plugin.md).
 The draft release uploads `dutchman-plugin.zip` first, so it is the release's first `.zip`: community plugin catalogs offer a release's first `.zip` as the plugin download. `release.yml` checks that the plugin ZIPs hold `plugin.json` at their root and the app ZIP does not, and that the first `.zip` on the draft is `dutchman-plugin.zip`; `site-version.yml` checks the same on the published release.
 
 CI's `plugin-size` job builds and packages the shipping plugin for every push to
-main, and for pull requests and queue groups that change the plugin, its packaging, or
-the cadmpeg pin. A pull request can also carry the `plugin-size` label (it counts from the next push; adding a
-label does not start a run). Other changes skip it before merging.
+main, and for queue groups that change the plugin, its packaging, or the cadmpeg pin. A pull request
+runs it only when it runs the slow checks itself (see [Merge queue](merge-queue.md)). To ask for it
+there on any code change, add the `plugin-size` label and then the `ci-full` label, which starts the run.
+Other changes skip it before merging.
 The nightly workflow repeats the check before publishing, providing a daily backstop,
 using the same `scripts/build-shipping-plugin.sh` commands as the release job. It warns
 at 58 MiB (60,817,408 bytes) and fails above the package budget (67,000,000 bytes by
@@ -267,7 +303,26 @@ archives. The per-chip Mac archives remain release assets for Homebrew. On Windo
 installs the MSI, upgrades it from a lower version and over a second build of the same version
 (`MajorUpgrade` allows same-version upgrades, so rc.2 installs over rc.1),
 refuses a downgrade, installs as a standard user, uninstalls, and runs the release-mode updater
-tests. Rust caches are kept per target and profile for those checks and saved only by pushes to `main`. The full release builds (queue groups, candidate tags, runs by hand) restore the
+tests. The MSI build pins WiX and `WixToolset.UI.wixext` to 4.0.6 together in
+`release-build.yml`. `scripts/windows-license-rtf.py` generates the wizard's license from
+`LICENSE` during packaging. Keep the per-user destination and existing component Guids
+stable when changing the wizard. The desktop shortcut has its own component and HKCU key path.
+
+The Windows installer checks cover quiet installs, saved desktop shortcut choices through
+upgrades, repair, and shortcut removal on uninstall. The interactive check walks Welcome,
+License, options, progress, and finish with UI Automation, including Back and Next. It opens
+the app once from Finish and clears that checkbox once. It needs an interactive Windows
+desktop; every page wait has a deadline. Review the `windows-installer-pages` artifact for
+layout and text, alongside `windows-installer-logs`; both are kept even when a check fails.
+Screenshots are under `dist/installer-pages/` before upload. To exercise the installer on
+Windows after building the programs, run:
+
+```powershell
+./scripts/windows-msi.ps1 -Version X.Y.Z
+./scripts/test-windows-msi.ps1 -Version X.Y.Z
+```
+
+Rust caches are kept per target and profile for those checks and saved only by pushes to `main`. The full release builds (queue groups, candidate tags, runs by hand) restore the
 release cache that the nightly saves on `main` for each target (`release-<target>`) and never
 save one. The nightly saves it only on a night its probe picked the pinned cadmpeg, the commit a
 release builds, so a tag can't change what later builds start from. The cache holds only third-party
@@ -313,6 +368,39 @@ Programs between releases: `scripts/fetch-ci-binary.sh main <target> <dir>` take
 nightly build of `main`, `rc`, or a tag such as `v0.2.8-rc.1` takes a candidate's and a pull
 request number takes its full build when it has one (CONTRIBUTING.md).
 
+`release-retry.yml` checks the last seven days of pushed release tag runs every 15 minutes,
+at minutes 7, 22, 37, and 52, using `scripts/rerun-unacquired-release.py` from the default branch.
+We first leave a candidate (`vX.Y.Z-rc.N`) alone if a higher candidate of the same version has
+a run, its final tag has a run or release, or a higher version in the same X.Y line has either.
+Numbers compare numerically: rc.10 follows rc.9. Runs whose newest attempt's last job
+finished more than 24 hours ago are also left for manual review. Overtaken and old runs share
+one summary line with their count; only the remaining runs get detailed decisions.
+
+Recovery requires GitHub's "was not acquired by Runner" annotation and a job with no runner
+or steps. Each workflow run gets at most four attempts, including the original, with minimum
+pauses of 10, 20, and 40 minutes after the preceding attempt's last job finishes. Scheduled
+checks can be delayed; no runner waits out a pause. Only failed jobs and their dependents
+rerun. Final tags (`vX.Y.Z`) still promote candidate files without compiling again.
+
+When `ci-gate` failed after CI on the exact same tag and commit lost a machine, we retry CI's
+failed jobs first, with the same pauses and attempt limit. Queued or running CI blocks the
+release retry; green CI lets it resume. A real job failure or manual cancellation in any
+attempt blocks recovery, even alongside a machine loss. The only exempt failed steps are
+the known result checks (`required` and `ci-result`) after a machine loss, and `ci-gate`'s CI
+wait step after a confirmed CI machine loss. A failed checkout still blocks recovery.
+
+Publication must never repeat: if `draft-release` or `arch-package` started in any attempt of
+a recent `release.yml` run for that tag, recovery stops. Its run title, `Release <tag>`, records
+the input tag for manual runs; another tag's run cannot block it. A manual run from before
+this title change blocks only if it started after the run being considered and a publishing
+job started. Build jobs only upload Actions artifacts.
+
+Each detailed decision names the tag, run, attempt, confirmed machine losses, and next action
+on one plain line. Missing job data blocks recovery. API errors stop the check with an
+explanation; all decisions are read before any rerun request. The workflow only needs read
+access to contents and checks, and write access to Actions. It never downloads artifacts or
+reads code from the tag being retried.
+
 ## Packaging
 
 Release and nightly Mac downloads offer a universal `.dmg` for the desktop app and a
@@ -326,30 +414,38 @@ Linux release and nightly archives include `dutchman-web`; it needs no desktop l
 Windows and macOS archives currently leave it out: native builds of the web server have not
 yet been verified there. Build it from source on those platforms until that check is complete.
 
-`scripts/macos-dmg.sh` builds the universal app and a compressed, read-only HFS+ disk
-image. The installation window opens in icon view with about 640 × 440 points of content,
-96-point app and Applications icons under the ends of a teal arrow, and the read-me below
-them. The toolbar, status bar, and sidebar are hidden.
+`scripts/macos-dmg.sh` builds one universal app and a LZMA-compressed (ULMO), read-only HFS+ disk
+image. Dutchman Sync keeps its bundle identity in
+`Dutchman Convert.app/Contents/Library/LoginItems/Dutchman Sync.app`. The single converter and
+electronics module live in the enclosing app's `Contents/Helpers`; module notices stay in
+`Contents/Resources/THIRD-PARTY`. Sign the helpers, enclosed Sync, and outer app in that order,
+then verify with `codesign --verify --deep --strict`.
 
-The original background and its provenance live in `assets/dmg/`; regenerate both PNG
-sizes from the SVG using the Rust example documented there. Packaging uses macOS `sips`
-and `tiffutil` to combine @1x and @2x images into a hidden multi-resolution TIFF.
-It needs no additional packaging dependencies.
+The installation window is 640 × 530 points, with 112-point app and Applications icons on
+one line, a teal arrow between them, and a small read-me icon below. Labels use 13-point text.
+The toolbar, status bar, sidebar, tab bar, and path bar are hidden. The volume has Dutchman's
+own icon. The original background and its provenance live in `assets/dmg/`; regenerate both
+PNG sizes from the SVG as documented there. Packaging uses macOS `sips` and `tiffutil` to
+combine @1x and @2x images into a hidden multi-resolution TIFF.
 
-macOS does not provide a standard headless writer for Finder's `.DS_Store` layout.
-The script mounts a temporary writable image and asks Finder to save the view, positions
-and background before detaching and compressing it. Finder needs a logged-in session and
-permission for the build to control it (GitHub's macOS runners have both). Finder has a
-30-second request timeout and an outer 45-second process limit. If styling fails, including when Finder is
-unavailable or automation access is denied, the script discards that image and builds
-the plain app, Applications link, and read-me image from the untouched staging folder.
-Image creation, signing, detaching, and final `hdiutil verify` errors still stop packaging.
+Layout uses BSD-licensed dmgbuild, with dependencies pinned in
+`scripts/macos-dmg-requirements.txt` and installed with required hashes into a disposable Python
+virtual environment. Settings live in `scripts/macos-dmg-settings.py`. No Finder session or
+Automation permission is needed. Any layout failure stops packaging.
+`scripts/build-macos-dmg.py` runs dmgbuild without its Finder bookmark to the background:
+Finder shows a plain window when it can't resolve that bookmark.
+
+The script keeps the version and electronics smoke commands and checks that enclosed Sync
+resolves the outer converter without starting a watcher. It mounts the finished image read-only
+and checks its three visible entries, view metadata, volume icon, background, enclosed Sync, and
+single copies of the shared programs, verifies the app's signature there (so a file that was
+not copied is found), then runs `hdiutil verify`.
 
 On macOS, mount the finished image afresh, check the icon positions and background in
 both appearances and on Retina and standard-density displays, open the read-me, then
 drag the app into Applications and launch it. Eject and remount to check persistence.
-Also build with a failing `osascript` earlier on `PATH` to check that the plain fallback
-still mounts, retains all three items and passes `hdiutil verify`.
+Check **Keep this folder up to date** and an existing older Sync login entry after the move.
+
 
 ## Where release binaries are built
 
@@ -362,6 +458,9 @@ A Linux job runs on one of our `flyer` runners while there is a place in their s
 GitHub's when the line is full or ours are offline. `scripts/assign-flyer.py` gives each free place
 to one job, in a fixed order that starts with the Linux `test` job. `.github/hosted-linux-jobs.txt` lists the Linux jobs that always
 stay on GitHub and why.
+On GitHub's runners every workflow names one Rust version, so a new release of Rust can't change the
+compiler under a release or turn every pull request red. Raise it in all workflows in one pull request;
+`scripts/tests/test_rust_version.py` checks that they agree. Our own runners use the version they carry.
 The `wasm`, `msrv`, and plugin jobs need the runners labeled `flyer-wasm`, which carry the 1.89
 toolchain beside stable, both wasm targets, `wasm-tools`, and a permanent swap file, so the jobs
 never install anything or need root there. A job uses them only when the run is a merge queue group, a
@@ -389,9 +488,10 @@ to match bit for bit first.
 
 ## Stable and nightly
 
-Dutchman pins cadmpeg at `dff3e1bcd79704881b7c6ce7dba216fca3323ab9`, cadmpeg 0.7.8 with fixes from our fork. Dutchman reads every
-design's history through cadmpeg's design layer, which replaced the history-body, spreadsheet and
-drawing-kind APIs the earlier tagged fork stacks (`dutchman-pin-2026-12-09` and before) were kept for
+Dutchman pins cadmpeg at `de2ca232ff7e2eb76a2e221b1bf1ca775a481300`, cadmpeg 0.7.11 with one
+fix from our fork. Dutchman reads every design's history through cadmpeg's design layer, which
+replaced the history-body, spreadsheet, and drawing-kind APIs the earlier tagged fork stacks
+(`dutchman-pin-2026-12-09` and before) were kept for
 (https://github.com/dutchman-cad/dutchman/issues/1271).
 
 A stable release depends on cadmpeg at one commit of its `main` branch, taken from cadmpeg's
@@ -528,6 +628,59 @@ memory; then the top failure causes with an example and the layer that owns each
 Dutchman or SolidCraft), and the top reasons history stopped. `scripts/corpus_report.py` is tested
 by `scripts/tests/test_corpus_report.py`.
 
+## Public regressions
+
+The **Public regressions** workflow (`.github/workflows/public-regressions.yml`) turns red the day
+a public design stops converting. Each day at 11:37 UTC, unless main is still at the commit of the
+last green run, it builds main, converts a fixed selection of the public corpus, and compares the
+results with the last green run's. `scripts/public-regressions.py` fails the run when a design
+
+- gave a file and gives none now, or an empty one (no solids and no parts),
+- wrote a file that can't be read, where the last one could,
+- needs more than 1.5 times the peak memory it did, and more than 2 GB,
+- takes more than twice as long as it did, and more than 60 seconds, or
+- could not be tried, so a lost job or a failed download never passes for a good result.
+
+Designs with fewer rebuilt steps are listed; they fail the run only with the `fail_on_lost_steps`
+input. Designs with fewer solids or parts than before, or whose peak memory was not measured, are
+listed and never fail it: the counts come from the written design's stored shapes, or from its
+features when it stores none, so they can drop without a loss. Read those lines, because the next
+run compares with the lower numbers. The run summary has one line per design: its source and file,
+what changed, and the error it gives now. Its last line counts every planned design once (gave a
+file, failed, timed out, needs memory, or not tried), and the run fails if they don't add up. A red run opens or updates one issue, labeled `public-regressions`, and a green run on
+main closes it. Each later run compares with the last green one, so a red check stays red until the
+cause is fixed or accepted.
+
+The last green results are kept for 90 days. A run without them compares nothing and says so. If an
+issue is open then, the run stays red, records nothing, and leaves the issue open: check the designs
+the issue names, then close it by hand, and the next run records new results. Because every green run
+becomes the new reference, memory or time that grows by less than the limit each day is not reported.
+
+A scheduled run does nothing while the `RELEASE_WINDOW` variable is `1`, including the jobs not yet
+started when it is set. A run started by hand ignores the window on purpose.
+
+A design that needs nearly all of the runner's 16 GB fits on one day and not on the next. When it
+gave a file with at least 12.5 GB and is stopped for memory now, the run lists it as a note and
+doesn't fail.
+
+To accept a change on purpose, add a line to `corpus/accepted-regressions.txt`: the design (source
+and path), the reason, and the date. After the next green run the check reports the line as unused.
+Remove it then, because it would accept the design's next regression too.
+
+`corpus/daily.toml` says how many files of each format to take. Only the sources in
+`corpus/public.toml` are used, and the run names the formats they hold no file of. The commits and
+files are chosen once and kept with the last green results (the `public-regressions-green`
+artifact, kept for 90 days), so every run converts the same files. Editing either file makes a new
+choice. Large files convert one at a time and small ones one per processor core, each for at most
+15 minutes, and peak memory comes from `/usr/bin/time -v`.
+
+To check a branch against main's last green run, start the workflow on it. That changes neither the
+issue nor the results later runs are compared with:
+
+```
+gh workflow run public-regressions.yml --ref <branch>
+```
+
 For report fix notices, include the portal's `fixes_reports` hashes in release notes
 as the hidden `dutchman-release` JSON comment documented in [json.md](json.md).
 Use hashes of the exact diagnostic report ids, including their existing prefix.
@@ -573,10 +726,10 @@ thirty days. Warm dependency caches are required for the latency target; splitti
 increases cold-cache runner work. Measure job/step timings and cache hits in a green full
 candidate dry run before merging workflow changes.
 
-Windows tests run on every push to `main` and before every release tag. Pull requests
-select Windows from added and removed platform cfg, process, and path or file handling
-lines, changes to the listed platform modules or Windows installer files, or a `windows`
-label. Python, workflows, docs, and test-only changes do not select it on their own;
+Windows tests run on every push to `main` and before every release tag. The merge queue, and
+pull requests that run the slow checks themselves, select Windows from added and removed platform cfg, process, and path or file handling
+lines, changes to the listed platform modules or Windows installer files. On those pull
+requests the `windows` label selects it too. Python, workflows, docs, and test-only changes do not select it on their own;
 manifest and lock changes select it only for platform-specific dependencies. An unreadable
 diff selects Windows. The required `ci-result` and runner assignment use the same `platform` output.
 

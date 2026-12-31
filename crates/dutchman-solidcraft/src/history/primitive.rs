@@ -25,14 +25,15 @@ pub(crate) fn sphere(
     let center = v3(definition.get("center")).ok_or("its center is malformed")?;
     let radius = length(definition.get("radius"), "radius")?;
     let operation = operation(definition.get("op"))?;
-    Ok(primitive(
+    primitive(
         feature,
+        definition,
         ctx,
         operation,
         "sphere",
         "Sphere",
         json!({"center": center, "radius": mm(radius)}),
-    ))
+    )
 }
 
 /// Maps a torus feature whose operation is `definition`.
@@ -52,14 +53,15 @@ pub(crate) fn torus(
     let major = length(definition.get("major_radius"), "major radius")?;
     let minor = length(definition.get("minor_radius"), "minor radius")?;
     let operation = operation(definition.get("op"))?;
-    Ok(primitive(
+    primitive(
         feature,
+        definition,
         ctx,
         operation,
         "torus",
         "Torus",
         json!({"center": center, "major": mm(major), "minor": mm(minor)}),
-    ))
+    )
 }
 
 /// Maps a coil feature whose operation is `definition`: a section swept along a helix.
@@ -68,6 +70,9 @@ pub(crate) fn torus(
 /// as seen looking back down the axis at its base. A coil CADIR calls clockwise is therefore
 /// one SolidCraft calls anticlockwise. Negative axial travel reverses the mapped axis and
 /// the turning flag together, preserving the source's angular travel about its original axis.
+///
+/// SolidCraft's round coil is always full, so a hollow one is two features: the outer coil as a
+/// new body, then a coil of the inner diameter, along the same center line, cut from it.
 pub(crate) fn coil(
     feature: &Value,
     definition: &Value,
@@ -160,11 +165,15 @@ pub(crate) fn coil(
         }
         _ => return Err("its section is malformed".to_owned()),
     };
+    let inner = section
+        .get("inner_diameter")
+        .map(|inner| length(Some(inner), "section inner diameter"))
+        .transpose()?;
     let position = match construction
         .get("section_placement")
         .and_then(Value::as_str)
     {
-        Some("inside") => Some(-1),
+        Some("inside") => Some(-1i8),
         Some("center") => None,
         Some("outside") => Some(1),
         _ => return Err("its section placement is malformed".to_owned()),
@@ -199,7 +208,51 @@ pub(crate) fn coil(
             fields.insert("clockwise".to_owned(), json!(true));
         }
     }
-    Ok(primitive(feature, ctx, operation, "coil", "Coil", fields))
+    let Some(inner) = inner else {
+        return primitive(feature, definition, ctx, operation, "coil", "Coil", fields);
+    };
+    if operation != "new_body" || shape != "circular" || inner >= size {
+        return Err("its hollow section is malformed".to_owned());
+    }
+    if !crate::VersionGate::HollowCoil.supported(ctx.target_version) {
+        return Err("a coil of hollow section needs SolidCraft 0.60 or newer; choose a newer target to keep this feature editable".to_owned());
+    }
+    // The section's center lies on the coil's diameter, or half a section inside or outside
+    // it. The inner section is smaller, so its coil needs another diameter for the same center.
+    let mut hollow = fields.clone();
+    if let Value::Object(hollow) = &mut hollow {
+        let across = diameter + f64::from(position.unwrap_or(0)) * (size - inner);
+        hollow.insert("diameter".to_owned(), json!(mm(across)));
+        hollow.insert("section_size".to_owned(), json!(mm(inner)));
+    }
+    let earlier_bodies = ctx.builds;
+    let mut outer = primitive(feature, definition, ctx, operation, "coil", "Coil", fields)?;
+    // The cut names the outer coil's body, so it leaves every other body alone.
+    match outer.get("body_names") {
+        Some(names) => {
+            if let Value::Object(hollow) = &mut hollow {
+                hollow.insert("targets".to_owned(), names.clone());
+            }
+        }
+        None if earlier_bodies => {
+            return Err(
+                "a coil of hollow section is not mapped yet when the file does not say which \
+                 body it makes: cutting its inside could also remove material from other bodies"
+                    .to_owned(),
+            )
+        }
+        None => {}
+    }
+    if let Some(fields) = outer.as_object_mut() {
+        let label = name(feature).unwrap_or("Coil");
+        fields.insert("name".to_owned(), json!(format!("{label} (outer)")));
+    }
+    if let Some(id) = feature.get("id").and_then(Value::as_str) {
+        ctx.hollow_coils.insert(id.to_owned());
+    }
+    // The cut comes last and keeps the source name, so later features follow both.
+    ctx.extra.push(outer);
+    primitive(feature, definition, ctx, "cut", "coil", "Coil", hollow)
 }
 
 /// SolidCraft 0.19 measures start angles from world X projected normal to the axis.
@@ -288,15 +341,16 @@ pub(crate) fn block(
     let (low, extent) = box_bounds(definition)?;
     let operation = operation(definition.get("op"))?;
     let [length_x, width_y, height_z] = extent;
-    Ok(primitive(
+    primitive(
         feature,
+        definition,
         ctx,
         operation,
         "box",
         "Box",
         json!({"corner": low, "length": mm(length_x), "width": mm(width_y),
                "height": mm(height_z)}),
-    ))
+    )
 }
 
 /// The feature frame of a placed primitive (`kind` names it in reasons): three rows of a 3×4
@@ -351,14 +405,15 @@ pub(crate) fn placed(
     let operation = operation(definition.get("op"))?;
     if kind == "cylinder" {
         let radius = length(solid.get("radius"), "radius")?;
-        return Ok(primitive(
+        return primitive(
             feature,
+            definition,
             ctx,
             operation,
             "cylinder",
             "Cylinder",
             json!({"base": base, "axis": axis, "radius": mm(radius), "height": mm(height)}),
-        ));
+        );
     }
     if !crate::VersionGate::ConePrimitive.supported(ctx.target_version) {
         return Err(format!(
@@ -375,25 +430,30 @@ pub(crate) fn placed(
     if bottom == 0.0 && top == 0.0 {
         return Err("its radii are malformed".to_owned());
     }
-    Ok(primitive(
+    primitive(
         feature,
+        definition,
         ctx,
         operation,
         "cone",
         "Cone",
         json!({"base": base, "axis": axis, "radius": mm(bottom), "top_radius": mm(top),
                "height": mm(height)}),
-    ))
+    )
 }
 
+/// Writes the feature. A coil keeps the bodies its Boolean names as its own `targets`; the other
+/// kinds have no such field, and SolidCraft reads the feature's `participants` for them.
 fn primitive(
     feature: &Value,
+    definition: &Value,
     ctx: &mut Context,
     operation: &'static str,
     kind: &str,
     default_name: &str,
     fields: Value,
-) -> Value {
+) -> Result<Value, String> {
+    let targets = super::targets::listed(feature, definition, ctx)?;
     let body_names = body_names(feature, ctx, operation);
     let id = ctx.id();
     ctx.builds = true;
@@ -409,8 +469,16 @@ fn primitive(
         if let Some(names) = body_names {
             out.insert("body_names".to_owned(), json!(names));
         }
+        if let Some(targets) = targets {
+            let field = if kind == "coil" {
+                "targets"
+            } else {
+                "participants"
+            };
+            out.insert(field.to_owned(), json!(targets));
+        }
     }
-    out
+    Ok(out)
 }
 
 fn length(value: Option<&Value>, what: &str) -> Result<f64, String> {

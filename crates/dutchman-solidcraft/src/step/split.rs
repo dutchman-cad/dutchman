@@ -119,7 +119,7 @@ pub(super) fn statements(text: &str) -> Option<Vec<Range<usize>>> {
     (!quoted && !comment).then_some(spans)
 }
 
-fn references(text: &str) -> Option<Vec<(Range<usize>, u64)>> {
+pub(super) fn references(text: &str) -> Option<Vec<(Range<usize>, u64)>> {
     let mut refs = Vec::new();
     let mut quoted = false;
     for (at, ch) in text.char_indices() {

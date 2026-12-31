@@ -49,7 +49,8 @@ recipes, generated with FreeCAD 1.1.4 (build 4fd3bf320d9566a27e60069fc8387448aaa
 It is a four-turn right-handed AdditiveHelix with a 5 mm pitch, a 10 mm centre radius,
 and a 2 mm circular section. The profile plane is normal to the initial helix tangent.
 The recipe's manifest measures one solid, 792.06459406 mm³. The document includes
-spreadsheet parameters. It was copied unchanged from `generated/freecad-1.1.4/F13a.FCStd`.
+spreadsheet parameters. It was copied unchanged from `generated/freecad-1.1.4/F13a.FCStd`. `F13b-freecad-1.1.4.FCStd` is
+its left-handed variant b, copied unchanged from `generated/freecad-1.1.4/F13b.FCStd`.
 This synthetic fixture is dedicated to the public domain under CC0-1.0.
 
 ## CC0 FreeCAD composite-mirror fixtures
@@ -66,11 +67,9 @@ the licence, FreeCAD build, recipe, and measured geometry. The root fixtures use
 | `freecad-1.1.4/S13c.FCStd` | S13, variant c, generated in FreeCAD 1.1.4: the same six-hole plate, with a construction origin point in the decoded sketch. | One solid, 11660.70799341 mm³; six holes. |
 | `P08b.FCStd` | P08, variant b: a round plate with a hole and a full-turn polar pattern with eight occurrences. | One solid, 13006.19358586 mm³; eight distinct holes. |
 
-At the current cadmpeg pin, P08b's neutral pattern uses -Y for the saved Z axis and includes
-0 and 360 degrees among its eight explicit locations. The raw fixture test exposes that
-mapping, and replay after correcting only the neutral axis must refuse the seven-hole
-result by volume. A separate neutral model with the recipe's axis and eight distinct
-locations verifies the expected volume. The native fixture itself is never modified.
+P08b's full-turn polar pattern converts to eight evenly spaced holes about the saved Z axis.
+The test also edits the neutral pattern to seven holes, which replay must refuse by volume.
+The native fixture itself is never modified.
 
 ## CC0 FreeCAD partial-history fixture
 
@@ -96,3 +95,35 @@ The verification evidence unit tests build all inputs in Rust: a synthetic 10 mm
 measurements and a generated box command script. Scale, face removal, shell opening and
 parameter mutations are made in memory. The source parameter model uses the public example
 cube already used by Dutchman's tests. No external design files are added.
+
+## Bored plate
+
+`bore_plate.FCStd` is a made-up 100 x 100 x 10 mm plate with a 3 mm bore 5 mm deep, made for
+these tests with a FreeCAD 26.3 script and dedicated to the public domain under CC0-1.0.
+`bore_plate_deep.FCStd` is the same file with the pocket's `Length` set to 7 mm in
+`Document.xml` and nothing recomputed, so its history and its stored shape disagree.
+
+## Chamfered plate
+
+`chamfer_plate.FCStd` is a made-up 22 x 16 x 10 mm parallelogram plate with 60 and 120 degree
+corners and a 0.2 mm chamfer on one 120 degree edge, made for these tests with a FreeCAD 26.3
+script and dedicated to the public domain under CC0-1.0. `chamfer_plate_wide.FCStd` is the same
+file with the chamfer's `Size` set to 0.285 mm in `Document.xml` and nothing recomputed, so its
+history and its stored shape disagree.
+
+## Parts that end before their last step
+
+`part-ends/` holds six assemblies and two parts drawn for this repository in FreeCAD 1.1.4 with a script.
+They are dedicated to the public domain under CC0-1.0. In `single_ends_early.FCStd` and the first five assemblies, `Body1` has four pads (500, 527,
+581 and 617 mm³ after each) and its Tip is the second one, so its finished volume is 527 mm³.
+
+| File | What else it holds |
+|---|---|
+| `single_ends_early.FCStd` | Nothing: `Body1` alone, in no part |
+| `single_loose_sketch_after.FCStd` | `Body1` alone with only its first two pads, and a sketch after its Tip |
+| `parts_first_ends_early.FCStd` | A part after it with `Body0`, 1176 mm³ |
+| `parts_second_ends_early.FCStd` | The same `Body0` in a part before it |
+| `mixed_part_live_then_early.FCStd` | `Body0` before `Body1` in the same part, and `Body2`, 1176 mm³, in a part after it |
+| `later_part_links_the_body.FCStd` | A later part that links `Body1` 30 mm away, with `Body0` |
+| `later_part_binds_a_face.FCStd` | A later part with a SubShapeBinder on a face of `Body1` and `Body2`, 150 mm³ |
+| `fillets_past_the_end.FCStd` | Two parts of 1176 mm³; `Body1` has two fillets after its Tip, the second on an edge of the first |

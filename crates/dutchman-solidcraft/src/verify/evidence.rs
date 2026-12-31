@@ -12,6 +12,57 @@ fn skipped(reason: &str) -> Value {
     json!({"status": "not_checked", "reason": reason})
 }
 
+/// What equal counts and equal volume cannot show about a split face.
+const SPLIT_LINE_NOTE: &str =
+    "The position of the split line on the face is not compared; no measurement shows it.";
+
+/// Why the area of a twisted sweep may differ by more than two exact measurements do, and what
+/// showed that its angle is right: `both` ends of it, or only the far one.
+fn fitted_area_note(both: bool) -> String {
+    let ends = if both {
+        "Both end faces of the sweep are where the original has them"
+    } else {
+        "The far end face of the sweep is where the original has it (its start lies inside the \
+         body, so no face shows it)"
+    };
+    format!(
+        "The area was compared at 0.01%, not 0.001%: the design has a sweep that turns its \
+         section, and the source stores its surface as a fitted one, whose area is a little off. \
+         {ends}, and a turn more or less would change the area by at least ten times that limit."
+    )
+}
+
+/// Passes an area that differs by no more than a fitted surface's does, for a history with a
+/// twisted sweep, where the volume, the center of mass, and the box of the body all agree.
+/// `ends` are the written bodies whose sweeps are proven.
+pub(super) fn keep_fitted_areas(evidence: &mut Value, ends: &turned::Ends) {
+    let Some(bodies) = evidence.get_mut("bodies").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let found = bodies.iter_mut().filter_map(|body| {
+        let written = usize::try_from(body.get("written_index")?.as_u64()?).ok()?;
+        let both = *ends.get(&written)?;
+        let checks = body.get_mut("checks")?.as_object_mut()?;
+        let status = |name: &str| checks.get(name)?.get("status")?.as_str();
+        let agree = ["volume", "centroid", "bounding_box"]
+            .iter()
+            .all(|name| status(name) == Some("pass"));
+        if !agree || status("surface_area") != Some("fail") {
+            return None;
+        }
+        let area = checks.get_mut("surface_area")?.as_object_mut()?;
+        let number = |name: &str| area.get(name).and_then(Value::as_f64);
+        let allowed = crate::tolerances::FITTED_AREA_RELATIVE
+            * number("source")?.abs().max(number("written")?.abs());
+        within(number("difference")?, allowed).then_some((area, allowed, both))
+    });
+    for (area, allowed, both) in found {
+        area.insert("status".to_owned(), json!("pass"));
+        area.insert("tolerance".to_owned(), json!(allowed));
+        area.insert("note".to_owned(), json!(fitted_area_note(both)));
+    }
+}
+
 fn unavailable(reason: &str) -> Value {
     let mut checks = serde_json::Map::new();
     for check in [
@@ -77,12 +128,11 @@ fn body_check(want: &Measured, got: &Measured, source: &Value, written: &Value) 
             .0
             .max(POSITION_BOX_ALLOWANCE.1 * a.max(b))
     });
-    let volume_tolerance =
-        (VOLUME_TOLERANCE * want.volume.abs().max(got.volume.abs())).max(mesh_slack(want, got));
+    let volume_tolerance = volume_allowed(want, got);
     let mut checks = json!({
         "volume": numeric(source.get("volume_mm3").and_then(Value::as_f64), written.get("volume_mm3").and_then(Value::as_f64), volume_tolerance),
         "surface_area": numeric(want.area.filter(|v| *v >= 0.0), got.area.filter(|v| *v >= 0.0),
-            AREA_TOLERANCE * want.area.unwrap_or(0.0).abs().max(got.area.unwrap_or(0.0).abs())),
+            area_allowed(want, got)),
         "bounding_box": skipped("Source or replay bounds or box center is unavailable"),
         "centroid": skipped("Source or replay center of mass or box size is unavailable"),
         "closed_shell": skipped("Source or replay closure is unavailable"),
@@ -117,7 +167,11 @@ fn body_check(want: &Measured, got: &Measured, source: &Value, written: &Value) 
     if let (Some(a), Some(b), Some(tolerance)) = (
         vector(source.get("center_of_mass")),
         vector(written.get("center_of_mass")),
-        allowed,
+        if both_exact(want, got) {
+            Some(centroid_allowed(want, got))
+        } else {
+            allowed
+        },
     ) {
         checks.insert(
             "centroid".to_owned(),
@@ -234,31 +288,17 @@ fn body_check(want: &Measured, got: &Measured, source: &Value, written: &Value) 
 }
 
 pub(super) fn measurements(source: &Eval, written: &Eval) -> Value {
-    let mut free: Vec<usize> = (0..written.bodies.len().min(MAX_ROWS)).collect();
+    let head = |bodies: &[Measured]| bodies.len().min(MAX_ROWS);
+    let pairs: std::collections::BTreeMap<usize, usize> = pair_bodies(
+        written.bodies.get(..head(&written.bodies)).unwrap_or(&[]),
+        source.bodies.get(..head(&source.bodies)).unwrap_or(&[]),
+    )
+    .into_iter()
+    .map(|(got, want)| (want, got))
+    .collect();
     let mut bodies = Vec::new();
     for (index, want) in source.bodies.iter().take(MAX_ROWS).enumerate() {
-        let nearest = free
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| {
-                let rank = |slot: usize| {
-                    written.bodies.get(slot).map(|got| {
-                        (
-                            want.center
-                                .zip(got.center)
-                                .map_or(f64::INFINITY, |(a, b)| center_distance(&a, &b)),
-                            (want.volume - got.volume).abs(),
-                        )
-                    })
-                };
-                match (rank(**a), rank(**b)) {
-                    (Some(a), Some(b)) => a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)),
-                    _ => std::cmp::Ordering::Equal,
-                }
-            })
-            .map(|(slot, _)| slot);
-        if let Some(slot) = nearest {
-            let paired = free.remove(slot);
+        if let Some(&paired) = pairs.get(&index) {
             if let Some(got) = written.bodies.get(paired) {
                 let raw = |eval: &Eval, slot| {
                     eval.raw
@@ -267,7 +307,14 @@ pub(super) fn measurements(source: &Eval, written: &Eval) -> Value {
                         .cloned()
                         .unwrap_or(Value::Null)
                 };
+                // Which allowances applied: a mesh on either side leaves the wider ones.
+                let measured = if both_exact(want, got) {
+                    "exact"
+                } else {
+                    "mesh"
+                };
                 bodies.push(json!({"source_index": index, "written_index": paired,
+                    "measured": measured,
                     "checks": body_check(want, got, &raw(source,index), &raw(written,paired))}));
             }
         } else {
@@ -296,6 +343,63 @@ pub(super) fn measurements(source: &Eval, written: &Eval) -> Value {
     }
     json!({"body_count": {"status": if source.bodies.len() == written.bodies.len() {"pass"} else {"fail"},
         "source":source.bodies.len(),"written":written.bodies.len()}, "bodies": bodies})
+}
+
+/// How many more merged faces the replay has than the source because a face split keeps its
+/// pieces apart. SolidCraft's merged counts join adjacent pieces of one surface on an imported
+/// body, where the pieces of a split face are such neighbors, but not on a body a face split
+/// made. `None` unless the bodies have the same faces, edges, and shells before merging and no
+/// surface kind lost a face, so a missing hole or pocket still fails.
+fn split_pieces(checks: &serde_json::Map<String, Value>) -> Option<u64> {
+    let pair = |name: &str| {
+        let check = checks.get(name)?;
+        Some((check.get("source")?, check.get("written")?))
+    };
+    for name in ["faces", "edges", "shells"] {
+        let (source, written) = pair(name)?;
+        if source.as_u64()? != written.as_u64()? {
+            return None;
+        }
+    }
+    let (source, written) = pair("merged_faces")?;
+    let pieces = written.as_u64()?.checked_sub(source.as_u64()?)?;
+    // The source body must hold that many pieces that merging joined.
+    let joined = pair("faces")?.0.as_u64()?.checked_sub(source.as_u64()?)?;
+    let (source, written) = pair("analytic_faces")?;
+    let mut added = 0_u64;
+    for (kind, count) in source.as_object()? {
+        let more = written.get(kind)?.as_u64()?.checked_sub(count.as_u64()?)?;
+        added = added.checked_add(more)?;
+    }
+    (pieces > 0 && pieces <= joined && added == pieces).then_some(pieces)
+}
+
+/// Passes the merged face counts of a body that differ only by the pieces of a split face, when
+/// the replayed design splits faces. `splits_faces` is asked only when such a body is found.
+pub(super) fn keep_split_faces(evidence: &mut Value, splits_faces: impl FnOnce() -> bool) {
+    let Some(bodies) = evidence.get_mut("bodies").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let found: Vec<_> = bodies
+        .iter_mut()
+        .filter_map(|body| {
+            let checks = body.get_mut("checks")?.as_object_mut()?;
+            let pieces = split_pieces(checks)?;
+            Some((checks, pieces))
+        })
+        .collect();
+    if found.is_empty() || !splits_faces() {
+        return;
+    }
+    for (checks, pieces) in found {
+        for name in ["merged_faces", "analytic_faces"] {
+            if let Some(check) = checks.get_mut(name).and_then(Value::as_object_mut) {
+                check.insert("status".to_owned(), json!("pass"));
+                check.insert("split_face_pieces".to_owned(), json!(pieces));
+                check.insert("note".to_owned(), json!(SPLIT_LINE_NOTE));
+            }
+        }
+    }
 }
 
 fn quantity_kind(unit: &str) -> Option<&'static str> {
@@ -505,7 +609,8 @@ pub(crate) fn compare_report(
     let params = if !has_parameter_checks {
         Ok(Vec::new())
     } else {
-        cli.run(
+        // The comparison opened this design: a slow one isn't worked out again for a list.
+        cli.run_more(
             history,
             &[json!({"command":"parameters.list","params":{}})],
             timeout,
@@ -570,6 +675,25 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned()
+    }
+
+    #[test]
+    fn a_fitted_area_passes_only_beside_measures_that_agree() {
+        let read = |status: &str, written: f64| {
+            let mut evidence = json!({"bodies": [{"written_index": 0, "checks": {
+                "volume": {"status": "pass"}, "centroid": {"status": status},
+                "bounding_box": {"status": "pass"},
+                "surface_area": measured(json!(600.0), json!(written), (written - 600.0).abs(), 6e-3),
+            }}]});
+            keep_fitted_areas(&mut evidence, &[(0, true)].into());
+            let area = &evidence["bodies"][0]["checks"]["surface_area"];
+            assert_eq!(area.get("note").is_some(), area["status"] == "pass");
+            area["status"] == "pass"
+        };
+        assert!(read("pass", 600.03));
+        assert!(!read("fail", 600.03));
+        assert!(!read("not_checked", 600.03));
+        assert!(!read("pass", 600.1));
     }
 
     #[test]
@@ -737,12 +861,14 @@ mod tests {
     fn model() -> Model {
         use crate::testing::design::{datum, parameter, with_design};
         let model = Model {
-            ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+            ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
             fidelity: None,
             name: "Cube".to_owned(),
             source_file: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
             assembly: None,
@@ -761,7 +887,7 @@ mod tests {
         let rows = wire["design"]["parameters"].as_array_mut().unwrap();
         edit(rows);
         rows.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     }
 
     fn set_expression(row: &mut Value, expression: &str) {
@@ -1042,9 +1168,12 @@ mod tests {
             b"written",
             b"source",
             Expected {
+                surfaced: 0,
                 solids: 1,
                 sheets: 0,
                 single_body_regions: 1,
+                uncounted: false,
+                twisted: Twisted::No,
             },
             None,
             &model(),
@@ -1110,6 +1239,102 @@ mod tests {
         assert!(!failed(&geometry));
     }
 
+    /// A 30 x 20 x 8 mm block whose top face is split in two. The import merges the two pieces
+    /// in its top-level counts; the replayed split keeps them apart.
+    fn split_block(replayed: bool) -> Value {
+        let (faces, edges) = if replayed { (7, 15) } else { (6, 12) };
+        json!({"bodies":[{"volume_mm3":4800.0,"area_mm2":2000.0,
+            "bbox":{"min":[0,0,0],"max":[30,20,8]},
+            "center_of_mass":[15,10,4],"closed":true,
+            "faces":faces,"edges":edges,"face_types":{"plane":faces},
+            "kernel":{"faces":7,"edges":15,"shells":1}}],"timeline":[]})
+    }
+
+    fn compare_split(written: Value, design: &Value) -> (Outcome, Value) {
+        let mut model = model();
+        model.ir.design.parameters.clear();
+        let host = Regions {
+            source: split_block(false),
+            written,
+        };
+        let mut report = Report::default();
+        let outcome = compare_report(
+            &host,
+            DEFAULT_TIMEOUT,
+            &serde_json::to_vec(design).unwrap(),
+            b"source",
+            Expected {
+                solids: 1,
+                ..Expected::default()
+            },
+            None,
+            &model,
+            "check",
+            &mut report,
+        );
+        (outcome, report.verification_checks()[0]["geometry"].clone())
+    }
+
+    #[test]
+    fn a_live_face_split_keeps_its_pieces_apart() {
+        let design = json!({"features":[{"type":"split_face","suppressed":false}]});
+        let (outcome, geometry) = compare_split(split_block(true), &design);
+        assert_eq!(outcome, Outcome::Matches, "{geometry}");
+        for check in ["merged_faces", "analytic_faces"] {
+            assert_eq!(status(&geometry, check), "pass");
+            assert_eq!(
+                geometry["bodies"][0]["checks"][check]["split_face_pieces"],
+                1
+            );
+            assert_eq!(
+                geometry["bodies"][0]["checks"][check]["note"],
+                SPLIT_LINE_NOTE
+            );
+        }
+        assert_eq!(geometry["bodies"][0]["checks"]["merged_faces"]["source"], 6);
+    }
+
+    #[test]
+    fn merged_faces_still_fail_without_a_live_face_split() {
+        for design in [
+            json!({"features":[{"type":"extrude","suppressed":false}]}),
+            json!({"features":[{"type":"split_face","suppressed":true}]}),
+            json!([]),
+        ] {
+            let (outcome, geometry) = compare_split(split_block(true), &design);
+            assert!(matches!(outcome, Outcome::Differs(_)), "{outcome:?}");
+            assert_eq!(status(&geometry, "merged_faces"), "fail");
+        }
+    }
+
+    #[test]
+    fn a_face_split_does_not_hide_other_topology_changes() {
+        let design = json!({"features":[{"type":"split_face","suppressed":false}]});
+        for (pointer, value) in [
+            ("/kernel/faces", json!(8)),
+            ("/kernel/edges", json!(16)),
+            ("/kernel/shells", json!(2)),
+            ("/faces", json!(5)),
+            ("/faces", json!(8)),
+            ("/face_types", json!({"plane":6,"cylinder":2})),
+        ] {
+            let mut written = split_block(true);
+            *written["bodies"][0].pointer_mut(pointer).unwrap() = value;
+            let (outcome, geometry) = compare_split(written, &design);
+            assert!(
+                matches!(outcome, Outcome::Differs(_)),
+                "{pointer}: {geometry}"
+            );
+        }
+        // Measurements that moved fail by themselves.
+        let mut written = split_block(true);
+        written["bodies"][0]["volume_mm3"] = json!(2400.0);
+        assert!(matches!(
+            compare_split(written, &design).0,
+            Outcome::Differs(_)
+        ));
+    }
+
     #[test]
     fn source_splines_can_replay_as_analytic_faces() {
         for kind in ["plane", "cylinder"] {
@@ -1153,32 +1378,28 @@ mod tests {
         assert!(failed(&geometry));
     }
 
+    /// Fixed evaluations of the original and the rebuild, with no parameters.
+    #[derive(Debug)]
+    struct Regions {
+        source: Value,
+        written: Value,
+    }
+    impl SolidCraftEvaluator for Regions {
+        fn evaluate(&self, _: &[u8], _: Duration, label: &str) -> Result<Value, String> {
+            Ok(if label == "original" {
+                &self.source
+            } else {
+                &self.written
+            }
+            .clone())
+        }
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            Err("This comparison has no parameters".to_owned())
+        }
+    }
+
     #[test]
     fn multi_region_final_comparison_rejects_a_small_missing_hole() {
-        #[derive(Debug)]
-        struct Regions {
-            source: Value,
-            written: Value,
-        }
-        impl SolidCraftEvaluator for Regions {
-            fn evaluate(&self, _: &[u8], _: Duration, label: &str) -> Result<Value, String> {
-                Ok(if label == "original" {
-                    &self.source
-                } else {
-                    &self.written
-                }
-                .clone())
-            }
-            fn run(
-                &self,
-                _: &[u8],
-                _: &[Value],
-                _: Duration,
-                _: &str,
-            ) -> Result<Vec<Value>, String> {
-                Err("This comparison has no parameters".to_owned())
-            }
-        }
         let mut first = cube()["bodies"][0].clone();
         first["faces"] = json!(6);
         first["edges"] = json!(12);
@@ -1243,6 +1464,112 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn unmeasured_bodies_pair_with_each_other_in_the_final_comparison() {
+        let mut model = model();
+        model.ir.design.parameters.clear();
+        let first = cube()["bodies"][0].clone();
+        let mut second = first.clone();
+        second["bbox"] = json!({"min":[100,0,0],"max":[110,10,10]});
+        second["center_of_mass"] = json!([105, 5, 5]);
+        let lost = json!({"name":"Shell","error":"nonpositive mass or volume"});
+        for (written, verified) in [
+            (json!([first, second, lost]), true),
+            (json!([first, second, first]), false),
+        ] {
+            let host = Regions {
+                source: json!({"bodies":[lost, first, second]}),
+                written: json!({"bodies":written}),
+            };
+            let outcome = compare_report(
+                &host,
+                DEFAULT_TIMEOUT,
+                b"written",
+                b"source",
+                Expected {
+                    solids: 2,
+                    sheets: 1,
+                    ..Expected::default()
+                },
+                None,
+                &model,
+                "check",
+                &mut Report::default(),
+            );
+            if verified {
+                assert_eq!(outcome, Outcome::Matches);
+            } else {
+                assert!(matches!(outcome, Outcome::Unverified(_)), "{outcome:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unmeasured_body_never_takes_the_evidence_of_an_open_sheet() {
+        let mut model = model();
+        model.ir.design.parameters.clear();
+        // Neither has a volume, so only the error tells them apart.
+        let sheet = json!({"name":"Sheet","closed":false,"volume_mm3":null,"area_mm2":100.0,
+            "bbox":{"min":[0,0,0],"max":[10,10,0]}});
+        let lost = json!({"name":"Shell","error":"nonpositive mass or volume"});
+        let host = Regions {
+            source: json!({"bodies":[lost, sheet]}),
+            written: json!({"bodies":[sheet, lost]}),
+        };
+        let mut report = Report::default();
+        let outcome = compare_report(
+            &host,
+            DEFAULT_TIMEOUT,
+            b"written",
+            b"source",
+            Expected {
+                sheets: 2,
+                ..Expected::default()
+            },
+            None,
+            &model,
+            "check",
+            &mut report,
+        );
+        assert_eq!(outcome, Outcome::Matches);
+        let geometry = &report.verification_checks()[0]["geometry"];
+        for (source, written) in [(0, 1), (1, 0)] {
+            assert_eq!(geometry["bodies"][source]["source_index"], source);
+            assert_eq!(
+                geometry["bodies"][source]["written_index"], written,
+                "{geometry}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_final_comparison_cannot_confirm_a_solid_solidcraft_cannot_measure() {
+        let mut model = model();
+        model.ir.design.parameters.clear();
+        let host = Regions {
+            source: json!({"bodies":[cube()["bodies"][0]]}),
+            written: json!({"bodies":[{"name":"Body","error":"nonpositive mass or volume"}]}),
+        };
+        let outcome = compare_report(
+            &host,
+            DEFAULT_TIMEOUT,
+            b"written",
+            b"source",
+            Expected {
+                solids: 1,
+                ..Expected::default()
+            },
+            None,
+            &model,
+            "check",
+            &mut Report::default(),
+        );
+        assert!(
+            matches!(&outcome, Outcome::Unverified(why) if why.starts_with("No comparable volume")),
+            "{outcome:?}"
+        );
     }
 
     #[test]
@@ -1394,21 +1721,29 @@ mod tests {
             &replay,
             &source,
             Expected {
+                surfaced: 0,
                 solids: 1,
                 sheets: 0,
                 single_body_regions: 1,
+                uncounted: false,
+                twisted: Twisted::No,
             },
             None,
             &model(),
             "check",
             &mut report,
         );
+        // Measured exactly, the holes already show in volume and area. The box and the center
+        // of mass stay the same: the holes lie symmetrically.
         assert!(
-            matches!(outcome, Outcome::Differs(ref why) if why.contains("merged") || why.contains("analytic faces")),
+            matches!(outcome, Outcome::Differs(ref why) if why.starts_with("a body's volume is ")),
             "{outcome:?}"
         );
         let geometry = &report.verification_checks()[0]["geometry"];
-        for check in ["volume", "surface_area", "bounding_box", "centroid"] {
+        for check in ["volume", "surface_area"] {
+            assert_eq!(status(geometry, check), "fail", "{check}");
+        }
+        for check in ["bounding_box", "centroid"] {
             assert_eq!(status(geometry, check), "pass", "{check}");
         }
         assert_eq!(status(geometry, "merged_faces"), "fail");

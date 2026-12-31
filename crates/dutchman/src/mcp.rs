@@ -408,7 +408,7 @@ fn option_properties() -> Map<String, Value> {
         "verify_timeout": {
             "type": "integer",
             "minimum": 1,
-            "description": "Seconds each SolidCraft check may run before the history is written unverified (default 120).",
+            "description": "Seconds the check of the saved design may take before it is reported as not confirmed (default 120). The checks made while the design is built have no time limit, so that every computer writes the same design.",
         },
         "stand_up": {"type": "boolean", "default": false, "description": "Rotate the design +90 degrees about +X so +Y becomes +Z, whatever its source says. By default a design is stood up only when its source states it is Y-up. Cannot be combined with no_stand_up."},
         "no_stand_up": {"type": "boolean", "default": false, "description": "Keep the file's axes and never rotate (the CLI's --keep-axes). Cannot be combined with stand_up."},
@@ -544,7 +544,7 @@ fn tools() -> Value {
     );
     all.insert(
         "timeout".to_owned(),
-        json!({"type": "integer", "minimum": 1, "description": "Seconds one file may take before it is stopped and reported as failed (default 900)."}),
+        json!({"type": "integer", "minimum": 1, "description": "Seconds one file may take before it is stopped and reported as failed (default 1800)."}),
     );
     all.insert(
         "max_memory_mb".to_owned(),
@@ -592,7 +592,7 @@ fn tools() -> Value {
             "name": "read_report",
             "description": "Read a saved per-file conversion report without decoding or converting. Returns the full dutchman.convert/1 report plus loss_groups by code and stage, including feature outcomes, placements, and verification when recorded. LOCAL USE ONLY: like convert and inspect, this reply contains private names and paths; keep it out of remote assistants and public reports. Anonymous diagnostic tools remain anonymous.",
             "inputSchema": {"type": "object", "properties": {
-                "input": {"type": "string", "description": "Absolute path of a .sc design (reads its adjacent <stem>.report.json), .report.json, or .failed.json. The original and design need not exist."}
+                "input": {"type": "string", "description": "Absolute path of a .sc design (reads its adjacent <stem>.report.json, or an older <stem>.failed.json when absent), .report.json, or .failed.json. The original and design need not exist."}
             }, "required": ["input"], "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}
         },

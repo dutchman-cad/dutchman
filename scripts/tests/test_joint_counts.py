@@ -18,6 +18,8 @@ class JointCounts(unittest.TestCase):
         {"subject": "joints", "message": "joint 6: cylindrical joints are not converted yet"},
         {"subject": "joints", "message": "joint 2: its parts are placed by other joints; it is kept suppressed, so they stay"},
         {"subject": "joints", "message": "joint 3: it is written, but its limits are not carried over, so it can move further than in the original"},
+        {"subject": "joints", "message": "joint 4: it is written, but which way its parts face couldn't be read (\"Hinge\"), so they are put face to face; check that neither is the wrong way round"},
+        {"subject": "joints", "message": "joint 1: it is written, but it holds the whole component around its part, because the part isn't written"},
         {"subject": "joints", "message": "a joint is mentioned here"},
     ]}
 
@@ -31,6 +33,17 @@ class JointCounts(unittest.TestCase):
 
     def test_counts_written_joints_and_the_ones_the_report_names(self):
         self.assertEqual(joint_counts.counts(self.REPORT), (4, 2))
+
+    def test_counts_joints_that_are_named(self):
+        def left_out(message):
+            return joint_counts.counts({"losses": [{"subject": "joints", "message": message}]})[1]
+
+        for label in ('joint "Hinge"', 'joint "Hinge" (joint 3)', r'joint "1/4\" shaft"', r'joint "a: b\\"',
+                      'joint "it is written, but "'):
+            with self.subTest(label=label):
+                self.assertEqual(left_out(label + ": cylindrical joints are not converted yet"), 1)
+                self.assertEqual(left_out(label + ": it is written, but its limits are not carried over"), 0)
+        self.assertEqual(left_out('joint "Hinge" is mentioned here'), 0)
 
     def test_passes_only_when_every_joint_is_accounted_for(self):
         self.assertEqual(self.run_check(4, 6), 0)

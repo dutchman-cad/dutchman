@@ -163,10 +163,22 @@ The shared state also preserves `paused` and `start_at_login` (both default to f
 
 Dutchman Sync is a small background program that runs the same checks and conversions as
 `dutchman sync --watch`, without a terminal. It is installed with Dutchman and has its own
-launcher entry and icon: **Dutchman Sync** in the Start menu on Windows, `Dutchman Sync.app` in
-Applications on macOS (it comes on the same disk image), and **Dutchman Sync** in the app list on
+icon: **Dutchman Sync** in the Start menu on Windows, the menu bar on macOS, and the app list on
 Linux (the Arch package and the `dutchman-sync` program in the archives; from the AppImage, run
 `Dutchman.AppImage --run dutchman-sync`, or use the **Dutchman Sync** action of its launcher).
+
+On macOS, Sync is enclosed in
+`Dutchman Convert.app/Contents/Library/LoginItems/Dutchman Sync.app` and shares the app's
+converter. Turn it on with **Keep this folder up to date**; Homebrew's cask includes it too.
+You can delete an old separate **Dutchman Sync.app** from Applications after quitting it.
+The copies share one running-instance lock. Starting the enclosed copy while the old one is
+running opens the old copy's window; it keeps watching until it quits. Then the next launch
+uses the enclosed copy.
+
+Opening the installed desktop app redirects an existing owned Sync login entry to the enclosed
+copy. It does not create an entry or delete the old app. This migration is skipped while Dutchman
+runs from a disk image or macOS AppTranslocation. **Start at login** also requires a permanent
+location: move Dutchman to Applications first.
 
 The first time you start it, one small window opens: **Choose a folder of CAD files to keep
 converted**. Under the heading it says what Sync is for: it watches a folder, converts a CAD file

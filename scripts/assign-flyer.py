@@ -7,7 +7,7 @@ checks start only when their build is done, so they are handed out then (STAGE=p
 by placements.yml), from a fresh count, and not at the start of the run. Merge groups and pushes
 to main may take every free place; a pull request or a run started by hand leaves one free for
 them. Pull requests from forks and bots never get a place: they run code nobody has reviewed on
-machines we share.
+machines we share. A release tag may take every free place too: only people with write access can push one.
 """
 import json
 import os
@@ -18,15 +18,17 @@ def wanted(env):
     event = env.get("EVENT", "")
     on = lambda key: env.get(key) == "true"
     full, code, pr = on("FULL"), on("CODE"), event == "pull_request"
+    # The slow checks run everywhere but on a pull request that leaves them to the merge queue.
+    slow = not pr or on("QUEUE_CHECKS")
     jobs = [
         # PLATFORM includes the Windows label and changed-line selection, even for packaging.
-        ("test", code or (pr and on("PLATFORM"))),
+        ("test", code or (slow and event in ("pull_request", "merge_group") and on("PLATFORM"))),
         ("clippy", code),
-        ("plugin-host", code and (full or on("PLUGIN"))),
-        ("plugin-size", on("PLUGIN_SIZE")),
-        ("msrv", (full and code) or on("LOCKFILE")),
-        ("solidcraft-roundtrip newest", code),
-        ("solidcraft-roundtrip 0.18.2", code),
+        ("plugin-host", slow and code and (full or on("PLUGIN"))),
+        ("plugin-size", slow and on("PLUGIN_SIZE")),
+        ("msrv", slow and ((full and code) or on("LOCKFILE"))),
+        ("solidcraft-roundtrip newest", slow and code),
+        ("solidcraft-roundtrip 0.18.2", slow and code),
         ("wasm", full and code),
         ("docs", not code),
         ("fmt", code),
@@ -52,7 +54,8 @@ def slots(env):
     if env.get("FLYER") == "off":
         return 0
     event = env.get("EVENT", "")
-    if event == "merge_group" or (event == "push" and env.get("REF") == "refs/heads/main"):
+    ref = env.get("REF", "")
+    if event == "merge_group" or (event == "push" and (ref == "refs/heads/main" or ref.startswith("refs/tags/v"))):
         return free
     if event == "workflow_dispatch":
         return max(0, free - 1)

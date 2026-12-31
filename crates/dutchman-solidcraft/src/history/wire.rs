@@ -2,10 +2,8 @@
 //!
 //! Turning the whole neutral model into a JSON value costs several times the size of the
 //! model on a large assembly, and the reference sketches read a handful of its arenas. The
-//! value built here holds those arenas only, with the rows the model's own serialization
-//! writes for them, so a lookup finds exactly what it would find in the full value.
-
-use serde_json::Value;
+//! value `ModelIr::sketch_rows` gives holds those arenas only, with the rows the full value
+//! states for them, so a lookup finds exactly what it would find there.
 
 /// Every arena the reference sketch path reads, and where. This is the whole list: a read of
 /// any other arena from that path is a bug, and fails a debug build (see
@@ -25,28 +23,30 @@ use serde_json::Value;
 /// `params::map` and `params::needed` read the typed model and `Context::params` only, not
 /// the wire value; `Context::row` goes through `Context::arena`, so the rows it finds are
 /// those of an arena in this list as well.
-pub(super) const SKETCH_ARENAS: &[&str] = &[
-    "features",
-    "parameters",
-    "sketch_constraints",
-    "sketch_entities",
-    "sketches",
-];
+pub(super) const SKETCH_ARENAS: &[&str] = dutchman_core::SKETCH_ARENAS;
 
-/// The JSON form of the model's arenas named in `keep`: the CADIR wire, with the history rows
-/// the design layer projects.
-pub(super) fn only_arenas(
-    ir: &cadmpeg_ir::CadIr,
-    keep: &[&str],
-) -> Result<Value, serde_json::Error> {
-    let document = dutchman_core::ir_wire::to_value(ir)?;
-    let mut kept = serde_json::Map::new();
-    if let Some(Value::Object(model)) = document.get("model") {
-        for (name, rows) in model {
-            if keep.contains(&name.as_str()) {
-                kept.insert(name.clone(), rows.clone());
-            }
-        }
-    }
-    Ok(Value::Object(kept))
-}
+/// Every arena the names and the looks of an imported body are read from. That path gets the
+/// geometry and the model rows without the projected history, so a read of a history arena
+/// there would find nothing, and fails a debug build as above.
+///
+/// - `bodies`, `regions`, `shells`, `faces`: `faces::import_names`, `faces::looks` and
+///   `hidden_bodies`.
+/// - `surfaces`, `loops`, `coedges`, `edges`, `vertices`, `points`, `curves`,
+///   `pcurves`: a point inside a colored face.
+/// - `appearances`, `appearance_bindings`: `faces::looks`.
+pub(super) const IMPORT_ARENAS: &[&str] = &[
+    "bodies",
+    "regions",
+    "shells",
+    "faces",
+    "loops",
+    "coedges",
+    "edges",
+    "vertices",
+    "points",
+    "surfaces",
+    "curves",
+    "pcurves",
+    "appearances",
+    "appearance_bindings",
+];
