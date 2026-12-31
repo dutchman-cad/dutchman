@@ -1944,6 +1944,28 @@ fn kept_history_lost_only_geometry(result: &Value) -> bool {
             .is_some_and(|rebuilt| rebuilt > 0)
 }
 
+/// Whether a native result is partial only because edges lie far off their faces. Every face
+/// is there, so the design stays as it was written.
+fn only_edges_off_faces(result: &Value) -> bool {
+    result.pointer("/error/message").is_none()
+        && report::edge_gap_message(result).is_some()
+        && report::missing_geometry_message(result).is_none()
+        && report::unplaced_message(result).is_none()
+}
+
+/// Whether a native result is partial only because steps don't rebuild, or bodies of the finished
+/// assembly differ or stand in another place. The design keeps its history and the report names
+/// those steps, bodies, and parts, so a STEP export doesn't replace it.
+fn only_failed_steps_or_wrong_bodies(result: &Value) -> bool {
+    result.pointer("/error/message").is_none()
+        && (report::failed_step_message(result).is_some()
+            || report::wrong_body_message(result).is_some()
+            || report::misplaced_part_message(result).is_some()
+            || report::script_difference_message(result).is_some())
+        && report::missing_geometry_message(result).is_none()
+        && report::unplaced_message(result).is_none()
+}
+
 fn with_fallback(job: &Job, result: Value, convert: impl FnOnce(&Job) -> Value) -> Value {
     if result.get("ok").and_then(Value::as_bool) == Some(true) {
         return result;
@@ -1955,7 +1977,10 @@ fn with_fallback(job: &Job, result: Value, convert: impl FnOnce(&Job) -> Value) 
     let Some(input) = &job.fallback else {
         return result;
     };
-    if kept_history_lost_only_geometry(&result) {
+    if kept_history_lost_only_geometry(&result)
+        || only_edges_off_faces(&result)
+        || only_failed_steps_or_wrong_bodies(&result)
+    {
         return result;
     }
     let mut fallback = job.clone();
@@ -2873,7 +2898,7 @@ mod tests {
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../dutchman-core/tests/fixtures");
             let root = std::fs::read(fixtures.join(root_fixture)).unwrap();
             let nested = std::fs::read(fixtures.join("placed_cubes.sldasm")).unwrap();
-            let cube = std::fs::read(fixtures.join("solidworks_cube.sldprt")).unwrap();
+            let cube = std::fs::read(fixtures.join("solidworks_cube_default.sldprt")).unwrap();
             let entries: Vec<(&str, &[u8])> = vec![
                 ("assemblies/root.SLDASM", &root),
                 ("assemblies/placed_cubes.SLDASM", &nested),
@@ -2910,7 +2935,24 @@ mod tests {
                 };
                 for job in &planned.jobs {
                     let result = convert_options_job_with_progress(job, &options, &|_| {});
-                    assert_eq!(result["ok"], true, "{result}");
+                    // `nested_cubes` only names the sub-assembly's file and its configuration, and
+                    // that file does not say which configurations it has. `local_cubes` holds the
+                    // sub-assembly's parts itself.
+                    let unknown =
+                        root_fixture == "nested_cubes.sldasm" && job.input.ends_with("root.SLDASM");
+                    assert_eq!(result["ok"], !unknown, "{result}");
+                    let missing: Vec<_> = result["missing_geometry"]["parts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|part| (&part["name"], &part["configuration_not_found"]))
+                        .collect();
+                    let expected = (json!("placed_cubes"), json!("Default"));
+                    let expected: Vec<_> = unknown
+                        .then_some((&expected.0, &expected.1))
+                        .into_iter()
+                        .collect();
+                    assert_eq!(missing, expected, "{result}");
                     assert!(job.output.is_file());
                     if job.input.extension().unwrap() == "SLDASM" {
                         assert!(
@@ -2922,6 +2964,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// SolidWorks doesn't load a suppressed component, so its part isn't in the assembly's
+    /// design. Its file in the folder must then become a design of its own.
+    #[test]
+    fn a_part_that_its_solidworks_assembly_suppresses_converts_on_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = dir.path().join("inputs");
+        std::fs::create_dir(&inputs).unwrap();
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../dutchman-core/tests/fixtures");
+        for (from, to) in [
+            ("suppressed_part.sldasm", "root.SLDASM"),
+            ("solidworks_cube.sldprt", "solidworks_cube.SLDPRT"),
+            ("solidworks_cube.sldprt", "left_out.SLDPRT"),
+        ] {
+            std::fs::copy(fixtures.join(from), inputs.join(to)).unwrap();
+        }
+        let planned = plan(&[inputs], &dir.path().join("out"));
+        assert!(planned.problems.is_empty(), "{:?}", planned.problems);
+        let names: Vec<_> = planned
+            .jobs
+            .iter()
+            .map(|job| {
+                job.input
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names, ["root.SLDASM", "left_out.SLDPRT"]);
     }
 
     /// A synthetic export: an assembly that inserts a screw and a plate, a rebuilt archive for
@@ -3387,6 +3461,37 @@ mod tests {
         let recovered = with_fallback(job, partial(0), |_| json!({"ok": true}));
         assert_eq!(recovered["ok"], true);
         assert!(recovered.get("native_failure").is_some());
+    }
+
+    #[test]
+    fn an_assembly_with_wrong_bodies_or_failed_steps_is_not_replaced_by_step() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("cube.SLDPRT"), b"native").unwrap();
+        std::fs::write(dir.path().join("cube.step"), b"export").unwrap();
+        let planned = plan(&[dir.path().to_path_buf()], &dir.path().join("out"));
+        let job = planned
+            .jobs
+            .iter()
+            .find(|job| job.fallback.is_some())
+            .unwrap();
+        for field in [
+            "wrong_bodies",
+            "misplaced_parts",
+            "failed_steps",
+            "script_differences",
+        ] {
+            let mut result = json!({"ok": false, "history": {"rebuilt": 3, "total": 4}});
+            result[field] = json!({"message": "Something differs."});
+            let kept = with_fallback(job, result.clone(), |_| {
+                panic!("STEP has no history and must not replace a result that names what is wrong")
+            });
+            assert_eq!(kept, result);
+            // With geometry missing too and no history to lose, the STEP export completes it.
+            result["history"]["rebuilt"] = json!(0);
+            result["missing_geometry"] = json!({"message": "1 face is missing.", "parts": []});
+            let recovered = with_fallback(job, result, |_| json!({"ok": true}));
+            assert_eq!(recovered["ok"], true);
+        }
     }
 
     #[test]

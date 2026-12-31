@@ -2,7 +2,9 @@
 
 use std::io;
 use std::process::{Child, Command};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::time::Instant;
 
 /// Starts `command`, retrying only when the program file is still open for writing
 /// ("text file busy"). Use this for programs we write ourselves, not installed tools.

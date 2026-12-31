@@ -200,7 +200,7 @@ fn an_uncertain_owner_leaves_the_states_but_not_their_owners() {
 }
 
 #[test]
-fn a_damaged_history_or_an_open_marker_leaves_no_state() {
+fn a_damaged_history_leaves_no_state_and_an_open_marker_is_noted() {
     let damaged = "An ASM history span remains opaque because record framing failed: x.";
     let code = "f3d/history.record-framing-failed";
     assert_eq!(read(&[(code, damaged)], true).of(SCOPE, |_| true), None);
@@ -221,7 +221,11 @@ fn a_damaged_history_or_an_open_marker_leaves_no_state() {
     ] {
         let known = format!("timeline {timeline}: {text}");
         let found = read(&[(code, &known)], true);
-        assert_eq!(found.of(SCOPE, |_| true), None);
+        let open = Assumed {
+            marker_open: true,
+            ..Assumed::default()
+        };
+        assert_eq!(found.of(SCOPE, |_| true), Some(open));
         assert!(found.unreadable().is_empty());
         // Any scope may be the one of a timeline that isn't known.
         let unknown = format!("timeline test:other: {text}");

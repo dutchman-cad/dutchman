@@ -1,6 +1,6 @@
 //! Synthetic product fixtures described as placed trees, emitted as definition-owned CADIR.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
-mod joints;
+pub(crate) mod joints;
 
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};

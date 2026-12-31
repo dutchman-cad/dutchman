@@ -7,6 +7,7 @@ import itertools
 import json
 import math
 import os
+import re
 import tempfile
 if App.GuiUp:
     import FreeCADGui as Gui
@@ -79,17 +80,40 @@ def parameter_table(rows):
 parameter_values = {}
 
 def quantity(value):
-    # Quantities come from the mapper, never from source expressions. A parameter the mapper
-    # names (a dimension driven by it) is its solved value: FreeCAD's quantity parser takes a
-    # single quantity, not a name or an expression.
-    text = str(value).strip().strip('()').strip()
-    sign, name = (-1, text[1:].strip()) if text.startswith('-') else (1, text)
-    if name in parameter_values:
-        return sign * quantity(parameter_values[name])
-    if '/' in str(value):
-        first, second = str(value).split('/', 1)
-        return quantity(first) / quantity(second)
-    return App.Units.Quantity(text).Value
+    # Quantities come from the mapper, never from source expressions: numbers with units,
+    # parameter names, abs(), and arithmetic. FreeCAD's quantity parser takes a single
+    # quantity, so a parameter is its solved value and the arithmetic is done here.
+    tokens = re.findall(r'[0-9.]+(?:[eE][+-]?[0-9]+)?\s*[^\W\d]*|[^\W\d]\w*|\S', str(value))[::-1]
+    def take():
+        return tokens.pop() if tokens else ''
+    def factor():
+        name = take()
+        if name in parameter_values:
+            return quantity(parameter_values[name])
+        if name == '-':
+            return -factor()
+        if name == 'abs':
+            return abs(factor())
+        if name == '(':
+            result = total()
+            if take() != ')':
+                raise RuntimeError('Dimension is not supported: ' + str(value))
+            return result
+        return App.Units.Quantity(name).Value
+    def product():
+        result = factor()
+        while tokens and tokens[-1] in ('*', '/'):
+            result = result * factor() if take() == '*' else result / factor()
+        return result
+    def total():
+        result = product()
+        while tokens and tokens[-1] in ('+', '-'):
+            result = result + product() if take() == '+' else result - product()
+        return result
+    result = total()
+    if tokens:
+        raise RuntimeError('Dimension is not supported: ' + str(value))
+    return result
 
 def vector(value):
     return App.Vector(*value)
@@ -99,6 +123,10 @@ def plane(value):
         frames = {'XY': ([1,0,0], [0,1,0]), 'XZ': ([1,0,0], [0,0,-1]), 'YZ': ([0,1,0], [0,0,1])}
         x, y = map(vector, frames[value['name']])
         origin = App.Vector()
+    elif value['type'] == 'offset':
+        base = plane(value['base'])
+        base.Base += base.Rotation.multVec(App.Vector(0,0,quantity(value['distance'])))
+        return base
     else:
         frame = value['plane']
         x, y = vector(frame['x_dir']), vector(frame['y_dir'])
@@ -289,6 +317,25 @@ def axis(body, origin, direction):
     visible(obj, False)
     return (obj, [''])
 
+def revolve_axis(row, body, objects):
+    line = row['axis']
+    if line['type'] == 'line':
+        return axis(body, line['origin'], line['dir'])
+    # A line of the profile's own sketch, by its curve id.
+    data = objects[('data', row['sketch'])]['sketch']
+    curve = [c for c in data['curves'] if c['id'] == line['curve']][0]
+    place = objects[row['sketch']].Placement
+    start, end = [place.multVec(App.Vector(*data['points'][curve[key]]['pos'], 0)) for key in ('a', 'b')]
+    return axis(body, start, end - start)
+
+def toward_normal(selected, reference):
+    # Whether a right-hand turn about the axis first moves the profile along its sketch normal.
+    place = reference[0].Placement
+    direction = place.Rotation.multVec(App.Vector(0,0,1))
+    normal = selected.Placement.Rotation.multVec(App.Vector(0,0,1))
+    middle = selected.Shape.BoundBox.Center
+    return direction.cross(middle - place.Base).dot(normal) > 0
+
 def rebuild(row, body, objects, names, tip):
     kind = row['type']
     op = row.get('operation', 'join')
@@ -299,8 +346,9 @@ def rebuild(row, body, objects, names, tip):
         names[row['name']] = obj
         visible(obj, False)
         return tip
-    if kind in ('extrude', 'revolve', 'loft', 'sweep'):
-        types = {'extrude': ('Pad','Pocket'), 'revolve': ('Revolution','Groove'), 'loft': ('AdditiveLoft','SubtractiveLoft'), 'sweep': ('AdditivePipe','SubtractivePipe')}
+    helix = kind == 'coil' and 'sketch' in row
+    if kind in ('extrude', 'revolve', 'loft', 'sweep') or helix:
+        types = {'coil': ('AdditiveHelix','SubtractiveHelix'), 'extrude': ('Pad','Pocket'), 'revolve': ('Revolution','Groove'), 'loft': ('AdditiveLoft','SubtractiveLoft'), 'sweep': ('AdditivePipe','SubtractivePipe')}
         typename = types[kind][int(op == 'cut')]
         if kind == 'loft':
             sections = [profile(s, body, objects) for s in row['sections']]
@@ -308,7 +356,9 @@ def rebuild(row, body, objects, names, tip):
         else:
             selected = profile(row, body, objects)
         if kind == 'revolve':
-            reference = axis(body, row['axis']['origin'], row['axis']['dir'])
+            reference = revolve_axis(row, body, objects)
+        elif helix:
+            reference = axis(body, row['base'], row['axis'])
         if tip:
             body.Tip = tip
         obj = body.newObject('PartDesign::' + typename, 'Feature')
@@ -341,7 +391,11 @@ def rebuild(row, body, objects, names, tip):
             obj.Reversed = (extent['direction'] == 'negative') != cut
         elif kind == 'revolve':
             obj.ReferenceAxis = reference
-            obj.Angle = quantity(row['angle'])
+            # A positive angle turns the profile toward its sketch normal, whichever way the axis runs.
+            angle = quantity(row['angle'])
+            obj.Angle = abs(angle)
+            if abs(angle) < 360 and not row.get('symmetric'):
+                obj.Reversed = (angle > 0) != toward_normal(selected, reference)
             if row.get('symmetric'):
                 if hasattr(obj, 'SideType'):
                     obj.SideType = 'Symmetric'
@@ -354,6 +408,16 @@ def rebuild(row, body, objects, names, tip):
             edges = ['Edge%d' % indices[curve] for curve in row['path']]
             obj.Spine = (path, edges)
             obj.Transition = 0
+        elif helix:
+            turns, pitch = quantity(row['turns']), quantity(row['pitch'])
+            if not (0 < turns <= 10000 and pitch > 0):
+                raise RuntimeError('Helix exceeds the macro limit')
+            # The sketch is the section where it stands: it gives the radius and the start angle.
+            obj.ReferenceAxis = reference
+            obj.Mode = 'pitch-turns-angle'
+            obj.Pitch, obj.Turns, obj.Angle = pitch, turns, 0
+            obj.LeftHanded = row['clockwise']
+            obj.Reversed = False
     elif kind == 'pattern':
         layout = row['pattern']
         circular = layout['type'] == 'circular'
@@ -372,18 +436,23 @@ def rebuild(row, body, objects, names, tip):
             obj.Length = quantity(layout['spacing1']) * (count-1)
             obj.Occurrences = count
     elif kind == 'hole':
-        source = objects[row['points']['sketch']]
-        points = objects[('data', row['points']['sketch'])]['sketch']['points']
         centers = body.newObject('Sketcher::SketchObject', 'HoleCenters')
-        centers.Placement = source.Placement
-        for p in points:
-            if p['id'] in row['points']['ids']:
-                centers.addGeometry(Part.Circle(App.Vector(*p['pos'], 0), App.Vector(0,0,1), quantity(row['diameter'])/2), False)
+        if 'points' in row:
+            centers.Placement = objects[row['points']['sketch']].Placement
+            points = objects[('data', row['points']['sketch'])]['sketch']['points']
+            positions = [p['pos'] for p in points if p['id'] in row['points']['ids']]
+        else:
+            # One hole placed in space, on a plane of its own facing against the drilling.
+            facing = App.Rotation(App.Vector(0,0,1), vector(row['direction']) * -1)
+            centers.Placement = App.Placement(vector(row['position']), facing)
+            positions = [[0, 0]]
+        for at in positions:
+            centers.addGeometry(Part.Circle(App.Vector(*at, 0), App.Vector(0,0,1), quantity(row['diameter'])/2), False)
         if tip:
             body.Tip = tip
         obj = body.newObject('PartDesign::Hole', 'Hole')
         obj.Profile = centers
-        normal = source.Placement.Rotation.multVec(App.Vector(0,0,1))
+        normal = centers.Placement.Rotation.multVec(App.Vector(0,0,1))
         alignment = normal.dot(vector(row['direction']))
         if abs(alignment) < 1 - 1e-9:
             raise RuntimeError('Oblique hole direction is not supported yet')
@@ -393,7 +462,7 @@ def rebuild(row, body, objects, names, tip):
             obj.DepthType = 'Dimension'
             obj.Depth = quantity(row['depth'])
         else:
-            obj.DepthType = 'Through all'
+            obj.DepthType = 'ThroughAll'
         drilled = row['hole']['type'] == 'drilled'
         obj.DrillPoint = 'Angled' if drilled else 'Flat'
         if drilled:

@@ -28,6 +28,55 @@ pub(crate) fn cube() -> Model {
     read(Format::FusionArchive, &path, &mut Report::default()).unwrap()
 }
 
+/// One part of `count` cubes.
+pub(crate) fn cubes(count: u64) -> Model {
+    fn renumber(value: &mut Value, by: u64) {
+        match value {
+            Value::String(text) => {
+                if let Some((prefix, number)) = text.rsplit_once('#') {
+                    if let Ok(number) = number.parse::<u64>() {
+                        *text = format!("{prefix}#{}", number + by);
+                    }
+                }
+            }
+            Value::Array(values) => values.iter_mut().for_each(|value| renumber(value, by)),
+            Value::Object(values) => values.values_mut().for_each(|value| renumber(value, by)),
+            _ => {}
+        }
+    }
+    let mut model = cube();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let first = wire["geometry"].clone();
+    for copy in 1..count {
+        let mut next = first.clone();
+        renumber(&mut next, copy * 100000);
+        for (key, values) in next.as_object().unwrap() {
+            if let (Some(target), Some(extra)) =
+                (wire["geometry"][key].as_array_mut(), values.as_array())
+            {
+                target.extend(extra.iter().cloned());
+                // cadmpeg requires every arena in id order.
+                target.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+            }
+        }
+    }
+    *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+/// The cube model as if read from a file of the registry format `format`.
+pub(crate) fn from_format(format: &str) -> Model {
+    let model = cube();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["source"] = serde_json::json!({"identity": {"kind": "unclassified", "format": format},
+        "attributes": {}});
+    let ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    Model {
+        ir: ir.into(),
+        ..model
+    }
+}
+
 /// `model` with a design whose history holds the given feature rows and parameter rows. The
 /// rows are written the way the legacy arenas stated them (`id`, `ordinal`, `name`, `owner`,
 /// `expression`, and a `value` tagged `length`, `angle` in radians, `real` or `string`); the
@@ -135,7 +184,10 @@ pub(crate) fn designed(
     design["parameters"] = Value::Array(parameters);
     design["spreadsheets"] = Value::Array(spreadsheets);
     let ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-    Model { ir, ..model }
+    Model {
+        ir: ir.into(),
+        ..model
+    }
 }
 
 /// A design feature row of the given number, name and operation.
