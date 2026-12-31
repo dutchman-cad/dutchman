@@ -156,9 +156,13 @@ pub(super) fn project(
     }
     // A list that names some input bodies stays with the coil. Every other form, and a list that
     // does not resolve, is read as an extrusion's is.
-    let (op, targets) = match boolean_scope::named(output, feature, plan) {
-        Ok(Some(scope)) => scope,
-        _ => (super::ops::coil_op(output, feature, plan)?, None),
+    let (op, targets, proven_target) = match boolean_scope::named(output, feature, plan) {
+        Ok(Some((op, targets))) => (op, targets, None),
+        _ => (
+            super::ops::coil_op(output, feature, plan)?,
+            None,
+            super::ops::proven_target(output, feature, plan),
+        ),
     };
     let result = match op {
         "new_body" => json!({"kind": "new_body"}),
@@ -180,6 +184,9 @@ pub(super) fn project(
             "section_placement": section_placement, "clockwise": clockwise, "taper": taper},
             "result": result});
     boolean_scope::insert(&mut row, targets);
+    if let (Some(body), Some(fields)) = (proven_target, row.as_object_mut()) {
+        fields.insert("proven_target".into(), json!(body));
+    }
     Ok((json!({"kind": "coil", "value": row}), Vec::new()))
 }
 

@@ -120,6 +120,17 @@ fn operations(op: &str) -> Vec<(Value, &'static str)> {
                 "angle": turn, "radius": 1.0}, "placement": placement, "op": op}}),
             "participants",
         ),
+        (
+            json!({"kind": "coil", "value": {"construction": {
+                "placement": {"kind": "explicit", "origin": origin, "axis": up,
+                    "radial": {"x": 1.0, "y": 0.0, "z": 0.0}},
+                "diameter": 20.0,
+                "extent": {"kind": "revolutions_pitch", "revolutions": 2.0, "pitch": 5.0},
+                "section": {"kind": "circular", "diameter": 2.0},
+                "section_placement": "center", "clockwise": true, "taper": 0.0},
+                "result": {"kind": "boolean", "operation": op}}}),
+            "targets",
+        ),
     ]
 }
 

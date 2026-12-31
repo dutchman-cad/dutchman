@@ -447,6 +447,19 @@ fn a_projected_first_join_makes_a_new_body() {
 }
 
 #[test]
+fn a_projected_join_carries_the_one_body_its_stored_state_holds() {
+    let doc = targeted_document("join");
+    let mut plan = Plan::new(&doc["design"]).unwrap();
+    set_input_bodies(&mut plan, json!(["body"]));
+    let (row, _) = projected(&doc, &plan).unwrap();
+    assert_eq!(row["value"]["op"], "join");
+    assert_eq!(row["value"]["proven_target"], "body");
+    set_input_bodies(&mut plan, json!([]));
+    let (row, _) = projected(&doc, &plan).unwrap();
+    assert!(row["value"].get("proven_target").is_none());
+}
+
+#[test]
 fn a_projected_cut_or_intersect_of_one_stored_body_is_refused() {
     for op in ["cut", "intersect"] {
         let doc = targeted_document(op);
