@@ -1174,11 +1174,11 @@ when it isn't a full turn, or when a region and one across the axis could make t
 Round faces other than cylinders and cones aren't read, so a revolve that makes a sphere or a
 ring with a round section often can't be proved.
 
-When the stored bodies give no answer at all for an extrude, or the file places any of them, and
-it records one or two such picks by name or by point, the SolidCraft conversion tries the sketch's possible regions
-and compares each rebuilt result with the source body. The extrude stays editable only when
-exactly one matches, and the report says the region was inferred. Without SolidCraft, or without
-a stored shape to compare with, it is not rebuilt.
+When the stored bodies give no answer at all for an extrude, or the file places any of them,
+and it records one or two such picks by name or by point, the SolidCraft conversion tries the
+sketch's possible regions and compares each rebuilt result with the source body. The extrude
+stays editable only when exactly one matches, and the report says the region was inferred.
+Without SolidCraft, or without a stored shape to compare with, it is not rebuilt.
 
 A revolve's axis can name a line of its profile sketch or of another sketch. Dutchman keeps that
 link when all the named curves are in one sketch and lie on the axis the file states. Picks in
