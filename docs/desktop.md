@@ -257,8 +257,9 @@ body. The JSON report marks each such feature with `body_unchecked`.
 
 A result card ends with how many rebuilt extrudes and revolves may use the wrong sketch region,
 such as "2 rebuilt extrudes may use the wrong sketch region; it couldn't be checked against the
-source." They replay, but nothing proves they swept the right region; the JSON report marks
-each with `profile_unverified`.
+source." They replay, but their finished shape didn't confirm the region. For some, Dutchman chose
+the region from the bodies stored around the step. The JSON report marks each with
+`profile_unverified`.
 
 When a partial history replays but its bodies differ from what the source stores where the
 history stops, the card says so and what to do, such as "The rebuilt features don't match the

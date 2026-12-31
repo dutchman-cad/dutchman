@@ -1159,6 +1159,10 @@ plane, away from its axis. For a region that the bodies say nothing about there,
 material that a join only thickens, an extrude of a stated length without a taper is compared
 farther along too, where nothing may have changed right beside the regions.
 
+A revolve, an extrude compared farther along, and a step beside bodies that the file places also
+need states that the file itself puts around the step. States that cadmpeg only inferred, or that
+may lack changes no step accounts for, prove nothing for them.
+
 Dutchman uses the regions only when exactly one choice of the sketch's closed regions matches,
 every new edge in that plane follows a sketch curve, and any point stated with the pick lies in
 a chosen region. A full turn leaves no edges in the plane, so points just outside the chosen
@@ -1168,11 +1172,12 @@ matter as long as the step leaves them alone; one that it changes gives no proof
 then has `design-history/profile-region-from-body` for that step.
 
 The step is named as not rebuilt when no choice matches, or when several do; the message then
-gives their number. It is also not rebuilt when the sketch has an ellipse or spline, or the
+gives their number, and what stopped the comparison farther along when something did. It is also not rebuilt when the sketch has an ellipse or spline, or the
 extrude is symmetric, runs to both sides, or starts at a face. A revolve is not rebuilt either
 when it isn't a full turn, or when a region and one across the axis could make the same shape.
 Round faces other than cylinders and cones aren't read, so a revolve that makes a sphere or a
-ring with a round section often can't be proved.
+ring with a round section often can't be proved. A comparison that would take too much work is
+not made, and the message says so for a revolve.
 
 When the stored bodies give no answer at all for an extrude, or the file places any of them,
 and it records one or two such picks by name or by point, the SolidCraft conversion tries the
