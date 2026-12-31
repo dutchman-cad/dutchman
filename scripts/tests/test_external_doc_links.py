@@ -18,7 +18,7 @@ ALLOWED_HOSTS = frozenset({
     "cad.onshape.com", "onshape-public.github.io",
     "wiki.freecad.org", "freecad.github.io", "tscircuit.com",
     "learn.microsoft.com", "support.microsoft.com",
-    "brew.sh", "scoop.sh", "modelcontextprotocol.io", "discord.gg",
+    "brew.sh", "scoop.sh", "semver.org", "modelcontextprotocol.io", "discord.gg",
     "drive.google.com",
 })
 URL_RE = re.compile(r"(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//[^\s<>\"'`)\]]+")

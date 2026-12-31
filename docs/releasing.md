@@ -81,7 +81,7 @@ them the newest or the default. Published changelog entries are not checked.
 1. Refresh the SolidCraft window alongside the cadmpeg pin. `WINDOW_OLDEST` records the
    exact oldest release from the rolling 14-day window, never below the internal
    `OLDEST_SOLIDCRAFT` floor (0.18.2). `NEWEST_SOLIDCRAFT` names only the newest known
-   minor, currently `[0, 76]`; a patch release requires no Dutchman constant or docs update.
+   minor, currently `[0, 78]`; a patch release requires no Dutchman constant or docs update.
    Choose the oldest release and newest minor from SolidCraft's release dates, then run
    `GITHUB_TOKEN=... scripts/solidcraft-window.sh 0.40.0 0.50` with a read-only GitHub token.
    The script reads the authenticated GitHub releases list, selects the highest published
@@ -132,16 +132,37 @@ them the newest or the default. Published changelog entries are not checked.
    fails when a shown image has no alt text or its file is not committed.
    Preview the full body with
    `python3 scripts/release-notes.py X.Y.Z`; it adds the downloads, install commands, and
-   a link to the CHANGELOG on `main` (its entry for the release is added after the tag, step 7;
+   a link to the CHANGELOG on `main` (its entry for the release is added after the tag, step 8;
    once it exists, the link points at the entry). Documentation-only, so it starts no full build.
-4. Compare the candidate with earlier releases first: convert the public FreeCAD files and check each
+4. Compare CPU time and memory with the last release, before the Mac builds start. The candidate
+   tag in the next step starts them, so a slowdown found later costs a whole new candidate. Convert
+   all large designs with the last release's published program (from its GitHub release, not a
+   local build) and with a release build of the commit to tag:
+
+   ```sh
+   python3 scripts/release-compare.py --old last-release/dutchman --new candidate/dutchman @large-designs.txt
+   ```
+
+   `large-designs.txt` has one `name<tab>path` line per design. The list and the script's output
+   stay out of the repository and the pull request when a design is private.
+   No design may go above 1.2 times in Dutchman's own CPU time or memory without a named reason:
+   fix it, or write down which change causes it and why it is worth it. The script repeats a
+   design over the limit before it counts, and ignores differences of up to 5 seconds and 200 MB.
+   Wall time is no measure: SolidCraft's checks have time limits, so how far they get, and how long
+   a conversion takes, depends on the machine's load. SolidCraft's CPU time is shown apart for the
+   same reason.
+   `ENDED DIFFERENTLY` (a crash, a missing output, or another number of rebuilt features) needs a
+   named reason too. `NOT COMPARABLE` means a program stopped for lack of memory and the two had
+   different amounts to work with (held + free in its message): it says nothing about either
+   program, so run that design again with the same amount of memory for both.
+5. Compare the candidate with earlier releases first: convert the public FreeCAD files and check each
    against the best result any release reached. A file that does worse blocks the tag unless
    `corpus/below-best.toml` lists it with a reason, so a pull request reviews every exception.
    Then tag a candidate and push it: `git tag vX.Y.Z-rc.1 <commit> && git push origin vX.Y.Z-rc.1`.
    `release-build.yml` runs the full build (see "Release candidates" below) and keeps the
    release files for 30 days. If it finds a problem, fix it in a pull request and tag
    `vX.Y.Z-rc.2` on the new `main` commit; each candidate keeps its own build. Candidates install over each other (the MSI allows same-version upgrades).
-5. Cut the release: tag the candidate commit that passed with `vX.Y.Z` (no `-rc`) and push the
+6. Cut the release: tag the candidate commit that passed with `vX.Y.Z` (no `-rc`) and push the
    tag: `git tag vX.Y.Z <commit> && git push origin vX.Y.Z`. `release.yml` selects
    the newest successful candidate run on exactly that SHA, requires all artifacts including
    the plugin, verifies checksums, the exact file set and Linux `--version`, and creates a draft.
@@ -168,19 +189,20 @@ them the newest or the default. Published changelog entries are not checked.
    and rewrites `.SRCINFO`; commit the three files. Publishing to the AUR (`dutchman-bin`) needs
    the maintainer's AUR account: copy `PKGBUILD`, `.SRCINFO`, `dutchman.desktop` and
    `dutchman.svg` into the AUR repository and push.
-6. crates.io: releases ship as GitHub release archives only, until the core API settles. The
+7. crates.io: releases ship as GitHub release archives only, until the core API settles. The
    crates.io `dutchman` crate stays the 0.0.1 placeholder. When crates are published, the
    order matters: `dutchman` depends on `dutchman-core` and `dutchman-solidcraft`, so those go
    first (`cargo publish -p dutchman-core`, then `-p dutchman-solidcraft`, then `-p dutchman`).
    Both are `publish = false` today, and publishing them makes their APIs public. Run
    `cargo publish --dry-run -p <crate>` before each.
-7. After the release is published: in a documentation-only pull request, run
+8. After the release is published: in a documentation-only pull request, run
    `python3 scripts/changelog.py release X.Y.Z` to fold the fragments into a dated `CHANGELOG.md`
    entry (use `--date YYYY-MM-DD` to override today), review it, add any known issue, and stage
    the deleted fragments. It follows the release tag, so it builds nothing.
 
-In short: bump pull request, notes pull request, `vX.Y.Z-rc.1`, fixes, and `rc.2`, `vX.Y.Z` on
-the chosen candidate's commit, draft in about five minutes, publish, fold the CHANGELOG.
+In short: bump pull request, notes pull request, the comparison with the last release,
+`vX.Y.Z-rc.1`, fixes, and `rc.2`, `vX.Y.Z` on the chosen candidate's commit, draft in about five
+minutes, publish, fold the CHANGELOG.
 
 If a release cannot be drafted because its candidate files are gone (they expire after 30
 days) or the candidate run cannot be used, tag a new candidate on the commit, wait for it to
@@ -281,7 +303,26 @@ archives. The per-chip Mac archives remain release assets for Homebrew. On Windo
 installs the MSI, upgrades it from a lower version and over a second build of the same version
 (`MajorUpgrade` allows same-version upgrades, so rc.2 installs over rc.1),
 refuses a downgrade, installs as a standard user, uninstalls, and runs the release-mode updater
-tests. Rust caches are kept per target and profile for those checks and saved only by pushes to `main`. The full release builds (queue groups, candidate tags, runs by hand) restore the
+tests. The MSI build pins WiX and `WixToolset.UI.wixext` to 4.0.6 together in
+`release-build.yml`. `scripts/windows-license-rtf.py` generates the wizard's license from
+`LICENSE` during packaging. Keep the per-user destination and existing component Guids
+stable when changing the wizard. The desktop shortcut has its own component and HKCU key path.
+
+The Windows installer checks cover quiet installs, saved desktop shortcut choices through
+upgrades, repair, and shortcut removal on uninstall. The interactive check walks Welcome,
+License, options, progress, and finish with UI Automation, including Back and Next. It opens
+the app once from Finish and clears that checkbox once. It needs an interactive Windows
+desktop; every page wait has a deadline. Review the `windows-installer-pages` artifact for
+layout and text, alongside `windows-installer-logs`; both are kept even when a check fails.
+Screenshots are under `dist/installer-pages/` before upload. To exercise the installer on
+Windows after building the programs, run:
+
+```powershell
+./scripts/windows-msi.ps1 -Version X.Y.Z
+./scripts/test-windows-msi.ps1 -Version X.Y.Z
+```
+
+Rust caches are kept per target and profile for those checks and saved only by pushes to `main`. The full release builds (queue groups, candidate tags, runs by hand) restore the
 release cache that the nightly saves on `main` for each target (`release-<target>`) and never
 save one. The nightly saves it only on a night its probe picked the pinned cadmpeg, the commit a
 release builds, so a tag can't change what later builds start from. The cache holds only third-party
@@ -373,30 +414,38 @@ Linux release and nightly archives include `dutchman-web`; it needs no desktop l
 Windows and macOS archives currently leave it out: native builds of the web server have not
 yet been verified there. Build it from source on those platforms until that check is complete.
 
-`scripts/macos-dmg.sh` builds the universal app and a compressed, read-only HFS+ disk
-image. The installation window opens in icon view with about 640 × 440 points of content,
-96-point app and Applications icons under the ends of a teal arrow, and the read-me below
-them. The toolbar, status bar, and sidebar are hidden.
+`scripts/macos-dmg.sh` builds one universal app and a LZMA-compressed (ULMO), read-only HFS+ disk
+image. Dutchman Sync keeps its bundle identity in
+`Dutchman Convert.app/Contents/Library/LoginItems/Dutchman Sync.app`. The single converter and
+electronics module live in the enclosing app's `Contents/Helpers`; module notices stay in
+`Contents/Resources/THIRD-PARTY`. Sign the helpers, enclosed Sync, and outer app in that order,
+then verify with `codesign --verify --deep --strict`.
 
-The original background and its provenance live in `assets/dmg/`; regenerate both PNG
-sizes from the SVG using the Rust example documented there. Packaging uses macOS `sips`
-and `tiffutil` to combine @1x and @2x images into a hidden multi-resolution TIFF.
-It needs no additional packaging dependencies.
+The installation window is 640 × 530 points, with 112-point app and Applications icons on
+one line, a teal arrow between them, and a small read-me icon below. Labels use 13-point text.
+The toolbar, status bar, sidebar, tab bar, and path bar are hidden. The volume has Dutchman's
+own icon. The original background and its provenance live in `assets/dmg/`; regenerate both
+PNG sizes from the SVG as documented there. Packaging uses macOS `sips` and `tiffutil` to
+combine @1x and @2x images into a hidden multi-resolution TIFF.
 
-macOS does not provide a standard headless writer for Finder's `.DS_Store` layout.
-The script mounts a temporary writable image and asks Finder to save the view, positions
-and background before detaching and compressing it. Finder needs a logged-in session and
-permission for the build to control it (GitHub's macOS runners have both). Finder has a
-30-second request timeout and an outer 45-second process limit. If styling fails, including when Finder is
-unavailable or automation access is denied, the script discards that image and builds
-the plain app, Applications link, and read-me image from the untouched staging folder.
-Image creation, signing, detaching, and final `hdiutil verify` errors still stop packaging.
+Layout uses BSD-licensed dmgbuild, with dependencies pinned in
+`scripts/macos-dmg-requirements.txt` and installed with required hashes into a disposable Python
+virtual environment. Settings live in `scripts/macos-dmg-settings.py`. No Finder session or
+Automation permission is needed. Any layout failure stops packaging.
+`scripts/build-macos-dmg.py` runs dmgbuild without its Finder bookmark to the background:
+Finder shows a plain window when it can't resolve that bookmark.
+
+The script keeps the version and electronics smoke commands and checks that enclosed Sync
+resolves the outer converter without starting a watcher. It mounts the finished image read-only
+and checks its three visible entries, view metadata, volume icon, background, enclosed Sync, and
+single copies of the shared programs, verifies the app's signature there (so a file that was
+not copied is found), then runs `hdiutil verify`.
 
 On macOS, mount the finished image afresh, check the icon positions and background in
 both appearances and on Retina and standard-density displays, open the read-me, then
 drag the app into Applications and launch it. Eject and remount to check persistence.
-Also build with a failing `osascript` earlier on `PATH` to check that the plain fallback
-still mounts, retains all three items and passes `hdiutil verify`.
+Check **Keep this folder up to date** and an existing older Sync login entry after the move.
+
 
 ## Where release binaries are built
 
@@ -439,9 +488,10 @@ to match bit for bit first.
 
 ## Stable and nightly
 
-Dutchman pins cadmpeg at `dff3e1bcd79704881b7c6ce7dba216fca3323ab9`, cadmpeg 0.7.8 with fixes from our fork. Dutchman reads every
-design's history through cadmpeg's design layer, which replaced the history-body, spreadsheet and
-drawing-kind APIs the earlier tagged fork stacks (`dutchman-pin-2026-12-09` and before) were kept for
+Dutchman pins cadmpeg at `de2ca232ff7e2eb76a2e221b1bf1ca775a481300`, cadmpeg 0.7.11 with one
+fix from our fork. Dutchman reads every design's history through cadmpeg's design layer, which
+replaced the history-body, spreadsheet, and drawing-kind APIs the earlier tagged fork stacks
+(`dutchman-pin-2026-12-09` and before) were kept for
 (https://github.com/dutchman-cad/dutchman/issues/1271).
 
 A stable release depends on cadmpeg at one commit of its `main` branch, taken from cadmpeg's

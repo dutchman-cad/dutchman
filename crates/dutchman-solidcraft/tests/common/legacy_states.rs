@@ -350,13 +350,18 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
                 .unwrap()
                 .push(json!({"id":edge,"carrier":{}}));
         }
+        let face_geometry = rows(input, "face_geometry");
+        let mut geometry_by_face = BTreeMap::new();
+        for geometry in &face_geometry {
+            geometry_by_face
+                .entry(geometry["face"].as_str().unwrap())
+                .or_insert(geometry);
+        }
         for face in rows(input, "faces") {
             let name = face.as_str().unwrap();
             let ring = format!("test:input-{index}:loop#{}", name.replace('#', "_"));
             let surface = format!("test:input-{index}:surface#{}", name.replace('#', "_"));
-            let geometry = rows(input, "face_geometry")
-                .into_iter()
-                .find(|f| f["face"] == face);
+            let geometry = geometry_by_face.get(face.as_str().unwrap()).copied();
             let shape = geometry
                 .as_ref()
                 .and_then(|f| f.get("surface").filter(|s| !s.is_null()).cloned())

@@ -302,12 +302,14 @@ jobs:
         if: runner.os == 'Windows'
         with:
           dotnet-version: '6.0.x'
-      - name: Install WiX (build tool only)
+      - name: Install WiX and its UI extension (build tools only)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           dotnet tool install --global wix --version 4.0.6
           if ($LASTEXITCODE -ne 0) { throw 'Could not install WiX' }
+          & "$env:USERPROFILE\.dotnet\tools\wix.exe" extension add --global WixToolset.UI.wixext/4.0.6
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install the WiX UI extension' }
           "$env:USERPROFILE\.dotnet\tools" >> $env:GITHUB_PATH
       - name: Build and test per-user Windows installer
         if: runner.os == 'Windows'
@@ -329,6 +331,13 @@ jobs:
         with:
           name: windows-installer-logs
           path: dist/*.log
+          if-no-files-found: ignore
+      - name: Keep Windows installer pages
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer-pages
+          path: dist/installer-pages/*.png
           if-no-files-found: ignore
       # On a manual branch run, keep the installer for review even if an updater test fails.
       - name: Keep the Windows installer for review

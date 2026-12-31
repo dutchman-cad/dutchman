@@ -1,47 +1,69 @@
 """Keep the environment reference synchronized with Rust environment reads.
 
-Includes build scripts, examples, and tests, even behind platform/feature gates.
+Covers what the programs read, even behind platform/feature gates. Tests, examples, and build
+scripts are left out.
 This is a source inventory, so it does not require any CAD programs to be installed.
 """
 import re
 import unittest
 from pathlib import Path
 
+from test_loss_code_docs import test_only_modules
+
 ROOT = Path(__file__).resolve().parents[2]
 # Unfinished features must stay out of documentation until they are enabled.
 ALLOWED_UNDOCUMENTED_PREFIXES = ('DUTCHMAN_FEATURE_',)
 # Activity logging is already documented on this base. Other feature gates remain private.
 DOCUMENTED_FEATURES = {'DUTCHMAN_FEATURE_ACTIVITY_LOG'}
-REFERENCE_PAGES = ('docs/guide.md', 'docs/command-line.md', 'CONTRIBUTING.md')
+# Set by the build, by a parent process, or by a test: nobody using Dutchman sets these.
+INTERNAL_PREFIXES = ('CARGO_', 'DUTCHMAN_TEST_', 'DUTCHMAN_GUI_', 'DUTCHMAN_PRESENT_')
+INTERNAL = {
+    'DUTCHMAN_CADMPEG_VERSION', 'DUTCHMAN_COMMIT', 'DUTCHMAN_NIGHTLY_VERSION', 'DUTCHMAN_PRERELEASE',
+    'DUTCHMAN_RELEASE_BUILD', 'DUTCHMAN_TARGET', 'DUTCHMAN_REPORT_ENDPOINT',
+    'DUTCHMAN_ONSHAPE_AUTH_RELAY', 'DUTCHMAN_ONSHAPE_CLIENT_ID',
+    'DUTCHMAN_CHECKED_OUTPUT', 'DUTCHMAN_INTERNAL_TELEMETRY_PARENT', 'DUTCHMAN_MEMBER_PROGRESS',
+    'SOLIDCRAFT_IMPORT_CACHE_DIR',
+    'DUTCHMAN_DIAGNOSE_TEST_FAULT', 'DUTCHMAN_DIAGNOSTICS_TEST_HOLD', 'DUTCHMAN_NARROW_TEST_ABORT_AFTER',
+    'DUTCHMAN_INCOMPLETE_CHILD', 'DUTCHMAN_RESULT_ROW_DE_CHILD', 'DUTCHMAN_RUNLOG_RECOVERY_CHILD',
+    'DUTCHMAN_SYNC_TEST_PROGRAM', 'DUTCHMAN_TELEMETRY_TEST_DIR', 'DUTCHMAN_REGION_COUNTS', 'UPDATE_GOLDEN',
+}
+REFERENCE_PAGES = ('docs/guide.md', 'docs/command-line.md')
 
 
 def requires_documentation(name):
+    if name in INTERNAL or name.startswith(INTERNAL_PREFIXES):
+        return False
     return name in DOCUMENTED_FEATURES or not name.startswith(ALLOWED_UNDOCUMENTED_PREFIXES)
 
 STRING = r'"([^"\\]*(?:\\.[^"\\]*)*)"'
-READ = re.compile(r'(?<![\w.:])(?:(?:(?:std::)?env::)?(?:var|var_os)|env_path|variable)\s*\(\s*([^\n,)]+)|\b(?:option_env|env)!\s*\(\s*([^\n,)]+)')
+READ = re.compile(r'(?<![\w.:])(?:(?:(?:std::)?env::)?(?:var|var_os)|env_path)\s*\(\s*([^\n,)]+)|\b(?:option_env|env)!\s*\(\s*([^\n,)]+)')
 CONSTANT = re.compile(r'\bconst\s+(\w+)\s*:\s*&str\s*=\s*' + STRING)
 # These functions pass the name through to std::env. Track their call sites too.
 WRAPPER = re.compile(r'(?:(?<![\w.:])(?:var|env_path)\s*\(|\((?:self|store)\.env\)\s*\()\s*' + STRING)
 # Indirect readers with computed arguments. Each entry must still occur in source;
 # new computed reads fail closed and need an explicit inventory rule here.
 INDIRECT = {
-    ('crates/dutchman/build.rs', 'name'): {'DUTCHMAN_COMMIT', 'GITHUB_SHA'},
+    ('crates/dutchman-core/src/parallel.rs', 'cadmpeg_core::parallelism::THREADS_ENV'): {'CADMPEG_THREADS'},
     ('crates/dutchman-gui/src/app.rs', 'if cfg!(windows'): {'USERPROFILE', 'HOME'},
-    ('crates/dutchman-gui/tests/all/ui.rs', 'if cfg!(windows'): {'USERPROFILE', 'HOME'},
     ('crates/dutchman-solidcraft/src/verify.rs', 'var'): {'%VAR% (registry expansion)'},
 }
 # Names passed through loops rather than literal wrapper calls.
 LOOPS = {
     'crates/dutchman-solidcraft/src/verify.rs': {'ProgramFiles', 'ProgramW6432', 'ProgramFiles(x86)', 'LOCALAPPDATA'},
-    'crates/dutchman-plugin/tests/all/solidcraft_host.rs': {'SOLIDCRAFT_CLI', 'DUTCHMAN_PLUGIN_COMPONENT'},
 }
+
+
+def program_sources(root):
+    paths = sorted((root / 'crates').glob('*/src/**/*.rs'))
+    tests_only = test_only_modules(paths)
+    return {p.relative_to(root).as_posix(): p.read_text().split('#[cfg(test)]\nmod ')[0]
+            for p in paths if p not in tests_only and 'tests' not in p.parts and 'test' not in p.stem}
 
 
 def source_names(root=ROOT, sources=None):
     full_inventory = sources is None
     if sources is None:
-        sources = {p.relative_to(root).as_posix(): p.read_text() for p in (root / 'crates').rglob('*.rs')}
+        sources = program_sources(root)
     constants = {}
     for source in sources.values():
         for key, value in CONSTANT.findall(source):
@@ -56,8 +78,6 @@ def source_names(root=ROOT, sources=None):
         names.update(WRAPPER.findall(source))
         names.update(re.findall(r'\benv\s*=\s*' + STRING, source))
         for match in READ.finditer(source):
-            if match[0].startswith('variable') and path != 'crates/dutchman-plugin/tests/all/solidcraft_host.rs':
-                continue
             if re.search(r'fn\s+$', source[:match.start()]):
                 continue
             arg = (match[1] or match[2]).strip()
@@ -158,7 +178,8 @@ class EnvironmentDocsTests(unittest.TestCase):
         read = source_names()
         documented = documented_names()
         required = {name for name in read if requires_documentation(name)}
-        self.assertEqual(required - documented, set(), 'Environment reads missing effect/default documentation')
+        self.assertEqual(required - documented, set(), 'Add these to the table in docs/command-line.md, or to INTERNAL here')
+        self.assertEqual(INTERNAL - read, set(), 'INTERNAL names no longer read')
         self.assertEqual(documented - read, set(), 'Documented environment variables no longer read')
 
 

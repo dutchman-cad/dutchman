@@ -107,11 +107,97 @@ pub(super) fn map(
         }
         format!("M{diameter}x{pitch}")
     };
-    let (mut face, radius, axis, radial) = cylinder_point(
-        feature,
-        ctx,
-        definition.get("face").ok_or("its thread face is missing")?,
-    )?;
+    let selection = definition.get("face").ok_or("its thread face is missing")?;
+    // A face read from the thread's input state is the cylinder before the thread, whatever
+    // made it (a sketch, a revolve or an imported body). Fusion resizes it to the class
+    // diameter, so the resize is proven from those two radii alone.
+    let before_thread = from_input_state(selection, ctx);
+    let class_radius_of = |key: &str| {
+        number(definition.get(key))
+            .filter(|diameter| *diameter > 0.0)
+            .map(|diameter| diameter / 2.0)
+    };
+    let minor = class_radius_of("minor_diameter");
+    let stated = stated_in_hole(feature, ctx);
+    let own = face_definition.get("face");
+    let picked = own.and_then(picked_face);
+    // The finished part is searched for a cylinder like the one before the thread. One on the
+    // other side than the record states is another face, such as a shaft on the axis of the hole.
+    let other_face = stated
+        .zip(
+            input_witness(selection, ctx)
+                .and_then(|witness| witnessed_face(witness, ctx))
+                .and_then(|(face, _)| faces_axis(face)),
+        )
+        .is_some_and(|(stated, found)| stated != found);
+    let searched = own.is_some_and(|face| input_witness(face, ctx).is_some());
+    let sense = own
+        .filter(|_| !(searched && other_face))
+        .and_then(|face| face_in_hole(face, ctx));
+    if stated.zip(sense).is_some_and(|(a, b)| a != b) {
+        return Err(SIDES_DISAGREE.to_owned());
+    }
+    // Without a stated side, a shaft found that way must not stand for a hole.
+    if stated.is_none()
+        && searched
+        && sense == Some(false)
+        && hole_before(feature, picked, ctx, selection)
+    {
+        return Err(SIDES_DISAGREE.to_owned());
+    }
+    let side = stated.or(sense);
+    let mut narrowed = false;
+    let point = if other_face {
+        Err("its thread requires exactly one resolved cylindrical face".to_owned())
+    } else {
+        cylinder_point(feature, ctx, selection)
+    };
+    let (mut face, radius, mut axis, mut radial) = match point {
+        Ok(found) => found,
+        // Later steps can leave nothing of a hole's wall in the finished part. The states
+        // stored around the thread still show it.
+        Err(reason) => {
+            let wall = input_witness(selection, ctx)
+                .filter(|_| side == Some(true))
+                .and_then(cylinder);
+            let Some((wall, after)) = wall.zip(minor) else {
+                return Err(reason);
+            };
+            match narrowed_wall(feature, picked, ctx, wall, after) {
+                Some(found) => {
+                    narrowed = true;
+                    found
+                }
+                None if (after - wall.2).abs() > CLASS_CHANGE * wall.2 => {
+                    return Err(HOLE_RESIZE.to_owned());
+                }
+                None => return Err(reason),
+            }
+        }
+    };
+    // Without a side, only a thread whose two sizes are the same can go on.
+    let one_size = match (class_radius_of("major_diameter"), minor) {
+        (None, None) => true,
+        (Some(major), Some(minor)) => (major - minor).abs() <= 1e-4,
+        _ => false,
+    };
+    if side.is_none() && !one_size {
+        return Err(SIDE_UNKNOWN.to_owned());
+    }
+    let in_hole = side == Some(true);
+    if in_hole && before_thread && !narrowed {
+        if let Some(after) = minor.filter(|after| radius - after > CLASS_CHANGE * radius) {
+            let on_axis = std::array::from_fn(|i| {
+                face.get(i).copied().unwrap_or_default()
+                    - radial.get(i).copied().unwrap_or_default() * radius
+            });
+            if let Some(found) = narrowed_wall(feature, picked, ctx, (on_axis, axis, radius), after)
+            {
+                (face, _, axis, radial) = found;
+                narrowed = true;
+            }
+        }
+    }
     let nominal = definition
         .get("designation")
         .and_then(Value::as_str)
@@ -120,14 +206,12 @@ pub(super) fn map(
     let on_axis = [0, 1, 2].map(|i| {
         face.get(i).copied().unwrap_or(0.0) - radial.get(i).copied().unwrap_or(0.0) * radius
     });
-    let target_key = if thread_face_reversed(face_definition, ctx) {
+    let target_key = if in_hole {
         "minor_diameter"
     } else {
         "major_diameter"
     };
-    // A face read from the thread's input state is the cylinder before the thread, whatever
-    // made it (a sketch, a revolve or an imported body). Fusion resizes it to the class
-    // diameter, so the resize is proven from those two radii alone.
+    let on_rim = picked_on_rim(selection, ctx);
     let input_resize = ((definition.pointer("/face/kind").and_then(Value::as_str)
         == Some("historical")
         || input_witness(definition.get("face").unwrap_or(&Value::Null), ctx).is_some())
@@ -136,12 +220,19 @@ pub(super) fn map(
         .flatten()
         .map(|diameter| diameter / 2.0)
         .filter(|after| {
-            *after > 0.0 && (after - radius).abs() > 1e-4 && (after - radius).abs() <= 0.03 * radius
+            *after > 0.0
+                && (after - radius).abs() > 1e-4
+                && (narrowed || (after - radius).abs() <= CLASS_CHANGE * radius)
         });
-    if input_resize.is_none()
-        && number(definition.get(target_key))
-            .is_some_and(|diameter| diameter > 0.0 && (diameter / 2.0 - radius).abs() > 1e-4)
-    {
+    let other_size = number(definition.get(target_key))
+        .is_some_and(|diameter| diameter > 0.0 && (diameter / 2.0 - radius).abs() > 1e-4);
+    // The hole before the thread and the diameter it left: the change is certain, and the steps
+    // after it would build on the wrong hole. Only one within 3 %, or one that the stored
+    // states prove, is written.
+    if in_hole && before_thread && other_size && input_resize.is_none() {
+        return Err(HOLE_RESIZE.to_owned());
+    }
+    if input_resize.is_none() && other_size {
         report.push_coded(Severity::Degraded, describe(feature),
             "history/thread-face-resize-unproven",
             "The face was resized by the thread; its class diameter does not match the resolved face, so reconstructing that resize is not supported yet");
@@ -155,12 +246,22 @@ pub(super) fn map(
     // resize: exactly one coaxial cylinder just before it, within 3 % of the face.
     let from_input_only = number(definition.get(target_key)).is_none()
         && ctx.target_version >= crate::SolidCraftVersion::V0_54_1;
+    let maybe_resized = if in_hole {
+        // Nothing drawn tells what size a hole had before its thread, so it is reported
+        // unless the thread's input state shows the same size.
+        !other_size && !hole_kept_its_size(feature, definition, ctx, on_axis, axis, radius)
+    } else {
+        (class_radius
+            && (resized_by_thread(ctx, on_axis, axis, radius, nominal, true).is_some()
+                || input_radius(feature, ctx, on_axis, axis, radius).is_some()))
+            || (from_input_only && (radius - nominal / 2.0).abs() > 1e-4)
+    };
     if let Some(after) = input_resize {
         // The resize must pass the existing complete replay checks before it can replace
         // the retained source geometry.
         ctx.topological_replay_required = true;
         let radial_offset = ((after - radius) * 1e9).round() / 1e9;
-        let offset = if thread_face_reversed(face_definition, ctx) {
+        let offset = if in_hole {
             -radial_offset
         } else {
             radial_offset
@@ -173,6 +274,9 @@ pub(super) fn map(
         if let (Some(body), Some(fields)) = (body, resize.as_object_mut()) {
             fields.insert("body".to_owned(), json!(body));
         }
+        if on_rim || narrowed {
+            ctx.input_resizes.insert(id);
+        }
         ctx.extra.push(resize);
         // The annotation picks the face where the resize leaves it.
         face = std::array::from_fn(|i| {
@@ -180,6 +284,9 @@ pub(super) fn map(
                 + radial.get(i).copied().unwrap_or(0.0) * radial_offset
         });
     } else if let Some(sketched) = resized_by_thread(ctx, on_axis, axis, radius, nominal, extended)
+        // A hole's minor diameter is far from the nominal size, so a line drawn at that size
+        // belongs to another cylinder.
+        .filter(|sketched| !in_hole || (sketched - radius).abs() <= 0.03 * radius)
         .or_else(|| {
             // The cylinder as it was just before the thread proves the resize whatever made
             // it (an imported body, a revolve, a sketch the reader does not resolve).
@@ -188,6 +295,10 @@ pub(super) fn map(
                 .flatten()
         })
     {
+        if side.is_none() {
+            // The step would move the face the wrong way in a hole.
+            return Err(SIDE_UNKNOWN.to_owned());
+        }
         if extended || from_input_only {
             // A geometric inference must pass the existing complete replay checks before
             // it can replace the retained source geometry.
@@ -198,7 +309,7 @@ pub(super) fn map(
         // thread changes nothing, so the same resize is written as its own offset-face
         // feature on the sketched cylinder, just before the annotation.
         let radial_offset = ((radius - sketched) * 1e9).round() / 1e9;
-        let offset = if thread_face_reversed(face_definition, ctx) {
+        let offset = if in_hole {
             -radial_offset
         } else {
             radial_offset
@@ -216,12 +327,11 @@ pub(super) fn map(
         if let (Some(body), Some(fields)) = (body, resize.as_object_mut()) {
             fields.insert("body".to_owned(), json!(body));
         }
+        if on_rim {
+            ctx.input_resizes.insert(id);
+        }
         ctx.extra.push(resize);
-    } else if (class_radius
-        && (resized_by_thread(ctx, on_axis, axis, radius, nominal, true).is_some()
-            || input_radius(feature, ctx, on_axis, axis, radius).is_some()))
-        || (from_input_only && (radius - nominal / 2.0).abs() > 1e-4)
-    {
+    } else if maybe_resized {
         report.push_coded(Severity::Degraded, describe(feature),
             "history/thread-face-resize-unproven",
             "The face may have been resized by the thread; no supported resize from an earlier cylinder was proven, so the cosmetic annotation keeps today's geometry");
@@ -369,18 +479,404 @@ fn design_definition(
     Ok(Some(out))
 }
 
-// The outward normal of an internal cylindrical face points toward its axis.
-fn thread_face_reversed(definition: &Value, ctx: &Context) -> bool {
-    definition
-        .pointer("/face/value/faces")
-        .or_else(|| definition.pointer("/face/value"))
+/// Why the history stops at a threaded hole whose size the thread changed too far.
+const HOLE_RESIZE: &str =
+    "the thread changed the size of its hole, and resizing a threaded hole this far is not supported yet";
+
+/// Why the history stops at a thread whose size depends on a side that nothing states.
+const SIDE_UNKNOWN: &str =
+    "the file does not show whether the thread is in a hole or on a shaft, and its size differs between the two; a thread like this is not supported yet";
+
+/// Why the history stops at a thread that the file puts on both sides.
+const SIDES_DISAGREE: &str =
+    "the file says in one place that the thread is in a hole and in another that it is on a shaft; a thread like this is not supported yet";
+
+/// The most a thread class changes the radius of its cylinder, as a share of that radius. A
+/// larger change needs the stored states as proof ([`narrowed_wall`]).
+const CLASS_CHANGE: f64 = 0.03;
+
+/// Whether the design record itself says that the thread is in a hole (`true`) or on a shaft.
+/// None when it doesn't say so as a plain value.
+fn stated_in_hole(feature: &Value, ctx: &Context) -> Option<bool> {
+    let id = feature.get("id")?;
+    let operation = ctx
+        .design
+        .get("features")?
+        .as_array()?
+        .iter()
+        .find(|row| row.get("id") == Some(id))?
+        .pointer("/definition/operation")?;
+    if operation.get("kind")?.as_str()? != "thread" {
+        return None;
+    }
+    let option = operation.pointer("/value/native_options/f3d:external")?;
+    if option.get("kind")?.as_str()? != "bool"
+        || option.pointer("/value/kind")?.as_str()? != "literal"
+    {
+        return None;
+    }
+    let external = option.pointer("/value/value")?.as_bool()?;
+    Some(!external)
+}
+
+/// Whether the thread's face is the wall of a hole: the outward normal of such a face points
+/// toward its axis, so the face runs against its cylinder. A final face states that as its
+/// `sense`; a face from the thread's input state states it as `reversed`. None when the face is
+/// in neither, or states no side.
+fn face_in_hole(selection: &Value, ctx: &Context) -> Option<bool> {
+    let id = selection
+        .pointer("/value/faces")
+        .or_else(|| selection.get("value"))
         .and_then(Value::as_array)
-        .and_then(|ids| ids.first())
-        .and_then(Value::as_str)
+        .and_then(|ids| ids.first());
+    if selection.get("kind").and_then(Value::as_str) == Some("historical") {
+        return selection
+            .pointer("/value/state")
+            .and_then(Value::as_str)
+            .and_then(|state| ctx.row("feature_input_topologies", state))
+            .map(|state| ctx.whole(state))
+            .and_then(|state| {
+                state
+                    .get("face_geometry")
+                    .and_then(Value::as_array)
+                    .and_then(|rows| rows.iter().find(|row| row.get("face") == id))
+                    .and_then(|row| row.get("reversed"))
+                    .and_then(Value::as_bool)
+            });
+    }
+    id.and_then(Value::as_str)
         .and_then(|id| ctx.row("faces", id))
-        .and_then(|face| face.get("reversed"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+        .or_else(|| {
+            let witness = input_witness(selection, ctx)?;
+            Some(witnessed_face(witness, ctx)?.0)
+        })
+        .and_then(faces_axis)
+}
+
+/// Whether the outward normal of a final cylindrical `face` points toward its axis, as the wall
+/// of a hole does. None when the face doesn't state its sense.
+fn faces_axis(face: &Value) -> Option<bool> {
+    match face.get("sense")?.as_str()? {
+        "reversed" => Some(true),
+        "forward" => Some(false),
+        _ => None,
+    }
+}
+
+/// The id of the face `selection` picks, where it names one.
+fn picked_face(selection: &Value) -> Option<&Value> {
+    selection
+        .pointer("/value/faces/0")
+        .or_else(|| selection.pointer("/value/0"))
+        .or_else(|| {
+            let target = selection.pointer("/picks/value/0/target")?;
+            (target.get("kind")?.as_str()? == "face").then(|| target.get("value"))?
+        })
+}
+
+/// A cylinder: a point on its axis, the axis, and its radius.
+type Cylinder = (V3, V3, f64);
+
+fn cylinder(surface: &Value) -> Option<Cylinder> {
+    Some((
+        v3(surface.get("origin"))?,
+        unit(v3(surface.get("axis"))?)?,
+        number(surface.get("radius")).filter(|radius| *radius > 0.0)?,
+    ))
+}
+
+/// Whether the cylinder that the pick `selection` saw is the wall of a hole in the state stored
+/// right before the thread: the picked face, or else every face on it. False when the state
+/// doesn't show it.
+fn hole_before(feature: &Value, picked: Option<&Value>, ctx: &Context, selection: &Value) -> bool {
+    let shown = || {
+        let wall = cylinder(input_witness(selection, ctx)?)?;
+        let input = ctx.states()?.input_topology(feature.get("id")?.as_str()?)?;
+        if input.get("shell_complete")?.as_bool() != Some(true) {
+            return None;
+        }
+        let walls = walls_on(&input, wall, SAME_WALL)?;
+        let named = walls
+            .iter()
+            .find(|wall| picked.is_some_and(|id| wall.face == id));
+        Some(match named {
+            Some(wall) => wall.hole,
+            None => !walls.is_empty() && walls.iter().all(|wall| wall.hole),
+        })
+    };
+    shown().unwrap_or(false)
+}
+
+/// The wall of a hole that its thread narrowed from `wall` to the radius `after`, as the states
+/// stored right before and right after the thread show it: a point in the middle of the wall
+/// before the thread, that wall's radius, its axis, and the direction from the axis to the point.
+/// None when the target can't be given the change, or when the states don't prove it.
+fn narrowed_wall(
+    feature: &Value,
+    picked: Option<&Value>,
+    ctx: &Context,
+    wall: Cylinder,
+    after: f64,
+) -> Option<(V3, f64, V3, V3)> {
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 || wall.2 - after <= 1e-4 {
+        return None;
+    }
+    let id = feature.get("id")?.as_str()?;
+    let states = ctx.states()?;
+    let input = states.input_topology(id)?;
+    // Only the whole state right before the thread, not an earlier one that is near.
+    if input.get("shell_complete")?.as_bool() != Some(true) {
+        return None;
+    }
+    let result = states.blend_result(id)?;
+    narrowed_between(&input, &result, picked, wall, after)
+}
+
+/// [`narrowed_wall`], from the sampled states `input` and `result`.
+fn narrowed_between(
+    input: &Value,
+    result: &Value,
+    picked: Option<&Value>,
+    wall: Cylinder,
+    after: f64,
+) -> Option<(V3, f64, V3, V3)> {
+    let (origin, axis, radius) = wall;
+    let walls = walls_on(input, wall, SAME_WALL)?;
+    let before = match walls
+        .iter()
+        .find(|wall| picked.is_some_and(|id| wall.face == id))
+    {
+        Some(named) => named,
+        // Another hole of this size on the axis leaves open which one has the thread.
+        None => match walls.as_slice() {
+            [only] => only,
+            _ => return None,
+        },
+    };
+    let (low, high) = before.ends.filter(|_| before.hole)?;
+    let beside = |wall: &Wall| wall.meets(low, high);
+    if walls_on(result, wall, SAME_WALL)?.iter().any(beside) {
+        return None;
+    }
+    let left = walls_on(result, (origin, axis, after), SAME_WALL)?;
+    let mut left = left.iter().filter(|&wall| beside(wall));
+    let (narrow, None) = (left.next()?, left.next()) else {
+        return None;
+    };
+    // The thread narrows the whole wall, and a narrower wall can run on into a countersink.
+    let (from, to) = narrow.ends.filter(|_| narrow.hole)?;
+    if from > low + 1e-6 || to < high - 1e-6 {
+        return None;
+    }
+    let radial = unit(v3(before.surface.get("ref_direction"))?)?;
+    if dot(radial, axis).abs() > 1e-9 {
+        return None;
+    }
+    let middle = (low + high) * 0.5;
+    let point = std::array::from_fn(|i| {
+        origin.get(i).copied().unwrap_or_default()
+            + axis.get(i).copied().unwrap_or_default() * middle
+            + radial.get(i).copied().unwrap_or_default() * radius
+    });
+    Some((point, radius, axis, radial))
+}
+
+/// How far, in millimeters, the radius of a wall may be from the one a thread's own step looks for.
+const SAME_WALL: f64 = 1e-4;
+
+/// How far, in millimeters, the radius of a hole's wall may be from the drill size or the
+/// thread's size. The two can differ by a few thousandths, so this is far closer.
+const SAME_BORE: f64 = 1e-6;
+
+/// Whether the file proves that a hole with a cosmetic thread was made with the radius `minor`
+/// and not with `drill`. The hole starts at each of `starts` and runs `reach` along `direction`.
+/// The finished part and the state stored right after the hole both count: at least one start has
+/// a hole's wall of the radius `minor` there, and none has a wall of the radius `drill`.
+pub(super) fn bore_is_minor(
+    feature: &Value,
+    ctx: &Context,
+    starts: &[V3],
+    (direction, reach): (V3, f64),
+    drill: f64,
+    minor: f64,
+) -> bool {
+    // A cylinder without a readable radius stays, so that it settles nothing below.
+    let near = |surface: Option<&Value>| {
+        surface.is_some_and(|surface| {
+            surface.get("kind").and_then(Value::as_str) == Some("cylinder")
+                && number(surface.get("radius")).is_none_or(|radius| {
+                    (radius - drill).abs() <= SAME_BORE || (radius - minor).abs() <= SAME_BORE
+                })
+        })
+    };
+    let mut after = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .zip(ctx.states())
+        .and_then(|(id, states)| states.blend_result(id));
+    if let Some(rows) = after
+        .as_mut()
+        .and_then(|state| state.get_mut("face_geometry"))
+        .and_then(Value::as_array_mut)
+    {
+        rows.retain(|row| near(row.get("surface")));
+    }
+    let finished: Vec<(&Value, &Value)> = ctx
+        .arena("faces")
+        .iter()
+        .filter_map(|face| {
+            let surface = ctx
+                .row("surfaces", face.get("surface")?.as_str()?)?
+                .pointer("/geometry/value")?;
+            near(Some(surface)).then_some((face, surface))
+        })
+        .collect();
+    let walls = |start: V3, radius: f64| -> Option<Vec<Wall<'_>>> {
+        let on = (start, direction, radius);
+        let mut walls = finished_walls_on(ctx, &finished, on, SAME_BORE)?;
+        if let Some(after) = &after {
+            walls.extend(walls_on(after, on, SAME_BORE)?);
+        }
+        walls.retain(|wall| wall.meets(0.0, reach));
+        Some(walls)
+    };
+    let mut proven = false;
+    for start in starts {
+        let (Some(drilled), Some(narrow)) = (walls(*start, drill), walls(*start, minor)) else {
+            return false;
+        };
+        if !drilled.is_empty() {
+            return false;
+        }
+        proven |= narrow.iter().any(|wall| wall.hole);
+    }
+    proven
+}
+
+/// A cylindrical face of a sampled state or of the finished part.
+struct Wall<'a> {
+    face: &'a Value,
+    surface: &'a Value,
+    /// Whether it is the wall of a hole in a solid that stands where its surfaces say.
+    hole: bool,
+    /// Where it starts and ends along the axis, when its whole boundary is two full circles.
+    ends: Option<(f64, f64)>,
+}
+
+impl Wall<'_> {
+    /// Whether some of the wall lies between `low` and `high` along the axis. A wall whose ends
+    /// aren't known can lie anywhere on it.
+    fn meets(&self, low: f64, high: f64) -> bool {
+        self.ends
+            .is_none_or(|(a, b)| a < high - 1e-6 && b > low + 1e-6)
+    }
+}
+
+/// How a cylinder lies on the axis of another: how far along it its origin is, and whether its
+/// own axis runs the same way (1) or the other way (-1).
+struct Seat {
+    along: f64,
+    turn: f64,
+}
+
+impl Seat {
+    /// The two rims `ends`, measured along the cylinder's own axis, measured along the other one.
+    fn ends(&self, (a, b): (f64, f64)) -> (f64, f64) {
+        let (a, b) = (self.along + self.turn * a, self.along + self.turn * b);
+        (a.min(b), a.max(b))
+    }
+}
+
+/// How the cylinder `surface` lies on the cylinder `on`, or `Some(None)` when it is another one:
+/// off the axis, or not within `within` mm of the radius. None when it can't be read.
+fn seat(surface: &Value, on: Cylinder, within: f64) -> Option<Option<Seat>> {
+    let (origin, axis, radius) = on;
+    let direction = unit(v3(surface.get("axis"))?)?;
+    let center = v3(surface.get("origin"))?;
+    let delta: V3 = std::array::from_fn(|i| {
+        center.get(i).copied().unwrap_or_default() - origin.get(i).copied().unwrap_or_default()
+    });
+    let along = dot(delta, axis);
+    let turn = dot(direction, axis);
+    if turn.abs() < 1.0 - 1e-9
+        || dot(delta, delta) - along * along > 1e-8
+        || (number(surface.get("radius"))? - radius).abs() > within
+    {
+        return Some(None);
+    }
+    Some(Some(Seat {
+        along,
+        turn: turn.signum(),
+    }))
+}
+
+/// The faces of the sampled `state` that lie on the cylinder `on`, within `within` mm of its
+/// radius.
+fn walls_on(state: &Value, on: Cylinder, within: f64) -> Option<Vec<Wall<'_>>> {
+    let rows = state.get("face_geometry")?.as_array()?;
+    let owners = state.get("face_owners")?.as_array()?;
+    let solids = state.get("solid_bodies")?.as_array()?;
+    if rows.len() > 10_000 || owners.len() > 10_000 {
+        return None;
+    }
+    let mut found = Vec::new();
+    for row in rows {
+        let (face, surface) = (row.get("face")?, row.get("surface")?);
+        if surface.get("kind").and_then(Value::as_str) != Some("cylinder") {
+            continue;
+        }
+        let Some(seat) = seat(surface, on, within)? else {
+            continue;
+        };
+        let solid = owners
+            .iter()
+            .find(|owner| owner.get("face") == Some(face))
+            .and_then(|owner| owner.get("body"))
+            .is_some_and(|body| solids.contains(body));
+        found.push(Wall {
+            face,
+            surface,
+            hole: solid && row.get("reversed").and_then(Value::as_bool) == Some(true),
+            ends: wall_ends(state, face, surface).map(|ends| seat.ends(ends)),
+        });
+    }
+    Some(found)
+}
+
+/// [`walls_on`], for the cylindrical `faces` of the finished part, each with its surface.
+fn finished_walls_on<'a>(
+    ctx: &Context,
+    faces: &[(&'a Value, &'a Value)],
+    on: Cylinder,
+    within: f64,
+) -> Option<Vec<Wall<'a>>> {
+    let mut found = Vec::new();
+    for &(face, surface) in faces {
+        let Some(seat) = seat(surface, on, within)? else {
+            continue;
+        };
+        found.push(Wall {
+            face,
+            surface,
+            hole: in_unmoved_solid(ctx, face)
+                && face.get("sense").and_then(Value::as_str) == Some("reversed"),
+            ends: band_ends(ctx, face, surface).map(|ends| seat.ends(ends)),
+        });
+    }
+    Some(found)
+}
+
+/// Whether `face` of the finished part is on a solid that stands where its surfaces say.
+fn in_unmoved_solid(ctx: &Context, face: &Value) -> bool {
+    let body = || {
+        let shell = ctx.row("shells", face.get("shell")?.as_str()?)?;
+        let region = ctx.row("regions", shell.get("region")?.as_str()?)?;
+        ctx.row("bodies", region.get("body")?.as_str()?)
+    };
+    body().is_some_and(|body| {
+        body.get("kind").and_then(Value::as_str) == Some("solid")
+            && body.get("transform").is_none_or(Value::is_null)
+    })
 }
 
 /// Compare at the precision actually stated by a secondary table value, with a small
@@ -535,6 +1031,43 @@ fn input_witness<'a>(selection: &'a Value, ctx: &Context) -> Option<&'a Value> {
     (surface.get("kind").and_then(Value::as_str) == Some("cylinder")).then_some(surface)
 }
 
+/// The one final cylindrical face on the witness's axis whose radius lies within 3 % of the
+/// witness's, and its surface; none when there is no such face or more than one.
+fn witnessed_face<'a>(witness: &Value, ctx: &Context<'a>) -> Option<(&'a Value, &'a Value)> {
+    let origin = v3(witness.get("origin"))?;
+    let axis = v3(witness.get("axis")).and_then(unit)?;
+    let radius = number(witness.get("radius")).filter(|r| *r > 0.0)?;
+    let faces = ctx.arena("faces");
+    if faces.len() > 10_000 {
+        return None;
+    }
+    let mut matches = faces.iter().filter_map(|face| {
+        let geometry = face
+            .get("surface")
+            .and_then(Value::as_str)
+            .and_then(|id| ctx.row("surfaces", id))?
+            .pointer("/geometry/value")?;
+        if geometry.get("kind").and_then(Value::as_str) != Some("cylinder") {
+            return None;
+        }
+        let direction = v3(geometry.get("axis")).and_then(unit)?;
+        let center = v3(geometry.get("origin"))?;
+        let delta = std::array::from_fn(|i| {
+            center.get(i).copied().unwrap_or_default() - origin.get(i).copied().unwrap_or_default()
+        });
+        let along = dot(delta, axis);
+        if dot(direction, axis).abs() < 1.0 - 1e-9
+            || dot(delta, delta) - along * along > 1e-8
+            || (number(geometry.get("radius"))? - radius).abs() > 0.03 * radius
+        {
+            return None;
+        }
+        Some((face, geometry))
+    });
+    let found = matches.next()?;
+    matches.next().is_none().then_some(found)
+}
+
 /// A cosmetic annotation does not change topology. Its final face can therefore supply a
 /// pick, unlike a cut or blend. Require a complete cylindrical band between two circular
 /// rims, so the midpoint is proven inside the selected face, away from its boundaries.
@@ -548,43 +1081,10 @@ fn cylinder_point(
     }
     if let Some(witness) = input_witness(selection, ctx) {
         let missing = "its thread requires exactly one resolved cylindrical face";
-        let origin = v3(witness.get("origin")).ok_or(missing)?;
-        let axis = v3(witness.get("axis")).and_then(unit).ok_or(missing)?;
         let radius = number(witness.get("radius"))
             .filter(|r| *r > 0.0)
             .ok_or(missing)?;
-        let faces = ctx.arena("faces");
-        if faces.len() > 10_000 {
-            return Err(missing.to_owned());
-        }
-        let mut matches = faces.iter().filter_map(|face| {
-            let geometry = face
-                .get("surface")
-                .and_then(Value::as_str)
-                .and_then(|id| ctx.row("surfaces", id))?
-                .pointer("/geometry/value")?;
-            if geometry.get("kind").and_then(Value::as_str) != Some("cylinder") {
-                return None;
-            }
-            let direction = v3(geometry.get("axis")).and_then(unit)?;
-            let center = v3(geometry.get("origin"))?;
-            let delta = std::array::from_fn(|i| {
-                center.get(i).copied().unwrap_or_default()
-                    - origin.get(i).copied().unwrap_or_default()
-            });
-            let along = dot(delta, axis);
-            if dot(direction, axis).abs() < 1.0 - 1e-9
-                || dot(delta, delta) - along * along > 1e-8
-                || (number(geometry.get("radius"))? - radius).abs() > 0.03 * radius
-            {
-                return None;
-            }
-            Some((face, geometry))
-        });
-        let (face, geometry) = matches.next().ok_or(missing)?;
-        if matches.next().is_some() {
-            return Err(missing.to_owned());
-        }
+        let (face, geometry) = witnessed_face(witness, ctx).ok_or(missing)?;
         // The final face is the cylinder after the thread, which a thread class may have
         // resized by up to 3 %. The pick lies on the witness cylinder, the face before it.
         let (mut point, after, axis, radial) = band_point(ctx, face, geometry).ok_or(
@@ -638,6 +1138,8 @@ fn historical_cylinder_point(
     if feature.get("id").is_none() || state.get("input_of") != feature.get("id") {
         return Err("its thread input topology belongs to another feature".to_owned());
     }
+    let state = ctx.whole(state);
+    let state: &Value = &state;
     let ids = selection
         .pointer("/value/faces")
         .and_then(Value::as_array)
@@ -672,17 +1174,112 @@ fn historical_cylinder_point(
     if single_live_body(ctx).is_none() {
         return Err("its historical thread needs one earlier named body".to_owned());
     }
+    // The cylinder's origin can lie in the plane of its rim, where a pick takes the flat face
+    // beside the wall. Without both rims it is all there is ([`picked_on_rim`]).
+    let along = wall_middle(state, id, geometry).unwrap_or(0.0);
     let point = std::array::from_fn(|i| {
         origin.get(i).copied().unwrap_or_default()
+            + axis.get(i).copied().unwrap_or_default() * along
             + radial.get(i).copied().unwrap_or_default() * radius
     });
     Ok((point, radius, axis, radial))
+}
+
+/// Whether `face` is a face of the thread's input state whose pick may lie on its rim, because
+/// the state doesn't prove the middle of its wall.
+fn picked_on_rim(face: &Value, ctx: &Context) -> bool {
+    if face.get("kind").and_then(Value::as_str) != Some("historical") {
+        return false;
+    }
+    let middle = || {
+        let state = ctx.whole(ctx.row(
+            "feature_input_topologies",
+            face.pointer("/value/state")?.as_str()?,
+        )?);
+        let id = face.pointer("/value/faces")?.as_array()?.first()?;
+        let row = state
+            .get("face_geometry")?
+            .as_array()?
+            .iter()
+            .find(|row| row.get("face") == Some(id))?;
+        wall_middle(&state, id, row.get("surface")?)
+    };
+    middle().is_none()
+}
+
+/// How far along its axis, from its origin, the middle of the cylindrical wall `id` of an input
+/// state lies. Only when its whole boundary is two full circles around the cylinder: then every
+/// point at that height is inside the wall.
+fn wall_middle(state: &Value, id: &Value, cylinder: &Value) -> Option<f64> {
+    wall_ends(state, id, cylinder).map(|(a, b)| (a + b) * 0.5)
+}
+
+/// How far along its axis, from its origin, the two rims of the cylindrical wall `id` of a
+/// sampled state lie, when its whole boundary is two full circles around the cylinder.
+fn wall_ends(state: &Value, id: &Value, cylinder: &Value) -> Option<(f64, f64)> {
+    let origin = v3(cylinder.get("origin"))?;
+    let axis = unit(v3(cylinder.get("axis"))?)?;
+    let radius = number(cylinder.get("radius"))?;
+    let edges = state.get("edge_geometry")?.as_array()?;
+    if edges.len() > 10_000 {
+        return None;
+    }
+    let mut heights = Vec::new();
+    for edge in edges {
+        // An edge that doesn't say which faces it borders could bound this wall, too. A free
+        // edge says that it borders none.
+        let faces = edge.get("faces")?.as_array()?;
+        if !faces.contains(id) {
+            continue;
+        }
+        let range = edge.pointer("/carrier/range")?.as_array()?;
+        let turn = (number(range.get(1))? - number(range.first())?).abs();
+        let circle = edge.pointer("/carrier/curve")?;
+        if (turn - std::f64::consts::TAU).abs() > 1e-6
+            || circle.get("kind")?.as_str()? != "circle"
+            || (number(circle.get("radius"))? - radius).abs() > 1e-6
+            || dot(unit(v3(circle.get("axis"))?)?, axis).abs() < 1.0 - 1e-9
+        {
+            return None;
+        }
+        let center = v3(circle.get("center"))?;
+        let delta: V3 = std::array::from_fn(|i| {
+            center.get(i).copied().unwrap_or_default() - origin.get(i).copied().unwrap_or_default()
+        });
+        let height = dot(delta, axis);
+        if delta
+            .iter()
+            .zip(axis)
+            .any(|(d, a)| (d - height * a).abs() > 1e-6)
+        {
+            return None;
+        }
+        heights.push(height);
+    }
+    let [a, b] = heights.as_slice() else {
+        return None;
+    };
+    ((a - b).abs() > 1e-6).then_some((*a, *b))
 }
 
 fn band_point(ctx: &Context, face: &Value, geometry: &Value) -> Option<(V3, f64, V3, V3)> {
     let origin = v3(geometry.get("origin"))?;
     let axis = unit(v3(geometry.get("axis"))?)?;
     let radial = unit(v3(geometry.get("ref_direction"))?)?;
+    let radius = number(geometry.get("radius"))?;
+    let (a, b) = band_ends(ctx, face, geometry)?;
+    let mut point = [0.0; 3];
+    for (i, coordinate) in point.iter_mut().enumerate() {
+        *coordinate = origin.get(i)? + axis.get(i)? * ((a + b) * 0.5) + radial.get(i)? * radius;
+    }
+    Some((point, radius, axis, radial))
+}
+
+/// How far along its axis, from its origin, the two rims of the cylindrical `face` of the finished
+/// part lie, when its whole boundary is two full circles around the cylinder `geometry`.
+fn band_ends(ctx: &Context, face: &Value, geometry: &Value) -> Option<(f64, f64)> {
+    let origin = v3(geometry.get("origin"))?;
+    let axis = unit(v3(geometry.get("axis"))?)?;
     let radius = number(geometry.get("radius"))?;
     let loops = face.pointer("/loops/loops")?.as_array()?;
     if loops.len() != 2 {
@@ -735,14 +1332,7 @@ fn band_point(ctx: &Context, face: &Value, geometry: &Value) -> Option<(V3, f64,
     }
     let a = *heights.first()?;
     let b = *heights.get(1)?;
-    if (a - b).abs() <= 1e-9 {
-        return None;
-    }
-    let mut point = [0.0; 3];
-    for (i, coordinate) in point.iter_mut().enumerate() {
-        *coordinate = origin.get(i)? + axis.get(i)? * ((a + b) * 0.5) + radial.get(i)? * radius;
-    }
-    Some((point, radius, axis, radial))
+    ((a - b).abs() > 1e-9).then_some((a, b))
 }
 
 /// The one earlier body a pick can be scoped to (SolidCraft 0.45 and later); none when
@@ -764,48 +1354,46 @@ fn single_live_body(ctx: &Context) -> Option<String> {
     }
 }
 
+/// The radii of the cylinders coaxial with the thread's face in the thread's one input state;
+/// none when no single input state is resolved.
+fn input_radii(feature: &Value, ctx: &Context, on_axis: V3, axis: V3) -> Option<Vec<f64>> {
+    let mut states = ctx.implicit_input_states(feature);
+    let state = states.next()?;
+    if states.next().is_some() {
+        return None;
+    }
+    let state = ctx.whole(state);
+    let state: &Value = &state;
+    let rows = state.get("face_geometry")?.as_array()?;
+    if rows.len() > 10_000 {
+        return None;
+    }
+    let radii = rows.iter().filter_map(|row| {
+        let surface = row.get("surface")?;
+        if surface.get("kind").and_then(Value::as_str) != Some("cylinder") {
+            return None;
+        }
+        let direction = v3(surface.get("axis")).and_then(unit)?;
+        let origin = v3(surface.get("origin"))?;
+        let radius = number(surface.get("radius"))?;
+        let delta = [0, 1, 2].map(|i| {
+            origin.get(i).copied().unwrap_or(0.0) - on_axis.get(i).copied().unwrap_or(0.0)
+        });
+        let along = dot(delta, axis);
+        let coaxial =
+            dot(direction, axis).abs() >= 1.0 - 1e-9 && dot(delta, delta) - along * along <= 1e-8;
+        (coaxial && radius > 0.0).then_some(radius)
+    });
+    Some(radii.collect())
+}
+
 /// The radius the thread's face had just before the thread, from the thread's input state: the
 /// one radius among the cylinders coaxial with the face that lies within 3 % of the face's class
 /// radius `after` without equalling it. None when no input state is resolved, when a coaxial
 /// cylinder already has the class radius (nothing was resized), or when two radii qualify.
 fn input_radius(feature: &Value, ctx: &Context, on_axis: V3, axis: V3, after: f64) -> Option<f64> {
-    let states = ctx.arena("feature_input_topologies");
-    let mut states = states
-        .iter()
-        .filter(|row| row.get("input_of").is_some() && row.get("input_of") == feature.get("id"));
-    let state = states.next()?;
-    if states.next().is_some() {
-        return None;
-    }
-    let rows = state.get("face_geometry")?.as_array()?;
-    if rows.len() > 10_000 {
-        return None;
-    }
     let mut candidates: Vec<f64> = Vec::new();
-    for row in rows {
-        let Some(surface) = row.get("surface") else {
-            continue;
-        };
-        if surface.get("kind").and_then(Value::as_str) != Some("cylinder") {
-            continue;
-        }
-        let (Some(direction), Some(origin), Some(radius)) = (
-            v3(surface.get("axis")).and_then(unit),
-            v3(surface.get("origin")),
-            number(surface.get("radius")),
-        ) else {
-            continue;
-        };
-        let delta = [0, 1, 2].map(|i| {
-            origin.get(i).copied().unwrap_or(0.0) - on_axis.get(i).copied().unwrap_or(0.0)
-        });
-        let along = dot(delta, axis);
-        if dot(direction, axis).abs() < 1.0 - 1e-9 || dot(delta, delta) - along * along > 1e-8 {
-            continue;
-        }
-        if radius <= 0.0 {
-            continue;
-        }
+    for radius in input_radii(feature, ctx, on_axis, axis)? {
         let change = (after - radius).abs();
         if change <= 1e-4 {
             return None;
@@ -819,6 +1407,38 @@ fn input_radius(feature: &Value, ctx: &Context, on_axis: V3, axis: V3, after: f6
         _ => None,
     }
 }
+
+/// Whether `face` is the cylinder as it was just before the thread.
+fn from_input_state(face: &Value, ctx: &Context) -> bool {
+    face.get("kind").and_then(Value::as_str) == Some("historical")
+        || input_witness(face, ctx).is_some()
+}
+
+/// Whether a threaded hole, `radius` wide and not at odds with its minor diameter, had that size
+/// before the thread. A face read from the thread's input state is the hole before the thread,
+/// so the stated minor diameter settles it. For a final face, a coaxial cylinder of the same
+/// radius in that state does, unless another one within 3 % could be this hole as well: two
+/// threaded holes on one axis, the first already at its class size.
+fn hole_kept_its_size(
+    feature: &Value,
+    definition: &Value,
+    ctx: &Context,
+    on_axis: V3,
+    axis: V3,
+    radius: f64,
+) -> bool {
+    if from_input_state(definition.get("face").unwrap_or(&Value::Null), ctx) {
+        return number(definition.get("minor_diameter")).is_some_and(|diameter| diameter > 0.0);
+    }
+    input_radii(feature, ctx, on_axis, axis).is_some_and(|radii| {
+        radii.iter().any(|b| (b - radius).abs() <= 1e-4)
+            && !radii.iter().any(|b| {
+                let d = (b - radius).abs();
+                d > 1e-4 && d <= 0.03 * b
+            })
+    })
+}
+
 /// Fusion can store a cosmetic thread's face at the thread class's diameter (Ø9.85 for an M10
 /// thread) while the sketch that made the cylinder keeps the nominal size (Ø10). A SolidCraft
 /// cosmetic thread changes nothing, so the sketch's size, not the stored face's, would be rebuilt
@@ -889,6 +1509,8 @@ fn resized_by_thread(
                         .and_then(Value::as_str)
                         .is_some_and(|entity| revolved_at(mapped, entity, on_axis, axis, wanted))
                 })
+                // A face that already has the drawn size needs no step.
+                .filter(|_| shrink.abs() > 1e-4)
                 .map(|_| wanted)
         } else {
             None
@@ -935,12 +1557,12 @@ fn revolved_at(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn model() -> Value {
         json!({
-            "faces": [{"id": "f", "surface": "s", "loops": {"loops": ["lo", "hi"]}}],
+            "faces": [{"id": "f", "surface": "s", "sense": "forward", "loops": {"loops": ["lo", "hi"]}}],
             "surfaces": [{"id": "s", "geometry": {"kind":"solved", "value": {"kind": "cylinder", "origin": {"x": 0,"y": 0,"z": 0},
                 "axis": {"x": 0,"y": 0,"z": 1}, "ref_direction": {"x": 1,"y": 0,"z": 0}, "radius": 1.5}}}],
             "loops": [{"id": "lo", "boundary": {"coedges": ["cl"]}}, {"id": "hi", "boundary": {"coedges": ["ch"]}}],
@@ -957,6 +1579,28 @@ mod tests {
     fn definition() -> Value {
         json!({"modeled": false, "face": {"kind": "faces", "value": ["f"]}, "diameter": 3.0,
             "pitch": 0.5, "extent": {"kind": "blind", "length": 6.0}})
+    }
+
+    #[test]
+    fn input_radius_ignores_a_state_that_a_selection_pins() {
+        let state = json!({"id":"input","input_of":"thread","face_geometry":[{"face":"f",
+            "surface":{"kind":"cylinder","axis":{"x":0.0,"y":0.0,"z":1.0},
+                "origin":{"x":0.0,"y":0.0,"z":0.0},"radius":5.0}}]});
+        let mut pinned = state.clone();
+        pinned["id"] = json!("pinned");
+        pinned["selection_at"] = json!({"kind":"pinned"});
+        let model = json!({"feature_input_topologies":[state, pinned]});
+        let ctx = Context::testing(&model);
+        assert_eq!(
+            input_radius(
+                &json!({"id":"thread"}),
+                &ctx,
+                [0.0; 3],
+                [0.0, 0.0, 1.0],
+                4.925
+            ),
+            Some(5.0)
+        );
     }
 
     #[test]
@@ -1004,7 +1648,7 @@ mod tests {
         }
         {
             let mut model = model.clone();
-            model["faces"][0]["reversed"] = json!(true);
+            model["faces"][0]["sense"] = json!("reversed");
             let mut design = design.clone();
             design["features"][0]["definition"]["operation"]["value"]["spec"]["major_diameter"]
                 ["value"] = json!(3.02);
@@ -1411,7 +2055,7 @@ mod tests {
                 ("0.54.1", face_radius, false),
             ] {
                 let mut model = class_sized_model(face_radius, sketch);
-                model["faces"][0]["reversed"] = json!(internal);
+                model["faces"][0]["sense"] = json!(if internal { "reversed" } else { "forward" });
                 let mut ctx = Context::testing(&model);
                 ctx.target_version = target.parse().unwrap();
                 ctx.sketches.insert("s".to_owned(), flat_sketch());
@@ -1426,6 +2070,849 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The wall of the 3 mm bore in a made-up plate, as the reader hands it over. Rows written by
+    /// hand once named the side `reversed`, which no reader does, so every hole read as a shaft.
+    fn bore_from_the_reader() -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/bore_plate.FCStd");
+        let model = dutchman_core::read(
+            dutchman_core::Format::from_path(&path).unwrap(),
+            &path,
+            &mut Report::default(),
+        )
+        .unwrap();
+        let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let rows = |name: &str| -> Vec<Value> {
+            ["/geometry/", "/model/"]
+                .iter()
+                .find_map(|home| wire.pointer(&format!("{home}{name}"))?.as_array().cloned())
+                .unwrap()
+        };
+        let surfaces = rows("surfaces");
+        let walls: Vec<Value> = rows("faces")
+            .into_iter()
+            .filter(|face| {
+                surfaces.iter().any(|surface| {
+                    surface["id"] == face["surface"]
+                        && surface.pointer("/geometry/value/kind") == Some(&json!("cylinder"))
+                })
+            })
+            .collect();
+        assert_eq!(walls.len(), 1);
+        walls[0].clone()
+    }
+
+    /// A model whose threaded face is on the side of the reader's own bore wall.
+    fn hole_model(face_radius: f64, sketch_radius: f64) -> Value {
+        let mut model = class_sized_model(face_radius, sketch_radius);
+        model["faces"][0]["sense"] = bore_from_the_reader()["sense"].clone();
+        model
+    }
+
+    fn m8_in_a_hole() -> Value {
+        let mut d = definition();
+        d["designation"] = json!("M8x1.25");
+        d["diameter"] = json!(8.0);
+        d["pitch"] = json!(1.25);
+        d["major_diameter"] = json!(7.866);
+        d["minor_diameter"] = json!(6.4455);
+        d
+    }
+
+    #[test]
+    fn a_hole_the_reader_hands_over_is_a_hole() {
+        let bore = json!({"faces": [bore_from_the_reader()]});
+        let id = &bore["faces"][0]["id"];
+        let ctx = Context::testing(&bore);
+        for face in [
+            json!({"kind": "faces", "value": [id]}),
+            json!({"kind": "resolved", "value": {"faces": [id]}}),
+        ] {
+            assert_eq!(face_in_hole(&face, &ctx), Some(true), "{face}");
+        }
+        let shaft = model();
+        let ctx = Context::testing(&shaft);
+        assert_eq!(
+            face_in_hole(&json!({"kind": "faces", "value": ["f"]}), &ctx),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn a_hole_named_in_a_state_with_shared_rows_is_a_hole() {
+        // A state can name its faces by their place in the model's shared list.
+        let selection =
+            json!({"kind": "historical", "value": {"state": "state", "faces": ["wall"]}});
+        for reversed in [true, false] {
+            let row = json!({"face": "wall", "reversed": reversed});
+            let whole = json!({"feature_input_topologies": [
+                {"id": "state", "input_of": "thread", "face_geometry": [row]}]});
+            let mut shared = json!({"feature_input_topologies": [
+                {"id": "state", "input_of": "thread", "face_geometry": {"parts": [0]}}]});
+            shared[dutchman_core::state_parts::ARENA] = json!([row]);
+            for model in [&whole, &shared] {
+                let ctx = Context::testing(model);
+                assert_eq!(face_in_hole(&selection, &ctx), Some(reversed), "{model}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_threaded_hole_drawn_at_the_nominal_size_is_resized_toward_its_stored_wall() {
+        // The hole is drawn at 4 mm and stored at 3.933 mm. Its wall faces the axis, so a
+        // smaller hole is a positive offset.
+        let model = hole_model(3.933, 4.0);
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = "0.54.1".parse().unwrap();
+        ctx.sketches.insert("s".to_owned(), flat_sketch());
+        map(
+            &json!({}),
+            &m8_in_a_hole(),
+            &mut ctx,
+            &mut Report::default(),
+        )
+        .unwrap();
+        assert_eq!(ctx.extra.len(), 1);
+        assert_eq!(ctx.extra[0]["distance"], "0.067 mm");
+        assert_eq!(ctx.extra[0]["faces"][0], json!([4.0, 0.0, 4.0]));
+    }
+
+    #[test]
+    fn a_threaded_hole_takes_its_size_from_the_input_state() {
+        // Drilled at 3.2 mm, stored at the class's minor diameter, 6.4455 mm: a wider hole is a
+        // negative offset. The input state names the wall, or only its cylinder is known.
+        for historical in [false, true] {
+            let mut model = hole_model(3.22275, 9.0);
+            let mut surface = model["surfaces"][0]["geometry"]["value"].clone();
+            surface["radius"] = json!(3.2);
+            model["feature_input_topologies"] = json!([{"id": "state", "input_of": "thread",
+                "face_geometry": [{"face": "old", "surface": surface, "reversed": true}]}]);
+            let mut d = m8_in_a_hole();
+            if historical {
+                d["face"] =
+                    json!({"kind": "historical", "value": {"state": "state", "faces": ["old"]}});
+            }
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.54.1".parse().unwrap();
+            ctx.named_bodies
+                .push(("body".to_owned(), "Body".to_owned()));
+            let mut report = Report::default();
+            map(&json!({"id": "thread"}), &d, &mut ctx, &mut report).unwrap();
+            assert_eq!(ctx.extra.len(), 1, "{historical} {report:?}");
+            assert_eq!(ctx.extra[0]["distance"], "-0.02275 mm");
+            assert!(ctx.topological_replay_required);
+            assert!(!format!("{report:?}").contains("thread-face-resize-unproven"));
+        }
+    }
+
+    #[test]
+    fn a_threaded_hole_its_thread_made_much_smaller_is_refused() {
+        // Drawn at 10 mm; Fusion sets the wall of an M10x1.5 hole to 8.526 mm. The stated major
+        // diameter, 10.198 mm, is within 3 % of the drawn hole and was taken for its new size.
+        for target in ["0.53.0", "0.54.1"] {
+            let mut model = hole_model(5.0, 5.0);
+            let surface = model["surfaces"][0]["geometry"]["value"].clone();
+            model["feature_input_topologies"] = json!([{"id": "state", "input_of": "thread",
+                "face_geometry": [{"face": "old", "surface": surface, "reversed": true}]}]);
+            let mut d = m8_in_a_hole();
+            d["face"] =
+                json!({"kind": "historical", "value": {"state": "state", "faces": ["old"]}});
+            d["designation"] = json!("M10x1.5");
+            d["diameter"] = json!(10.0);
+            d["pitch"] = json!(1.5);
+            d["major_diameter"] = json!(10.198);
+            d["minor_diameter"] = json!(8.526);
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = target.parse().unwrap();
+            ctx.named_bodies
+                .push(("body".to_owned(), "Body".to_owned()));
+            let refused = map(
+                &json!({"id": "thread"}),
+                &d,
+                &mut ctx,
+                &mut Report::default(),
+            )
+            .unwrap_err();
+            assert_eq!(refused, HOLE_RESIZE, "{target}");
+            assert!(ctx.extra.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_shaft_read_from_the_input_state_is_picked_in_the_middle_of_its_wall() {
+        // A 10 mm pin, 30 mm long, its cylinder's origin in the plane of its lower rim.
+        let rim = |edge: &str, z: f64, turn: f64| {
+            json!({"edge": edge, "faces": ["old", edge], "interior": {"x": -5.0, "y": 0.0, "z": z},
+                "carrier": {"range": [0.0, turn], "curve": {"kind": "circle", "radius": 5.0,
+                    "center": {"x": 0.0, "y": 0.0, "z": z}, "axis": {"x": 0.0, "y": 0.0, "z": 1.0},
+                    "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0}}}})
+        };
+        let full = std::f64::consts::TAU;
+        for (edges, height) in [
+            (
+                json!([rim("low", 0.0, full), rim("high", 30.0, full)]),
+                15.0,
+            ),
+            // A free edge borders no face, so it takes nothing from the wall.
+            (
+                json!([rim("low", 0.0, full), rim("high", 30.0, full),
+                    {"edge": "wire", "faces": []}]),
+                15.0,
+            ),
+            // One rim, a rim cut open, a third edge in the wall, an edge of unknown faces: no
+            // proven middle.
+            (
+                json!([rim("low", 0.0, full), rim("high", 30.0, full), {"edge": "stray"}]),
+                0.0,
+            ),
+            (json!([rim("low", 0.0, full)]), 0.0),
+            (json!([rim("low", 0.0, full), rim("high", 30.0, 3.0)]), 0.0),
+            (
+                json!([
+                    rim("low", 0.0, full),
+                    rim("mid", 9.0, full),
+                    rim("high", 30.0, full)
+                ]),
+                0.0,
+            ),
+        ] {
+            for shared in [false, true] {
+                let mut model = model();
+                model["feature_input_topologies"] = json!([{"id": "state", "input_of": "thread",
+                "edge_geometry": edges, "face_geometry": [{"face": "old", "reversed": false,
+                    "surface": {"kind": "cylinder", "radius": 5.0,
+                        "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                        "axis": {"x": 0.0, "y": 0.0, "z": 1.0},
+                        "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0}}}]}]);
+                // A state can name its rows by their place in the model's shared list.
+                if shared {
+                    let state = &mut model["feature_input_topologies"][0];
+                    let mut rows = state["edge_geometry"].as_array().unwrap().clone();
+                    let parts: Vec<_> = (0..rows.len()).collect();
+                    rows.push(state["face_geometry"][0].clone());
+                    state["edge_geometry"] = json!({"parts": parts});
+                    state["face_geometry"] = json!({"parts": [rows.len() - 1]});
+                    model[dutchman_core::state_parts::ARENA] = json!(rows);
+                }
+                let mut d = definition();
+                d["face"] =
+                    json!({"kind": "historical", "value": {"state": "state", "faces": ["old"]}});
+                d["designation"] = json!("M10x1.5");
+                d["diameter"] = json!(10.0);
+                d["pitch"] = json!(1.5);
+                d["major_diameter"] = json!(9.85);
+                let mut ctx = Context::testing(&model);
+                ctx.target_version = "0.54.1".parse().unwrap();
+                ctx.named_bodies
+                    .push(("body".to_owned(), "Body".to_owned()));
+                let out = map(
+                    &json!({"id": "thread"}),
+                    &d,
+                    &mut ctx,
+                    &mut Report::default(),
+                )
+                .unwrap();
+                assert_eq!(ctx.extra.len(), 1);
+                assert_eq!(ctx.extra[0]["faces"][0], json!([5.0, 0.0, height]));
+                assert_eq!(ctx.extra[0]["distance"], "-0.075 mm");
+                assert!((out["face"][2].as_f64().unwrap() - height).abs() < 1e-9);
+                // Only a pick that may lie on the rim waits for a comparison.
+                assert_eq!(ctx.input_resizes.is_empty(), height > 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_threaded_hole_is_silent_only_when_its_size_before_the_thread_is_known() {
+        // Stored at the class's minor diameter, 6.4455 mm. The line at 4 mm belongs to another
+        // cylinder on the same axis and never resizes the hole. Whether the hole was drilled at
+        // that size or at 6.4 mm shows in the input state alone; without one it is reported.
+        // A second hole on the axis that is still at 3.2 mm leaves open which one this is.
+        for (before, reported) in [
+            (&[][..], true),
+            (&[3.22275][..], false),
+            (&[3.22275, 3.2][..], true),
+        ] {
+            for target in ["0.53.0", "0.54.1"] {
+                let mut model = hole_model(3.22275, 9.0);
+                model["sketch_entities"] = json!([{"id": "e", "sketch": "s",
+                    "construction": false, "geometry": {"kind": "line",
+                        "start": {"u": 4.0, "v": 0.0}, "end": {"u": 4.0, "v": 8.0}}}]);
+                if !before.is_empty() {
+                    let rows: Vec<Value> = before
+                        .iter()
+                        .enumerate()
+                        .map(|(i, radius)| {
+                            let mut surface = model["surfaces"][0]["geometry"]["value"].clone();
+                            surface["radius"] = json!(radius);
+                            json!({"face": format!("old{i}"), "surface": surface, "reversed": true})
+                        })
+                        .collect();
+                    model["feature_input_topologies"] =
+                        json!([{"id": "state", "input_of": "thread", "face_geometry": rows}]);
+                }
+                let mut ctx = Context::testing(&model);
+                ctx.target_version = target.parse().unwrap();
+                ctx.sketches
+                    .insert("s".to_owned(), revolve_sketch([4.0, 0.0], [4.0, 8.0]));
+                let mut report = Report::default();
+                map(
+                    &json!({"id": "thread"}),
+                    &m8_in_a_hole(),
+                    &mut ctx,
+                    &mut report,
+                )
+                .unwrap();
+                assert!(ctx.extra.is_empty());
+                assert_eq!(
+                    format!("{report:?}").contains("thread-face-resize-unproven"),
+                    reported,
+                    "{before:?} {target}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_threaded_hole_from_the_input_state_needs_a_minor_diameter_to_be_silent() {
+        // The input state's own hole, 6.4455 mm. What the thread left is known only from the
+        // minor diameter.
+        let model = {
+            let mut model = hole_model(3.22275, 9.0);
+            let surface = model["surfaces"][0]["geometry"]["value"].clone();
+            model["feature_input_topologies"] = json!([{"id": "state", "input_of": "thread",
+                "face_geometry": [{"face": "old", "surface": surface, "reversed": true}]}]);
+            model
+        };
+        for stated in [true, false] {
+            let mut d = m8_in_a_hole();
+            d["face"] =
+                json!({"kind": "historical", "value": {"state": "state", "faces": ["old"]}});
+            if !stated {
+                d["minor_diameter"] = Value::Null;
+            }
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.54.1".parse().unwrap();
+            ctx.named_bodies
+                .push(("body".to_owned(), "Body".to_owned()));
+            let mut report = Report::default();
+            map(&json!({"id": "thread"}), &d, &mut ctx, &mut report).unwrap();
+            assert!(ctx.extra.is_empty());
+            assert_eq!(
+                format!("{report:?}").contains("thread-face-resize-unproven"),
+                !stated,
+                "{report:?}"
+            );
+        }
+    }
+
+    /// The second step of [`stored_around`], the thread.
+    const THREAD: &str = "test:design:feature#2";
+
+    /// A made-up ring 8 mm high around the Z axis, 20 mm wide, with a hole of the given radius,
+    /// as the records of a stored state. `blank` names the arenas.
+    fn ring(blank: &Value, hole: f64) -> Value {
+        let id = |arena: &str, key: usize| format!("test:ring:{arena}#{key}");
+        let at = |x: f64, z: f64| json!({"x": x, "y": 0.0, "z": z});
+        let (axis, across) = (at(0.0, 1.0), at(1.0, 0.0));
+        let mut records = blank.clone();
+        for rows in records.as_object_mut().unwrap().values_mut() {
+            if rows.is_array() {
+                *rows = json!([]);
+            }
+        }
+        let mut add = |arena: &str, row: Value| {
+            records[arena].as_array_mut().unwrap().push(row);
+        };
+        for (i, (radius, z)) in [(hole, 0.0), (hole, 8.0), (10.0, 0.0), (10.0, 8.0)]
+            .into_iter()
+            .enumerate()
+        {
+            add(
+                "points",
+                json!({"id": id("point", i), "position": at(radius, z)}),
+            );
+            add(
+                "vertices",
+                json!({"id": id("vertex", i), "point": id("point", i)}),
+            );
+            add(
+                "curves",
+                json!({"id": id("curve", i), "geometry": {"kind": "solved", "value": {
+                    "kind": "circle", "center": at(0.0, z), "axis": axis,
+                    "ref_direction": across, "radius": radius}}}),
+            );
+            add(
+                "edges",
+                json!({"id": id("edge", i), "carrier": {"curve": id("curve", i),
+                    "param_range": [0.0, std::f64::consts::TAU]},
+                    "ends": {"start": id("vertex", i), "end": id("vertex", i)}}),
+            );
+        }
+        let cylinder = |radius: f64| {
+            json!({"kind": "cylinder", "origin": at(0.0, 0.0), "axis": axis,
+                "ref_direction": across, "radius": radius})
+        };
+        let plane = |z: f64| json!({"kind": "plane", "origin": at(0.0, z), "normal": axis, "u_axis": across});
+        // The wall of the hole, the outside, the bottom, and the top, each between two edges.
+        for (i, (surface, sense, edges)) in [
+            (cylinder(hole), "reversed", [0, 1]),
+            (cylinder(10.0), "forward", [2, 3]),
+            (plane(0.0), "reversed", [0, 2]),
+            (plane(8.0), "forward", [1, 3]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            add(
+                "surfaces",
+                json!({"id": id("surface", i),
+                    "geometry": {"kind": "solved", "value": surface}}),
+            );
+            add(
+                "faces",
+                json!({"id": id("face", i), "shell": id("shell", 0),
+                    "surface": id("surface", i), "sense": sense, "loops": {"kind": "unspecified",
+                        "loops": [id("loop", 2 * i), id("loop", 2 * i + 1)]}}),
+            );
+            for (side, edge) in edges.into_iter().enumerate() {
+                let key = 2 * i + side;
+                // The other face on the same edge.
+                let next = [4, 6, 5, 7, 0, 2, 1, 3][key];
+                add(
+                    "coedges",
+                    json!({"id": id("coedge", key), "owner_loop": id("loop", key),
+                        "edge": id("edge", edge), "radial_next": id("coedge", next),
+                        "sense": if key < 4 { "forward" } else { "reversed" }, "pcurves": []}),
+                );
+                add(
+                    "loops",
+                    json!({"id": id("loop", key), "face": id("face", i), "boundary": {
+                        "kind": "ring", "coedges": [id("coedge", key)], "vertex_uses": []}}),
+                );
+            }
+        }
+        add(
+            "shells",
+            json!({"id": id("shell", 0), "region": id("region", 0), "members": []}),
+        );
+        add(
+            "regions",
+            json!({"id": id("region", 0), "body": id("body", 0), "shells": [id("shell", 0)]}),
+        );
+        add("bodies", json!({"id": id("body", 0), "kind": "solid"}));
+        records
+    }
+
+    /// A design of two steps, the second a thread, with a [`ring`] stored after each: the radius
+    /// of its hole before and after the thread, or no state.
+    pub(in super::super) fn stored_around(holes: [Option<f64>; 2]) -> dutchman_core::Model {
+        use crate::testing::{cube, design_feature, designed, native_operation};
+        let mut source = designed(
+            cube(),
+            vec![
+                design_feature(1, "Hole", native_operation()),
+                design_feature(2, "Thread", native_operation()),
+            ],
+            vec![],
+            vec![],
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let blank = wire["geometry"].clone();
+        wire["design"]["evaluations"] = holes
+            .into_iter()
+            .zip(1..)
+            .filter_map(|(hole, n)| {
+                Some(
+                    json!({"id": format!("test:design:evaluation#{n}"), "scope": scope,
+                    "status": "current", "of": {"kind": "state", "value": {"kind": "after",
+                        "value": {"kind": "feature",
+                            "value": format!("test:design:feature#{n}")}}},
+                    "content": {"base": {"kind": "empty"}, "delta": {
+                        "records": ring(&blank, hole?), "removed": [], "names": [],
+                        "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}}),
+                )
+            })
+            .collect();
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        source
+    }
+
+    /// An M10x1 thread on a cylinder of radius 5 that `face` names, and its design record, whose
+    /// pick saw the cylinder before the thread. `external` is the record's own side.
+    fn m10_picked_before(face: &str, external: Option<Value>) -> (Value, Value) {
+        let mut d = definition();
+        d["face"] = json!({"kind": "faces", "value": [face]});
+        d["designation"] = json!("M10x1");
+        d["diameter"] = json!(10.0);
+        d["pitch"] = json!(1.0);
+        let literal = |value: Value| json!({"kind": "literal", "value": value});
+        let seen = json!({"kind": "cylinder", "radius": 5.0,
+            "origin": {"x": 0.0, "y": 0.0, "z": 0.0}, "axis": {"x": 0.0, "y": 0.0, "z": 1.0},
+            "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0}});
+        let mut design = json!({"features": [{"id": THREAD, "definition": {"operation": {
+            "kind": "thread", "value": {
+                "face": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+                    "target": {"kind": "native", "value": {}},
+                    "resolved": [{"kind": "face", "value": face}],
+                    "witness": {"surface": seen}}]}},
+                "native_options": {},
+                "spec": {"major_diameter": literal(json!(10.0)),
+                    "minor_diameter": literal(json!(8.9)), "pitch": literal(json!(1.0)),
+                    "modeled": literal(json!(false)),
+                    "standard": {"size": literal(json!("M10x1"))}}}}}}]});
+        if let Some(external) = external {
+            design["features"][0]["definition"]["operation"]["value"]["native_options"]
+                ["f3d:external"] = json!({"kind": "bool", "value": literal(external)});
+        }
+        (d, design)
+    }
+
+    /// The finished part around [`m10_picked_before`]: another face `f` of radius 5 on the same
+    /// axis, and the profile line of that radius that was revolved.
+    fn revolved_at_five() -> Value {
+        let mut model = class_sized_model(5.0, 5.0);
+        model["sketch_entities"] = json!([{"id": "e", "sketch": "s", "construction": false,
+            "geometry": {"kind": "line", "start": {"u": 5.0, "v": 0.0},
+                "end": {"u": 5.0, "v": 8.0}}}]);
+        model
+    }
+
+    /// What [`map`] makes of [`m10_picked_before`]: the thread, the steps before it, those that
+    /// wait for a comparison, and the report.
+    #[allow(clippy::type_complexity)]
+    fn map_m10(
+        model: &Value,
+        (d, design): &(Value, Value),
+        source: Option<&dutchman_core::Model>,
+        target: &str,
+    ) -> Result<(Value, Vec<Value>, Vec<u64>, Report), String> {
+        let mut ctx = Context::testing(model);
+        ctx.target_version = target.parse().unwrap();
+        ctx.design = design;
+        if let Some(source) = source {
+            ctx.set_source(source);
+        }
+        ctx.sketches
+            .insert("s".to_owned(), revolve_sketch([5.0, 0.0], [5.0, 8.0]));
+        let mut report = Report::default();
+        let out = map(&json!({"id": THREAD}), d, &mut ctx, &mut report);
+        if out.is_err() {
+            assert!(ctx.extra.is_empty());
+        }
+        assert!(!format!("{:?}", ctx.extra).contains("\"0 mm\""));
+        assert_eq!(
+            ctx.topological_replay_required,
+            !ctx.extra.is_empty(),
+            "a size step stays only when a comparison confirms it"
+        );
+        let waiting = ctx.input_resizes.iter().copied().collect();
+        Ok((out?, ctx.extra, waiting, report))
+    }
+
+    #[test]
+    fn a_threaded_hole_whose_wall_is_gone_is_narrowed_as_the_stored_states_show() {
+        let source = stored_around([Some(5.0), Some(4.45)]);
+        let thread = m10_picked_before("gone", Some(json!(false)));
+        let beside = revolved_at_five();
+        let mut bare = beside.clone();
+        bare["faces"] = json!([]);
+        for model in [&beside, &bare] {
+            let (out, extra, waiting, report) =
+                map_m10(model, &thread, Some(&source), "0.69.0").unwrap();
+            let [resize] = extra.as_slice() else {
+                panic!("{extra:?}")
+            };
+            assert_eq!(resize["type"], "offset_face");
+            // The wall faces the axis, so a narrower hole is a positive offset.
+            assert_eq!(resize["distance"], "0.55 mm");
+            assert_eq!(resize["faces"][0], json!([5.0, 0.0, 4.0]));
+            assert!((out["face"][0].as_f64().unwrap() - 4.45).abs() < 1e-9);
+            assert_eq!(out["face"][2], 4.0);
+            assert_eq!(waiting, [resize["id"].as_u64().unwrap()]);
+            assert!(report.losses().is_empty(), "{report:?}");
+        }
+    }
+
+    #[test]
+    fn the_input_state_of_a_thread_can_say_that_its_lost_wall_is_a_hole() {
+        let source = stored_around([Some(5.0), Some(4.45)]);
+        let (mut d, design) = m10_picked_before("old", None);
+        d["face"] = json!({"kind": "historical", "value": {"state": "state", "faces": ["old"]}});
+        let mut model = revolved_at_five();
+        let surface = model["surfaces"][0]["geometry"]["value"].clone();
+        model["feature_input_topologies"] = json!([{"id": "state", "input_of": THREAD,
+            "face_geometry": [{"face": "old", "surface": surface, "reversed": true}]}]);
+        model["faces"] = json!([]);
+        let thread = (d, design);
+        let (_, extra, waiting, _) = map_m10(&model, &thread, Some(&source), "0.69.0").unwrap();
+        assert_eq!(extra.len(), 1);
+        assert_eq!(extra[0]["distance"], "0.55 mm");
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(
+            map_m10(&model, &thread, None, "0.69.0").unwrap_err(),
+            HOLE_RESIZE
+        );
+    }
+
+    #[test]
+    fn a_threaded_hole_the_states_do_not_show_narrowed_is_refused() {
+        let thread = m10_picked_before("gone", Some(json!(false)));
+        let beside = revolved_at_five();
+        let mut bare = beside.clone();
+        bare["faces"] = json!([]);
+        for (holes, target) in [
+            // The hole kept its size, or took one that is not the minor diameter.
+            ([Some(5.0), Some(5.0)], "0.69.0"),
+            ([Some(5.0), Some(4.4511)], "0.69.0"),
+            // The state before the thread holds no such hole.
+            ([Some(4.8), Some(4.45)], "0.69.0"),
+            // One of the two states is missing.
+            ([Some(5.0), None], "0.69.0"),
+            ([None, Some(4.45)], "0.69.0"),
+            // The target can't be given the change.
+            ([Some(5.0), Some(4.45)], "0.68.0"),
+        ] {
+            let source = stored_around(holes);
+            for model in [&beside, &bare] {
+                assert_eq!(
+                    map_m10(model, &thread, Some(&source), target).unwrap_err(),
+                    HOLE_RESIZE,
+                    "{holes:?} {target}"
+                );
+            }
+        }
+        assert_eq!(
+            map_m10(&beside, &thread, None, "0.69.0").unwrap_err(),
+            HOLE_RESIZE
+        );
+    }
+
+    #[test]
+    fn a_minor_diameter_larger_than_the_hole_is_not_taken_from_the_states() {
+        let source = stored_around([Some(5.0), Some(5.5)]);
+        let (d, mut design) = m10_picked_before("gone", Some(json!(false)));
+        design["features"][0]["definition"]["operation"]["value"]["spec"]["minor_diameter"]
+            ["value"] = json!(11.0);
+        assert_eq!(
+            map_m10(&revolved_at_five(), &(d, design), Some(&source), "0.69.0").unwrap_err(),
+            HOLE_RESIZE
+        );
+    }
+
+    #[test]
+    fn a_thread_stated_on_a_shaft_keeps_a_shaft_that_has_its_size() {
+        let thread = m10_picked_before("gone", Some(json!(true)));
+        for target in ["0.53.0", "0.54.1"] {
+            let (out, extra, waiting, report) =
+                map_m10(&revolved_at_five(), &thread, None, target).unwrap();
+            assert_eq!(out["type"], "thread");
+            assert_eq!(out["designation"], "M10x1");
+            assert_eq!(out["face"], json!([5.0, 0.0, 4.0]));
+            assert!(extra.is_empty() && waiting.is_empty(), "{extra:?}");
+            assert!(report.losses().is_empty(), "{report:?}");
+        }
+    }
+
+    #[test]
+    fn a_thread_without_a_known_side_is_refused_when_its_sizes_differ() {
+        let model = revolved_at_five();
+        // A side that isn't a plain yes or no is no side.
+        for external in [None, Some(json!("no"))] {
+            let thread = m10_picked_before("gone", external);
+            assert_eq!(
+                map_m10(&model, &thread, None, "0.69.0").unwrap_err(),
+                SIDE_UNKNOWN
+            );
+        }
+        // The face is there, but doesn't say its side.
+        let mut unsaid = model;
+        unsaid["faces"][0]["sense"] = Value::Null;
+        assert_eq!(
+            map_m10(&unsaid, &m10_picked_before("f", None), None, "0.69.0").unwrap_err(),
+            SIDE_UNKNOWN
+        );
+    }
+
+    #[test]
+    fn the_stated_side_of_a_thread_and_its_face_must_agree() {
+        let source = stored_around([Some(5.0), Some(4.45)]);
+        for (sense, in_hole) in [("reversed", true), ("forward", false)] {
+            let mut model = revolved_at_five();
+            model["faces"][0]["sense"] = json!(sense);
+            let run = |external: Option<Value>| {
+                let thread = m10_picked_before("f", external);
+                map_m10(&model, &thread, Some(&source), "0.69.0")
+                    .map(|(out, extra, _, _)| (out, extra))
+            };
+            let known = run(None).unwrap();
+            assert_eq!(known.1.len(), usize::from(in_hole));
+            assert_eq!(run(Some(json!(!in_hole))).unwrap(), known);
+            assert_eq!(run(Some(json!(in_hole))).unwrap_err(), SIDES_DISAGREE);
+        }
+    }
+
+    /// As [`m10_picked_before`], for a pick that only the cylinder it saw describes.
+    fn m10_seen_only(external: Option<Value>, minor: f64) -> (Value, Value) {
+        let (mut d, mut design) = m10_picked_before("gone", external);
+        let thread = &mut design["features"][0]["definition"]["operation"]["value"];
+        thread["spec"]["minor_diameter"]["value"] = json!(minor);
+        thread["face"]["picks"]["value"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("resolved");
+        d["face"] = thread["face"].clone();
+        (d, design)
+    }
+
+    #[test]
+    fn a_shaft_on_the_axis_of_a_threaded_hole_is_not_taken_for_its_wall() {
+        // The finished part has no wall of the hole any more, but a shaft of the same radius.
+        let model = revolved_at_five();
+        for (minor, distance, unproven) in [
+            (8.9, "0.55 mm", HOLE_RESIZE),
+            (
+                9.8,
+                "0.1 mm",
+                "its thread requires exactly one resolved cylindrical face",
+            ),
+        ] {
+            let source = stored_around([Some(5.0), Some(minor / 2.0)]);
+            let stated = m10_seen_only(Some(json!(false)), minor);
+            let (_, extra, waiting, _) = map_m10(&model, &stated, Some(&source), "0.69.0").unwrap();
+            assert_eq!(extra.len(), 1);
+            assert_eq!(extra[0]["distance"], distance);
+            assert_eq!(extra[0]["faces"][0], json!([5.0, 0.0, 4.0]));
+            assert_eq!(waiting.len(), 1);
+            assert_eq!(
+                map_m10(&model, &stated, None, "0.69.0").unwrap_err(),
+                unproven
+            );
+            // Without a stated side, the state before the thread still shows a hole.
+            assert_eq!(
+                map_m10(&model, &m10_seen_only(None, minor), Some(&source), "0.69.0").unwrap_err(),
+                SIDES_DISAGREE
+            );
+        }
+        // A thread that the record puts on that shaft stays there.
+        let (_, extra, _, report) = map_m10(
+            &model,
+            &m10_seen_only(Some(json!(true)), 8.9),
+            None,
+            "0.69.0",
+        )
+        .unwrap();
+        assert!(extra.is_empty());
+        assert!(report.losses().is_empty(), "{report:?}");
+    }
+
+    /// Adds a wall of the given radius between two heights to a sampled state of a [`ring`].
+    fn add_wall(state: &mut Value, face: &str, radius: f64, ends: [f64; 2]) {
+        let rows = state["face_geometry"].as_array().unwrap();
+        let mut row = rows
+            .iter()
+            .find(|row| row["surface"]["kind"] == "cylinder" && row["reversed"] == true)
+            .unwrap()
+            .clone();
+        let old = row["face"].clone();
+        row["face"] = json!(face);
+        row["surface"]["radius"] = json!(radius);
+        let edge = state["edge_geometry"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|edge| edge["faces"].as_array().unwrap().contains(&old))
+            .unwrap()
+            .clone();
+        for (i, z) in ends.into_iter().enumerate() {
+            let mut edge = edge.clone();
+            edge["edge"] = json!(format!("{face}{i}"));
+            edge["faces"] = json!([face]);
+            edge["carrier"]["curve"]["radius"] = json!(radius);
+            edge["carrier"]["curve"]["center"]["z"] = json!(z);
+            state["edge_geometry"].as_array_mut().unwrap().push(edge);
+        }
+        let mut owner = state["face_owners"][0].clone();
+        owner["face"] = json!(face);
+        state["face_owners"].as_array_mut().unwrap().push(owner);
+        state["face_geometry"].as_array_mut().unwrap().push(row);
+    }
+
+    #[test]
+    fn stored_states_prove_a_narrowed_hole_only_over_its_whole_wall() {
+        let source = stored_around([Some(5.0), Some(4.45)]);
+        let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
+        let input = states.input_topology(THREAD).unwrap();
+        let result = states.blend_result(THREAD).unwrap();
+        let wall = ([0.0; 3], [0.0, 0.0, 1.0], 5.0);
+        let wall_id = json!("test:ring:face#0");
+        let height = |input: &Value, result: &Value, picked: Option<&Value>| {
+            narrowed_between(input, result, picked, wall, 4.45).map(|(point, ..)| point[2])
+        };
+        assert_eq!(height(&input, &result, None), Some(4.0));
+        // The axis can be stated the other way round.
+        assert_eq!(
+            narrowed_between(
+                &input,
+                &result,
+                None,
+                ([0.0, 0.0, 20.0], [0.0, 0.0, -1.0], 5.0),
+                4.45
+            )
+            .map(|(point, ..)| point),
+            Some([5.0, 0.0, 4.0])
+        );
+
+        // A second hole of the size farther up: only a named pick tells which one is threaded.
+        let mut two = input.clone();
+        add_wall(&mut two, "upper", 5.0, [20.0, 30.0]);
+        let mut upper_kept = result.clone();
+        add_wall(&mut upper_kept, "upper", 5.0, [20.0, 30.0]);
+        assert_eq!(height(&two, &upper_kept, None), None);
+        assert_eq!(height(&two, &upper_kept, Some(&wall_id)), Some(4.0));
+        // The upper one kept its size.
+        assert_eq!(height(&two, &upper_kept, Some(&json!("upper"))), None);
+
+        // A part of the wall kept the old size, or two walls have the new one.
+        for radius in [5.0, 4.45] {
+            let mut left = result.clone();
+            add_wall(&mut left, "left", radius, [6.0, 12.0]);
+            assert_eq!(height(&input, &left, None), None, "{radius}");
+        }
+
+        // The narrow wall ends before the old one did, or runs on past it.
+        for (top, proven) in [(7.0, None), (9.0, Some(4.0))] {
+            let mut moved = result.clone();
+            let rim = moved["edge_geometry"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|edge| {
+                    edge["faces"].as_array().unwrap().contains(&wall_id)
+                        && edge["carrier"]["curve"]["center"]["z"] == 8.0
+                })
+                .unwrap();
+            rim["carrier"]["curve"]["center"]["z"] = json!(top);
+            assert_eq!(height(&input, &moved, None), proven, "{top}");
+        }
+
+        // A shaft in either state, and a body that isn't a solid.
+        for changed in [true, false] {
+            let (mut input, mut result) = (input.clone(), result.clone());
+            let state = if changed { &mut input } else { &mut result };
+            for row in state["face_geometry"].as_array_mut().unwrap() {
+                if row["face"] == wall_id {
+                    row["reversed"] = json!(false);
+                }
+            }
+            assert_eq!(height(&input, &result, None), None);
+        }
+        let mut open = result.clone();
+        open["solid_bodies"] = json!([]);
+        assert_eq!(height(&input, &open, None), None);
     }
 
     /// A revolve profile drawn on the XZ plane: one line from `a` to `b` (sketch u = x, v = z).
@@ -1755,6 +3242,16 @@ mod tests {
         assert_eq!(extra[0]["type"], "offset_face");
         assert_eq!(extra[0]["distance"], "-0.0295 mm");
         assert!(replay);
+        // A state one of its selections pins is not a second input.
+        let mut pinned = model.clone();
+        let mut state = pinned["feature_input_topologies"][0].clone();
+        state["id"] = json!("pinned");
+        state["selection_at"] = json!({"kind":"pinned"});
+        pinned["feature_input_topologies"]
+            .as_array_mut()
+            .unwrap()
+            .push(state);
+        assert_eq!(run(&pinned, "0.54.1").0, extra);
         // Older targets keep today's geometry.
         assert!(run(&model, "0.53.0").0.is_empty());
         // Two different candidate radii prove nothing.
