@@ -48,3 +48,4 @@ for kind, size in [('icp4', 16), ('icp5', 32), ('icp6', 64),
 body = b''.join(chunks)
 (base / 'DutchmanSync.icns').write_bytes(b'icns' + struct.pack('>I', len(body) + 8) + body)
 PY
+python3 scripts/icns-small-sizes.py "$base/DutchmanSync.icns"

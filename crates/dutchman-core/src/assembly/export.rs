@@ -390,6 +390,7 @@ fn resolve_in(
                 let subject = format!("occurrence \"{}\"", name.as_deref().unwrap_or("unnamed"));
                 report.push_at(stage, Severity::Dropped, subject, format!("{file}: {why}"));
                 LeftOut {
+                    part_without_file: None,
                     name,
                     file: Some(file.clone()),
                     reason: format!("{file} could not be read: {why}"),
@@ -461,6 +462,8 @@ fn read_design(
             format!("the design places components, but {reason}; it converts as stored"),
         ),
     }
+    // It waits while the other designs are read: their rows are not all held at once.
+    part.ir.release_history();
     Ok(part)
 }
 
@@ -723,7 +726,7 @@ mod tests {
                 .map(|row| json!({"id": row["prototype"], "storage": {"kind": "external"}}))
                 .collect(),
         );
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         model
     }
 

@@ -62,23 +62,52 @@ pub fn converter(exe: &Path) -> PathBuf {
         .parent()
         .and_then(Path::parent)
         .map(|contents| contents.join("Helpers").join(name));
-    [beside, helpers]
-        .into_iter()
-        .flatten()
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| exe.to_path_buf())
+    [
+        beside,
+        helpers,
+        enclosing_contents(exe).map(|dir| dir.join("Helpers").join(name)),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|path| path.is_file())
+    .unwrap_or_else(|| exe.to_path_buf())
 }
 
-/// The Dutchman app's program: beside this one, as the archives and the AppImage lay them out.
+/// The enclosing app's Contents folder, only for the Library/LoginItems bundle layout.
+pub fn enclosing_contents(exe: &Path) -> Option<&Path> {
+    let macos = exe
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == "MacOS"))?;
+    let contents = macos
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == "Contents"))?;
+    let bundle = contents
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == "Dutchman Sync.app"))?;
+    let items = bundle
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == "LoginItems"))?;
+    let library = items
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == "Library"))?;
+    library
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == "Contents"))
+}
+
+/// The desktop program beside Sync, or in the enclosing macOS app.
 pub fn dutchman_app(exe: &Path) -> Option<PathBuf> {
     let name = if cfg!(windows) {
         "dutchman-gui.exe"
     } else {
         "dutchman-gui"
     };
-    exe.parent()
-        .map(|dir| dir.join(name))
-        .filter(|path| path.is_file())
+    let beside = exe.parent().map(|dir| dir.join(name));
+    let enclosed = enclosing_contents(exe).map(|dir| dir.join("MacOS/Dutchman"));
+    [beside, enclosed]
+        .into_iter()
+        .flatten()
+        .find(|path| path.is_file())
 }
 
 struct TrayShell {
@@ -214,10 +243,48 @@ fn close_window(window: &mut Option<Process>) {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
     use super::*;
+
+    #[test]
+    fn macos_enclosed_sync_uses_outer_converter_and_desktop_with_legacy_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let contents = dir.path().join("Dutchman Convert.app/Contents");
+        let exe = contents.join("Library/LoginItems/Dutchman Sync.app/Contents/MacOS/DutchmanSync");
+        let name = if cfg!(windows) {
+            "dutchman.exe"
+        } else {
+            "dutchman"
+        };
+        let outer = contents.join("Helpers").join(name);
+        let desktop = contents.join("MacOS/Dutchman");
+        let own = exe
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("Helpers")
+            .join(name);
+        let beside = exe.parent().unwrap().join(name);
+        for path in [&exe, &outer, &desktop] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"program").unwrap();
+        }
+        assert_eq!(converter(&exe), outer);
+        assert_eq!(dutchman_app(&exe), Some(desktop));
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, b"legacy helper").unwrap();
+        assert_eq!(converter(&exe), own);
+        std::fs::write(&beside, b"beside").unwrap();
+        assert_eq!(converter(&exe), beside);
+        assert!(enclosing_contents(
+            &dir.path()
+                .join("Dutchman Sync.app/Contents/MacOS/DutchmanSync")
+        )
+        .is_none());
+    }
 
     #[test]
     fn add_takes_exactly_a_source_and_an_output_folder() {
@@ -259,6 +326,7 @@ mod tests {
         assert!(sync_state::read_from(&state_file).folder(&other).is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn quitting_reaps_the_window_child() {
         let child = dutchman_core::background_command("sleep")

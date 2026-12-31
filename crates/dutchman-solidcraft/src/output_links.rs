@@ -22,7 +22,10 @@ pub(crate) fn retain(rows: &mut [FeatureOutcome], features: &[Value], offset: u6
             .output
             .ids
             .iter()
-            .filter(|id| row.status == FeatureStatus::Mapped && retained.contains(*id))
+            .filter(|id| {
+                matches!(row.status, FeatureStatus::Mapped | FeatureStatus::Frozen)
+                    && retained.contains(*id)
+            })
             .filter_map(|id| id.checked_add(offset))
             .collect();
         row.output.method = if row.output.ids.is_empty() {

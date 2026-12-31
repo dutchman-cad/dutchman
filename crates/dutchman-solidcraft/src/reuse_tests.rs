@@ -62,13 +62,15 @@ impl SolidCraftEvaluator for Counting {
 
 fn part() -> Model {
     Model {
-        ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+        ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
         fidelity: None,
         name: "Synthetic cube".to_owned(),
         source_file: None,
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
     }
@@ -136,7 +138,7 @@ fn assembly() -> Model {
     let mut model = part.clone();
     model.assembly = Some(dutchman_core::Assembly {
         own_part: None,
-        parts: vec![part],
+        parts: vec![part].into(),
         placements: vec![dutchman_core::Placement {
             unproven: false,
             hidden: false,

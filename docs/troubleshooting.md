@@ -40,6 +40,8 @@ and requested reports.
 | `Dutchman doesn't convert IGES yet: open it in SolidCraft directly (File > Import).` | Open the `.igs` or `.iges` file in SolidCraft using File > Import. |
 | `… reading geometry is not supported yet. Export a STEP file and convert that instead.` | The format is recognized, but its reader has no geometry path yet. Export STEP from the program that made the design and convert that. |
 | `cannot read this design: its contents are inventor data, not Fusion archive (.f3d); rename it to match` | The file's extension does not match its contents. Rename it with the right extension. |
+| `cannot read this design: this file has no solid body or features …` | The file is empty: it holds no bodies, features, sketches, or parameters. Add a body and save it again. A file with only links to other files says how many; export the linked designs together as STEP. If something in the file couldn't be read, the message for its format stays and ends with what the reader reported. |
+| `cannot read this design: this Solid Edge file stores no solid body, so there is nothing to convert …` | The part stores no solid body, for example an empty part. If Solid Edge shows a solid in it, export a STEP file and convert that. |
 | `cannot read this design: no geometry could be read from this Fusion archive (.f3d) file` | The file holds no geometry Dutchman can read yet, for example a design saved without bodies, or one whose geometry is stored in a form cadmpeg does not read yet. |
 | `This export is incomplete: it holds the design's structure and references to N other design files … but no solid geometry (the Breps part is missing from the file)` | A Fusion .f3d that opens as an archive but has no geometry part: Fusion wrote the design's structure and links to other designs, and not their contents (it often fails to open in Fusion too). Re-export it from Fusion with File > Export > .f3d (with every linked design open and saved), or export the .f3z, which carries the linked designs. The JSON error keeps `"kind": "decode"`, adds `"cause": "empty_export"` and has the stage `input`. |
 | `This export is incomplete: the file ends early (its zip end record is missing …)` | A copy or download cut the .f3d short. Dutchman converts the parts that are whole and reports the loss; the missing end means later parts, usually the geometry, are gone. Copy or export the file again. |
@@ -189,7 +191,9 @@ dutchman watch inbox --diagnostics-default --out-dir converted
 
 Each invocation creates one JSON Lines file named by UTC start time, Dutchman version and
 result, such as `2026-11-02_163710_dutchman-0.2.6_failed.jsonl`. The name starts with a
-`running` result and changes to `converted`, `failed`, or `stopped` when the run ends.
+`running` result and changes to `converted`, `incomplete`, `failed`, or `stopped` when the run
+ends. `incomplete` means a design was written with items missing; `failed` means at least one
+input produced no output. Older `_failed.jsonl` logs can still be reviewed and copied.
 A crash leaves the `running` name. A counter keeps simultaneous starts unique. Names and
 contents from the design never enter the log or its filename. If renaming is unavailable,
 the log keeps its `running` name and the conversion result is unaffected. The default folder is:

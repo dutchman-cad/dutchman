@@ -610,6 +610,188 @@ pub(super) fn dependencies(
     Ok(result)
 }
 
+fn full_revolve(feature: &Value) -> Mapping<bool> {
+    Ok(enabled(feature, "fullRevolve")? || value(feature, "revolveType") == Some("FULL"))
+}
+
+/// Whether a versioned hole's current rows, which carry a `V2` suffix, say what its old rows
+/// say. The old rows are the ones read, so a hole whose rows differ is not converted.
+fn current_rows_agree(feature: &Value) -> Mapping<bool> {
+    const VERSIONED: [&str; 14] = [
+        "style",
+        "endStyle",
+        "holeDiameter",
+        "tapDrillDiameter",
+        "majorDiameter",
+        "cBoreDiameter",
+        "cBoreDepth",
+        "cSinkDiameter",
+        "cSinkAngle",
+        "holeDepth",
+        "tipAngle",
+        "depthToTip",
+        "tappedDepth",
+        "isTappedThrough",
+    ];
+    if text(feature, "featureType")? != "hole"
+        || !(enabled(feature, "isV2")? || value(feature, "holeVersion") == Some("V3"))
+    {
+        return Ok(true);
+    }
+    let stored = rows(feature, "parameters")?;
+    let key = |row: &Value| {
+        row.get("parameterId")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    Ok(stored.iter().all(|current| {
+        let Some(old_key) = key(current)
+            .as_deref()
+            .and_then(|key| key.strip_suffix("V2"))
+            .filter(|key| VERSIONED.contains(key))
+            .map(str::to_owned)
+        else {
+            return true;
+        };
+        stored.iter().any(|old| {
+            key(old).as_deref() == Some(old_key.as_str())
+                && old.get("value") == current.get("value")
+                && old.get("expression") == current.get("expression")
+        })
+    }))
+}
+
+// Every true option must have a feature-specific interpretation. Inactive
+// children are retained UI state, not instructions to change the solid.
+fn check_options(feature: &Value) -> Mapping<()> {
+    let kind = text(feature, "featureType")?;
+    if !matches!(
+        kind,
+        "newSketch" | "assignVariable" | "extrude" | "revolve" | "fillet" | "chamfer" | "hole"
+    ) {
+        return Ok(());
+    }
+    for row in rows(feature, "parameters")? {
+        if row.get("value").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        let key = text(row, "parameterId")?;
+        let inactive = match (kind, key) {
+            ("extrude", "offsetOppositeDirection") => !enabled(feature, "hasOffset")?,
+            ("extrude", "startOffsetOppositeDirection") => !enabled(feature, "startOffset")?,
+            ("extrude", "draftPullDirection") => !enabled(feature, "hasDraft")?,
+            // Only the thin form reads these, and it has its own refusal.
+            ("extrude" | "revolve", "midplane" | "flipWall") => {
+                value(feature, "bodyType") != Some("THIN")
+            }
+            ("revolve", "hasStartBound" | "symmetric") => full_revolve(feature)?,
+            ("revolve", "startOppositeDirection" | "startBoundHasOffset") => {
+                full_revolve(feature)? || !enabled(feature, "hasStartBound")?
+            }
+            ("revolve", "startBoundOffsetFlip") => {
+                full_revolve(feature)?
+                    || !enabled(feature, "hasStartBound")?
+                    || !enabled(feature, "startBoundHasOffset")?
+            }
+            // A blind end has no offset; another end has its own refusal.
+            ("revolve", "endBoundHasOffset" | "endBoundOffsetFlip") => {
+                full_revolve(feature)?
+                    || value(feature, "endBound").is_none_or(|bound| bound == "BLIND")
+            }
+            ("extrude", k)
+                if k.starts_with("secondDirection")
+                    || k == "hasSecondDirectionOffset"
+                    || k == "hasSecondDirectionDraft" =>
+            {
+                !enabled(feature, "hasSecondDirection")?
+            }
+            (
+                "fillet",
+                "partialOppositeParameter"
+                | "useTrimmedFirstBound"
+                | "secondBound"
+                | "useTrimmedSecondBound",
+            ) => !enabled(feature, "isPartial")?,
+            ("fillet", "flipAsymmetric") => !enabled(feature, "isAsymmetric")?,
+            ("fillet", "smoothTransition") => !enabled(feature, "isVariable")?,
+            // Only a blind hole has a depth to measure to the tip.
+            ("hole", "isMultiple" | "useTipDepth") => value(feature, "endStyle") != Some("BLIND"),
+            // Ends that take an offset have their own refusal.
+            ("hole", "offset" | "oppositeOffsetDirection") => matches!(
+                value(feature, "endStyle"),
+                Some("BLIND" | "THROUGH" | "THROUGH_ALL")
+            ),
+            ("hole", "isTappedThrough") => {
+                parameter(feature, "standardTappedOrClearance")
+                    .ok()
+                    .and_then(|p| p.pointer("/value/type"))
+                    .and_then(Value::as_str)
+                    != Some("Tapped")
+            }
+            _ => false,
+        };
+        let used = match kind {
+            "extrude" => matches!(
+                key,
+                "oppositeDirection" | "symmetric" | "startOffset" | "startOffsetOppositeDirection"
+            ),
+            "revolve" => matches!(key, "fullRevolve" | "oppositeDirection"),
+            // `map` refuses the form of allowEdgeOverflow that differs, the one turned off.
+            "fillet" => matches!(key, "tangentPropagation" | "allowEdgeOverflow"),
+            "chamfer" => matches!(key, "tangentPropagation" | "oppositeDirection"),
+            // Holes are drilled from their sketch plane, which startFromSketch states.
+            "hole" => matches!(
+                key,
+                "isTapped" | "isTappedThrough" | "depthToTip" | "startFromSketch"
+            ),
+            _ => false,
+        };
+        // Surface scope cannot affect the supported solid body form. Default
+        // solid scope is resolved by the existing whole-body scope checks.
+        // defaultsChanged is fillet UI bookkeeping; showTappedDepth is display
+        // only; isV2 selects the hole record version, whose geometry is explicit.
+        // disableImprinting stops the sketch from splitting faces, which this reader never does.
+        let no_effect = matches!(
+            (kind, key),
+            (
+                "extrude" | "revolve",
+                "defaultScope" | "defaultSurfaceScope"
+            ) | ("fillet", "defaultsChanged")
+                | ("newSketch", "disableImprinting")
+                | ("hole", "showTappedDepth" | "showThreadClass" | "isV2")
+        );
+        if !inactive && !used && !no_effect {
+            return Err(format!("{key} is not supported yet"));
+        }
+    }
+    Ok(())
+}
+
+/// The option, if any, that cadmpeg's design history leaves out of a feature it still states as
+/// a step. It honors or refuses the other options `check_options` and `map` name.
+pub(super) fn dropped_by_codec(feature: &Value) -> Option<&'static str> {
+    let other = |key, read| value(feature, key).is_some_and(|choice| choice != read);
+    match text(feature, "featureType").ok()? {
+        "extrude" if other("domain", "MODEL") => Some("domain"),
+        "fillet" if enabled(feature, "smoothCorners") == Ok(true) => Some("smoothCorners"),
+        "revolve"
+            if enabled(feature, "fullRevolve") == Ok(false)
+                && value(feature, "revolveType") != Some("FULL")
+                && other("endBound", "BLIND") =>
+        {
+            Some("endBound")
+        }
+        _ => None,
+    }
+}
+
+/// Why a step of cadmpeg's history is not converted, from the step as the source states it.
+/// Every other step stands or stops by what cadmpeg states of it.
+pub(super) fn not_converted(feature: &Value) -> Option<&'static str> {
+    (value(feature, "bodyType") == Some("THIN"))
+        .then_some("thin walls from Onshape are not supported yet")
+}
+
 pub(super) fn map(
     feature: &Value,
     ordinal: usize,
@@ -624,11 +806,19 @@ pub(super) fn map(
             return Err("feature parameter keys repeat".into());
         }
     }
+    if !current_rows_agree(feature)? {
+        return Err(
+            "an Onshape hole whose current settings differ from its stored ones is not supported yet"
+                .into(),
+        );
+    }
     for key in [
         "hasSecondDirection",
         "hasDraft",
         "hasSecondDirectionDraft",
         "hasOffset",
+        "startOffset",
+        "startOffsetOppositeDirection",
         "isVariable",
         "isPartial",
         "allowEdgeOverflow",
@@ -657,21 +847,16 @@ pub(super) fn map(
              lacks complete per-feature body geometry to prove a frozen step"
         ));
     }
-    for key in [
-        "hasSecondDirection",
-        "hasDraft",
-        "hasSecondDirectionDraft",
-        "hasOffset",
-        "isVariable",
-        "isPartial",
-        "allowEdgeOverflow",
-    ] {
-        if enabled(feature, key)? {
-            return Err(format!("{key} is not supported yet"));
-        }
-    }
-    if enabled(feature, "symmetric")? && text(feature, "featureType")? != "extrude" {
-        return Err("symmetric extents for this feature are not supported yet".into());
+    check_options(feature)?;
+    // Onshape writes the default, true, on every fillet: SolidCraft's ordinary fillet
+    // overflows its neighbors the same way. Only a fillet told to keep edges differs.
+    if text(feature, "featureType")? == "fillet"
+        && parameter(feature, "allowEdgeOverflow").is_ok()
+        && !enabled(feature, "allowEdgeOverflow")?
+    {
+        return Err(
+            "a fillet that keeps edges (allowEdgeOverflow off) is not supported yet".into(),
+        );
     }
     let scope = scope_queries(feature, "booleanScope")?;
     let scoped = if !scope.is_empty() {
@@ -740,6 +925,22 @@ pub(super) fn map(
             if thin {
                 return Err("thin-wall extrudes are not supported yet: the design-history profile does not state the resolved wall boundaries".into());
             }
+            if let Some(domain) = value(feature, "domain").filter(|domain| *domain != "MODEL") {
+                return Err(format!("domain {domain} is not supported yet"));
+            }
+            if enabled(feature, "startOffset")? {
+                if value(feature, "startOffsetBound") != Some("BLIND") {
+                    return Err("startOffsetBound is not supported yet: only BLIND startOffset is supported".into());
+                }
+                if enabled(feature, "symmetric")? {
+                    return Err("startOffset on a symmetric extrude is not supported yet".into());
+                }
+                if value(feature, "endBound") == Some("UP_TO_NEXT") {
+                    return Err(
+                        "startOffset on an extrude up to the next face is not supported yet".into(),
+                    );
+                }
+            }
             if enabled(feature, "symmetric")? && value(feature, "endBound") != Some("BLIND") {
                 return Err("symmetric extrudes with this bound are not supported yet".into());
             }
@@ -779,6 +980,16 @@ pub(super) fn map(
                     unresolved,
                 )?;
             }
+            let start = if enabled(feature, "startOffset")? {
+                let distance = length(feature, "startOffsetDistance", model, unresolved)?;
+                // cadmpeg's design origin follows the extrusion direction;
+                // this model row follows the sketch normal (092ee08de).
+                let reverse = enabled(feature, "oppositeDirection")?
+                    != enabled(feature, "startOffsetOppositeDirection")?;
+                json!({"kind":"offset_profile_plane", "offset": if reverse { -distance } else { distance }})
+            } else {
+                json!({"kind":"profile_plane"})
+            };
             let direction = if enabled(feature, "oppositeDirection")? {
                 json!({"kind": "reversed_profile_normal"})
             } else {
@@ -787,11 +998,16 @@ pub(super) fn map(
             let definition = definition(
                 "extrude",
                 json!({"profile": {"kind": "planar", "value": profile}, "direction": direction,
-                "start": {"kind": "profile_plane"}, "extent": {"kind": if enabled(feature,"symmetric")? {"symmetric"} else {"one_sided"}, "side": {"termination": termination}}, "op": operation(feature)?, "solid": true}),
+                "start": start, "extent": {"kind": if enabled(feature,"symmetric")? {"symmetric"} else {"one_sided"}, "side": {"termination": termination}}, "op": operation(feature)?, "solid": true}),
             );
             Ok(definition)
         }
         "revolve" => {
+            if !full_revolve(feature)? {
+                if let Some(bound) = value(feature, "endBound").filter(|bound| *bound != "BLIND") {
+                    return Err(format!("endBound {bound} is not supported yet"));
+                }
+            }
             if value(feature, "bodyType") != Some("SOLID") {
                 return Err("non-solid revolves are not supported yet".into());
             }
@@ -856,7 +1072,19 @@ pub(super) fn map(
                 && (value(feature, "crossSection") != Some("CIRCULAR")
                     || value(feature, "filletType").is_some_and(|s| s != "EDGE"))
             {
-                return Err("only circular constant-radius edge fillets are supported yet".into());
+                return Err("crossSection or filletType is not supported yet: only circular constant-radius edge fillets are supported".into());
+            }
+            if kind == "fillet" {
+                if let Some(control) =
+                    value(feature, "blendControlType").filter(|control| *control != "RADIUS")
+                {
+                    return Err(format!("blendControlType {control} is not supported yet"));
+                }
+            }
+            if kind == "chamfer"
+                && value(feature, "chamferMethod").is_some_and(|method| method != "FACE_OFFSET")
+            {
+                return Err("chamferMethod is not supported yet".into());
             }
             let state = scoped.map_or_else(|| inputs.load(ordinal, feature), Ok)?;
             let mut edges = state.selection(feature, "entities", "edges")?;
@@ -881,16 +1109,24 @@ pub(super) fn map(
                             json!({"kind": "two_distances", "first": length(feature, "width1", model, unresolved)?, "second": length(feature, "width2", model, unresolved)?})
                         }
                         Some("DISTANCE_ANGLE") => {
-                            json!({"kind": "distance_angle", "distance": length(feature, "width", model, unresolved)?, "angle": quantity(parameter(feature, "angle")?, true, model, unresolved)?})
+                            let angle =
+                                quantity(parameter(feature, "angle")?, true, model, unresolved)?;
+                            if (angle - std::f64::consts::FRAC_PI_4).abs() > 1e-12 {
+                                return Err("a chamfer with a distance and an angle other than 45 degrees is not supported yet".into());
+                            }
+                            json!({"kind": "distance_angle", "distance": length(feature, "width", model, unresolved)?, "angle": angle})
                         }
                         _ => return Err("this chamfer type is not supported yet".into()),
                     },
                 )
             };
-            group
-                .as_object_mut()
-                .ok_or("blend group is missing")?
-                .insert(key.into(), spec);
+            let fields = group.as_object_mut().ok_or("blend group is missing")?;
+            fields.insert(key.into(), spec);
+            if kind == "chamfer" {
+                // How the two faces measure the distances is not read. Every way agrees where
+                // they meet square, and this mark has the writer take no other faces.
+                fields.insert("measure".into(), json!("offset_faces"));
+            }
             push(&mut model.feature_input_topologies, state.row)?;
             let operation = if kind == "chamfer" {
                 json!({"groups": [group], "flip_direction": enabled(feature, "oppositeDirection")?})
@@ -913,6 +1149,9 @@ fn hole(
 ) -> Mapping<Value> {
     if enabled(feature, "oppositeDirection")? {
         return Err("reversed hole drilling is not supported yet".into());
+    }
+    if let Some(start) = value(feature, "startStyle").filter(|start| *start == "PLANE") {
+        return Err(format!("startStyle {start} is not supported yet"));
     }
     if rows(feature, "parameters")?.iter().any(|p| {
         p.get("parameterId")
@@ -1109,6 +1348,40 @@ fn whole_sketch_region_query(query: &Value) -> bool {
 }
 
 #[cfg(test)]
+mod not_converted_tests {
+    use serde_json::json;
+
+    use super::not_converted;
+
+    fn step(kind: &str, settings: &[(&str, serde_json::Value)]) -> serde_json::Value {
+        let parameters: Vec<_> = settings
+            .iter()
+            .map(|(id, value)| json!({"parameterId": id, "value": value}))
+            .collect();
+        json!({"featureType": kind, "parameters": parameters})
+    }
+
+    #[test]
+    fn only_a_thin_wall_is_refused_from_its_record() {
+        for passed in [
+            step("sheetMetalStart", &[]),
+            step("sweep", &[]),
+            step("cPlane", &[]),
+            step("a kind added later", &[]),
+            step("extrude", &[("bodyType", json!("SOLID"))]),
+            step("extrude", &[("endBound", json!("UP_TO_NEXT"))]),
+            step("hole", &[("startStyle", json!("PLANE"))]),
+        ] {
+            assert_eq!(not_converted(&passed), None, "{passed}");
+        }
+        for kind in ["extrude", "revolve"] {
+            let thin = step(kind, &[("bodyType", json!("THIN"))]);
+            assert!(not_converted(&thin).is_some_and(|why| why.contains("thin walls")));
+        }
+    }
+}
+
+#[cfg(test)]
 mod whole_sketch_tests {
     use super::whole_sketch_region_query;
     use serde_json::json;
@@ -1147,5 +1420,142 @@ mod whole_sketch_tests {
         let mut other = query("query = qSketchRegion(id + \"FsketchA\", false);", None);
         other["btType"] = json!("BTMIndividualQuery-138");
         assert!(!whole_sketch_region_query(&other));
+    }
+}
+
+#[cfg(test)]
+mod option_tests {
+    use super::*;
+
+    #[test]
+    fn classify_enabled_booleans_per_feature() {
+        for (kind, used, refused, inert) in [
+            (
+                "extrude",
+                vec!["oppositeDirection", "symmetric", "startOffset"],
+                vec![
+                    "hasSecondDirection",
+                    "hasOffset",
+                    "hasDraft",
+                    "hasExtrudeDirection",
+                ],
+                vec![
+                    "defaultScope",
+                    "defaultSurfaceScope",
+                    "secondDirectionOppositeDirection",
+                    "hasSecondDirectionOffset",
+                    "secondDirectionOffsetOppositeDirection",
+                    "startOffsetOppositeDirection",
+                    "offsetOppositeDirection",
+                    "draftPullDirection",
+                ],
+            ),
+            (
+                "revolve",
+                vec!["fullRevolve", "oppositeDirection"],
+                vec!["hasStartBound", "symmetric"],
+                vec![
+                    "defaultSurfaceScope",
+                    "midplane",
+                    "flipWall",
+                    "startOppositeDirection",
+                    "endBoundHasOffset",
+                ],
+            ),
+            (
+                "fillet",
+                vec!["tangentPropagation", "allowEdgeOverflow"],
+                vec!["isVariable", "isAsymmetric", "smoothCorners"],
+                vec![
+                    "defaultsChanged",
+                    "partialOppositeParameter",
+                    "flipAsymmetric",
+                    "secondBound",
+                ],
+            ),
+            (
+                "chamfer",
+                vec!["tangentPropagation", "oppositeDirection"],
+                vec![],
+                vec![],
+            ),
+            (
+                "hole",
+                vec!["isTapped", "depthToTip", "startFromSketch"],
+                vec![],
+                vec!["isTappedThrough", "showTappedDepth", "isV2", "useTipDepth"],
+            ),
+            ("assignVariable", vec![], vec![], vec![]),
+            ("newSketch", vec![], vec![], vec!["disableImprinting"]),
+        ] {
+            for key in used.into_iter().chain(inert) {
+                let feature =
+                    json!({"featureType":kind,"parameters":[{"parameterId":key,"value":true}]});
+                assert!(check_options(&feature).is_ok(), "{kind}: {key}");
+            }
+            for key in refused.into_iter().chain(["unknownEnabledOption"]) {
+                let feature =
+                    json!({"featureType":kind,"parameters":[{"parameterId":key,"value":true}]});
+                assert_eq!(
+                    check_options(&feature),
+                    Err(format!("{key} is not supported yet"))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_revolve_ignores_its_hidden_second_end() {
+        for full in [
+            json!({"parameterId":"fullRevolve","value":true}),
+            json!({"parameterId":"revolveType","value":"FULL"}),
+        ] {
+            let feature = json!({"featureType":"revolve","parameters":[
+                full, {"parameterId":"hasStartBound","value":true}]});
+            assert_eq!(check_options(&feature), Ok(()));
+        }
+    }
+
+    #[test]
+    fn active_children_are_not_silently_ignored() {
+        for (kind, parent, child) in [
+            ("extrude", "hasOffset", "offsetOppositeDirection"),
+            (
+                "extrude",
+                "hasSecondDirection",
+                "secondDirectionOppositeDirection",
+            ),
+            ("extrude", "hasDraft", "draftPullDirection"),
+            ("fillet", "isPartial", "partialOppositeParameter"),
+        ] {
+            let feature = json!({"featureType":kind,"parameters":[
+                {"parameterId":child,"value":true}, {"parameterId":parent,"value":true}]});
+            assert!(check_options(&feature).is_err());
+        }
+    }
+
+    #[test]
+    fn only_options_the_codec_drops_leave_its_history() {
+        for (kind, key, value) in [
+            ("extrude", "domain", json!("FLAT")),
+            ("fillet", "smoothCorners", json!(true)),
+            ("revolve", "endBound", json!("UP_TO_SURFACE")),
+        ] {
+            let feature = json!({"featureType":kind,"parameters":[
+                {"parameterId":key,"value":value}]});
+            assert_eq!(dropped_by_codec(&feature), Some(key), "{kind}");
+        }
+        for (kind, key, value) in [
+            ("extrude", "startOffset", json!(true)),
+            ("extrude", "hasExtrudeDirection", json!(true)),
+            ("revolve", "hasStartBound", json!(true)),
+            ("fillet", "isAsymmetric", json!(true)),
+            ("fillet", "blendControlType", json!("WIDTH")),
+            ("chamfer", "chamferMethod", json!("APEX_RANGE")),
+        ] {
+            let feature = json!({"featureType":kind,"parameters":[
+                {"parameterId":key,"value":value}]});
+            assert_eq!(dropped_by_codec(&feature), None, "{kind} {key}");
+        }
     }
 }

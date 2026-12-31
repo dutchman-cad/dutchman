@@ -4,6 +4,7 @@
 //! of its section and a revolve of that sketch about the primitive's axis.
 use super::json::{kind, payload, vector, xyz};
 use super::parameters::Binder;
+use super::{boolean_scope, Plan};
 use serde_json::{json, Value};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -64,6 +65,24 @@ fn frame(value: &Value) -> Result<Frame, String> {
     })
 }
 
+/// Refuses a cylinder that leans: FreeCAD states how far its height leans from its axis as
+/// `FirstAngle` and `SecondAngle`, and cadmpeg keeps them as native options where they are not
+/// zero. Written upright, it would be another solid.
+fn refuse_leaning(value: &Value) -> Result<(), String> {
+    let leans = value
+        .get("native_options")
+        .and_then(Value::as_object)
+        .is_some_and(|options| {
+            options
+                .keys()
+                .any(|key| matches!(key.rsplit(':').next(), Some("FirstAngle" | "SecondAngle")))
+        });
+    if leans {
+        return Err("a cylinder whose height leans from its axis is not supported yet".into());
+    }
+    Ok(())
+}
+
 fn radial(value: &Value, binder: &Binder<'_>) -> Result<f64, String> {
     let n = binder.number(payload(value))?;
     match kind(value) {
@@ -94,7 +113,7 @@ fn bounds(label: &str, body: &Value, binder: &Binder<'_>) -> Result<Option<Bound
                     .get(index)
                     .filter(|angle| !angle.is_null())
                     .ok_or_else(|| "its latitudes are not resolved".to_owned())
-                    .and_then(|angle| binder.number(angle))
+                    .and_then(|angle| binder.angle(angle))
             };
             let (low, high) = (angle(0)?, angle(1)?);
             if high - low <= ANGLE {
@@ -130,7 +149,7 @@ fn bounds(label: &str, body: &Value, binder: &Binder<'_>) -> Result<Option<Bound
     };
     let longitude = match body.get("longitude") {
         None => TAU,
-        Some(stated) => binder.number(stated)?,
+        Some(stated) => binder.angle(stated)?,
     };
     if longitude <= ANGLE || longitude > TAU + ANGLE {
         return Err(format!(
@@ -163,6 +182,8 @@ pub(super) struct Piece {
 /// tube. FreeCAD, whose files are where these pieces come from, builds both that way.
 pub(super) fn piece(
     value: &Value,
+    feature: &str,
+    plan: &Plan,
     sketch: &str,
     name: &str,
     binder: &Binder<'_>,
@@ -184,7 +205,9 @@ pub(super) fn piece(
     // their own parameters.
     binder.take();
     let Frame { origin, x, z, .. } = frame(value)?;
-    let op = super::ops::required_op(value.get("output").ok_or("its result is malformed")?)?;
+    let (op, None, proven_target) = scope(value, feature, plan)? else {
+        return Err("a Boolean targeting only some input bodies is not supported yet".into());
+    };
     let positive = |stated: Option<&Value>, what: &str| {
         radial(
             stated
@@ -214,11 +237,11 @@ pub(super) fn piece(
         .into_iter()
         .flatten()
     {
-        binder.number(angle)?;
+        binder.angle(angle)?;
     }
     let bound = binder.take();
     if let Some(angle) = body.get("longitude") {
-        binder.number(angle)?;
+        binder.angle(angle)?;
     }
     let mut entities = Vec::new();
     let mut boundary = Vec::new();
@@ -234,19 +257,21 @@ pub(super) fn piece(
         x[2] * z[0] - x[0] * z[2],
         x[0] * z[1] - x[1] * z[0],
     ];
+    let mut revolve = json!({
+        "construction": {"kind": "resolved", "value": {
+            "profile": {"kind": "sketch", "value": sketch},
+            "axis": {"origin": xyz(origin), "direction": xyz(z)},
+            "extent": {"kind": "one_sided",
+                "termination": {"kind": "angle", "angle": longitude}}}},
+        "op": op});
+    carry(&mut revolve, proven_target);
     Ok(Some(Piece {
         sketch: json!({"id": sketch, "name": name, "profiles": [boundary],
             "placement": {"kind": "resolved", "frame": {
                 "origin": xyz(origin), "normal": xyz(normal), "u_axis": xyz(x)}}}),
         entities,
         bound,
-        revolve: json!({"kind": "revolve", "value": {
-            "construction": {"kind": "resolved", "value": {
-                "profile": {"kind": "sketch", "value": sketch},
-                "axis": {"origin": xyz(origin), "direction": xyz(z)},
-                "extent": {"kind": "one_sided",
-                    "termination": {"kind": "angle", "angle": longitude}}}},
-            "op": op}}),
+        revolve: json!({"kind": "revolve", "value": revolve}),
     }))
 }
 
@@ -321,8 +346,62 @@ fn torus_section(
     ])
 }
 
-pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<String>), String> {
+/// The sweep of a cylinder or cone, in radians. cadmpeg states an angle only to bound a partial
+/// one, so an absent angle is a full turn. On a feature marked `unstated`, an absent operand is
+/// one the reader could not read, so it proves nothing about the sweep.
+fn sweep(body: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Result<f64, String> {
+    match body.get("angle") {
+        Some(angle) => binder
+            .angle(angle)
+            .map_err(|reason| format!("its sweep angle is not readable: {reason}")),
+        None if partly_read(plan.design, feature) => Err(
+            "its sweep angle is not known: the reader could not read every value of this feature"
+                .into(),
+        ),
+        None => Ok(std::f64::consts::TAU),
+    }
+}
+
+/// A Boolean, the bodies it is limited to, and the one body of its stored input state where its
+/// target list is unread.
+type Scope<'p> = (&'static str, Option<Value>, Option<&'p str>);
+
+/// The Boolean of the primitive `value` and what it changes.
+fn scope<'p>(value: &Value, feature: &str, plan: &'p Plan) -> Result<Scope<'p>, String> {
+    let output = value.get("output").ok_or("its result is malformed")?;
+    match boolean_scope::named(output, feature, plan)? {
+        Some((op, targets)) => Ok((op, targets, None)),
+        None => {
+            let proven_target = super::ops::proven_solid_target(output, feature, plan);
+            let output = super::ops::settle_stored_body(output, feature, plan);
+            Ok((super::ops::required_op(&output)?, None, proven_target))
+        }
+    }
+}
+
+/// Adds the proven target, if any, to the fields of a history row.
+fn carry(row: &mut Value, proven_target: Option<&str>) {
+    if let (Some(body), Some(fields)) = (proven_target, row.as_object_mut()) {
+        fields.insert("proven_target".into(), json!(body));
+    }
+}
+
+/// Whether the reader marked `feature` as one with operands it could not read.
+fn partly_read(design: &Value, feature: &str) -> bool {
+    super::json::rows(design, "features")
+        .find(|row| super::json::text(row, "id") == Some(feature))
+        .is_some_and(|row| row.get("unstated").is_some())
+}
+
+/// Projects the primitive `value`, the operation of `feature`.
+pub(super) fn project(
+    value: &Value,
+    feature: &str,
+    plan: &Plan,
+    binder: &Binder<'_>,
+) -> Result<(Value, Vec<String>), String> {
     super::ops::refuse_stated(value, KEYS, &[])?;
+    refuse_leaning(value)?;
     let Frame { origin, x, y, z } = frame(value)?;
     let placement: Vec<_> = (0..3)
         .filter_map(|i| Some(json!([x.get(i)?, y.get(i)?, z.get(i)?, origin.get(i)?])))
@@ -336,8 +415,8 @@ pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<
             .and_then(|v| binder.number(v))
     };
     let radial = |v: &Value| radial(v, binder);
-    let op = super::ops::required_op(value.get("output").ok_or("its result is malformed")?)?;
-    let row = match label {
+    let (op, targets, proven_target) = scope(value, feature, plan)?;
+    let mut row = match label {
         "sphere" | "torus" => {
             if bounds(label, body, binder)?.is_some() {
                 return Err(format!("a partial {label} is not mapped yet"));
@@ -365,8 +444,8 @@ pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<
             json!({"kind":"block","value":{"dimensions":size,"placement":placement,"op":op}})
         }
         "cylinder" | "cone" => {
-            let mut solid =
-                json!({"kind":label,"height":number("height")?,"angle":number("angle")?});
+            let angle = sweep(body, feature, plan, binder)?;
+            let mut solid = json!({"kind":label,"height":number("height")?,"angle":angle});
             if let Some(fields) = solid.as_object_mut() {
                 if label == "cylinder" {
                     fields.insert(
@@ -394,6 +473,10 @@ pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<
         }
         _ => return Err(format!("{label} primitives are not mapped yet")),
     };
+    if let Some(fields) = row.get_mut("value") {
+        boolean_scope::insert(fields, targets);
+        carry(fields, proven_target);
+    }
     Ok((row, Vec::new()))
 }
 #[cfg(test)]

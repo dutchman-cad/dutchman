@@ -14,7 +14,7 @@ pub fn converts(format: Format) -> &'static str {
         return "left out of this build (the `freecad` feature); release builds convert them: https://dutchmancad.xyz/download";
     }
     if format.needs_module() {
-        return "placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs)";
+        return "placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 4 to 10 boards, Eagle `.brd` (also from Fusion Electronics), IPC-2581 `.xml`, and ODB++ ZIPs; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs)";
     }
     if format.is_drawing() {
         return "a report of what was found; reading the sheets and views isn't supported yet, so no drawing is written";
@@ -31,13 +31,16 @@ pub fn converts(format: Format) -> &'static str {
         }
         Format::InventorPart => "geometry; feature history when every feature maps",
         Format::OnshapeBundle => {
-            "a root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; mates are not supported yet"
+            "a root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; fastened, revolute, and slider mates as joints"
         }
         Format::OpenScad => {
             "top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report"
         }
-        Format::InventorAssembly | Format::SolidWorksAssembly => {
+        Format::InventorAssembly => {
             "placed parts and sub-assemblies, read from their files in the project"
+        }
+        Format::SolidWorksAssembly => {
+            "placed parts and sub-assemblies, read from their files in the project; mates that together fix a rigid, revolute, or slider joint"
         }
         Format::FreeCadDocument => {
             "geometry and components; feature history and joints when they map"
@@ -49,11 +52,12 @@ pub fn converts(format: Format) -> &'static str {
         Format::SolidEdgePart | Format::SolidEdgeSheetMetal => {
             "geometry; the feature history isn't read yet, so no history is written"
         }
+        Format::AlibrePart => "geometry; sketches and extrusions as editable history where they map",
         Format::AlibreAssembly => {
-            "placed components with their grounding, constraints as joints and configurations, read from the part files beside the assembly; the parts' feature history isn't written yet"
+            "placed components with their grounding, constraints as joints, and configurations, read from the part files beside the assembly; the parts' sketches and extrusions as editable history where they map"
         }
         Format::SolidEdgeAssembly => {
-            "the bodies the file holds; component placements aren't read yet, so none are written"
+            "placed parts and sub-assemblies, read from their files beside the assembly or in the project; assembly relationships aren't supported yet, so no joints are written"
         }
         Format::EdrawingsPart => {
             "flat-faceted solids rebuilt from the display mesh; no exact curved surfaces, no feature history"

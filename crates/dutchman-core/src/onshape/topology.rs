@@ -245,6 +245,15 @@ impl<'a> Inputs<'a> {
             .map_err(Clone::clone)
     }
 
+    /// Refuses a sketch that Onshape solved to a geometry this reader could not read: its
+    /// authored sizes are not the design's.
+    pub(super) fn solved_sketch(&self, native: &str) -> Mapping<()> {
+        match self.bundle.unsolved(self.prefix, native) {
+            Some(reason) => Err(reason.to_owned()),
+            None => Ok(()),
+        }
+    }
+
     pub(super) fn unique_feature(&self, native: &str, ordinal: usize) -> Mapping<()> {
         if self
             .features
