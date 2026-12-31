@@ -26,6 +26,9 @@ mkdir -p "$out"
 stubs=$(mktemp -d "$out/.stubs.XXXXXX")
 trap 'rm -rf "$stubs"' EXIT
 
+bash "$root/scripts/shrink-plugin.sh" "$core" "$stubs/core.wasm"
+core=$stubs/core.wasm
+
 # Imports come before the first function body; stop printing there.
 "$wasm_tools" print "$core" | awk '/^  \(func /{exit} /^  \(import "__wbindgen/{print}' >"$stubs/imports.txt" || true
 adapt=()
@@ -47,8 +50,8 @@ if echo "$imports" | grep -qvE '^(craft:plugin/|craft:host/limits@)'; then
     echo "The component imports something besides craft:plugin interfaces and craft:host/limits" >&2
     exit 1
 fi
-# SolidCraft compiles this module on a file's first open, so its size is a budget: 0.3.0 was
-# 55.7 MB, and this limit is 1.2x that. Raise PLUGIN_WASM_MAX_BYTES only on purpose.
+# SolidCraft loads no component over 64 MiB (67,108,864 bytes) and compiles this one on a file's
+# first open, so its size is a budget just below that. Never raise PLUGIN_WASM_MAX_BYTES past it.
 max_bytes=${PLUGIN_WASM_MAX_BYTES:-67000000}
 size=$(wc -c <"$out/dutchman.wasm")
 if [ "$size" -gt "$max_bytes" ]; then

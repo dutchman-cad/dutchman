@@ -466,7 +466,7 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
 
     let mut assembly = Assembly {
         own_part: None,
-        parts: Vec::new(),
+        parts: Default::default(),
         definitions: Vec::new(),
         identities: Vec::new(),
         placements: Vec::new(),
@@ -728,13 +728,15 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
         .map_or_else(|| "Parts package".to_owned(), |name| clip(name, 200));
     report.saw(&name);
     Ok(Model {
-        ir: cadmpeg_ir::CadIr::empty(),
+        ir: cadmpeg_ir::CadIr::empty().into(),
         fidelity: None,
         name,
         source_file: None,
         assembly: Some(assembly),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
     })
@@ -804,7 +806,7 @@ fn put_in_folders(assembly: &mut Assembly, groups: &BTreeMap<usize, String>, rep
                     group.clone(),
                     Assembly {
                         own_part: None,
-                        parts: Vec::new(),
+                        parts: Default::default(),
                         definitions: Vec::new(),
                         identities: Vec::new(),
                         placements: Vec::new(),
@@ -852,13 +854,15 @@ fn put_in_folders(assembly: &mut Assembly, groups: &BTreeMap<usize, String>, rep
             break;
         };
         assembly.parts.push(Model {
-            ir: cadmpeg_ir::CadIr::empty(),
+            ir: cadmpeg_ir::CadIr::empty().into(),
             fidelity: None,
             name: name.clone(),
             source_file: None,
             assembly: Some(inner),
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         });
@@ -902,7 +906,7 @@ fn drop_unplaced_parts(assembly: &mut Assembly) {
     for placement in &mut assembly.placements {
         placement.part = next.get(&placement.part).copied().unwrap_or(placement.part);
     }
-    assembly.parts = parts;
+    assembly.parts = parts.into();
     assembly.definitions = definitions;
     assembly.identities = identities;
 }
@@ -1194,6 +1198,8 @@ fn read_model(
         Ok(mut model) => {
             model.name = clip(display, 200);
             model.source_file = None;
+            // The package's models are all held until it is written: their history rows aren't.
+            model.ir.release_history();
             let index = assembly.parts.len();
             assembly.parts.push(model);
             assembly.definitions.push(None);

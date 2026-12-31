@@ -640,6 +640,17 @@ impl Panel {
         self.lifeboat.starter = Some(|| Err(std::io::Error::other("not started in tests")));
     }
 
+    /// The same panel after a request on a computer without CAD Lifeboat.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn preview_lifeboat_missing(&mut self, link: &str, cad: std::path::PathBuf) {
+        self.preview_lifeboat(link, cad.clone());
+        self.lifeboat.installed = Some(|| false);
+        self.lifeboat.installer = Some(|| Err("not installed in tests".into()));
+        if let Err(why) = self.lifeboat.begin(link, &cad) {
+            self.lifeboat.error = Some(why);
+        }
+    }
+
     /// Replaces the function that starts CAD Lifeboat (UI tests only).
     #[cfg(feature = "test-support")]
     pub(crate) fn set_lifeboat_starter(&mut self, starter: fn() -> std::io::Result<()>) {

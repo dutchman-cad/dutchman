@@ -57,6 +57,7 @@ release's `solidcraft-cli`:
 
 ## Pull requests
 
+Issues aren't assigned or claimed here: never ask to be assigned, and don't wait for an answer.
 Open a pull request when you're ready; for a bigger change, a short comment on the issue first
 helps avoid duplicate work (it isn't a reservation).
 

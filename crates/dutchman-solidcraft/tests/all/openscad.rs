@@ -270,6 +270,40 @@ fn a_revolved_square_is_a_sketch_and_a_true_revolve() {
 }
 
 #[test]
+fn a_negative_angle_turns_the_profile_backward() {
+    let _integration_test = crate::parallel_test();
+    let ring = "translate([5, 0]) square([2, 3]);";
+    // The profile's corners, turned by the angle, give each box.
+    let half = 7.0 * std::f64::consts::FRAC_1_SQRT_2;
+    for (angle, turned, low, high) in [
+        ("-90", 90.0, [0.0, -7.0, 0.0], [7.0, 0.0, 3.0]),
+        ("90", 90.0, [0.0, 0.0, 0.0], [7.0, 7.0, 3.0]),
+        ("-135", 135.0, [-half, -7.0, 0.0], [7.0, 0.0, 3.0]),
+        ("-270", 270.0, [-7.0, -7.0, 0.0], [7.0, 7.0, 3.0]),
+        ("-360", 360.0, [-7.0, -7.0, 0.0], [7.0, 7.0, 3.0]),
+        ("-450", 360.0, [-7.0, -7.0, 0.0], [7.0, 7.0, 3.0]),
+    ] {
+        let text = format!("rotate_extrude(angle = {angle}) {ring}");
+        let (bytes, report) = convert_ok("turn.scad", &text);
+        let doc = document(&bytes);
+        assert_eq!(feature_types(&doc), ["sketch", "revolve"], "{angle}");
+        // Round where OpenSCAD has flat sides, as every turn, and nothing else to say.
+        assert_eq!(codes(&report), ["openscad/exact-curves"], "{angle}");
+        let Some(cli) = cli() else { continue };
+        let result = eval(&cli, &bytes, &[]);
+        close(volume(&result), PI * 24.0 * 3.0 * turned / 360.0, angle);
+        same_box(&result, low, high);
+    }
+    // The end of the turn is on its own side of the start, also where the script moves it.
+    let text = format!("mirror([1, 0, 0]) rotate_extrude(angle = -135) {ring}");
+    let (bytes, _) = convert_ok("turn.scad", &text);
+    if let Some(cli) = cli() {
+        let result = eval(&cli, &bytes, &[]);
+        same_box(&result, [-7.0, -7.0, 0.0], [half, 0.0, 3.0]);
+    }
+}
+
+#[test]
 fn a_circular_loop_of_holes_is_one_pattern() {
     let _integration_test = crate::parallel_test();
     let (bytes, report) = convert("circular_pattern.scad", None);
@@ -313,7 +347,10 @@ fn a_hull_keeps_its_parts_and_names_the_loss() {
         all.contains(&"openscad/unsupported-kept".to_owned()),
         "{all:?}"
     );
-    check_replayed(&report);
+    // SolidCraft can replay the design, but it is not the script's shape.
+    assert_eq!(report.script_differences().len(), 1);
+    assert!(report.script_differences()[0].contains("hull"));
+    assert!(matches!(report.outcome().unwrap().check, Check::Partial(_)));
     let Some(cli) = cli() else { return };
     let base = eval(&cli, &bytes, &[]);
     close(
@@ -321,6 +358,39 @@ fn a_hull_keeps_its_parts_and_names_the_loss() {
         125.0 + 4.0 / 3.0 * PI * 8.0,
         "cube and sphere without the hull",
     );
+}
+
+#[test]
+fn a_step_that_solidcraft_leaves_out_makes_the_design_differ_from_its_script() {
+    if cli().is_none() {
+        return;
+    }
+    for text in [
+        // OpenSCAD builds nothing here, and the first step alone is a cube.
+        "intersection() { cube(4); translate([20, 0, 0]) cube(4); }",
+        "intersection_for (x = [0, 20]) translate([x, 0, 0]) cube(4);",
+        "cube(3); translate([50, 0, 0]) intersection() { cube(4); translate([20, 0, 0]) cube(4); }",
+        "cube(3); translate([50, 0, 0]) linear_extrude(2) polygon([[0, 0], [4, 4], [4, 0], [0, 4]]);",
+    ] {
+        let (_, report) = convert_text("left_out.scad", text);
+        assert!(!report.script_differences().is_empty(), "{text}: {:?}", codes(&report));
+        assert!(report.incomplete_message().is_some(), "{text}");
+    }
+    // Where nothing at all remains, the check itself says so.
+    let (_, report) = convert_text(
+        "gone.scad",
+        "difference() { cube(4); translate([-1, -1, -1]) cube(9); }",
+    );
+    assert!(matches!(report.outcome().unwrap().check, Check::Differs(_)));
+    // A cut or a part that only misses the others changes nothing.
+    for text in [
+        "difference() { cube(4); translate([20, 0, 0]) cube(4); }",
+        "cube(4); translate([20, 0, 0]) cube(4);",
+    ] {
+        let (_, report) = convert_text("misses.scad", text);
+        assert_eq!(report.script_differences(), [""; 0], "{text}");
+        assert!(report.incomplete_message().is_none(), "{text}");
+    }
 }
 
 #[test]
@@ -401,6 +471,37 @@ fn convert_text(name: &str, text: &str) -> (Result<Vec<u8>, dutchman_core::Error
         .write(&model, &mut bytes, &mut report)
         .map(|()| bytes);
     (result, report)
+}
+
+#[test]
+fn only_a_loss_that_changes_the_shape_makes_a_design_differ_from_its_script() {
+    for (text, differs) in [
+        ("linear_extrude(5, scale = 2) square(3);", true),
+        ("linear_extrude(5, twist = 90) square(3);", true),
+        ("linear_extrude(5) offset(r = 1) square(3);", true),
+        ("scale([2, 1, 1]) cylinder(r = 3, h = 2);", true),
+        ("cube(3); linear_extrude(1) text(\"A\");", true),
+        ("cube(3);", false),
+        ("render() cube(3);", false),
+        ("cube(3); cube(0);", false),
+        ("n = [3]; cube(n[0]);", false),
+        ("color(\"red\") cube(3); color(\"blue\") cube(4);", false),
+        ("use <none.scad>\ncube(3);", false),
+        ("include <none.scad>\ncube(3);", true),
+        ("include <../none.scad>\ncube(3);", true),
+        ("square(5); cube(3);", true),
+        ("cube(3); square(5);", false),
+        ("sphere(5, $fn = 6); hull() cube(9);", true),
+    ] {
+        let (_, report) = convert_ok("differs.scad", text);
+        assert_eq!(
+            !report.script_differences().is_empty(),
+            differs,
+            "{text}: {:?}",
+            report.script_differences()
+        );
+        assert_eq!(report.incomplete_message().is_some(), differs, "{text}");
+    }
 }
 
 #[test]

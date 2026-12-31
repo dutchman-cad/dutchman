@@ -189,3 +189,62 @@ fn selecting_a_scope_does_not_select_another_definitions_record() {
     assert!(read.rows.is_empty());
     assert_eq!(read.source, Source::Declined);
 }
+
+/// Every arena a reader of steps and parameters asks for is as the wire states it.
+#[test]
+fn a_view_of_a_document_has_its_design_rows() {
+    let ir = document();
+    let view = ReadView::new(&ir).unwrap();
+    let wire = ReadView::from_document(json!({
+        "design": serde_json::to_value(&ir.design).unwrap()
+    }));
+    let arenas = wire.document()["design"].as_object().unwrap();
+    assert!(arenas.contains_key("scopes") && arenas.contains_key("evaluations"));
+    for arena in arenas.keys().filter(|arena| *arena != "evaluations") {
+        assert_eq!(
+            view.design().rows(arena),
+            wire.design().rows(arena),
+            "{arena}"
+        );
+    }
+}
+
+/// What a view of a document leaves out is never an empty answer.
+#[test]
+#[cfg(debug_assertions)]
+fn asking_a_view_of_a_document_for_what_it_leaves_out_is_an_error() {
+    let refused = |ask: fn(&ReadView)| {
+        let view = ReadView::new(&document()).unwrap();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ask(&view))).is_err()
+    };
+    assert!(refused(|view| {
+        let _ = view.model().rows("tessellations").len();
+    }));
+    assert!(refused(|view| {
+        let _ = view.model().rows("occurrences").len();
+    }));
+    assert!(refused(|view| {
+        let _ = view.model().arenas().count();
+    }));
+    assert!(refused(|view| {
+        let _ = view.design().rows("evaluations").len();
+    }));
+    assert!(refused(|view| {
+        let _ = view.design().arenas().count();
+    }));
+    assert!(refused(|view| {
+        let _ = view.document().is_null();
+    }));
+    assert!(!refused(|view| {
+        let _ = view.design().rows("features").len();
+    }));
+}
+
+#[test]
+fn a_view_of_a_written_document_has_all_of_it() {
+    let wire = crate::ir_wire::to_value(&document()).unwrap();
+    let view = ReadView::from_document(wire.clone());
+    assert!(view.model().arenas().count() > 0 && view.design().arenas().count() > 0);
+    assert!(view.design().rows("evaluations").is_empty());
+    assert_eq!(view.into_document(), wire);
+}

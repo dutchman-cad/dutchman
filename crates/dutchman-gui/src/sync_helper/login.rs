@@ -238,6 +238,140 @@ fn file_error(text: Text, path: &Path, error: &std::io::Error) -> String {
     )
 }
 
+/// Mounted images and AppTranslocation paths disappear after the app closes or moves.
+/// This check is platform independent so migration and Start at login share the same rule.
+pub fn temporary_macos_path(exe: &Path) -> bool {
+    exe.starts_with("/Volumes")
+        || exe
+            .components()
+            .any(|c| c.as_os_str() == "AppTranslocation")
+}
+
+fn enclosed_sync(app: &Path) -> Option<PathBuf> {
+    let macos = app
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == "MacOS"))?;
+    let contents = macos
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == "Contents"))?;
+    Some(contents.join("Library/LoginItems/Dutchman Sync.app/Contents/MacOS/DutchmanSync"))
+}
+
+/// Decide a login migration using only the installed desktop path and existing XML text.
+/// Preserve all other settings and refuse files whose ownership cannot be established.
+pub fn migrated_launch_agent(app: &Path, text: &str) -> Option<String> {
+    if temporary_macos_path(app) || text.len() > 65536 {
+        return None;
+    }
+    let sync = enclosed_sync(app)?;
+    let document = roxmltree::Document::parse_with_options(
+        text,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            nodes_limit: 1024,
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    let dict = document
+        .root_element()
+        .children()
+        .find(|n| n.has_tag_name("dict"))?;
+    let mut label = None;
+    let mut arguments = None;
+    let mut elements = dict.children().filter(roxmltree::Node::is_element);
+    while let Some(key) = elements.next() {
+        if !key.has_tag_name("key") {
+            return None;
+        }
+        let value = elements.next()?;
+        match key.text()? {
+            "Label" if label.is_none() && value.has_tag_name("string") => label = value.text(),
+            "ProgramArguments" if arguments.is_none() && value.has_tag_name("array") => {
+                arguments = Some(value)
+            }
+            "Label" | "ProgramArguments" | "Program" => return None,
+            _ => {}
+        }
+    }
+    if label != Some(MAC_LABEL) {
+        return None;
+    }
+    let first = arguments?.children().find(roxmltree::Node::is_element)?;
+    if !first.has_tag_name("string") {
+        return None;
+    }
+    let old = Path::new(first.text()?);
+    let outer_app = app.parent()?.parent()?.parent()?;
+    if !old.to_string_lossy().starts_with('/')
+        || !old.ends_with("Dutchman Sync.app/Contents/MacOS/DutchmanSync")
+        || old.starts_with(outer_app)
+    {
+        return None;
+    }
+    let sync_text = sync.to_string_lossy();
+    // Mac paths in this pure decision use slash separators even in Windows tests.
+    #[cfg(windows)]
+    let sync_text = sync_text.replace('\\', "/");
+    let mut updated = text.to_owned();
+    updated.replace_range(
+        first.range(),
+        &format!("<string>{}</string>", xml_escape(&sync_text)),
+    );
+    Some(updated)
+}
+
+/// Rewrite an existing owned LaunchAgent only. This never removes a separate Sync app,
+/// starts a process, creates a login entry, or stops the currently running Sync.
+pub fn migrate(app: &Path, home: &Path) -> Result<(), String> {
+    use std::io::{Read, Write};
+    if temporary_macos_path(app) || !enclosed_sync(app).is_some_and(|p| p.is_file()) {
+        return Ok(());
+    }
+    let planned = entry(Os::MacOs, &[], home, &home.join(".config"));
+    let Entry::File { path, .. } = planned else {
+        return Ok(());
+    };
+    let file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(file_error(Text::SyncLoginCannotWrite, &path, &e)),
+    };
+    let mut text = String::new();
+    if file.take(65537).read_to_string(&mut text).is_err() {
+        return Ok(());
+    }
+    if let Some(contents) = migrated_launch_agent(app, &text) {
+        // No create flag: if the entry disappeared after reading, leave it absent.
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&path)
+            .map_err(|e| file_error(Text::SyncLoginCannotWrite, &path, &e))?;
+        file.write_all(contents.as_bytes())
+            .map_err(|e| file_error(Text::SyncLoginCannotWrite, &path, &e))?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub fn migrate_installed() -> Result<(), String> {
+    let app = std::env::current_exe()
+        .map_err(|e| say(Text::SyncStartupNoProgram, &[("reason", &e.to_string())]))?;
+    let home = home_folder()?;
+    migrate(&app, &home)
+}
+
+fn home_folder() -> Result<PathBuf, String> {
+    dutchman_telemetry::isolated_dir("home")
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+        })
+        .ok_or_else(|| say(Text::SyncLoginNoHome, &[]))
+}
+
 /// Turns Start at login on or off for this user and this program.
 pub fn set(on: bool) -> Result<(), String> {
     let exe = std::env::current_exe()
@@ -245,13 +379,10 @@ pub fn set(on: bool) -> Result<(), String> {
     let appimage = std::env::var_os("APPIMAGE")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from);
-    let home = dutchman_telemetry::isolated_dir("home")
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .map(PathBuf::from)
-        })
-        .ok_or_else(|| say(Text::SyncLoginNoHome, &[]))?;
+    if on && Os::current() == Os::MacOs && temporary_macos_path(&exe) {
+        return Err(say(Text::SyncLoginMoveToApplications, &[]));
+    }
+    let home = home_folder()?;
     let config_home = dutchman_telemetry::isolated_dir("config").unwrap_or_else(|| {
         std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
@@ -268,6 +399,82 @@ mod tests {
 
     fn exe(path: &str) -> Vec<String> {
         command(Path::new(path), None)
+    }
+
+    #[test]
+    fn macos_login_migration_checks_ownership_and_persistent_paths() {
+        let app = Path::new("/Applications/Dutchman Convert.app/Contents/MacOS/Dutchman");
+        let old = launch_agent(&exe(
+            "/Applications/Dutchman Sync.app/Contents/MacOS/DutchmanSync",
+        ));
+        let updated = migrated_launch_agent(app, &old).unwrap();
+        assert!(updated.contains("/Applications/Dutchman Convert.app/Contents/Library/LoginItems/Dutchman Sync.app/Contents/MacOS/DutchmanSync"));
+        assert!(updated.contains("<string>--background</string>"));
+        assert!(migrated_launch_agent(app, &updated).is_none());
+        for text in [
+            old.replace(MAC_LABEL, "someone.else"),
+            launch_agent(&exe("/Applications/Other.app/Contents/MacOS/DutchmanSync")),
+            old.replace("<array>", "<array><string>/bin/other</string>"),
+            old.replace(
+                "<key>Label</key>",
+                "<key>Label</key><string>someone.else</string><key>Label</key>",
+            ),
+            old.replace(
+                "</dict>",
+                "<key>Program</key><string>/bin/other</string></dict>",
+            ),
+            "not XML".to_owned(),
+        ] {
+            assert!(migrated_launch_agent(app, &text).is_none(), "{text}");
+        }
+        for path in [
+            "/Volumes/Dutchman Convert/Dutchman Convert.app/Contents/MacOS/Dutchman",
+            "/private/var/folders/x/AppTranslocation/id/d/Dutchman Convert.app/Contents/MacOS/Dutchman",
+        ] {
+            assert!(temporary_macos_path(Path::new(path)));
+            assert!(migrated_launch_agent(Path::new(path), &old).is_none());
+        }
+        assert!(!temporary_macos_path(Path::new(
+            "/Applications/Dutchman Convert.app"
+        )));
+        let escaped = Path::new("/Applications/A & B.app/Contents/MacOS/Dutchman");
+        assert!(migrated_launch_agent(escaped, &old)
+            .unwrap()
+            .contains("A &amp; B.app"));
+    }
+
+    #[test]
+    fn macos_login_migration_changes_only_an_existing_owned_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir
+            .path()
+            .join("Applications/Dutchman Convert.app/Contents/MacOS/Dutchman");
+        let sync = enclosed_sync(&app).unwrap();
+        std::fs::create_dir_all(sync.parent().unwrap()).unwrap();
+        std::fs::write(sync, b"helper").unwrap();
+        let home = dir.path().join("home");
+        let old = entry(
+            Os::MacOs,
+            &exe("/Applications/Dutchman Sync.app/Contents/MacOS/DutchmanSync"),
+            &home,
+            &home,
+        );
+        let Entry::File { path, contents } = &old else {
+            panic!("file");
+        };
+        migrate(&app, &home).unwrap();
+        assert!(!path.exists());
+        apply(&old, true).unwrap();
+        migrate(&app, &home).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            migrated_launch_agent(&app, contents).unwrap()
+        );
+        std::fs::write(path, contents.replace(MAC_LABEL, "someone.else")).unwrap();
+        migrate(&app, &home).unwrap();
+        assert!(std::fs::read_to_string(path)
+            .unwrap()
+            .contains("someone.else"));
     }
 
     #[test]

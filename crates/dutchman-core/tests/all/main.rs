@@ -14,4 +14,4 @@ mod freecad_input_errors;
 
 mod freecad_omissions;
 
-mod source_shape;
+mod open_surfaces;
