@@ -336,6 +336,11 @@ the wrong place. An extra body in the replay is no difference, because the sourc
 one out. A stored body of several separate pieces can't show a difference: STEP brings each piece
 in as a body of its own.
 
+A stored body can have an area and no volume, because nothing in the file confirms which side of
+a face's edges the face lies on. Such a step stays in the history, without counting as confirmed,
+when the area agrees within 1e-6 plus the error stated for it and the face count agrees too, here
+with tori counted. An area that doesn't agree, or that is known less closely than 1e-4, says nothing.
+
 Not every step can be compared. A state is unknown, neither a match nor a difference, where the
 file stores none, where cadmpeg reports that it inferred the state, or where a body can't be
 measured. None is used where cadmpeg could not read part of the stored history or tell where the
