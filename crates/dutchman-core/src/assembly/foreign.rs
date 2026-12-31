@@ -379,7 +379,7 @@ impl Lookup {
                 .members
                 .iter()
                 .skip_while(|id| *id != step)
-                .any(|id| self.moves_in(history, id, chain))
+                .any(|id| self.can_move(id, chain))
         });
         after || self.moved_by_others(histories, own, datum, chain, carriers)
     }
@@ -400,22 +400,15 @@ impl Lookup {
                 let datums = history.members.iter().any(|id| id == datum);
                 history.members.iter().any(|id| {
                     if datums {
-                        return self.moves_in(history, id, chain);
+                        return self.can_move(id, chain);
                     }
                     self.movers.contains_key(id)
-                        && !history.rolled_back.contains(id)
                         && self
                             .named
                             .get(id)
                             .is_some_and(|named| !named.is_disjoint(carriers))
                 })
             })
-    }
-
-    /// [`Self::can_move`] for a step of `history`. The positions the design has now are those
-    /// before the steps it is rolled back by.
-    fn moves_in(&self, history: &ScopeHistory, id: &str, chain: &BTreeSet<&str>) -> bool {
-        !history.rolled_back.contains(id) && self.can_move(id, chain)
     }
 
     /// How a datum of the component `there` moves into the coordinates of `here`, for `step`.
@@ -484,7 +477,7 @@ impl Lookup {
                 if shown.contains(id.as_str()) {
                     return true;
                 }
-                if self.moves_in(history, id, &chain) {
+                if self.can_move(id, &chain) {
                     return false;
                 }
             }

@@ -1959,7 +1959,7 @@ fn local_components_in_document(
             .unwrap_or_default(),
         report,
     );
-    for note in slices.notes.lock().map(|n| n.clone()).unwrap_or_default() {
+    for note in named_notes(&slices.notes, &model.name, &tree.component_names) {
         report.push_coded(
             Severity::Info,
             "components",
@@ -1967,7 +1967,7 @@ fn local_components_in_document(
             note,
         );
     }
-    for note in slices.unsure.lock().map(|n| n.clone()).unwrap_or_default() {
+    for note in named_notes(&slices.unsure, &model.name, &tree.component_names) {
         report.push_coded(
             Severity::Degraded,
             "components",
@@ -5373,6 +5373,23 @@ fn inserted_designs<'a>(occurrences: &[&'a Value]) -> BTreeMap<&'a str, &'a str>
     out
 }
 
+/// The `notes`, each after the name of its component, or `own` for the design's own bodies. A
+/// component that was prepared but is not in the assembly has no name and no notes.
+fn named_notes(notes: &slicing::Notes, own: &str, names: &BTreeMap<&str, String>) -> Vec<String> {
+    let notes = notes.lock().map(|notes| notes.clone()).unwrap_or_default();
+    notes
+        .into_iter()
+        .filter_map(|(id, note)| {
+            let name = if id.is_empty() {
+                own
+            } else {
+                names.get(id.as_str())?.as_str()
+            };
+            Some(format!("{name}: {note}"))
+        })
+        .collect()
+}
+
 /// Says which components of a design's own file came across as geometry alone because their
 /// history could not be sliced out of the design, and why. Components are named from `names`,
 /// by definition id, so the note does not depend on which thread sliced them first; a slice
@@ -5584,6 +5601,11 @@ fn slice(
     history: bool,
 ) -> Result<Model, String> {
     let document = slices.document;
+    // Whom the notes are about, by id.
+    let about = match owner {
+        HistoryOwner::Definition(id) => id,
+        HistoryOwner::Root | HistoryOwner::Unknown => "",
+    };
     let wire = document
         .get("model")
         .and_then(Value::as_object)
@@ -6285,16 +6307,14 @@ fn slice(
                     HistoryOwner::Root | HistoryOwner::Unknown => None,
                 };
                 if let (Some(Some(owner)), 1) = (owners.first(), owners.len()) {
-                    if Some(owner.as_str()) != here
-                        && !shown.contains_key(sketch)
-                        && !entries.iter().any(|entry| owned(entry.row))
+                    if Some(owner.as_str()) != here && !entries.iter().any(|entry| owned(entry.row))
                     {
                         borrowed.push(BorrowedSketch {
                             sketch,
                             now: present(Some(owner.as_str())),
                             owner: Some(owner.clone()),
                             by: IDENTITY,
-                            in_place: true,
+                            in_place: !shown.contains_key(sketch),
                         });
                     }
                 }
@@ -6449,9 +6469,9 @@ fn slice(
                         .find(|feature| lookup.sketch_of_step(feature.id.as_str()) == Some(sketch))
                         .and_then(|feature| feature.name.as_deref())
                         .unwrap_or("a sketch");
-                    notes.insert(format!(
-                        "{name}: {shown} of another component comes with fixed curves, without its dimensions, because they depend on other geometry of that component"
-                    ));
+                    notes.insert((about.to_owned(), format!(
+                        "{shown} of another component comes with fixed curves, without its dimensions, because they depend on other geometry of that component"
+                    )));
                 }
             }
             for id in builders {
@@ -6585,7 +6605,7 @@ fn slice(
                     })
                 })
                 .collect();
-            let at_now = held.now.is_none_or(|now| poses::close(&now, &held.by));
+            let at_now = held.now.is_some_and(|now| poses::close(&now, &held.by));
             // The steps whose own result shows the sketch where the part holds it.
             let shown: BTreeSet<&str> = users
                 .iter()
@@ -6598,30 +6618,43 @@ fn slice(
                         || results.flatten().any(|result| {
                             result.sketch == held.sketch
                                 && result.fits(&held.by)
-                                && (at_now || !held.now.is_some_and(|now| result.fits(&now)))
+                                && (at_now || held.now.is_none_or(|now| !result.fits(&now)))
                         })
                 })
                 .collect();
             for step in users.iter().copied().filter(|step| !shown.contains(step)) {
                 let used = (step, *builder);
                 let components = [here, held.owner.as_deref()];
-                if at_now && !lookup.met_since(&histories, tree(), used, components) {
+                if (at_now || held.now.is_none())
+                    && !lookup.met_since(&histories, tree(), used, components)
+                {
                     continue;
                 }
                 // Another step shows the place for this one too when nothing moved between them.
                 if lookup.still_with(&histories, tree(), used, components, &shown) {
                     continue;
                 }
-                let place = if at_now {
-                    "at the place it has now; a later step can have moved the components, so"
-                } else if held.in_place {
-                    "at the sketch's own coordinates, though the two components aren't at one place now;"
-                } else {
-                    "where another step shows it; the components can have moved between the two steps, so"
+                let place = match (at_now, held.in_place, held.now.is_some()) {
+                    (true, ..) => {
+                        "at the place it has now; a later step can have moved the components, so"
+                    }
+                    (false, true, true) => {
+                        "at the sketch's own coordinates, though the two components aren't at one place now;"
+                    }
+                    (false, true, false) => {
+                        "at the sketch's own coordinates; a later step can have moved the components, so"
+                    }
+                    (false, false, true) => {
+                        "where another step shows it; the components can have moved between the two steps, so"
+                    }
+                    // One of the two has no single place now.
+                    (false, false, false) => {
+                        "where a stored result shows it; a later step can have moved the components, so"
+                    }
                 };
                 taken.unsure.entry(step.to_owned()).or_insert_with(|| {
                     format!(
-                        "{name}: {} uses a sketch of another component {place} check where the step is",
+                        "{} uses a sketch of another component {place} check where the step is",
                         shown_name(step)
                     )
                 });
@@ -6654,10 +6687,10 @@ fn slice(
                         )
                     {
                         if let Ok(mut unsure) = slices.unsure.lock() {
-                            unsure.insert(format!(
-                                "{name}: {} uses a plane, axis, or point of another component at the place it has now; a later step can have moved the components, so check where the step is",
+                            unsure.insert((about.to_owned(), format!(
+                                "{} uses a plane, axis, or point of another component at the place it has now; a later step can have moved the components, so check where the step is",
                                 shown_name(step)
-                            ));
+                            )));
                         }
                     }
                     by
@@ -6742,7 +6775,7 @@ fn slice(
                 taken.unsure.insert(
                     id.to_owned(),
                     format!(
-                        "{name}: {} uses a plane, and the design doesn't tell which component it belongs to; it stays where the step states it, which isn't right if it belongs to a component at another place, so check where the step is",
+                        "{} uses a plane, and the design doesn't tell which component it belongs to; it stays where the step states it, which isn't right if it belongs to a component at another place, so check where the step is",
                         shown_name(id)
                     ),
                 );
@@ -6890,7 +6923,7 @@ fn slice(
                     taken.unsure.insert(
                         id.to_owned(),
                         format!(
-                            "{name}: {} uses a plane of another component {at}, which isn't certain to be its place in this part: {why}; check where the step is",
+                            "{} uses a plane of another component {at}, which isn't certain to be its place in this part: {why}; check where the step is",
                             shown_name(id)
                         ),
                     );
@@ -6903,7 +6936,7 @@ fn slice(
             unsure.extend(
                 named
                     .filter(|(id, _)| keep.contains_key(id.as_str()))
-                    .map(|(_, note)| note.clone()),
+                    .map(|(_, note)| (about.to_owned(), note.clone())),
             );
         }
     }
@@ -7100,7 +7133,7 @@ fn slice(
                                 more.keep.contains_key(id.as_str())
                                     && !still_refused.contains_key(*id)
                             });
-                            unsure.extend(joined.map(|(_, note)| note.clone()));
+                            unsure.extend(joined.map(|(_, note)| (about.to_owned(), note.clone())));
                             // A step gets one note.
                             let sketches = more.unshown.iter().filter(|id| {
                                 !taken.unsure.contains_key(*id) && !still_refused.contains_key(*id)
@@ -7110,7 +7143,7 @@ fn slice(
                                     .get(id.as_str())
                                     .and_then(|feature| feature.name.as_deref())
                                     .unwrap_or("a step");
-                                format!("{name}: {step} uses a sketch of another component at the place it has now; a later step can have moved the components, so check where the step is")
+                                (about.to_owned(), format!("{step} uses a sketch of another component at the place it has now; a later step can have moved the components, so check where the step is"))
                             }));
                         }
                         configuration_geometry.insert(
@@ -10310,7 +10343,8 @@ mod tests {
             .iter()
             .map(|(_, _, why)| *why)
             .collect();
-        let unsure = slices.unsure.lock().unwrap().iter().cloned().collect();
+        let unsure = slices.unsure.lock().unwrap();
+        let unsure = unsure.iter().map(|(_, note)| note.clone()).collect();
         (part, declined, unsure)
     }
 
@@ -11221,6 +11255,50 @@ mod tests {
     }
 
     #[test]
+    fn a_note_about_a_component_names_it_however_many_threads_slice_the_design() {
+        use crate::design_history::tests as design;
+        let pad = design::extrude(3, Some(design::blind(3.0)), design::new_body());
+        let position = design::feature(5, "Position", design::native("f3d:Position"));
+        let layout = json!({"kind": "sketch", "value": design::sketch_id(3)});
+        let features = vec![
+            design::feature(1, "Pad", pad),
+            position,
+            design::feature(2, "Layout", layout),
+        ];
+        // Both components have a body, so that there is work for two threads.
+        let model = component_histories(
+            design::scopes(features, vec![design::square_sketch(3, 2)], &[&[2]]),
+            "other",
+            true,
+            0,
+        );
+        for threads in [1, 4] {
+            let mut report = Report::default();
+            local_components_with_threads(
+                &model,
+                &BTreeMap::new(),
+                threads,
+                crate::PartPositions::Smart,
+                &mut report,
+            )
+            .unwrap();
+            let used = report.threads().unwrap().1;
+            // Little free memory can leave a single worker, so only the upper limit is certain.
+            assert!((1..=threads).contains(&used), "{used} of {threads} threads");
+            let notes: Vec<&str> = report
+                .losses()
+                .iter()
+                .filter(|loss| loss.code.as_deref() == Some("history/foreign-plane-unsure"))
+                .map(|loss| loss.detail.as_str())
+                .collect();
+            assert!(
+                matches!(notes.as_slice(), [note] if note.starts_with("Block: Pad uses a sketch")),
+                "{threads} threads: {notes:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_solved_plane_whose_place_is_not_certain_stays_and_is_named() {
         // A position captured after the step can have moved the components, wherever they are now.
         for (there, later, unsure) in [
@@ -11372,26 +11450,10 @@ mod tests {
             assert!(
                 notes
                     .iter()
-                    .all(|note| note.contains("Used again") && note.contains("another step")),
+                    .all(|note| note.starts_with("Block: Used again uses")
+                        && note.contains("another step")),
                 "{notes:?}"
             );
-        }
-    }
-
-    #[test]
-    fn a_position_the_design_is_rolled_back_by_moved_nothing() {
-        use crate::design_history::tests as design;
-        for rolled_back in [false, true] {
-            let mut model = on_a_layout_sketch(-30.0, 30.0, vec![captured()], false);
-            if rolled_back {
-                let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-                wire["design"]["containers"][0]["value"]["rollback"] = json!({"kind": "before",
-                    "value": {"kind": "feature", "value": design::feature_id(3)}});
-                model.ir = crate::ir_wire::from_str(&wire.to_string()).unwrap().into();
-            }
-            let (x, notes) = corner_and_notes(&model);
-            assert!(x.abs() < 1e-9, "{x}");
-            assert_eq!(notes.len(), usize::from(!rolled_back), "{notes:?}");
         }
     }
 
@@ -11428,7 +11490,10 @@ mod tests {
             assert!(x.abs() < 1e-9, "{away}: {x}");
             assert_eq!(notes.len(), usize::from(away != 0.0), "{away}: {notes:?}");
             assert!(
-                notes.iter().all(|note| note.contains("own coordinates")),
+                notes
+                    .iter()
+                    .all(|note| note.starts_with("Block: Pad uses")
+                        && note.contains("own coordinates")),
                 "{notes:?}"
             );
         }

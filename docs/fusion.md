@@ -920,8 +920,6 @@ component that only a motion link moves gets no note. When the position isn't ce
   It also names a step whose sketch the part holds at the sketch's own coordinates, as it can with
   one of the design's root, while the two components aren't at one place now.
 
-A joint or captured position that the design is rolled back by has moved nothing.
-
 ## Sketch text
 
 Fusion sketch text maps to SolidCraft sketch text, and SolidCraft sets the letters. The words,
