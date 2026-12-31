@@ -6219,8 +6219,8 @@ fn slice(
             // The place stated for the faces ends in the step's component too.
             if rows.get(id).is_some_and(|entry| in_part(entry.row)) {
                 let profile = state_index.and_then(|index| index.profiles.get(id));
-                if let Some(row) = profile.and_then(|profile| profile.row(id)) {
-                    taken.profiles.insert(id.to_owned(), row);
+                if let Some(profile) = profile {
+                    taken.profiles.insert(id.to_owned(), profile.row().clone());
                 }
             }
             if uses.is_empty() && limits.is_empty() {
@@ -10621,8 +10621,9 @@ mod tests {
 
     /// The profile input and the operation of Block's step, which sweeps the face of the cube that
     /// looks along x. The step names it in the occurrence `key` of Layout, and states that Layout
-    /// stood in Block as [`TURNED`] says if `stated`.
-    fn swept_face(key: u32, stated: bool) -> (Option<Value>, Value) {
+    /// stood in Block as [`TURNED`] says if `stated`. What it made starts at that face, but for
+    /// `off` mm.
+    fn swept_face(key: u32, stated: bool, off: f64) -> (Option<Value>, Value) {
         use crate::design_history::tests::{self as design, xyz};
         let cube = serde_json::to_value(&cadmpeg_ir::examples::unit_cube().unwrap().geometry);
         let cube = cube.unwrap();
@@ -10647,13 +10648,37 @@ mod tests {
         }
         let mut model = at_a_face(step, &[json!(IDENTITY)], &[]);
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-        wire["design"]["evaluations"] = json!([{"id": "test:design:evaluation#start",
-            "scope": wire["design"]["scopes"][0]["definition"], "status": "current",
-            "of": {"kind": "state",
-                "value": {"kind": "start", "value": design::FIRST_TIMELINE}},
-            "content": {"base": {"kind": "empty"}, "delta": {"records": cube, "removed": [],
-                "names": [], "owners": {}, "members": {}, "instance_bodies": [],
-                "poses": []}}}]);
+        // The body it made has the outline of that face too, in Block's coordinates.
+        let made = cube
+            .to_string()
+            .replace("synthetic:cube:", "synthetic:made:");
+        let mut made: Value = serde_json::from_str(&made).unwrap();
+        made["bodies"][0]["transform"] = json!([
+            [0.0, -1.0, 0.0, 8.0],
+            [1.0, 0.0, 0.0, off],
+            [0.0, 0.0, 1.0, 0.0]
+        ]);
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let state = |name: &str, at: Value, records: &Value| {
+            json!({"id": format!("test:design:evaluation#{name}"), "scope": scope,
+                "status": "current", "of": {"kind": "state", "value": at},
+                "content": {"base": {"kind": "empty"}, "delta": {"records": records,
+                    "removed": [], "names": [], "owners": {}, "members": {},
+                    "instance_bodies": [], "poses": []}}})
+        };
+        wire["design"]["evaluations"] = json!([
+            state(
+                "start",
+                json!({"kind": "start", "value": design::FIRST_TIMELINE}),
+                &cube
+            ),
+            state(
+                "after",
+                json!({"kind": "after",
+                    "value": {"kind": "feature", "value": design::feature_id(1)}}),
+                &made
+            ),
+        ]);
         model.ir = crate::ir_wire::from_str(&wire.to_string()).unwrap().into();
         let (wire, _) = block_of(&model);
         let id = design::feature_id(1);
@@ -10665,7 +10690,7 @@ mod tests {
 
     #[test]
     fn a_profile_face_of_another_component_goes_into_the_part_at_its_place_at_the_pick() {
-        let (input, step) = swept_face(1, true);
+        let (input, step) = swept_face(1, true, 0.0);
         let input = input.unwrap();
         assert!(step.to_string().contains(":foreign-profile"), "{step}");
         // The face looked along x, and Layout stood a quarter turn around z.
@@ -10684,12 +10709,13 @@ mod tests {
         }
         // None of the other component's bodies is an input of the part.
         assert_eq!(input["bodies"], json!([]));
+        assert!(input.get("input_of").is_none());
     }
 
     #[test]
-    fn a_profile_face_without_a_stated_place_or_of_the_own_component_is_not_moved() {
-        for (key, stated) in [(1, false), (0, true)] {
-            let (input, step) = swept_face(key, stated);
+    fn a_profile_face_without_a_stated_place_or_not_shown_by_the_result_is_not_moved() {
+        for (key, stated, off) in [(1, false, 0.0), (0, true, 0.0), (1, true, 1.0)] {
+            let (input, step) = swept_face(key, stated, off);
             assert!(input.is_none(), "{input:?}");
             assert!(!step.to_string().contains(":foreign-profile"), "{step}");
         }

@@ -1,10 +1,10 @@
 //! The profile faces of other components, in the coordinates of the part whose steps sweep them.
 //!
 //! The assembly cuts a design into parts before their histories are read, and a part doesn't hold
-//! the bodies of the others. So the outlines travel with it, each as an input of its step beside
-//! the step's own.
+//! the bodies of the others. So the outlines travel with it, each in a row of its own that names
+//! its step.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_core::text::NonBlankString;
 use cadmpeg_ir::document::Topology;
@@ -17,6 +17,12 @@ use crate::placement::{compose, Placement3x4, IDENTITY};
 
 /// Where the part keeps them.
 const ATTRIBUTE: &str = "dutchman.foreign-profiles";
+
+/// The key by which a row names the step that sweeps its faces.
+pub(super) const PROFILE_OF: &str = "profile_of";
+
+/// How far an edge of an outline may be from the one the step left there, in mm.
+const NEAR: f64 = 1e-3;
 
 /// How far the outward sides of the faces of one profile may differ.
 const ALONG: f64 = 1.0 - 1e-9;
@@ -73,15 +79,48 @@ pub(crate) fn row(held: &Topology, by: &Placement3x4, feature: &str) -> Option<V
         fields.insert(key.to_owned(), json!([]));
     }
     fields.insert("id".to_owned(), json!(format!("{feature}:foreign-profile")));
-    fields.insert("input_of".to_owned(), json!(feature));
-    // So that nothing takes it for the state of the part before the step.
-    fields.insert(
-        "selection_at".to_owned(),
-        json!({"kind": "foreign_profile"}),
-    );
+    // Not `input_of`: nothing may take it for the state of the part before the step.
+    fields.insert(PROFILE_OF.to_owned(), json!(feature));
     let [x, y, z] = outward;
     fields.insert("outward".to_owned(), json!({"x": x, "y": y, "z": z}));
     Some(row)
+}
+
+/// Whether the step left every edge of the outlines of `row` on a face it made. `after` samples the
+/// bodies it changed or made, and `new` names the faces it made. An extrude keeps the outline of its
+/// profile where it starts, so this shows both which face it swept and where that face was.
+pub(crate) fn shown(row: &Value, after: &Value, new: &BTreeSet<String>) -> bool {
+    let point = |edge: &Value, key: &str| {
+        let axis = |axis: &str| edge.get(key)?.get(axis)?.as_f64();
+        Some([axis("x")?, axis("y")?, axis("z")?])
+    };
+    let points = |edge: &Value| {
+        Some([
+            point(edge, "start")?,
+            point(edge, "interior")?,
+            point(edge, "end")?,
+        ])
+    };
+    let near = |a: &[f64; 3], b: &[f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= NEAR);
+    let made: Vec<[[f64; 3]; 3]> = super::json::rows(after, "edge_geometry")
+        .filter(|edge| {
+            super::json::rows(edge, "faces")
+                .filter_map(Value::as_str)
+                .any(|face| new.contains(face))
+        })
+        .filter_map(points)
+        .collect();
+    let mut outline = super::json::rows(row, "edge_geometry").peekable();
+    outline.peek().is_some()
+        && outline.all(|edge| {
+            points(edge).is_some_and(|[start, middle, end]| {
+                made.iter().any(|[from, between, to]| {
+                    near(&middle, between)
+                        && (near(&start, from) && near(&end, to)
+                            || near(&start, to) && near(&end, from))
+                })
+            })
+        })
 }
 
 fn placement(transform: Option<&Transform>) -> Placement3x4 {

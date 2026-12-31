@@ -2615,7 +2615,9 @@ fn input_state<'a>(
         .iter()
         .filter(|state| state.get("id").and_then(Value::as_str) == Some(state_id));
     let state = states.next().ok_or("its input topology is missing")?;
-    if states.next().is_some() || state.get("input_of") != feature.get("id") {
+    // The outline of another component's face names its step apart from the part's own states.
+    let own = state.get("input_of").or_else(|| state.get("profile_of"));
+    if states.next().is_some() || own != feature.get("id") {
         return Err("its input topology does not uniquely belong to this feature".to_owned());
     }
     Ok(ctx.whole(state))

@@ -5,18 +5,19 @@
 //! into the part, moved the way the source states that the two components lay at the pick. Which
 //! side of the face is outside comes with it, because the part has no body to find that on.
 //!
-//! Without a stated place the step keeps its refusal: where the components are now says nothing
-//! about the pick, and the outline would be drawn there without a doubt being shown.
+//! The source can be wrong or unsure about the face or the place, and it says so in ways that don't
+//! reach the part. So what the step made has to show the outline where it is put. Without that, or
+//! without a stated place, the step keeps its refusal: where the components are now says nothing
+//! about the pick.
 
 use std::collections::BTreeSet;
 
 use cadmpeg_ir::design::feature::{Feature, FeatureOperation};
-use cadmpeg_ir::document::Topology;
 use serde_json::Value;
 
 use super::picked_place;
+use crate::design_history::foreign_profiles;
 use crate::design_history::states::StateIndex;
-use crate::placement::Placement3x4;
 
 /// The most faces one profile has here.
 const FACES: usize = 16;
@@ -24,29 +25,30 @@ const FACES: usize = 16;
 /// The profile faces of a step, as the whole design holds them right before it.
 #[derive(Debug)]
 pub(super) struct Profile {
-    /// The faces, what bounds them, and nothing else.
-    held: Topology,
-    /// How the component of the faces lay in that of the step at the pick.
-    by: Placement3x4,
+    /// The faces, in the coordinates of the step's component.
+    row: Value,
 }
 
 impl Profile {
     /// The profile of `feature`, when it is faces of another component whose place at the pick is
-    /// stated, and `stored` holds every one of them.
+    /// stated, `stored` holds every one of them, and what the step made has their outlines there.
     pub(super) fn of(feature: &Feature, stored: &StateIndex<'_>) -> Option<Self> {
         let FeatureOperation::Extrude(extrude) = &feature.definition.operation else {
             return None;
         };
+        let id = feature.id.as_str();
         let by = picked_place::read(extrude.native_options.get(picked_place::OPTION)?).ok()?;
         let profile = serde_json::to_value(&extrude.profile).ok()?;
         let faces = foreign_faces(&profile)?;
-        let held = stored.faces_held_before(feature.id.as_str(), &faces)?;
-        Some(Self { held, by })
+        let held = stored.faces_held_before(id, &faces)?;
+        let row = foreign_profiles::row(&held, &by, id)?;
+        let (after, new) = stored.made_faces(id)?;
+        foreign_profiles::shown(&row, &after, &new).then_some(Self { row })
     }
 
-    /// The faces as an input of `feature`, in the coordinates of its component.
-    pub(super) fn row(&self, feature: &str) -> Option<Value> {
-        crate::design_history::foreign_profiles::row(&self.held, &self.by, feature)
+    /// The faces, in the coordinates of the step's component.
+    pub(super) fn row(&self) -> &Value {
+        &self.row
     }
 }
 

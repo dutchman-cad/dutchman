@@ -968,6 +968,10 @@ component that only a motion link moves gets no note. When the position isn't ce
   and the report says that it isn't certain.
 - **For a sketch,** see [the rules for each component's history](#components).
 
+An extrude can also take a flat face of another component as its profile. Its outline comes from the
+stored state of the whole design right before the step, at the place that the file states for the
+pick. The step converts only when the faces it made show that outline there. Otherwise it stops.
+
 ## Sketch text
 
 Fusion sketch text maps to SolidCraft sketch text, and SolidCraft sets the letters. The words,

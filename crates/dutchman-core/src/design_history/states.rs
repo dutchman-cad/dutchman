@@ -1342,6 +1342,25 @@ impl<'a> StateIndex<'a> {
         (held.faces.len() == faces.len()).then_some(held)
     }
 
+    /// The bodies on which `feature` made faces, sampled right after it, and those faces. `None`
+    /// when no stored state says, or when the bodies are too large.
+    pub(crate) fn made_faces(&self, feature: &str) -> Option<(Value, BTreeSet<String>)> {
+        let before = self.faces_before(feature)?;
+        let after = self.records_after(feature)?;
+        let owners = faces_bodies(&after);
+        let new: BTreeSet<String> = owners
+            .keys()
+            .filter(|face| !before.contains(**face))
+            .map(|face| (*face).to_owned())
+            .collect();
+        let changed: BTreeSet<&str> = new
+            .iter()
+            .filter_map(|face| owners.get(face.as_str()).copied())
+            .collect();
+        let sample = sampled(&only_bodies(&after, &changed, None)?)?;
+        Some((sample, new))
+    }
+
     /// Where the state right before the step at `place` stands: `Some(None)` when the model holds
     /// nothing there, and `None` when no stored state says.
     fn input_position(&self, place: &Place<'_>) -> Option<Option<Position>> {

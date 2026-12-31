@@ -3242,7 +3242,11 @@ impl Rows {
         let (inputs, refused): (Vec<Value>, Vec<Value>) =
             std::mem::take(&mut plan.input_topologies)
                 .into_iter()
-                .partition(|state| text(state, "input_of").is_some_and(|id| admitted.contains(id)));
+                .partition(|state| {
+                    text(state, "input_of")
+                        .or_else(|| text(state, foreign_profiles::PROFILE_OF))
+                        .is_some_and(|id| admitted.contains(id))
+                });
         plan.input_topologies = refused;
         let constraints = sketch::constraints(plan.design, &self.sketches);
         let mut rows: serde_json::Map<String, Value> = [
