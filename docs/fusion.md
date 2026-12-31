@@ -1172,9 +1172,10 @@ matter as long as the step leaves them alone; one that it changes gives no proof
 then has `design-history/profile-region-from-body` for that step.
 
 The step is named as not rebuilt when no choice matches, or when several do; the message then
-gives their number, and what stopped the comparison farther along when something did. It is also not rebuilt when the sketch has an ellipse or spline, or the
-extrude is symmetric, runs to both sides, or starts at a face. A revolve is not rebuilt either
-when it isn't a full turn, or when a region and one across the axis could make the same shape.
+gives their number, and what stopped the comparison farther along when something did. It is
+also not rebuilt when the sketch has an ellipse or spline, or the extrude is symmetric, runs to
+both sides, or starts at a face. A revolve is not rebuilt either when it isn't a full turn, or
+when a region and one across the axis could make the same shape.
 Round faces other than cylinders and cones aren't read, so a revolve that makes a sphere or a
 ring with a round section often can't be proved. A comparison that would take too much work is
 not made, and the message says so for a revolve.

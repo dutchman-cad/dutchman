@@ -172,13 +172,16 @@ fn stored(ir: &CadIr, states: impl Iterator<Item = Value>) -> CadIr {
     crate::ir_wire::from_str(&wire.to_string()).unwrap()
 }
 
+/// The entities of each region, or why there are none.
+type Regions = Result<Vec<Vec<u64>>, String>;
+
 /// The sketch entities of each region the last step was given, or everything said about it.
-fn regions(ir: &CadIr) -> Result<Vec<Vec<u64>>, String> {
+fn regions(ir: &CadIr) -> Regions {
     regions_with(ir, Report::default())
 }
 
 /// [`regions`], where the reader has already reported `report`.
-fn regions_with(ir: &CadIr, mut report: Report) -> Result<Vec<Vec<u64>>, String> {
+fn regions_with(ir: &CadIr, mut report: Report) -> Regions {
     let (model, _) = project(ir, &mut report).ok_or("nothing projected")?;
     let said = report
         .losses()
@@ -876,7 +879,7 @@ fn unproven_around(ir: &CadIr) -> Vec<(&'static str, String)> {
 }
 
 /// The regions of the last step while the reader reports one such loss at a time.
-fn all_unproven(ir: &CadIr) -> Vec<(String, Result<Vec<Vec<u64>>, String>)> {
+fn all_unproven(ir: &CadIr) -> Vec<(String, Regions)> {
     unproven_around(ir)
         .into_iter()
         .map(|(code, text)| {
