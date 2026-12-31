@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use super::json::{kind, literal, payload, rows, text};
-use super::{sketch_of, suppressed, unsupported_envelope, wire_path, Plan};
+use super::{mirrored, sketch_of, suppressed, unsupported_envelope, wire_path, Plan};
 
 /// The option, after its codec prefix, by which a reader states that a step it keeps in its
 /// native form makes one construction body and changes no other body.
@@ -284,6 +284,9 @@ pub(super) fn find(plan: &Plan, made: &BTreeMap<String, BTreeSet<String>>) -> Co
         let mut found = used.remove(id.as_str()).unwrap_or_default();
         for key in ["definition", "placement", "driven_by"] {
             match feature.get(key) {
+                // What a component mirror names is only reported; its copies are placed.
+                Some(value)
+                    if key == "definition" && value.get("operation").is_some_and(mirrored::is) => {}
                 Some(value) if key == "definition" => {
                     names.collect(&without_wire_path(value, &curves), &mut found);
                 }

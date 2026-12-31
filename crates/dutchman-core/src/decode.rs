@@ -312,16 +312,32 @@ fn explain_missing_geometry(
 ) -> Result<Model, Error> {
     match result {
         Err(Error::Decode(_)) if format == Format::FusionArchive => {
-            match crate::fusion_archive::missing_geometry(bytes) {
-                Some(why) => Err(Error::EmptyExport(format!(
-                    "cannot read this design: {}. {why}",
-                    no_geometry_message(format)
-                ))),
+            match incomplete_fusion_export(format, bytes) {
+                Some(error) => Err(error),
                 None => result,
             }
         }
         other => other,
     }
+}
+
+/// Why a Fusion archive without the part that stores its geometry can't be read.
+fn incomplete_fusion_export(format: Format, bytes: &[u8]) -> Option<Error> {
+    if format != Format::FusionArchive {
+        return None;
+    }
+    let why = crate::fusion_archive::missing_geometry(bytes)?;
+    Some(Error::EmptyExport(format!(
+        "cannot read this design: {}. {why}",
+        no_geometry_message(format)
+    )))
+}
+
+/// Whether cadmpeg says that a Fusion design names bodies which the file doesn't store.
+fn names_missing_bodies(losses: &[cadmpeg_ir::report::loss::LossNote]) -> bool {
+    losses.iter().any(|note| {
+        note.code.namespace() == "f3d" && note.code.local_code() == "design.body-map-blob-unmatched"
+    })
 }
 
 /// A Fusion archive cut off before any whole part could be kept says so, and to export it again,
@@ -1526,6 +1542,16 @@ fn decode_native(
     {
         return Err(error);
     }
+    // A design that names bodies which the file doesn't store is incomplete. Its meshes are kept.
+    if !drawings
+        && !meshes_only
+        && !decode_report.geometry_transferred()
+        && names_missing_bodies(&decode_report.losses)
+    {
+        if let Some(error) = incomplete_fusion_export(format, bytes) {
+            return Err(error);
+        }
+    }
     // Assemblies may carry only placements; their geometry lives in linked designs. A Solid Edge
     // assembly counts as one only when it lists occurrences (`has_assembly_content`).
     if !drawings
@@ -1543,13 +1569,8 @@ fn decode_native(
         if format == Format::Step {
             return Err(Error::Decode(NO_STEP_SHAPES_MESSAGE.to_owned()));
         }
-        if format == Format::FusionArchive {
-            if let Some(why) = crate::fusion_archive::missing_geometry(bytes) {
-                return Err(Error::EmptyExport(format!(
-                    "cannot read this design: {}. {why}",
-                    no_geometry_message(format)
-                )));
-            }
+        if let Some(error) = incomplete_fusion_export(format, bytes) {
+            return Err(error);
         }
         if format == Format::FreeCadDocument {
             let details: Vec<_> = report

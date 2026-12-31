@@ -855,6 +855,10 @@ fn options_the_script_would_ignore_are_refused_with_a_reason() {
             "patterns centered on their original",
         ),
         (
+            json!({"type": "pattern", "pattern": {"type": "circular", "skip": [[[0, 1, 0]]]}}),
+            "patterns that leave out some of their copies",
+        ),
+        (
             json!({"type": "sketch", "sketch": {"curves": [{"type": "conic"}]}}),
             "conic sketch curves",
         ),

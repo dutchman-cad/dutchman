@@ -112,6 +112,24 @@ fn sketch_curves(ctx: &Context, sketch: &str) -> Vec<Value> {
         .collect()
 }
 
+/// Whether the source states a thin wall as the result of `feature`.
+pub(super) fn stated(feature: &Value, ctx: &Context) -> bool {
+    feature.get("id").is_some_and(|id| {
+        ctx.design
+            .get("features")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|record| record.get("id") == Some(id))
+            .any(|record| {
+                record
+                    .pointer("/definition/operation/value/output/body/kind")
+                    .and_then(Value::as_str)
+                    == Some("thin")
+            })
+    })
+}
+
 pub(super) fn map(feature: &Value, ctx: &Context) -> Result<Option<Thin>, String> {
     let Some(id) = feature.get("id").and_then(Value::as_str) else {
         return Ok(None);
@@ -737,11 +755,25 @@ fn to_geometry_termination(end: &Value) -> Result<Value, String> {
     let value = end
         .get("value")
         .ok_or_else(|| refusal("span end geometry"))?;
-    for key in ["offset", "extend", "far"] {
-        if value.get(key).is_some() {
-            return Err(refusal(&format!("span end {key}")));
-        }
+    if value.get("offset").is_some() {
+        return Err(refusal("span end offset"));
     }
+    let literal = |key: &str| {
+        value
+            .get(key)
+            .map(|stated| {
+                stated
+                    .get("value")
+                    .filter(|_| stated.get("kind").and_then(Value::as_str) == Some("literal"))
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| refusal(&format!("span end {key}")))
+            })
+            .transpose()
+    };
+    // An end that runs on past the bounds of a flat face ends at its plane.
+    let extend = literal("extend")? == Some(true);
+    // The place on the target matters only on a curved face. One plane is met at one place.
+    let far = literal("far")?;
     let picks = value
         .pointer("/target/picks/value")
         .and_then(Value::as_array)
@@ -760,7 +792,15 @@ fn to_geometry_termination(end: &Value) -> Result<Value, String> {
                         .and_then(Value::as_str)
                 })
                 .ok_or_else(|| refusal("span end target entity (not a face id)"))?;
-            Ok(json!({"kind":"to_face","face":{"kind":"faces","value":[face]}}))
+            let mut termination = json!({"kind":"to_face","face":{"kind":"faces","value":[face]}});
+            // The extrude mapper proves whether the face is flat.
+            if let (Some(far), Some(fields)) = (far, termination.as_object_mut()) {
+                fields.insert("far".to_owned(), json!(far));
+            }
+            if let (true, Some(fields)) = (extend, termination.as_object_mut()) {
+                fields.insert("extend".to_owned(), json!(true));
+            }
+            Ok(termination)
         }
         Some("native") => {
             let surface = pick
@@ -1056,6 +1096,56 @@ mod tests {
     }
 
     #[test]
+    fn a_stated_place_goes_with_a_face_and_not_with_a_plane() {
+        let mut op = operation();
+        let plane = typed(&op).unwrap().definition;
+        for far in [true, false] {
+            op["span"]["end"] = end_at(json!([plane_pick()]));
+            op["span"]["end"]["value"]["far"] = json!({"kind":"literal","value":far});
+            assert_eq!(typed(&op).unwrap().definition, plane);
+            op["span"]["end"] =
+                end_at(json!([{"target":{"kind":"entity","value":"synthetic:face"}}]));
+            op["span"]["end"]["value"]["far"] = json!({"kind":"literal","value":far});
+            assert_eq!(
+                typed(&op).unwrap().definition["extent"]["side"]["termination"],
+                json!({"kind":"to_face","face":{"kind":"faces","value":["synthetic:face"]},
+                    "far":far})
+            );
+        }
+    }
+
+    #[test]
+    fn an_end_past_the_bounds_of_its_face_maps_like_the_face() {
+        let picks = [
+            json!([{"target":{"kind":"entity","value":"synthetic:face"}}]),
+            json!([{"target":{"kind":"native","value":{}},"witness":{"surface":{"kind":"plane",
+                "origin":{"x":0.0,"y":0.0,"z":8.0},"normal":{"x":0.0,"y":0.0,"z":1.0}}}}]),
+        ];
+        let ends = |picks: &Value, extend: Option<Value>| {
+            let mut op = operation();
+            op["span"]["end"] = end_at(picks.clone());
+            if let Some(extend) = extend {
+                op["span"]["end"]["value"]["extend"] = extend;
+            }
+            typed(&op).map(|typed| typed.definition["extent"]["side"]["termination"].clone())
+        };
+        let literal = |extend: bool| json!({"kind":"literal","value":extend});
+        for (picks, flat) in picks.iter().zip([false, true]) {
+            let plain = ends(picks, None).unwrap();
+            assert_eq!(ends(picks, Some(literal(false))).unwrap(), plain);
+            let mut extended = plain;
+            // A plane has no bounds to pass.
+            if !flat {
+                extended["extend"] = json!(true);
+            }
+            assert_eq!(ends(picks, Some(literal(true))).unwrap(), extended);
+            let bound = json!({"kind":"parameter","value":"synthetic:p"});
+            let why = ends(picks, Some(bound)).unwrap_err();
+            assert!(why.contains("span end extend"), "{why}");
+        }
+    }
+
+    #[test]
     fn a_reversed_direction_flips_the_start_offset_and_its_expression() {
         let mut operation = operation();
         operation["direction"]["reversed"]["value"] = json!(true);
@@ -1132,7 +1222,7 @@ mod tests {
         let mut offset_end = end_at(json!([plane_pick()]))["value"].clone();
         offset_end["offset"] = json!({"kind":"literal","value":1});
         let mut far_end = end_at(json!([plane_pick()]))["value"].clone();
-        far_end["far"] = json!({"kind":"literal","value":true});
+        far_end["far"] = json!({"kind":"parameter","value":"synthetic:p"});
         let datum_end = end_at(json!([{"target":{"kind":"datum","value":{}}}]))["value"].clone();
         let curved_end = end_at(json!([{"target":{"kind":"native","value":{}},
             "witness":{"curves":[],"surface":{"kind":"sphere"}}}]))["value"]
