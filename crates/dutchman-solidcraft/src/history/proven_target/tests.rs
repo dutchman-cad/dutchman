@@ -31,7 +31,7 @@ fn model(held: &str) -> Value {
                 "value": {"op": "new_body"}}}})
     };
     json!({"sketches": [row("s"), row("t")],
-        "sketch_entities": [square("s"), square("t")].concat(),
+        "sketch_entities": ([square("s"), square("t")].concat()),
         "spatial_sketches": [{"id": "path"}],
         "spatial_sketch_entities": [{"id": "rail", "sketch": "path", "construction": false}],
         "features": [made("first", 1, "a"), made("second", 2, "b")],
