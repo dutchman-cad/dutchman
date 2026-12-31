@@ -212,7 +212,10 @@ pub(super) fn map(
         "major_diameter"
     };
     let on_rim = picked_on_rim(selection, ctx);
-    let input_resize = (before_thread && ctx.target_version >= crate::SolidCraftVersion::V0_54_1)
+    let input_resize = ((definition.pointer("/face/kind").and_then(Value::as_str)
+        == Some("historical")
+        || input_witness(definition.get("face").unwrap_or(&Value::Null), ctx).is_some())
+        && ctx.target_version >= crate::SolidCraftVersion::V0_54_1)
         .then(|| number(definition.get(target_key)))
         .flatten()
         .map(|diameter| diameter / 2.0)
@@ -615,7 +618,7 @@ fn narrowed_wall(
     wall: Cylinder,
     after: f64,
 ) -> Option<(V3, f64, V3, V3)> {
-    if ctx.target_version < crate::SolidCraftVersion::V0_54_1 || wall.2 - after <= 1e-4 {
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 || wall.2 - after <= 1e-4 {
         return None;
     }
     let id = feature.get("id")?.as_str()?;
@@ -2619,7 +2622,7 @@ pub(super) mod tests {
         bare["faces"] = json!([]);
         for model in [&beside, &bare] {
             let (out, extra, waiting, report) =
-                map_m10(model, &thread, Some(&source), "0.54.1").unwrap();
+                map_m10(model, &thread, Some(&source), "0.69.0").unwrap();
             let [resize] = extra.as_slice() else {
                 panic!("{extra:?}")
             };
@@ -2645,12 +2648,12 @@ pub(super) mod tests {
             "face_geometry": [{"face": "old", "surface": surface, "reversed": true}]}]);
         model["faces"] = json!([]);
         let thread = (d, design);
-        let (_, extra, waiting, _) = map_m10(&model, &thread, Some(&source), "0.54.1").unwrap();
+        let (_, extra, waiting, _) = map_m10(&model, &thread, Some(&source), "0.69.0").unwrap();
         assert_eq!(extra.len(), 1);
         assert_eq!(extra[0]["distance"], "0.55 mm");
         assert_eq!(waiting.len(), 1);
         assert_eq!(
-            map_m10(&model, &thread, None, "0.54.1").unwrap_err(),
+            map_m10(&model, &thread, None, "0.69.0").unwrap_err(),
             HOLE_RESIZE
         );
     }
@@ -2663,15 +2666,15 @@ pub(super) mod tests {
         bare["faces"] = json!([]);
         for (holes, target) in [
             // The hole kept its size, or took one that is not the minor diameter.
-            ([Some(5.0), Some(5.0)], "0.54.1"),
-            ([Some(5.0), Some(4.4511)], "0.54.1"),
+            ([Some(5.0), Some(5.0)], "0.69.0"),
+            ([Some(5.0), Some(4.4511)], "0.69.0"),
             // The state before the thread holds no such hole.
-            ([Some(4.8), Some(4.45)], "0.54.1"),
+            ([Some(4.8), Some(4.45)], "0.69.0"),
             // One of the two states is missing.
-            ([Some(5.0), None], "0.54.1"),
-            ([None, Some(4.45)], "0.54.1"),
+            ([Some(5.0), None], "0.69.0"),
+            ([None, Some(4.45)], "0.69.0"),
             // The target can't be given the change.
-            ([Some(5.0), Some(4.45)], "0.53.0"),
+            ([Some(5.0), Some(4.45)], "0.68.0"),
         ] {
             let source = stored_around(holes);
             for model in [&beside, &bare] {
@@ -2683,7 +2686,7 @@ pub(super) mod tests {
             }
         }
         assert_eq!(
-            map_m10(&beside, &thread, None, "0.54.1").unwrap_err(),
+            map_m10(&beside, &thread, None, "0.69.0").unwrap_err(),
             HOLE_RESIZE
         );
     }
@@ -2695,7 +2698,7 @@ pub(super) mod tests {
         design["features"][0]["definition"]["operation"]["value"]["spec"]["minor_diameter"]
             ["value"] = json!(11.0);
         assert_eq!(
-            map_m10(&revolved_at_five(), &(d, design), Some(&source), "0.54.1").unwrap_err(),
+            map_m10(&revolved_at_five(), &(d, design), Some(&source), "0.69.0").unwrap_err(),
             HOLE_RESIZE
         );
     }
@@ -2721,7 +2724,7 @@ pub(super) mod tests {
         for external in [None, Some(json!("no"))] {
             let thread = m10_picked_before("gone", external);
             assert_eq!(
-                map_m10(&model, &thread, None, "0.54.1").unwrap_err(),
+                map_m10(&model, &thread, None, "0.69.0").unwrap_err(),
                 SIDE_UNKNOWN
             );
         }
@@ -2729,7 +2732,7 @@ pub(super) mod tests {
         let mut unsaid = model;
         unsaid["faces"][0]["sense"] = Value::Null;
         assert_eq!(
-            map_m10(&unsaid, &m10_picked_before("f", None), None, "0.54.1").unwrap_err(),
+            map_m10(&unsaid, &m10_picked_before("f", None), None, "0.69.0").unwrap_err(),
             SIDE_UNKNOWN
         );
     }
@@ -2742,7 +2745,7 @@ pub(super) mod tests {
             model["faces"][0]["sense"] = json!(sense);
             let run = |external: Option<Value>| {
                 let thread = m10_picked_before("f", external);
-                map_m10(&model, &thread, Some(&source), "0.54.1")
+                map_m10(&model, &thread, Some(&source), "0.69.0")
                     .map(|(out, extra, _, _)| (out, extra))
             };
             let known = run(None).unwrap();
@@ -2779,18 +2782,18 @@ pub(super) mod tests {
         ] {
             let source = stored_around([Some(5.0), Some(minor / 2.0)]);
             let stated = m10_seen_only(Some(json!(false)), minor);
-            let (_, extra, waiting, _) = map_m10(&model, &stated, Some(&source), "0.54.1").unwrap();
+            let (_, extra, waiting, _) = map_m10(&model, &stated, Some(&source), "0.69.0").unwrap();
             assert_eq!(extra.len(), 1);
             assert_eq!(extra[0]["distance"], distance);
             assert_eq!(extra[0]["faces"][0], json!([5.0, 0.0, 4.0]));
             assert_eq!(waiting.len(), 1);
             assert_eq!(
-                map_m10(&model, &stated, None, "0.54.1").unwrap_err(),
+                map_m10(&model, &stated, None, "0.69.0").unwrap_err(),
                 unproven
             );
             // Without a stated side, the state before the thread still shows a hole.
             assert_eq!(
-                map_m10(&model, &m10_seen_only(None, minor), Some(&source), "0.54.1").unwrap_err(),
+                map_m10(&model, &m10_seen_only(None, minor), Some(&source), "0.69.0").unwrap_err(),
                 SIDES_DISAGREE
             );
         }
@@ -2799,7 +2802,7 @@ pub(super) mod tests {
             &model,
             &m10_seen_only(Some(json!(true)), 8.9),
             None,
-            "0.54.1",
+            "0.69.0",
         )
         .unwrap();
         assert!(extra.is_empty());

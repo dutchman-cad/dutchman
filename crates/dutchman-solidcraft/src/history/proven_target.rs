@@ -102,13 +102,8 @@ fn target_list(feature: &Value, body: &str, ctx: &Context) -> Result<Value, Stri
     if modify::picks_a_pattern_copy(feature, &listed, ctx) {
         return Err(refused());
     }
-    let lists_from = if operation_kind(feature) == Some("sweep") {
-        crate::SolidCraftVersion::V0_60_0
-    } else {
-        crate::SolidCraftVersion::V0_69_0
-    };
-    if ctx.target_version < lists_from {
-        // The mapper says which version a target list needs.
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        // The mapper says which version a target list needs, and an older sweep takes this one.
         return Ok(listed);
     }
     let one = |list: &Value| {

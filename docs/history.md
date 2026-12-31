@@ -578,7 +578,8 @@ Whether the thread is in a hole comes from the thread's own record, or else from
 states. The history stops before the thread, with the reason, when the two disagree, or when neither
 says it and the thread's major and minor diameters differ.
 
-A hole narrowed by more than 3 % is written only when the file proves it. The state stored right before
+A hole narrowed by more than 3 % is written only with SolidCraft 0.69 or newer, and only when the file
+proves it. The state stored right before
 the thread has to hold the hole's whole wall between two full circular rims, and the state stored right
 after has to hold a wall of the minor diameter (within 0.0001 mm in radius) over that whole stretch and
 none of the old size there. This works even when later steps cut the wall away, and a shaft of about
