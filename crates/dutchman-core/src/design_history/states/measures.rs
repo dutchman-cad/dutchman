@@ -730,8 +730,9 @@ impl Timeline {
 /// The kinds of a native timeline item that create, place, join or display occurrences, as
 /// cadmpeg names them. `CutPaste` and `CopyPaste` transfer occurrences; their relatives for
 /// bodies have kinds of their own.
-pub(crate) const OCCURRENCE_ITEMS: [&str; 8] = [
+pub(crate) const OCCURRENCE_ITEMS: [&str; 9] = [
     "f3d:NewComponent",
+    "f3d:DerivedComponent",
     "f3d:Ground",
     "f3d:MotionLink",
     "f3d:Canvas",
