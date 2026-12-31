@@ -19,6 +19,12 @@ Now the step keeps the body it was proven to change:
 This applies to extrusions, revolutions, sweeps, lofts, coils, helical sweeps that join, and solid
 primitives. A join with no body before it still makes the first body.
 
+A revolution of an open profile now keeps its target list too. Before, we checked the list and then
+left it out, so the step changed every body, even when the file named one.
+
+A body that gets no name in the rebuilt design, such as a contour flange or some imported solids,
+now counts as a body, so a step beside it is no longer written as if only one body were there.
+
 ## For older targets
 
 A design with several bodies that has such a step was written for older SolidCraft versions with a

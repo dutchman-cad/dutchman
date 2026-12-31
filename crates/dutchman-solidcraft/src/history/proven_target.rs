@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
-use super::{end_bodies, extrude, modify, operation, operation_kind, targets, Context, Joins};
+use super::{
+    base, end_bodies, extrude, modify, operation, operation_kind, targets, Context, Joins,
+};
 
 const FIELD: &str = "proven_target";
 
@@ -41,6 +43,12 @@ pub(super) fn settle(
             == Some("join");
     let list = if first || one_live_body(feature, body, ctx, preceding) {
         None
+    } else if !ctx.unnamed() && preceding.iter().any(leaves_a_body_unnamed) {
+        // The one named body isn't the only one here, so it can't stand for the stored one
+        // without a proof of its own.
+        let mut known = ctx.clone();
+        known.unnamed_bodies = true;
+        Some(target_list(feature, body, &known)?)
     } else {
         Some(target_list(feature, body, ctx)?)
     };
@@ -138,13 +146,23 @@ fn target_list(feature: &Value, body: &str, ctx: &Context) -> Result<Value, Stri
 /// Whether the history holds only one body that the step can change, or none.
 fn one_live_body(feature: &Value, body: &str, ctx: &Context, preceding: &[Value]) -> bool {
     let named = named_bodies(feature, body, ctx);
-    if !ctx.unnamed() {
+    if !ctx.unnamed() && !preceding.iter().any(leaves_a_body_unnamed) {
         return named <= 1;
     }
     named == 0
         && ctx.untold_steps.is_empty()
         && ctx.body_groups.is_empty()
         && one_unnamed_body(preceding)
+}
+
+/// Whether a written step made a body of its own and doesn't say its name. The mapping state
+/// doesn't note that for a contour flange, or for an import whose shapes can't be told apart.
+fn leaves_a_body_unnamed(row: &Value) -> bool {
+    row.get("body_names").is_none()
+        && matches!(
+            row.get("type").and_then(Value::as_str),
+            Some("sheet_base" | "sheet_contour" | "import")
+        )
 }
 
 /// How many bodies the names given so far stand for. Bodies that an earlier step made one of
@@ -330,6 +348,18 @@ fn one_unnamed_body(preceding: &[Value]) -> bool {
                     || end_bodies::CAN_PART.contains(&kind) =>
                 {
                     None
+                }
+                // A Boolean of solids leaves surface bodies alone.
+                "surface_extrude" | "surface_revolve" | "surface_sweep" | "surface_loft"
+                | "surface_offset" => None,
+                // An import of one body makes it as a sheet's base does.
+                "import"
+                    if row
+                        .get(base::BODIES)
+                        .and_then(Value::as_array)
+                        .is_some_and(|bodies| bodies.len() == 1) =>
+                {
+                    Some(json!({"type": "sheet_base", "name": field("name")}))
                 }
                 // A solid of any form makes or changes a body as an extrusion does.
                 "loft" | "sweep" | "coil" | "sphere" | "torus" | "box" | "cylinder" | "cone" => {

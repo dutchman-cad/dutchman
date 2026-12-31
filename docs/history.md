@@ -495,7 +495,8 @@ the step is written without a target list, which changes the same body. When the
 bodies at that step, the step lists the one body instead, so the others keep their shape. That
 follows the rules of a named list: it needs SolidCraft 0.69 or newer, or 0.60 for a sweep. If
 nothing shows which of the rebuilt bodies is the stored one, the history stops at the step and the
-report says so. A step is never written to change every body in that case. This applies to
+report says so. A step is never written to change every body in that case. Bodies that get no name,
+such as a contour flange or some imported solids, count too. This applies to
 extrusions, revolutions, sweeps, lofts, coils, and solid primitives, and to helical sweeps that join.
 
 An extrusion or revolution whose target names a feature that made several bodies takes the bodies that the

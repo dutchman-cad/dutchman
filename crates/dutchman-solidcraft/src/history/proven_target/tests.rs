@@ -426,3 +426,83 @@ fn one_body_without_a_name_is_still_the_only_one() {
     let unknown = [row("extrude", "new_body"), json!({"name": "Other"})];
     assert!(written(&unknown).unwrap_err().starts_with(UNNAMED));
 }
+
+/// A contour flange and some imports make a body without a name, and only their rows show it.
+#[test]
+fn a_body_that_only_a_written_row_shows_counts_too() {
+    let model = model("other");
+    let operation = proven(&extrude("s", "cut"), "other");
+    let contour = json!({"type": "sheet_contour", "name": "Flange"});
+    let import = |bodies: &[&str]| json!({"type": "import", "name": "Stored", "_bodies": bodies});
+    let written = |named: &[(&str, &str)], preceding: &[Value]| {
+        let mut ctx = context(&model, named);
+        ctx.builds = true;
+        run(&operation, &mut ctx, preceding)
+    };
+    for alone in [&contour, &import(&["x"])] {
+        let row = written(&[], std::slice::from_ref(alone)).unwrap();
+        assert!(row.get("targets").is_none(), "{row}");
+        let reason = written(&BOTH[..1], std::slice::from_ref(alone)).unwrap_err();
+        assert!(reason.starts_with(UNNAMED), "{alone}: {reason}");
+    }
+    let reason = written(&[], &[import(&["x", "y"])]).unwrap_err();
+    assert!(reason.starts_with(UNNAMED), "{reason}");
+}
+
+#[test]
+fn a_surface_beside_one_unnamed_body_is_no_second_body() {
+    let row = |kind: &str| json!({"type": kind, "name": kind});
+    let mut seed = row("extrude");
+    seed["operation"] = json!("new_body");
+    for kind in [
+        "surface_extrude",
+        "surface_revolve",
+        "surface_sweep",
+        "surface_loft",
+        "surface_offset",
+    ] {
+        assert!(one_unnamed_body(&[row(kind), seed.clone()]), "{kind}");
+        assert!(!one_unnamed_body(&[row(kind)]), "{kind}");
+    }
+}
+
+#[test]
+fn both_sides_of_a_split_extrude_get_the_list() {
+    let model = model("a");
+    let mut operation = proven(&extrude("s", "cut"), "a");
+    let through = json!({"termination": {"kind": "through_all"}});
+    operation["value"]["extent"] =
+        json!({"kind": "two_sided", "first": through, "second": through});
+    let mut ctx = context(&model, &BOTH);
+    let second = run(&operation, &mut ctx, &[]).unwrap();
+    assert_eq!(second["targets"], json!(["Body A"]));
+    let first: Vec<&Value> = ctx
+        .extra
+        .iter()
+        .filter(|row| row["type"] == "extrude")
+        .collect();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0]["targets"], json!(["Body A"]));
+}
+
+#[test]
+fn every_piece_of_a_ruled_loft_gets_the_list() {
+    let model = model("b");
+    let whole = |id: &str| json!({"value": {"kind": "sketch", "value": id}});
+    let operation = json!({"kind": "loft", "value": {"op": "cut", "ruled": true,
+        "sections": [whole("s"), whole("t"), whole("s")]}});
+    let mut preceding = Vec::new();
+    let mapped = map_feature(
+        &consumer(&proven(&operation, "b")),
+        &mut context(&model, &BOTH),
+        &mut dutchman_core::Report::default(),
+        &mut preceding,
+    )
+    .unwrap();
+    let Mapped::Feature(last) = mapped else {
+        panic!("it wrote no feature");
+    };
+    assert_eq!(last["targets"], json!(["Body B"]));
+    assert_eq!(preceding.len(), 1);
+    assert_eq!(preceding[0]["targets"], json!(["Body B"]));
+}
