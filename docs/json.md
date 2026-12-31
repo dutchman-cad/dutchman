@@ -1241,12 +1241,12 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `losses[].summary` | string | Plain display summary. | For every loss. |
 | `losses[].upstream` | string or null | Upstream owner. | For every loss. |
 | `edge_gaps` | object | Bodies whose edges lie off their faces in the written design; see [Edges off their faces](#edges-off-their-faces). | When a gap is 0.01 mm or more. |
-| `edge_gaps.bodies` | array of objects | One entry per body name, largest distance first. | With `edge_gaps`. |
+| `edge_gaps.bodies` | array of objects | One entry per solid label in the import notes, largest distance first. | With `edge_gaps`. |
 | `edge_gaps.bodies[]` | object | One body with such edges. | For each affected body. |
 | `edge_gaps.bodies[].edges` | unsigned integer | Edges that lie off their faces. | For each affected body. |
 | `edge_gaps.bodies[].largest_mm` | number | The largest distance, in millimeters, as SolidCraft measured it. | For each affected body. |
 | `edge_gaps.bodies[].message` | string | The sentence about this body. | For each affected body. |
-| `edge_gaps.bodies[].name` | string | The body's name. | For each affected body. |
+| `edge_gaps.bodies[].name` | string | The body's name; empty for an unnamed or unknown body. | For each affected body. |
 | `edge_gaps.bodies[].partial` | boolean | Whether this gap makes the result partial. | For each affected body. |
 | `edge_gaps.message` | string | The sentences for the bodies that need a look. | When a gap makes the result partial. |
 | `wrong_bodies` | object | The finished assembly has bodies that are not the original ones; see [Wrong bodies in an assembly](#wrong-bodies-in-an-assembly). | When the comparison of the finished assembly found one. |
@@ -3880,6 +3880,14 @@ geometry. The surfaces may be slightly wrong where they do, although every face 
 SolidCraft up to 0.70 states the tolerance it gave such an edge instead. Below 0.5 mm that is three
 times the distance. From 0.5 mm it can be as little as 1.5 times the distance, so `edge_gaps` then
 has the largest distance the tolerance allows.
+
+Notes may identify a solid by its quoted name or by a STEP entity number (`solid #123`). A
+number is matched only through the written import's STEP records and explicit body names,
+and only when it identifies one body. An unmatched or ambiguous number keeps its measured
+gap with an empty `name`, and its message refers to "the part". Separate numeric labels keep
+separate entries even when their names are empty. Like an unmatched quoted name, an unknown
+numeric label is judged against the largest measured body diagonal; its gap is never dropped
+because its body is unknown.
 
 | Largest distance | Result |
 | --- | --- |
