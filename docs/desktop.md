@@ -255,7 +255,7 @@ original; compare those features with it before you edit them." The middle sente
 geometry, linked files, or placements are missing, or when features were re-applied to the final
 body. The JSON report marks each such feature with `body_unchecked`.
 
-A result card ends with how many rebuilt extrudes may use the wrong sketch region, such as "2
+A result card ends with how many rebuilt extrudes and revolves may use the wrong sketch region, such as "2
 rebuilt extrudes may use the wrong sketch region; it couldn't be checked against the source."
 They replay, but nothing proves they swept the right region; the JSON report marks each with
 `profile_unverified`.
