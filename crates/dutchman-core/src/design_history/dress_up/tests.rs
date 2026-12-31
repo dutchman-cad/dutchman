@@ -151,6 +151,44 @@ fn a_draft_takes_the_stated_plane_where_its_neutral_face_is_not_found() {
     }
 }
 #[test]
+fn a_draft_takes_the_stated_plane_where_several_faces_on_it_name_it() {
+    let design = json!({});
+    let binder = Binder::new(&design);
+    let run = |origin: f64, normal: f64, change: &dyn Fn(&mut Value)| {
+        let mut state = state();
+        state["faces"] = json!(["face", "piece"]);
+        let row = |face: &str, z: f64, up: f64| {
+            json!({"face": face, "reversed": false, "surface": {"kind": "plane",
+                "origin": {"x": 5.0, "y": 0.0, "z": z}, "normal": {"x": 0.0, "y": 0.0, "z": up}}})
+        };
+        state["face_geometry"] = json!([row("face", 4.0, 1.0), row("piece", origin, normal)]);
+        let mut op = operands("draft");
+        let mut named = pick();
+        let picks = named["picks"]["value"].as_array_mut().unwrap();
+        let mut second = picks[0].clone();
+        second["target"]["value"] = json!("piece");
+        picks.push(second);
+        op["neutral"]["inputs"][0]["reference"]["value"] = named;
+        op["neutral"]["resolved"]["origin"] = json!({"x": 0.0, "y": 0.0, "z": 4.0});
+        change(&mut op);
+        project("draft", &op, "f", &[state], false, None, &binder)
+    };
+    for normal in [1.0, -1.0] {
+        let (row, _) = run(4.0, normal, &|_| {}).unwrap();
+        assert_eq!(row["value"]["outward"], false);
+        assert_eq!(row["value"]["anchor"]["plane"]["kind"], "stated");
+        assert_eq!(row["value"]["anchor"]["plane"]["value"]["origin"]["z"], 4.0);
+    }
+    // One of the faces lies on another plane, or no plane is stated.
+    for refused in [
+        run(4.1, 1.0, &|_| {}),
+        run(4.0, 1.0, &|op| op["neutral"]["resolved"] = Value::Null),
+    ] {
+        let why = refused.unwrap_err();
+        assert!(why.contains("more than one face"), "{why}");
+    }
+}
+#[test]
 fn missing_or_ambiguous_input_never_uses_final_geometry() {
     let design = json!({});
     let binder = Binder::new(&design);

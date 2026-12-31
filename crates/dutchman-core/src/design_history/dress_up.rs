@@ -307,8 +307,17 @@ pub(super) fn project(
                 return Err("a draft with a pull direction of its own is not supported yet".into());
             }
             let found = select(Some(plane));
-            let stated = || stated_neutral(plane, neutral, pull);
-            if let Some(stated) = found.is_err().then(stated).flatten() {
+            let several = found.as_ref().ok().and_then(|row| {
+                let faces = row.pointer("/value/faces")?.as_array()?;
+                (faces.len() > 1).then_some(faces)
+            });
+            let stated = match several {
+                Some(faces) => stated_plane(neutral, pull)
+                    .filter(|_| state.is_some_and(|state| on_plane(faces, state, neutral))),
+                None if found.is_err() => stated_neutral(plane, neutral, pull),
+                None => None,
+            };
+            if let Some(stated) = stated {
                 let (plane, opposite) = stated?;
                 let row = json!({"faces": select(set.get("faces"))?, "angle": angle,
                     "outward": opposite ^ (angle < 0.0),
@@ -469,10 +478,8 @@ fn produced_faces(selection: &Value, producer: &Producer<'_>) -> Result<Value, S
     )
 }
 
-/// The neutral plane of a draft whose one neutral face is not found, when the source states the
-/// plane and the pull as numbers, and whether the pull runs against the plane's normal. A draft
-/// turns its faces about that plane and narrows them along that pull, whichever face the two came
-/// from. `None` when the pick says more about its face, which then has to be found.
+/// The [`stated_plane`] of a draft whose one neutral face is not found. `None` when the pick says
+/// more about its face, which then has to be found.
 fn stated_neutral(
     selection: &Value,
     neutral: &Value,
@@ -486,23 +493,51 @@ fn stated_neutral(
         && at_input(selection.get("at")?, None)
         && kind(pick.get("target")?) == Some("native")
         && super::ops::refuse_stated(pick, &["target", "native"], &[]).is_ok();
+    unfound.then(|| stated_plane(neutral, pull)).flatten()
+}
+
+/// Whether each of the `faces` that name a neutral plane lies on the plane the source states. An
+/// earlier step can split a face, and one pick then names all its pieces.
+fn on_plane(faces: &[Value], state: &Value, neutral: &Value) -> bool {
+    let plane = |origin: &str, normal: &str, value: &Value| {
+        let read = |key: &str| value.pointer(key).and_then(super::json::vector);
+        Some((read(origin)?, unit(read(normal)?)?))
+    };
+    let Some((at, along)) = plane("/resolved/origin", "/resolved/normal", neutral) else {
+        return false;
+    };
+    let Some(geometry) = state.get("face_geometry").and_then(Value::as_array) else {
+        return false;
+    };
+    faces.iter().all(|face| {
+        let mut rows = geometry.iter().filter(|row| row.get("face") == Some(face));
+        let (Some(row), None) = (rows.next(), rows.next()) else {
+            return false;
+        };
+        row.pointer("/surface/kind").and_then(Value::as_str) == Some("plane")
+            && plane("/surface/origin", "/surface/normal", row).is_some_and(|(origin, normal)| {
+                let apart = dot(origin, along) - dot(at, along);
+                1.0 - dot(normal, along).abs() <= 1e-9 && apart.abs() <= 1e-6
+            })
+    })
+}
+
+/// The neutral plane and the pull of a draft, when the source states both as numbers, and whether
+/// the pull runs against the plane's normal. A draft turns its faces about that plane and narrows
+/// them along that pull, whichever face the two came from.
+fn stated_plane(neutral: &Value, pull: &Value) -> Option<Result<(Value, bool), String>> {
     // A plane or a pull held in another frame is not the draft's own.
     let own = |value: &Value| {
         value
             .get("resolved_in")
             .is_none_or(|frame| frame.is_null() || frame == &json!({}))
     };
-    if !unfound || !own(neutral) || !own(pull) {
+    if !own(neutral) || !own(pull) {
         return None;
     }
-    let unit = |value: &Value| {
-        let [x, y, z] = super::json::vector(value)?;
-        let length = x.hypot(y).hypot(z);
-        (length.is_finite() && length > 0.0).then(|| [x / length, y / length, z / length])
-    };
     let origin = super::json::vector(neutral.pointer("/resolved/origin")?)?;
-    let normal = unit(neutral.pointer("/resolved/normal")?)?;
-    let direction = unit(pull.get("resolved")?)?;
+    let normal = unit(super::json::vector(neutral.pointer("/resolved/normal")?)?)?;
+    let direction = unit(super::json::vector(pull.get("resolved")?)?)?;
     let along: f64 = normal.iter().zip(direction).map(|(a, b)| a * b).sum();
     if 1.0 - along.abs() > 1e-9 {
         return Some(Err(
