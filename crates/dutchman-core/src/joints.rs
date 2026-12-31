@@ -369,14 +369,20 @@ fn rigid_group(
         .pointer("/suppressed/value")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    // The empty path is the owning definition's origin: its one occurrence, or the document.
-    let mut holders = occurrences
+    // The empty path is the owning definition's origin: the occurrence that places it, or the
+    // document. Of several, it is the one that holds the group's other members, which only the
+    // placed tree tells (see `resolve_holders`).
+    let holders: Vec<&str> = occurrences
         .iter()
-        .filter(|(_, row)| row.get("prototype").and_then(Value::as_str) == Some(owner));
-    let origin = match (holders.next(), holders.next()) {
-        (Some((holder, _)), None) => Some(json!({"kind":"occurrence","occurrence":holder})),
-        (None, _) => Some(json!({"kind":"root"})),
-        _ => None,
+        .filter(|(_, row)| row.get("prototype").and_then(Value::as_str) == Some(owner))
+        .map(|(holder, _)| *holder)
+        .collect();
+    let origin = match holders.as_slice() {
+        [] => Some(json!({"kind":"root"})),
+        [holder] => Some(json!({"kind":"occurrence","occurrence":holder})),
+        several => {
+            first_member(members, occurrences).map(|of| json!({"kind":HOLDER,"of":of,"in":several}))
+        }
     };
     let mut connectors = Vec::new();
     let mut unread = definition.get("unstated").is_some_and(nonempty);
@@ -469,6 +475,72 @@ fn rigid_group(
         );
     }
     Ok(())
+}
+
+/// The container of a joint side that is one of several occurrences of a definition: the one
+/// of `in` that holds the occurrence `of`.
+const HOLDER: &str = "holder";
+
+/// The first placed occurrence a rigid group's members name directly in the owning definition.
+fn first_member<'a>(members: &'a [Value], occurrences: &BTreeMap<&str, &Value>) -> Option<&'a str> {
+    members
+        .iter()
+        .filter_map(|member| member.get(0)?.pointer("/occurrence/value")?.as_str())
+        .find(|id| occurrences.contains_key(id))
+}
+
+/// Name the occurrence each [`HOLDER`] side of `joints` is, now that `placed` states what every
+/// occurrence is in. `is` tells whether a placed occurrence is a use of a source one. A side
+/// whose member isn't placed keeps its container, so its joint is left out.
+pub(crate) fn resolve_holders(
+    joints: &mut [Value],
+    placed: &[Value],
+    is: impl Fn(&str, &str) -> bool,
+) {
+    let mut parents: Option<BTreeMap<&str, &str>> = None;
+    let sides = joints
+        .iter_mut()
+        .filter_map(|joint| {
+            joint
+                .pointer_mut("/operands/value/connectors")?
+                .as_array_mut()
+        })
+        .flatten()
+        .filter_map(|connector| connector.pointer_mut("/operand/container"))
+        .filter(|container| container.get("kind").and_then(Value::as_str) == Some(HOLDER));
+    for container in sides {
+        let parents = parents.get_or_insert_with(|| {
+            placed
+                .iter()
+                .filter_map(|row| {
+                    Some((
+                        row.get("id")?.as_str()?,
+                        row.pointer("/parent/occurrence")?.as_str()?,
+                    ))
+                })
+                .collect()
+        });
+        let holders: Vec<&str> = container
+            .get("in")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let mut at = container.get("of").and_then(Value::as_str);
+        let mut found = None;
+        for _ in 0..MAX_PATH {
+            at = at.and_then(|id| parents.get(id).copied());
+            let Some(id) = at else { break };
+            if holders.iter().any(|holder| is(id, holder)) {
+                found = Some(id);
+                break;
+            }
+        }
+        if let Some(id) = found {
+            *container = json!({"kind":"occurrence","occurrence":id});
+        }
+    }
 }
 
 /// One member of a rigid group, in the group's own order.

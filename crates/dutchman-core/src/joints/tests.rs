@@ -554,6 +554,51 @@ fn a_rigid_group_anchored_to_its_own_design_holds_every_member_to_it() {
 }
 
 #[test]
+fn a_rigid_group_in_a_design_placed_twice_holds_its_members_to_the_copy_they_are_in() {
+    for empty_member in [false, true] {
+        let mut wire = anchored_group("");
+        if empty_member {
+            // The design itself is a member without a frame of its own.
+            let group = &mut wire["design"]["features"][0]["definition"]["operation"]["value"];
+            group["members"].as_array_mut().unwrap().push(json!([]));
+            group["native_options"] = json!({});
+        }
+        let occurrences = wire["model"]["occurrences"].as_array_mut().unwrap();
+        occurrences.push(json!({"id":"again","prototype":"assembly","transform":IDENTITY}));
+        // `host` is placed first, though `again` comes first by name.
+        wire["model"]["product_definitions"] = json!([
+            {"id":"file","storage":{"kind":"file"},
+                "occurrences":["host","again","a","b","stranger"]},
+            {"id":"assembly","storage":{"kind":"embedded"},"occurrences":["left","right"]},
+            {"id":"other","storage":{"kind":"embedded"},"occurrences":[]}]);
+        let result = read_for_export(&ReadView::from_test_document(wire.clone()), "assembly");
+        assert!(reasons(&result.rows).is_empty(), "{:?}", result.rows);
+        assert_eq!(result.rows.len(), 3, "{:?}", result.rows);
+        let mut model = wire["model"].clone();
+        model["assembly_joints"] = Value::Array(result.rows);
+        crate::assembly::products::project(&mut model).unwrap();
+        let mut held: Vec<Vec<&str>> = model["assembly_joints"].as_array().unwrap()[..2]
+            .iter()
+            .map(|row| {
+                let connectors = row["operands"]["value"]["connectors"].as_array().unwrap();
+                let mut sides: Vec<_> = connectors
+                    .iter()
+                    .filter_map(|side| side["operand"]["container"]["occurrence"].as_str())
+                    .collect();
+                sides.sort_unstable();
+                sides
+            })
+            .collect();
+        held.sort();
+        if empty_member {
+            assert_eq!(held, [["host", "left"], ["left", "right"]]);
+        } else {
+            assert_eq!(held, [["host", "left"], ["host", "right"]]);
+        }
+    }
+}
+
+#[test]
 fn a_rigid_group_member_no_part_matches_is_reported_and_the_others_stay_held() {
     // The root of another design, and an identity nothing carries.
     for anchor in ["stranger/00000000-0000-0000-0000-000000000000", "nothing"] {
