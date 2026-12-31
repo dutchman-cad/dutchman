@@ -295,10 +295,7 @@ fn an_axis_starts_the_bore_at_the_height_of_the_hole() {
 #[test]
 fn a_wall_of_the_drill_size_counts_only_along_the_hole() {
     // The hole runs from z = 10 to z = 4. Another one on its axis runs from z = -2 to z = -9.
-    let mut model = finished(&[
-        (TWO[0], [4.0, 10.0], MINOR),
-        (TWO[0], [-9.0, -2.0], DRILL),
-    ]);
+    let mut model = finished(&[(TWO[0], [4.0, 10.0], MINOR), (TWO[0], [-9.0, -2.0], DRILL)]);
     for turned in [false, true] {
         if turned {
             // The same walls, on cylinders that start elsewhere and run the other way.
@@ -340,10 +337,7 @@ fn a_wall_that_a_later_step_cut_open_still_shows_its_size() {
     let (row, _) = written(&narrow, &design("bore", |_| {}), &TWO[..1], &tapped(|_| {})).unwrap();
     assert_eq!(row["diameter"], "4.194 mm");
     // One of the drill size can lie anywhere on the axis, so also along the hole.
-    let both = open(&[
-        (TWO[0], [4.0, 10.0], MINOR),
-        (TWO[0], [-9.0, -2.0], DRILL),
-    ]);
+    let both = open(&[(TWO[0], [4.0, 10.0], MINOR), (TWO[0], [-9.0, -2.0], DRILL)]);
     keeps_the_drill_size(&both, &TWO[..1], &tapped(|_| {}));
 }
 

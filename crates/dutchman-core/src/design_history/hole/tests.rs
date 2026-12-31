@@ -1712,9 +1712,7 @@ fn a_tapped_hole_is_known_by_a_wall_of_its_drill_size_or_of_its_threads_size() {
 
     // Drilled at 4.2 mm, with a thread of the minor diameter 4.194 mm.
     let row = json!({"placements": [directed(DOWN)], "shape": {"diameter": 4.2}});
-    let thread = |modeled: bool| {
-        json!({"thread": {"minor_diameter": lit(json!(4.194)), "modeled": lit(json!(modeled))}})
-    };
+    let thread = |modeled: bool| json!({"thread": {"minor_diameter": lit(json!(4.194)), "modeled": lit(json!(modeled))}});
     let minor = super::cosmetic_minor(&thread(false));
     assert_eq!(minor, Some(4.194));
     assert_eq!(super::cosmetic_minor(&thread(true)), None);
