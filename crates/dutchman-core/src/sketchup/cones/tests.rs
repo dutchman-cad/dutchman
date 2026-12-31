@@ -162,7 +162,7 @@ fn two_triangles_stand_for_one_facet() {
     for (i, quad) in quads.iter().enumerate() {
         // The diagonal runs one way or the other.
         let [a, b, c, d] = quad.outer.clone().try_into().unwrap();
-        let halves = if i % 2 == 0 {
+        let halves = if i.is_multiple_of(2) {
             [[a, b, c], [a, c, d]]
         } else {
             [[b, c, d], [d, a, b]]

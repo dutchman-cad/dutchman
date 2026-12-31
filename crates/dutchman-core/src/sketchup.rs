@@ -1346,7 +1346,7 @@ fn own_edge(
 /// runs along the edge the other way than the next.
 fn take_turns(ir: &CadIr, sides: &[Side]) -> bool {
     let order = angles(sides);
-    if order.len() != sides.len() || sides.len() % 2 != 0 {
+    if order.len() != sides.len() || !sides.len().is_multiple_of(2) {
         return false;
     }
     let senses: Option<Vec<Sense>> = order
@@ -2957,7 +2957,11 @@ pub(crate) mod tests {
             same.count()
         };
         let found = said(&report);
-        assert!(found > 0 && found % 2 == 0, "{:?}", report.losses());
+        assert!(
+            found > 0 && found.is_multiple_of(2),
+            "{:?}",
+            report.losses()
+        );
         sum_up_checks(&mut report);
         assert_eq!(said(&report), 0);
         let [note] = details(&report, FACES_OPPOSED).try_into().unwrap();
