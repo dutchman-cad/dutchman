@@ -3331,8 +3331,8 @@ pub(crate) struct Opened {
     /// The faces of all bodies before SolidCraft merges those that share a surface; `None` when
     /// it doesn't count them for every body.
     pub kernel_faces: Option<u64>,
-    /// The faces of the bodies that are open surfaces (neither closed nor with a volume);
-    /// `None` when SolidCraft doesn't count them for every such body.
+    /// The faces of the bodies that are open surfaces (neither closed nor with a volume),
+    /// before merging where a body's faces are all flat; `None` when SolidCraft doesn't count them for every such body.
     pub open_faces: Option<u64>,
     /// The bodies with faces that SolidCraft measured and calls open.
     pub open_surfaces: u64,
@@ -3440,7 +3440,7 @@ impl Opened {
                 opened.without_volume.push((name(), open));
                 opened.open_faces = opened
                     .open_faces
-                    .zip(body.faces)
+                    .zip(body.unmerged_faces())
                     .map(|(all, faces)| all.saturating_add(faces));
             }
             opened.faces = opened
@@ -3854,6 +3854,8 @@ struct Measured {
     /// How many faces its shape has before SolidCraft merges those that share a surface, when it
     /// says.
     kernel_faces: Option<u64>,
+    /// Whether SolidCraft calls every one of its faces flat.
+    flat: bool,
     /// Its area, when SolidCraft gives it.
     area: Option<f64>,
     /// The diagonal of its box, when SolidCraft gives it.
@@ -3868,6 +3870,15 @@ struct Measured {
 }
 
 impl Measured {
+    /// How many faces it has, before merging when they are all flat. The kernel splits round
+    /// faces, so its number may hide a missing one there; it never splits a flat face.
+    fn unmerged_faces(&self) -> Option<u64> {
+        self.faces.map(|shown| match self.kernel_faces {
+            Some(held) if self.flat => shown.max(held),
+            _ => shown,
+        })
+    }
+
     /// Whether it encloses a volume: SolidCraft gives an open body none.
     fn is_solid(&self) -> bool {
         !self.unmeasured && self.closed.unwrap_or(self.volume != 0.0)
@@ -4890,6 +4901,12 @@ fn parse(value: &Value) -> Result<Eval, String> {
                 closed: body.get("closed").and_then(Value::as_bool),
                 faces: body.get("faces").and_then(Value::as_u64),
                 kernel_faces: body.pointer("/kernel/faces").and_then(Value::as_u64),
+                flat: body
+                    .get("face_types")
+                    .and_then(Value::as_object)
+                    .is_some_and(|types| {
+                        !types.is_empty() && types.keys().all(|kind| kind == "plane")
+                    }),
                 area: body.get("area_mm2").and_then(Value::as_f64),
                 size: size.filter(|size| size.is_finite()),
                 center,
@@ -5750,6 +5767,7 @@ mod tests {
                 closed: None,
                 faces: None,
                 kernel_faces: None,
+                flat: false,
                 area: None,
                 size: None,
                 center: None,
@@ -5766,6 +5784,7 @@ mod tests {
             closed: None,
             faces: None,
             kernel_faces: None,
+            flat: false,
             area: Some(area),
             size: Some(size),
             center: None,
@@ -7184,6 +7203,22 @@ mod cli_tests {
             split(serde_json::json!({"volume_mm3": 1.0, "faces": 6})),
             None
         );
+        // SolidCraft shows fewer faces of an open surface than it holds, because it merged
+        // neighbors. Only among flat faces is what it holds a count of the faces written.
+        let open = |types: serde_json::Value| {
+            let eval = parse(&serde_json::json!({"bodies": [
+                {"volume_mm3": null, "closed": false, "faces": 47, "face_types": types,
+                    "kernel": {"faces": 52, "shells": 1}},
+            ]}))
+            .unwrap();
+            super::Opened::of(&eval).open_faces
+        };
+        assert_eq!(open(serde_json::json!({"plane": 47})), Some(52));
+        assert_eq!(
+            open(serde_json::json!({"plane": 46, "cylinder": 1})),
+            Some(47)
+        );
+        assert_eq!(open(serde_json::Value::Null), Some(47));
     }
 
     #[test]
