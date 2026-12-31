@@ -57,9 +57,16 @@ pub(crate) fn by_browser_node(model: &mut Model, report: &mut Report) {
         })
         .filter_map(|record| Some(record.field("body")?.as_str()?.to_owned()))
         .collect();
+    let wrong = |body: &cadmpeg_ir::topology::Body| {
+        body.visible == Some(false) && shown.contains(body.id.as_str())
+    };
+    // Opening the bodies for writing drops the kept history rows.
+    if !model.ir.geometry.bodies.iter().any(wrong) {
+        return;
+    }
     let mut count = 0_usize;
     for body in &mut model.ir.geometry.bodies {
-        if body.visible == Some(false) && shown.contains(body.id.as_str()) {
+        if wrong(body) {
             body.visible = Some(true);
             count = count.saturating_add(1);
         }
@@ -879,6 +886,7 @@ pub(crate) mod tests {
 
     #[test]
     fn only_the_browser_hides_a_fusion_body() {
+        use crate::design_history::PROJECTION_CALLS;
         // The tool body is hidden; its record says what hides it.
         for (record, expected) in [
             (
@@ -913,8 +921,14 @@ pub(crate) mod tests {
                     .unwrap()],
                 );
             let mut report = Report::default();
+            let _ = model.ir.keep_history();
+            let before = PROJECTION_CALLS.with(std::cell::Cell::get);
             by_browser_node(&mut model, &mut report);
             assert_eq!(model.ir.geometry.bodies[1].visible, expected, "{record}");
+            // Only a changed body costs the kept history rows.
+            let _ = model.ir.keep_history();
+            let again = PROJECTION_CALLS.with(std::cell::Cell::get) - before;
+            assert_eq!(again, usize::from(expected == Some(true)), "{record}");
             assert_eq!(report.losses().len(), usize::from(expected == Some(true)));
         }
     }
