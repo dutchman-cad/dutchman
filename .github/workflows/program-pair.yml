@@ -1,0 +1,41 @@
+name: Program pair for a count (scratch)
+on:
+  push:
+    branches: [lane/linked-programs-2]
+permissions:
+  contents: read
+jobs:
+  pair:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    env:
+      PROGRAMS: >-
+        main-f8e20a57=f8e20a576437103b8860fa8607ca60d946bf772b
+        linked-86043b45=86043b45d44dc7768038ec348700a046f9f24858
+      CARGO_BUILD_JOBS: 3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build each the same way, one after the other
+        run: |
+          mkdir -p out
+          for pair in $PROGRAMS; do
+            side=${pair%%=*} commit=${pair#*=}
+            git checkout --quiet --force $commit
+            export DUTCHMAN_COMMIT=$commit
+            cargo build --release --locked -p dutchman --bin dutchman --config profile.release.lto=false --config profile.release.codegen-units=16
+            mkdir -p out/$side; cp target/release/dutchman out/$side/dutchman; echo $commit > out/$side/COMMIT
+            out/$side/dutchman --version
+            grep -q "$commit" out/$side/dutchman || { echo "::error::$side does not report $commit"; exit 1; }
+            if grep -q "$GITHUB_SHA" out/$side/dutchman; then echo "::error::$side reports the commit of this run"; exit 1; fi
+          done
+          cd out && sha256sum */dutchman | tee SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: programs
+          path: out
+          if-no-files-found: error
+          retention-days: 14
