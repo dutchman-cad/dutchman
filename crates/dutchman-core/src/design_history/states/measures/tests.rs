@@ -1008,6 +1008,12 @@ fn a_body_whose_direction_nothing_confirms_keeps_its_area() {
         "{area:?}"
     );
     assert!(area.declared);
+    // The ring reaches as far as both radii together.
+    let (low, high) = area.bounds.unwrap();
+    assert!(low
+        .iter()
+        .chain(&high)
+        .any(|at| (at.abs() - 12.0).abs() < 1e-6));
     // Two faces as stored, on one torus. SolidCraft gives a body with a torus no count to
     // compare, so only the area carries it.
     assert_eq!((area.faces, ring.faces), (Some((1, 2)), None));

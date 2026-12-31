@@ -349,8 +349,9 @@ fn same_shape(want: &MeasuredBody, got: &Replayed) -> bool {
     faces && volume && center
 }
 
-/// Whether a stored body without a volume agrees in its area and its face count. An area that
-/// doesn't agree says nothing: it can rest on a face whose direction nothing confirms.
+/// Whether a stored body without a volume agrees in its area, its face count, and its box: equal
+/// areas alone would also fit a body in another place. What doesn't agree says nothing: it can
+/// rest on a face whose direction nothing confirms.
 fn same_area(want: &MeasuredBody, got: &Replayed) -> bool {
     let (Some(area), Some(replayed)) = (want.area, got.area) else {
         return false;
@@ -359,9 +360,13 @@ fn same_area(want: &MeasuredBody, got: &Replayed) -> bool {
         (Some((joined, stored)), Some(faces)) => (joined..=stored).contains(&faces),
         _ => false,
     };
+    let place = area
+        .bounds
+        .is_some_and(|bounds| within(furthest(bounds, got.bounds), allowance(got.bounds)));
     let error = area.error.max(0.0);
     let share = crate::tolerances::STORED_AREA_RELATIVE * area.value.max(replayed);
     faces
+        && place
         && area.value > 0.0
         && within(error, crate::tolerances::STORED_AREA_ERROR * area.value)
         && within((area.value - replayed).abs(), share + error)
@@ -720,6 +725,7 @@ mod tests {
                     value: 600.0,
                     error: 1e-6,
                     declared: false,
+                    bounds: Some(bounds),
                     faces: Some((6, 6)),
                 }),
                 pieces: 1,
@@ -1024,6 +1030,7 @@ mod tests {
                     value: area,
                     error: 1e-6,
                     declared: true,
+                    bounds: Some(got.bounds),
                     faces: Some((5, 6)),
                 }),
                 ..want
@@ -1079,6 +1086,14 @@ mod tests {
         assert_eq!(with(&|got| got.all_faces = Some(4)), Agreement::Unknown);
         assert_eq!(with(&|got| got.all_faces = Some(7)), Agreement::Unknown);
         assert_eq!(with(&|got| got.all_faces = None), Agreement::Unknown);
+        // The same shape in another place, and one whose place isn't known.
+        assert_eq!(
+            with(&|got| got.bounds = cube_at(30.0).1.bounds),
+            Agreement::Unknown
+        );
+        let mut placeless = want.clone();
+        placeless.area.as_mut().unwrap().bounds = None;
+        assert_eq!(against(&[placeless], &[got]), Agreement::Unknown);
         // An area known this loosely agrees with another shape as well.
         let mut loose = want.clone();
         loose.area.as_mut().unwrap().error = 300.0;

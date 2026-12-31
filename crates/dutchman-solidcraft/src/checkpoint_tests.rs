@@ -1163,6 +1163,7 @@ fn steps_that_agree_only_in_area_stay_before_a_later_difference() {
                 value: area,
                 error: 1e-6,
                 declared: true,
+                bounds: Some(([0.0; 3], [10.0; 3])),
                 faces: Some((6, 6)),
             });
         }

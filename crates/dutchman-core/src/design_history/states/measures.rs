@@ -84,6 +84,8 @@ pub struct StoredArea {
     /// It rests on a face as the file states it, which nothing confirms. Such an area can show
     /// that a body is the same, never that it is another.
     pub declared: bool,
+    /// The body's box as cadmpeg gives it with that area, declared as well where the area is.
+    pub bounds: Option<Corners>,
     /// The number of its faces as in [`MeasuredBody::faces`], known also for a body with tori.
     pub faces: Option<(u64, u64)>,
 }
@@ -1382,6 +1384,7 @@ fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
                         value: area.value().value.get(),
                         error: area.numeric_error().get() + area.model_uncertainty().get(),
                         declared: area.reading() == Some(Reading::Declared),
+                        bounds: row.bbox().measured().map(|bounds| corners(bounds.value())),
                         faces: None,
                     });
                 let bounds = stored_box(row.bbox());
@@ -1399,6 +1402,14 @@ fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
     )
 }
 
+fn corners(value: &BoxValue) -> Corners {
+    let corner = |point: FinitePoint3| {
+        let point = point.get();
+        [point.x, point.y, point.z]
+    };
+    (corner(value.min), corner(value.max))
+}
+
 /// The box as far as it is known; `None` when it rests on a face orientation nothing confirms,
 /// because the body can then reach outside it.
 fn stored_box(quantity: &Quantity<BoxValue>) -> Option<StoredBox> {
@@ -1411,7 +1422,7 @@ fn stored_box(quantity: &Quantity<BoxValue>) -> Option<StoredBox> {
         let point = point.get();
         [point.x, point.y, point.z]
     };
-    let outer = (corner(value.min), corner(value.max));
+    let outer = corners(value);
     let inner = match value.kind {
         BoxKind::Tight => Some(outer),
         BoxKind::Conservative => value
