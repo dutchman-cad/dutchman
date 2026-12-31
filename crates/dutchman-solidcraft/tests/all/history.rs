@@ -34696,7 +34696,8 @@ fn a_parted_bar_and_a_later_cut(source: Option<&Model>, more: bool) -> Model {
         "at": {"kind": "input"}, "picks": {"kind": "unread"}}});
     let mut steps = vec![
         design_step(1, 10.0, json!({"kind": "new_body"})),
-        through(2, design_apply("cut", &[1])),
+        // A list that names the bar is refused, because its step ends in two bodies.
+        through(2, unread.clone()),
         through(3, unread),
     ];
     if more {
@@ -34876,14 +34877,15 @@ fn a_later_cut_that_reaches_both_pieces_of_a_parted_body_is_left_out() {
     let writer = SolidCraftWriter::new()
         .evaluator(std::sync::Arc::new(PartedBar))
         .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0));
-    for model in parted_bars(false) {
-        let why = assert_the_later_cut_is_left_out(&model, &writer);
-        // The long piece agrees, and the totals nearly do: only the short piece tells.
-        assert!(
-            why.contains("a body's volume is 990.000000 mm³, the original's 1000.000000 mm³"),
-            "{why}"
-        );
-    }
+    let [plain, fusion] = parted_bars(false);
+    let why = assert_the_later_cut_is_left_out(&plain, &writer);
+    // The long piece agrees, and the totals nearly do: only the short piece tells.
+    assert!(
+        why.contains("a body's volume is 990.000000 mm³, the original's 1000.000000 mm³"),
+        "{why}"
+    );
+    // The state stored after the slot lacks the short piece, so a Fusion history can end there.
+    assert_the_later_cut_is_left_out(&fusion, &writer);
 }
 
 /// A step after the cut that Dutchman doesn't map leaves no whole replay to compare. The state
@@ -34931,9 +34933,9 @@ fn solidcraft_leaves_out_a_later_cut_that_reaches_both_pieces_of_a_parted_body()
         return;
     };
     let writer = SolidCraftWriter::new().verification(Verification::With(cli.clone()));
-    for model in parted_bars(false) {
+    for (model, compared_whole) in parted_bars(false).into_iter().zip([true, false]) {
         let why = assert_the_later_cut_is_left_out(&model, &writer);
-        assert!(why.contains("replay differs ("), "{why}");
+        assert!(!compared_whole || why.contains("replay differs ("), "{why}");
         // The design shows the source's bodies: the long piece cut, and the short one whole.
         let mut found = volumes(&cli, &written_with(&model, &writer).0);
         found.sort_by(f64::total_cmp);
