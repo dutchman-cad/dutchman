@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use cadmpeg_core::text::NonBlankString;
-use cadmpeg_ir::brep::Topology;
+use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::transform::Transform;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};

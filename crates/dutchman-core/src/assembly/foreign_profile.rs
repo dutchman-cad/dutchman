@@ -10,8 +10,8 @@
 
 use std::collections::BTreeSet;
 
-use cadmpeg_ir::brep::Topology;
 use cadmpeg_ir::design::feature::{Feature, FeatureOperation};
+use cadmpeg_ir::document::Topology;
 use serde_json::Value;
 
 use super::picked_place;
@@ -40,7 +40,7 @@ impl Profile {
         let by = picked_place::read(extrude.native_options.get(picked_place::OPTION)?).ok()?;
         let profile = serde_json::to_value(&extrude.profile).ok()?;
         let faces = foreign_faces(&profile)?;
-        let held = stored.held_before(feature.id.as_str(), &faces)?;
+        let held = stored.faces_held_before(feature.id.as_str(), &faces)?;
         Some(Self { held, by })
     }
 

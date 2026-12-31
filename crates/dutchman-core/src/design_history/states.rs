@@ -1324,7 +1324,11 @@ impl<'a> StateIndex<'a> {
 
     /// The `faces` as the model holds them right before `feature`, with what bounds them and
     /// nothing else. `None` when a face is missing there, or when no stored state says.
-    pub(crate) fn held_before(&self, feature: &str, faces: &BTreeSet<&str>) -> Option<Topology> {
+    pub(crate) fn faces_held_before(
+        &self,
+        feature: &str,
+        faces: &BTreeSet<&str>,
+    ) -> Option<Topology> {
         let place = self.outputs.places.get(feature)?;
         let position = self.input_position(place)??;
         let (_, _, state) = bodies(self, place.scope, &position)?;
@@ -4736,7 +4740,7 @@ fn sample_records(records: &Topology, entity_names: Vec<Value>) -> Option<Value>
 
 /// The sampled geometry of `records`, whose entities have no names.
 pub(super) fn sampled(records: &Topology) -> Option<Value> {
-    sample_records(records, Vec::new(), None)
+    sample_records(records, Vec::new())
 }
 
 /// The fields of a face that sampling reads.
