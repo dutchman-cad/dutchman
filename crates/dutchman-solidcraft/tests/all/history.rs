@@ -34676,8 +34676,7 @@ const SHORT_CUT: &[[f64; 2]] = &[
 /// pieces. The state stored before that cut holds the long piece alone, and the design ends with
 /// only that piece cut. The replay's total is then 10 mm3 of 1000900 mm3 short, which is within
 /// what two exact measurements of one shape may differ by, but the short piece lacks 1 % of its
-/// own volume. The design says it was read from the
-/// same kind of file as `source`.
+/// own volume. The design says it was read from the same kind of file as `source`.
 fn a_parted_bar_and_a_later_cut(source: Option<&Model>) -> Model {
     use super::stored_states::{plate, together};
     let through = |n: u32, boolean: Value| {
