@@ -399,7 +399,11 @@ fn vertex_pick(input: &Value) -> Result<&Value, String> {
     else {
         return Err(refused.into());
     };
-    super::ops::refuse_stated(pick, &["target", "native", "witness", "resolved"], &[])?;
+    super::ops::refuse_stated(
+        pick,
+        &["target", "native", "witness", "resolved", "context"],
+        &[],
+    )?;
     if pick
         .get("resolved")
         .is_some_and(|v| !v.is_null() && v != &json!([]))
@@ -410,6 +414,9 @@ fn vertex_pick(input: &Value) -> Result<&Value, String> {
 }
 
 /// The signed distance of a limit's one stored vertex from the profile plane, along its normal.
+///
+/// A pick with a context is a vertex of another component. Its witness is in the coordinates of
+/// that component, so only the resolved position, which is in the step's own, places it.
 fn vertex_distance(limit: &Value, origin: [f64; 3], normal: [f64; 3]) -> Result<f64, String> {
     let refused = "its limit construction is not supported yet";
     let construction = payload(limit);
@@ -422,12 +429,16 @@ fn vertex_distance(limit: &Value, origin: [f64; 3], normal: [f64; 3]) -> Result<
         .get("inputs")
         .and_then(Value::as_array)
         .ok_or(refused)?;
-    let witnessed = inputs
+    let mut picks = inputs
         .iter()
         .filter_map(|input| input.pointer("/reference/value/picks/value"))
         .filter_map(Value::as_array)
-        .flatten()
-        .any(|pick| pick.pointer("/witness/point").is_some_and(|v| !v.is_null()));
+        .flatten();
+    let elsewhere = picks
+        .clone()
+        .any(|pick| pick.get("context").is_some_and(super::ops::stated));
+    let witnessed = !elsewhere
+        && picks.any(|pick| pick.pointer("/witness/point").is_some_and(|v| !v.is_null()));
     // Without a witness, only the position the source resolved the vertex to places it.
     let resolved = construction.get("resolved").filter(|v| !v.is_null());
     if !witnessed && resolved.is_none() {
@@ -455,9 +466,10 @@ fn vertex_distance(limit: &Value, origin: [f64; 3], normal: [f64; 3]) -> Result<
             .and_then(super::json::vector)
             .ok_or(refused)?
     } else {
-        if pick
-            .and_then(|pick| pick.get("witness"))
-            .is_some_and(|v| !v.is_null())
+        if !elsewhere
+            && pick
+                .and_then(|pick| pick.get("witness"))
+                .is_some_and(|v| !v.is_null())
         {
             return Err(refused.into());
         }
@@ -3044,6 +3056,35 @@ mod vertex_tests {
             &|c| c["resolved_in"] = json!({"test:design:configuration#1":{"x":0,"y":0,"z":1}})
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_vertex_of_another_component_is_where_the_step_resolved_it() {
+        let run = |context: Value, resolved: Value| {
+            let mut limit = point(99.0);
+            let pick = &mut limit["value"]["inputs"][0]["reference"]["value"]["picks"]["value"][0];
+            pick["target"] = json!({"kind":"native","value":{}});
+            pick["context"] = context;
+            limit["value"]["resolved"] = resolved;
+            let span = json!({"kind":"between","start":{"kind":"at_origin"},"end":limit});
+            vertex_span(&span, [0.0; 3], [0.0, 0.0, 1.0], false)
+        };
+        let occurrence = json!({"kind":"occurrence","value":[
+            {"occurrence":{"kind":"occurrence","value":"test:model:occurrence#2"}}]});
+        let resolved = json!({"x":7.0,"y":-4.0,"z":13.0});
+        // A SolidWorks part made in an assembly picks through that assembly.
+        let assembly = json!({"kind":"in_context","value":{
+            "assembly":{"definition":"test:model:product-definition#1"}}});
+        for context in [occurrence.clone(), assembly] {
+            let (mapped, _) = run(context, resolved.clone()).unwrap();
+            assert_eq!(mapped["end"]["value"]["value"], 13.0);
+        }
+        // The witness is in the other component's coordinates, so it is no substitute.
+        let why = run(occurrence, Value::Null).unwrap_err();
+        assert_eq!(why, NO_VERTEX_POSITION);
+        // The witness of a vertex of the step's own component still comes first.
+        let (mapped, _) = run(Value::Null, resolved).unwrap();
+        assert_eq!(mapped["end"]["value"]["value"], 99.0);
     }
 
     #[test]
