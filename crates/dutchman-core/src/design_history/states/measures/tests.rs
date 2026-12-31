@@ -1003,10 +1003,7 @@ fn a_body_whose_direction_nothing_confirms_keeps_its_area() {
     let area = ring.area.unwrap();
     // 4 pi^2 times both radii, whichever side each of the two faces lies on.
     let whole = 4.0 * std::f64::consts::PI.powi(2) * 9.0 * 3.0;
-    assert!(
-        (area.value - whole).abs() <= area.error + 1e-9 * whole,
-        "{area:?}"
-    );
+    assert!((area.value - whole).abs() <= 1e-6 * whole, "{area:?}");
     assert!(area.declared);
     // The ring reaches as far as both radii together.
     let (low, high) = area.bounds.unwrap();
@@ -1020,7 +1017,7 @@ fn a_body_whose_direction_nothing_confirms_keeps_its_area() {
     // A body with a volume has its area as well, and nothing in it is in doubt.
     let found = super::measure(&ir, ir.geometry.clone());
     let area = found[0].area.unwrap();
-    assert!((area.value - 600.0).abs() <= area.error + 1e-6);
+    assert!((area.value - 600.0).abs() <= 1e-6);
     assert!(!area.declared && found[0].volume.is_some());
     assert_eq!((area.faces, found[0].faces), (Some((6, 6)), Some((6, 6))));
 }

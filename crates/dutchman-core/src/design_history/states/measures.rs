@@ -74,13 +74,12 @@ pub struct StoredBox {
 }
 
 /// The area of a stored body. cadmpeg gives one also where it can't confirm which side of a
-/// face's edges the face lies on, and then gives the body no volume.
+/// face's edges the face lies on, and then gives the body no volume. The error it states is left
+/// out: it is a bound, and no area is taken to agree because of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StoredArea {
     /// In square millimeters.
     pub value: f64,
-    /// The error stated for it, in square millimeters.
-    pub error: f64,
     /// It rests on a face as the file states it, which nothing confirms. Such an area can show
     /// that a body is the same, never that it is another.
     pub declared: bool,
@@ -1382,7 +1381,6 @@ fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
                     .and_then(Quantity::measured)
                     .map(|area| StoredArea {
                         value: area.value().value.get(),
-                        error: area.numeric_error().get() + area.model_uncertainty().get(),
                         declared: area.reading() == Some(Reading::Declared),
                         bounds: row.bbox().measured().map(|bounds| corners(bounds.value())),
                         faces: None,

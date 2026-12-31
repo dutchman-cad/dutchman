@@ -363,13 +363,8 @@ fn same_area(want: &MeasuredBody, got: &Replayed) -> bool {
     let place = area
         .bounds
         .is_some_and(|bounds| within(furthest(bounds, got.bounds), allowance(got.bounds)));
-    let error = area.error.max(0.0);
     let share = crate::tolerances::STORED_AREA_RELATIVE * area.value.max(replayed);
-    faces
-        && place
-        && area.value > 0.0
-        && within(error, crate::tolerances::STORED_AREA_ERROR * area.value)
-        && within((area.value - replayed).abs(), share + error)
+    faces && place && area.value > 0.0 && within((area.value - replayed).abs(), share)
 }
 
 /// Whether every stored body has a replayed body of its own that nothing tells apart from it,
@@ -723,7 +718,6 @@ mod tests {
                 centroid: Some(([x + 5.0, 5.0, 5.0], 1e-6)),
                 area: Some(StoredArea {
                     value: 600.0,
-                    error: 1e-6,
                     declared: false,
                     bounds: Some(bounds),
                     faces: Some((6, 6)),
@@ -1028,7 +1022,6 @@ mod tests {
                 centroid: None,
                 area: Some(StoredArea {
                     value: area,
-                    error: 1e-6,
                     declared: true,
                     bounds: Some(got.bounds),
                     faces: Some((5, 6)),
@@ -1094,10 +1087,6 @@ mod tests {
         let mut placeless = want.clone();
         placeless.area.as_mut().unwrap().bounds = None;
         assert_eq!(against(&[placeless], &[got]), Agreement::Unknown);
-        // An area known this loosely agrees with another shape as well.
-        let mut loose = want.clone();
-        loose.area.as_mut().unwrap().error = 300.0;
-        assert_eq!(against(&[loose], &[got]), Agreement::Unknown);
         let mut unread = want;
         unread.area.as_mut().unwrap().faces = None;
         assert_eq!(against(&[unread], &[got]), Agreement::Unknown);
