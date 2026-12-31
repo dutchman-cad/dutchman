@@ -7,6 +7,9 @@
 
 mod uv;
 
+#[cfg(test)]
+pub(super) mod pick_tests;
+
 use dutchman_core::AppearanceLoss;
 use serde_json::{json, Value};
 
@@ -165,6 +168,7 @@ fn planar_pick(
         return surface
             .get("geometry")
             .and_then(|geometry| uv::point(ctx, face, geometry))
+            .map(|point| unique_point(ctx, body, face, point))
             .and_then(|point| placed(body, point))
             .map(|point| (point, tilted, Some(placed_face)))
             .ok_or_else(|| {
@@ -176,10 +180,16 @@ fn planar_pick(
                 .to_owned()
             });
     }
-    let tilted = flat_face(face_normal, normal, slanted)?;
-    point_on(ctx, face)
-        .map(|point| (point, tilted, placed_normal(body, face_normal)))
-        .ok_or_else(|| "its face has no resolved planar interior point".to_owned())
+    let unresolved = "its face has no resolved planar interior point";
+    let point = point_on(ctx, face).ok_or(unresolved)?;
+    let Some(placed_face) = placed_normal(body, face_normal) else {
+        // Without a placement that can be read, the pick stays as the face states it.
+        return Ok((point, flat_face(face_normal, normal, slanted)?, None));
+    };
+    let tilted = flat_face(placed_face, normal, slanted)?;
+    placed(body, unique_point(ctx, body, face, point))
+        .map(|point| (point, tilted, Some(placed_face)))
+        .ok_or_else(|| unresolved.to_owned())
 }
 
 /// The surface an extrude ends at.
@@ -257,6 +267,7 @@ pub(super) fn end_pick(
         return Err("a curved terminating face shared by multiple earlier bodies is not supported yet; select a face on one body".to_owned());
     }
     uv::point(ctx, face, geometry)
+        .map(|point| unique_point(ctx, body, face, point))
         .and_then(|point| placed(body, point))
         .map(|point| (point, EndSurface::Curved))
         .ok_or_else(|| "its curved terminating face has no resolved interior trim point".to_owned())
@@ -1052,6 +1063,172 @@ pub(super) fn placed(body: &Value, p: V3) -> Option<V3> {
     out.iter().all(|v| v.is_finite()).then_some(out)
 }
 
+/// The one known owner of a resolved face. Shared topology does not identify an occurrence.
+pub(super) fn owner<'a>(ctx: &Context<'a>, face: &Value) -> Option<&'a Value> {
+    let face_id = face.get("id")?.as_str()?;
+    let mut owners = ctx.named_bodies.iter().filter_map(|(id, _)| {
+        if ctx.removed_bodies.contains(id)
+            || ctx.combined_bodies.contains(id)
+            || ctx.body_aliases.contains(id)
+        {
+            return None;
+        }
+        let body = ctx.row("bodies", id)?;
+        faces(ctx, body)
+            .iter()
+            .any(|f| f.get("id").and_then(Value::as_str) == Some(face_id))
+            .then_some(body)
+    });
+    let body = owners.next()?;
+    owners.next().is_none().then_some(body)
+}
+
+/// Keep today's local point unless another known face may hold it. Alternatives must be
+/// proven inside the own trim, with the same clearance as appearance picks. Incomplete
+/// competing geometry can prevent a new pick, but never refuses the feature.
+pub(super) fn unique_point(ctx: &Context, body: &Value, face: &Value, point: V3) -> V3 {
+    unique_mapped_point(ctx, body, face, point, &|p| Some(p))
+}
+
+/// Compare a stated pre-thread radius while sampling the final face's trim. The mapping
+/// changes only radius, preserving the proven interior angle and height of the band.
+pub(super) fn unique_mapped_point(
+    ctx: &Context,
+    body: &Value,
+    face: &Value,
+    point: V3,
+    map: &dyn Fn(V3) -> Option<V3>,
+) -> V3 {
+    let Some(geometry) = face
+        .get("surface")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.row("surfaces", id))
+        .and_then(|s| s.get("geometry"))
+    else {
+        return point;
+    };
+    let Some(others) = obstacles(ctx, Some(body), Some(face)) else {
+        return point;
+    };
+    let unique = |local_point| {
+        map(local_point)
+            .and_then(|p| placed(body, p))
+            .is_some_and(|p| others.excludes(ctx, p))
+    };
+    if unique(point) {
+        return point;
+    }
+    uv::point_where(ctx, face, geometry, &unique).unwrap_or(point)
+}
+
+/// Known competing trims, retained once for a bounded candidate search.
+pub(super) struct Obstacles<'a> {
+    faces: Vec<(&'a Value, &'a Value, &'a Value)>,
+    remaining: std::cell::Cell<usize>,
+}
+
+impl Obstacles<'_> {
+    pub(super) fn excludes(&self, ctx: &Context, world: V3) -> bool {
+        self.faces.iter().all(|(body, face, geometry)| {
+            let remaining = self.remaining.get();
+            if remaining == 0 {
+                return false;
+            }
+            self.remaining.set(remaining - 1);
+            local(body, world).is_some_and(|p| !uv::holds(ctx, face, geometry, p))
+        })
+    }
+}
+
+pub(super) fn obstacles<'a>(
+    ctx: &Context<'a>,
+    body: Option<&Value>,
+    face: Option<&Value>,
+) -> Option<Obstacles<'a>> {
+    // These bodies have no resolved current face rows to compare. Do not claim uniqueness
+    // by silently ignoring them or inspecting final bodies not yet built at this step.
+    if !ctx.generated_bodies.is_empty()
+        || ctx.unnamed()
+        || !ctx.hidden_surfaces.is_empty()
+        || !ctx.unnamed_mirror_copies.is_empty()
+        || ctx.named_bodies.len() > 10_000
+    {
+        return None;
+    }
+    let mut others = Vec::new();
+    for (id, _) in &ctx.named_bodies {
+        if ctx.removed_bodies.contains(id)
+            || ctx.combined_bodies.contains(id)
+            || ctx.body_aliases.contains(id)
+        {
+            continue;
+        }
+        let other_body = ctx.row("bodies", id)?;
+        let faces = faces(ctx, other_body);
+        if faces.is_empty() {
+            return None;
+        }
+        for other_face in faces {
+            if body.is_some_and(|b| other_body.get("id") == b.get("id"))
+                && face.is_some_and(|f| other_face.get("id") == f.get("id"))
+            {
+                continue;
+            }
+            let geometry = ctx
+                .row("surfaces", other_face.get("surface")?.as_str()?)?
+                .get("geometry")?;
+            if others.len() >= 10_000 {
+                return None;
+            }
+            others.push((other_body, other_face, geometry));
+        }
+    }
+    Some(Obstacles {
+        faces: others,
+        remaining: std::cell::Cell::new(65_536),
+    })
+}
+
+/// Inverse of a stated affine body placement, for testing a model-space pick in its trim.
+fn local(body: &Value, point: V3) -> Option<V3> {
+    use super::sketch::cross;
+    let Some(transform) = body.get("transform").filter(|t| !t.is_null()) else {
+        return Some(point);
+    };
+    let rows = transform.as_array()?;
+    if rows.len() < 3 {
+        return None;
+    }
+    for row in rows.iter().take(3) {
+        if row.as_array()?.len() < 4 {
+            return None;
+        }
+    }
+    let origin = placed(body, [0.0; 3])?;
+    let direction = |p| {
+        let p = placed(body, p)?;
+        Some([p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]])
+    };
+    let x = direction([1.0, 0.0, 0.0])?;
+    let y = direction([0.0, 1.0, 0.0])?;
+    let z = direction([0.0, 0.0, 1.0])?;
+    let determinant = dot(x, cross(y, z));
+    if !determinant.is_finite() || determinant == 0.0 {
+        return None;
+    }
+    let d = [
+        point[0] - origin[0],
+        point[1] - origin[1],
+        point[2] - origin[2],
+    ];
+    let p = [
+        dot(d, cross(y, z)) / determinant,
+        dot(d, cross(z, x)) / determinant,
+        dot(d, cross(x, y)) / determinant,
+    ];
+    p.iter().all(|v| v.is_finite()).then_some(p)
+}
+
 // Import naming may only see surviving bodies (for example, a stored feature
 // imported before its unwritable sibling). Absence of a name is not itself a
 // proof of omission: use the same bounded restatement proof as import_names.
@@ -1745,6 +1922,91 @@ mod tests {
 
     fn historical() -> Value {
         json!({"kind": "historical", "value": {"state": "st", "faces": ["face"], "native": "n"}})
+    }
+
+    #[test]
+    fn own_face_point_for_historical_extrude_picks_avoids_other_parts_and_holes() {
+        for hole in [false, true] {
+            let mut m = input_face([
+                [0.0, 0.0, 5.0],
+                [20.0, 0.0, 5.0],
+                [20.0, 20.0, 5.0],
+                [0.0, 20.0, 5.0],
+            ]);
+            if hole {
+                let inner = input_face([
+                    [5.0, 5.0, 5.0],
+                    [15.0, 5.0, 5.0],
+                    [15.0, 15.0, 5.0],
+                    [5.0, 15.0, 5.0],
+                ]);
+                for (n, row) in inner["feature_input_topologies"][0]["edge_geometry"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .enumerate()
+                {
+                    let mut row = row.clone();
+                    row["edge"] = json!(format!("inner{n}"));
+                    m["feature_input_topologies"][0]["edge_geometry"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(row);
+                }
+            }
+            let feature = json!({"id":"f"});
+            let selection = historical();
+            let today = pick(
+                &Context::testing(&m),
+                &feature,
+                Some(&selection),
+                [0.0, 0.0, 1.0],
+                true,
+            )
+            .unwrap()
+            .0;
+            let mut other = pick_tests::model();
+            let bounds = if hole {
+                [
+                    today[0] - 1.0,
+                    today[1] - 1.0,
+                    today[0] + 1.0,
+                    today[1] + 1.0,
+                ]
+            } else {
+                [5.0, 5.0, 15.0, 15.0]
+            };
+            pick_tests::plate(&mut other, "other", &[bounds]);
+            other["feature_input_topologies"] = m["feature_input_topologies"].clone();
+            let ctx = pick_tests::known(&other);
+            for end in [false, true] {
+                let p = if end {
+                    end_pick(&ctx, &feature, Some(&selection), [0.0, 0.0, 1.0], true)
+                        .unwrap()
+                        .0
+                } else {
+                    pick(&ctx, &feature, Some(&selection), [0.0, 0.0, 1.0], true)
+                        .unwrap()
+                        .0
+                };
+                assert_ne!(p, today);
+                assert_eq!(p[2], 5.0);
+                assert!(
+                    p[0] > 0.0 && p[0] < 20.0 && p[1] > 0.0 && p[1] < 20.0,
+                    "{p:?}"
+                );
+                assert!(
+                    p[0] < bounds[0] || p[0] > bounds[2] || p[1] < bounds[1] || p[1] > bounds[3],
+                    "{p:?}"
+                );
+                if hole {
+                    assert!(
+                        !(p[0] > 5.0 && p[0] < 15.0 && p[1] > 5.0 && p[1] < 15.0),
+                        "{p:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

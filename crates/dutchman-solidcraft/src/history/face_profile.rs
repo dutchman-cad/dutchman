@@ -933,7 +933,71 @@ pub(super) fn planar_face(
     };
     let (origin, normal) = plane(std::slice::from_ref(face), &samples(face))
         .map_err(|_| "an extrude face that is not planar is not supported yet".to_owned())?;
-    Ok((planar_point(face, origin, normal)?, normal))
+    let today = planar_point(face, origin, normal)?;
+    let point = unique_historical_point(feature, value, ctx, today, |accept| {
+        planar_point_where(face, origin, normal, true, Some(accept)).ok()
+    });
+    Ok((point, normal))
+}
+
+/// Compare picks in an input state's model frame with its other proven faces and all
+/// known body placements. Unknown trims prevent a replacement, never refuse the step.
+pub(super) fn unique_historical_point(
+    feature: &Value,
+    value: &Value,
+    ctx: &Context,
+    today: V3,
+    choose: impl FnOnce(&dyn Fn(V3) -> bool) -> Option<V3>,
+) -> V3 {
+    let prepare = || {
+        let [own] = value.get("faces")?.as_array()?.as_slice() else {
+            return None;
+        };
+        let state_id = value.get("state")?.as_str()?;
+        let state = ctx.whole(ctx.row("feature_input_topologies", state_id)?);
+        if state.get("input_of") != feature.get("id") {
+            return None;
+        }
+        let members = state
+            .get("faces")?
+            .as_array()
+            .filter(|f| f.len() <= FACES)?;
+        let mut other_faces = Vec::new();
+        for id in members.iter().filter(|id| *id != own) {
+            let one = json!({"state":state_id,"faces":[id]});
+            other_faces.push(input_face(feature, &one, ctx).ok()?);
+        }
+        // Only skip a current face when its identity also states one owner. Do not
+        // infer an old face's placement from a similar-looking final face.
+        let current = ctx.row("faces", own.as_str()?);
+        let body = current.and_then(|face| super::faces::owner(ctx, face));
+        let obstacles = super::faces::obstacles(ctx, body, current)?;
+        Some((other_faces, obstacles))
+    };
+    let Some((other_faces, obstacles)) = prepare() else {
+        return today;
+    };
+    let unique = |p| {
+        obstacles.excludes(ctx, p)
+            && other_faces.iter().all(|face| match face {
+                InputFace::Flat(face) => {
+                    let distance = dot(sub(p, face.point), face.normal).abs();
+                    distance > NEAR || !face.may_hold(p)
+                }
+                InputFace::Round(_, cylinder) => {
+                    let delta = sub(p, cylinder.origin);
+                    let height = dot(delta, cylinder.axis);
+                    let radial = norm(sub(delta, scale(cylinder.axis, height)));
+                    (radial - cylinder.radius).abs() > NEAR
+                        || height < cylinder.low - NEAR
+                        || height > cylinder.high + NEAR
+                }
+            })
+    };
+    if unique(today) {
+        return today;
+    }
+    choose(&unique).unwrap_or(today)
 }
 
 const STOP: &str = "a to-shape sweep ending on multiple faces, or without a unique first target face, is not supported yet";
@@ -1562,6 +1626,20 @@ impl EntryFace {
             })
     }
 
+    /// Conservative membership for competing picks: sampled boundaries and their
+    /// chord-error bands may belong to this face, even when `contains` cannot prove it.
+    fn may_hold(&self, point: V3) -> bool {
+        let d = sub(point, self.proof.origin);
+        let p = [dot(d, self.proof.x), dot(d, self.proof.y)];
+        self.rings.iter().filter(|ring| inside(ring, p)).count() % 2 == 1
+            || self.rings.iter().any(|ring| {
+                ring.iter()
+                    .zip(ring.iter().cycle().skip(1))
+                    .take(ring.len())
+                    .any(|(a, b)| segment_distance(p, *a, *b) <= self.sagitta + NEAR)
+            })
+    }
+
     pub(super) fn pending_at(
         mut self,
         direction: V3,
@@ -1785,6 +1863,16 @@ fn planar_point_with_clearance(
     normal: V3,
     deep: bool,
 ) -> Result<V3, String> {
+    planar_point_where(face, origin, normal, deep, None)
+}
+
+fn planar_point_where(
+    face: &Boundary,
+    origin: V3,
+    normal: V3,
+    deep: bool,
+    accept: Option<&dyn Fn(V3) -> bool>,
+) -> Result<V3, String> {
     let helper = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
         .into_iter()
         .min_by(|a, b| dot(*a, normal).abs().total_cmp(&dot(*b, normal).abs()))
@@ -1792,6 +1880,9 @@ fn planar_point_with_clearance(
     let x = unit(cross(helper, normal)).ok_or("its face has no plane")?;
     let y = unit(cross(normal, x)).ok_or("its face has no plane")?;
     let rings = planar_rings(face, origin, normal, x, y)?;
+    let accepted = |p: [f64; 2]| {
+        accept.is_none_or(|accept| accept(add(origin, add(scale(x, p[0]), scale(y, p[1])))))
+    };
     let inside_face = |p: [f64; 2]| rings.iter().filter(|ring| inside(ring, p)).count() % 2 == 1;
     let clearance = |p: [f64; 2]| {
         rings
@@ -1836,7 +1927,7 @@ fn planar_point_with_clearance(
                 continue;
             }
             let room = clearance(centre) - if deep { chord_error } else { 0.0 };
-            if room > 1e-3 && best.is_none_or(|(_, most)| room > most) {
+            if room > 1e-3 && best.is_none_or(|(_, most)| room > most) && accepted(centre) {
                 best = Some((centre, room));
             }
         }
@@ -1854,7 +1945,7 @@ fn planar_point_with_clearance(
             }
             let room = clearance(centre) - if deep { chord_error } else { 0.0 };
             let minimum = 1e-3 + if deep { 0.0 } else { chord_error };
-            if room > minimum && best.is_none_or(|(_, most)| room > most) {
+            if room > minimum && best.is_none_or(|(_, most)| room > most) && accepted(centre) {
                 best = Some((centre, room));
             }
         }
@@ -2442,6 +2533,22 @@ pub(super) fn cylinder_end(
         ),
         scale(radial, cylinder.radius),
     );
+    let point = unique_historical_point(feature, value, ctx, point, |accept| {
+        (1..32)
+            .map(|n| {
+                add(
+                    add(
+                        cylinder.origin,
+                        scale(
+                            cylinder.axis,
+                            cylinder.low + (cylinder.high - cylinder.low) * f64::from(n) / 32.0,
+                        ),
+                    ),
+                    scale(radial, cylinder.radius),
+                )
+            })
+            .find(|p| accept(*p))
+    });
     face.area = TAU * cylinder.radius * (cylinder.high - cylinder.low);
     ctx.terminal_faces.push(wall_proof(point, face.clone()));
     Ok(point)

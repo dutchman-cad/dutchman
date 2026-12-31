@@ -99,6 +99,12 @@ to lose: the report says, at Info level, “This part holds an imported solid; t
 feature history to bring over”. A part made only of stored geometry is geometry without
 history, with no flattened-history warning.
 
+Extrusions that start or end at a face and cosmetic threads identify that face by an interior
+point. When that point also lies on another known face, Dutchman searches the selected face's
+trim for a point that belongs only to it, accounting for part placements and holes. It keeps
+an existing unique point unchanged. If the bounded search cannot establish a unique point,
+it keeps the original pick; this ambiguity alone does not refuse the step.
+
 A Fusion Base Feature is imported as its body stood right after it, when a later step moved
 faces of the body. Such a step keeps the identities of the faces, so their surfaces are compared.
 When no stored state shows the body before a step that moves it or its faces, the Base Feature
