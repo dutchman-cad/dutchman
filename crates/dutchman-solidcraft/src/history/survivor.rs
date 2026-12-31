@@ -121,7 +121,8 @@ impl Named {
         if !history.unstated_operands().is_empty() {
             return None;
         }
-        let (rows, bodies) = Self::name(earlier, &held, &gone, ctx)?;
+        let stated = history.stated_bodies();
+        let (rows, bodies) = Self::name(earlier, &held, &gone, &stated, ctx)?;
         let targets = in_order(feature, None, &rows, &bodies, ctx)?;
         // A sheet beside the solids has no name to look for.
         if targets.len() != held.len() {
@@ -154,10 +155,14 @@ impl Named {
 
     /// The features `earlier` and the bodies they name now. `None` when there are no such
     /// bodies, or when one of a step's bodies is not taken in by the join: then it matters which.
+    /// None gets a name of `stated`, those the features state. The body of such a name may be used
+    /// up by now, but the features up to there would find two of that name. They use no other
+    /// names, as [`Self::find`] has checked.
     fn name(
         earlier: &[Value],
         held: &BTreeSet<&str>,
         gone: &BTreeSet<String>,
+        stated: &BTreeSet<String>,
         ctx: &Context,
     ) -> Option<(Vec<Value>, Given)> {
         let mut rows = earlier.to_vec();
@@ -177,6 +182,7 @@ impl Named {
             for id in &made.bodies {
                 let name = made_together::numbered(|name| {
                     !ctx.body_name_taken(name)
+                        && !stated.contains(name)
                         && !made_together::source_name(name, ctx)
                         && !bodies.iter().any(|(_, given)| given == name)
                 })?;
@@ -736,9 +742,13 @@ mod tests {
     }
 
     /// Step 1 makes the left and right blocks together, step 2 the low one, written as `low`, and
-    /// step 3 joins them all into the low one. Then `check` sees what step 4, which picks the low
-    /// block, starts from.
-    fn joined_into_the_last(low: &Value, check: impl FnOnce(&mut Context, &[Value], &Blocks)) {
+    /// step 3, after the features `between`, joins them all into the low one. Then `check` sees
+    /// what step 4, which picks the low block, starts from.
+    fn joined_into_the_last(
+        low: &Value,
+        between: &[Value],
+        check: impl FnOnce(&mut Context, &[Value], &Blocks),
+    ) {
         let first = [("left", -50.0), ("right", 50.0)];
         let [left, right] = first;
         let source = stored(&[
@@ -781,17 +791,19 @@ mod tests {
         if !low.is_null() {
             history.features[1] = low.clone();
         }
+        history.features.extend(between.iter().cloned());
+        let at = history.features.len();
         history
             .features
             .push(json!({"id": 3, "type": "extrude", "operation": "join"}));
         let join = &model["features"][2];
-        keep(join, 2, &mut ctx, &mut history, &[], &mut host);
+        keep(join, at, &mut ctx, &mut history, &[], &mut host);
         check(&mut ctx, &history.features, &host);
     }
 
     #[test]
     fn a_step_on_the_one_body_left_after_the_join_still_finds_it() {
-        joined_into_the_last(&Value::Null, |ctx, rows, _| {
+        joined_into_the_last(&Value::Null, &[], |ctx, rows, _| {
             assert_eq!(rows[0]["body_names"], json!(["Body 2", "Body 3"]));
             assert_eq!(rows[2]["targets"], json!(["Body 1", "Body 2", "Body 3"]));
             assert!(ctx.body_name_taken("Body 2") && ctx.body_name_taken("Body 3"));
@@ -809,10 +821,26 @@ mod tests {
     }
 
     #[test]
+    fn a_body_named_at_a_join_gets_no_name_an_earlier_step_used_up() {
+        // The tool is gone before the join, but both its steps come after step 1.
+        let between = [
+            json!({"id": 8, "type": "extrude", "operation": "new_body",
+                "body_names": ["Body 2"]}),
+            json!({"id": 9, "type": "combine", "target": "Body 1", "tools": ["Body 2"],
+                "operation": "cut", "keep_tools": false}),
+        ];
+        joined_into_the_last(&Value::Null, &between, |ctx, rows, _| {
+            assert!(!ctx.body_name_taken("Body 2"));
+            assert_eq!(rows[0]["body_names"], json!(["Body 3", "Body 4"]));
+            assert_eq!(rows[4]["targets"], json!(["Body 1", "Body 3", "Body 4"]));
+        });
+    }
+
+    #[test]
     fn a_join_stays_as_it_is_where_the_body_solidcraft_keeps_is_not_known() {
         // The order in which the steps made the bodies says nothing of a sheet metal base.
         let base = json!({"id": 2, "type": "sheet_base", "body_names": ["Body 1"]});
-        joined_into_the_last(&base, |_, rows, host| {
+        joined_into_the_last(&base, &[], |_, rows, host| {
             assert_eq!(rows[0].get("body_names"), None);
             assert_eq!(rows[2].get("targets"), None);
             assert_eq!(host.asked, [0, 0]);

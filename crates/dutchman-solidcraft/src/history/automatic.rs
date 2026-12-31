@@ -26,7 +26,7 @@ fn unnamed_producer(feature: &Value) -> bool {
 
 impl History {
     /// The names its features state for the bodies they make.
-    fn stated_bodies(&self) -> BTreeSet<String> {
+    pub(super) fn stated_bodies(&self) -> BTreeSet<String> {
         self.features
             .iter()
             .filter_map(|feature| feature.get("body_names").and_then(Value::as_array))
