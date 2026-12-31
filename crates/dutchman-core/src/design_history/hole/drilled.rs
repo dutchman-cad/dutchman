@@ -23,28 +23,27 @@ struct Walls {
 
 /// Refuses unless every new face of the changed body belongs to the hole of `row`, every
 /// position of the hole has its bore there, and no body that the states leave out has a wall
-/// like it.
+/// like it. The bore has the size of the row, or else `minor`, the minor diameter of the hole's
+/// cosmetic thread: the row keeps the drill size where the wall has the thread's.
 pub(super) fn prove(
     row: &Map<String, Value>,
     change: &HoleChange,
     sketches: &Sketches<'_>,
+    minor: Option<f64>,
 ) -> Result<(), String> {
-    let walls = Walls::of(row, sketches)?;
-    let bored = |axis: &([f64; 3], [f64; 3])| {
-        change
-            .new_faces
-            .iter()
-            .any(|face| cylinder(face, axis, &[walls.bore]))
-    };
-    if !walls.axes.iter().all(bored)
-        || !change
-            .new_faces
-            .iter()
-            .all(|face| walls.has(face) || walls.floor(face))
-    {
+    let mut walls = Walls::of(row, sketches)?;
+    let left_out = |walls: &Walls| change.omitted_faces.iter().any(|face| walls.has(face));
+    let mut beside = left_out(&walls);
+    let mut found = walls.made(&change.new_faces);
+    if let Some(minor) = minor.filter(|_| !found) {
+        walls.bore = minor / 2.0;
+        found = walls.made(&change.new_faces);
+        beside |= left_out(&walls);
+    }
+    if !found {
         return Err("the new faces of the one stored body that changed are not cylinders and cones of the hole's size on its axis".into());
     }
-    if change.omitted_faces.iter().any(|face| walls.has(face)) {
+    if beside {
         return Err(
             "a body that its stored states leave out has a wall of the hole's size on its axis too"
                 .into(),
@@ -93,6 +92,14 @@ impl Walls {
             head,
             half_angles: entry.into_iter().chain(tip).map(|a| a / 2.0).collect(),
         })
+    }
+
+    /// Whether `faces` are the hole's and no others, with its bore at every position.
+    fn made(&self, faces: &[Value]) -> bool {
+        self.axes
+            .iter()
+            .all(|axis| faces.iter().any(|face| cylinder(face, axis, &[self.bore])))
+            && faces.iter().all(|face| self.has(face) || self.floor(face))
     }
 
     /// Whether `face` is one of the hole's cylinders or cones.

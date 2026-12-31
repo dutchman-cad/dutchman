@@ -409,7 +409,7 @@ pub(super) fn project(
         row.insert("taper_angle".to_owned(), json!(binder.angle(taper)?));
     }
     if let Some(change) = change {
-        drilled::prove(&row, change, sketches)
+        drilled::prove(&row, change, sketches, cosmetic_minor(operation))
             .map_err(|reason| format!("{UNSTATED_TARGET}; {reason}"))?;
         row.insert(
             "targets".to_owned(),
@@ -1586,6 +1586,18 @@ fn extent(
         Some("native" | "unread") => Ok(ends("unresolved")),
         _ => Err("its extent is malformed".to_owned()),
     }
+}
+
+/// The minor diameter of the hole's thread, when the design states it as a plain value and says
+/// that the thread isn't modeled.
+fn cosmetic_minor(operation: &Value) -> Option<f64> {
+    let thread = operation.get("thread")?;
+    if literal(thread.get("modeled")?)?.as_bool()? {
+        return None;
+    }
+    literal(thread.get("minor_diameter")?)?
+        .as_f64()
+        .filter(|diameter| diameter.is_finite() && *diameter > 0.0)
 }
 
 /// The thread a hole carries, as the row's specification. A tapped hole's designation is the

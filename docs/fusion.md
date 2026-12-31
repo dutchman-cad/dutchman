@@ -588,6 +588,7 @@ another sketch's plane or axis is not supported yet.
 A tapped hole with a cosmetic thread is written with the thread's minor diameter, not the drill size
 typed in the hole's dialog, when the finished part or the state stored right after the hole has a
 wall of that size and none of the drill size; see [hole history](history.md).
+Where the file does not name the drilled body, new walls of either size identify it.
 
 A hole that names only some of the bodies it could drill is written with those bodies, on
 SolidCraft 0.69 or newer; older targets retain the original geometry. One body pick can list
