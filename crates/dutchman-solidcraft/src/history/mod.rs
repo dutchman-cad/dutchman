@@ -1906,7 +1906,8 @@ pub(crate) struct Context<'a> {
     body_groups: Vec<body_groups::Group>,
     /// Bodies steps made together that no later step picks, so that none of them has a name.
     nameless: Vec<made_together::Nameless>,
-    /// Names of bodies that had none until the join that used them up. They are no live bodies.
+    /// Names no other body may get, though no later step can pick a body by them: those of bodies
+    /// that had none until the join that used them up, and of split pieces nobody could tell apart.
     spent_names: Vec<String>,
     /// Why SolidCraft did not show which body is which, by the CADIR id of the step that made
     /// them together.

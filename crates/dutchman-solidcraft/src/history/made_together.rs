@@ -338,7 +338,9 @@ pub(super) fn tell_apart(
         return;
     }
     if operation_kind(feature) == Some("split_body") {
-        return tell_split(feature, unnamed, ctx, history, params, check);
+        tell_split(feature, unnamed, ctx, history, params, check);
+        reserve_pieces(feature, ctx, history);
+        return;
     }
     // One feature has to make all the bodies, or its names are not one list.
     let mut written = history
@@ -943,6 +945,30 @@ fn tell_split(
         }
     }
     bind(feature, &made, unnamed, ctx);
+}
+
+/// Keeps the names of the pieces that the split `history` ends with leaves from any later body.
+/// Where nothing says which piece is which, no name is bound to one, but SolidCraft still has a
+/// body of each name.
+fn reserve_pieces(feature: &Value, ctx: &mut Context, history: &History) {
+    if !super::modify::keeps_all(operation(feature)) {
+        return;
+    }
+    let split = history.features.last();
+    let Some(split) = split.filter(|row| row.get("type").and_then(Value::as_str) == Some("split"))
+    else {
+        return;
+    };
+    let given = split.get("body_names").and_then(Value::as_array);
+    let names = split
+        .get("body")
+        .into_iter()
+        .chain(given.into_iter().flatten());
+    for name in names.filter_map(Value::as_str) {
+        if !ctx.body_name_taken(name) {
+            ctx.spent_names.push(name.to_owned());
+        }
+    }
 }
 
 /// Which of `names` each of the `pieces` of the stored `state` has on the replay of the history
@@ -2213,6 +2239,11 @@ pub(super) mod tests {
         let feature = &model["features"][1];
         ctx.looks.insert("Body 1".to_owned(), json!("look"));
         tell_apart(feature, 1, unnamed, &mut ctx, &mut history, &[], check);
+        // SolidCraft has a body of each of these names, also where none could be told apart.
+        let given = history.features[1]["body_names"].as_array().unwrap();
+        for name in given.iter().filter_map(Value::as_str).chain(["Body 1"]) {
+            assert_eq!(ctx.body_name_taken(name), pieces == "all", "{name}");
+        }
         // The split body keeps its look, whatever it is called.
         let split = name(&ctx, LEFT).unwrap_or_else(|| "Body 1".to_owned());
         assert_eq!(ctx.looks, BTreeMap::from([(split, json!("look"))]));
