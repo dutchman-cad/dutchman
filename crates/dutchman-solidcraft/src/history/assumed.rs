@@ -21,7 +21,8 @@
 //!   faces only), `feature.fillet-run-flag-unread`, `history.edge-first-name-assumed`,
 //!   `history.edge-selection-updated-edge-assumed`
 //! - `feature.sheet-metal-settings-*-assumed`, which name a record and no step
-//! - `feature.draft-sides-assumed`
+//! - `feature.draft-sides-assumed`, but for a draft from a plane stated without one face, which
+//!   stopped before
 //! - `feature.hole-start-face-assumed`, but for the face the step replaces. The other text covers
 //!   holes that were left unread before as well, and does not tell them apart.
 //!
@@ -50,6 +51,7 @@ const MIRROR: &str = "at which plane it mirrors";
 const FACE_END: &str = "at which face it starts or ends";
 const PATH: &str = "how its copies are spaced";
 const BEND: &str = "the bend values of its sheet";
+const TILT: &str = "which way its faces tilt";
 
 /// A loss about a step, with what decides whether its reading is a new one.
 struct Said<'a> {
@@ -82,7 +84,7 @@ const ALWAYS: IsNew = |_| true;
 
 /// Losses that name the step they are about, by its id or by the id of its source record, what
 /// the decoder assumed, and when that reading is a new one.
-const NAMED: [(&str, &str, IsNew); 32] = [
+const NAMED: [(&str, &str, IsNew); 33] = [
     ("/feature.profile-lengthened-line-assumed", REGION, ALWAYS),
     ("/feature.profile-parts-outline-assumed", REGION, ALWAYS),
     // Regions that were never compared are the ones stated before. The others can hold further
@@ -120,11 +122,11 @@ const NAMED: [(&str, &str, IsNew); 32] = [
             .contains("is replaced by its transition with a face on the same surface")
     }),
     // Such a draft was read as not flipped before, which its file contradicts.
-    (
-        "/feature.draft-earlier-control-assumed",
-        "which way its faces tilt",
-        ALWAYS,
-    ),
+    ("/feature.draft-earlier-control-assumed", TILT, ALWAYS),
+    // Drafts from one neutral face were read so before.
+    ("/feature.draft-sides-assumed", TILT, |said| {
+        from_stated_plane(said.operation)
+    }),
     ("/feature.mirror-plane-frame-assumed", MIRROR, ALWAYS),
     ("/feature.mirror-plane-stored-frame-assumed", MIRROR, ALWAYS),
     ("/feature.mirror-plane-result-assumed", MIRROR, ALWAYS),
@@ -219,6 +221,14 @@ const NAMED: [(&str, &str, IsNew); 32] = [
     ),
     ("/feature.contour-rule-radius-assumed", BEND, ALWAYS),
 ];
+
+/// Whether a draft tilts its faces about a plane that the source states, not about one face.
+fn from_stated_plane(operation: &Value) -> bool {
+    operation
+        .pointer("/value/anchor/plane/kind")
+        .and_then(Value::as_str)
+        == Some("stated")
+}
 
 /// Whether a section of a loft states how the loft leaves it, other than freely, or the
 /// sections can't be read.

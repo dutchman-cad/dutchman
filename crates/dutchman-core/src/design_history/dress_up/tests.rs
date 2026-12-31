@@ -97,6 +97,117 @@ fn draft_keeps_neutral_face_and_angle() {
     );
 }
 #[test]
+fn a_draft_takes_the_stated_plane_where_its_neutral_face_is_not_found() {
+    let design = json!({});
+    let binder = Binder::new(&design);
+    let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+    let run = |angle: f64, pull: [f64; 3], change: &dyn Fn(&mut Value)| {
+        let mut op = operands("draft");
+        op["sets"][0]["angle"]["value"]["value"] = json!(angle);
+        op["neutral"]["inputs"][0]["reference"] = json!({"kind": "picks", "value": {
+            "at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+                {"target": {"kind": "native", "value": {}},
+                    "native": {"codec": "test", "value": {"kind": "integers", "value": [7]}}}]}}});
+        op["neutral"]["resolved"] = json!({"origin": point([0.0, 0.0, 4.0]),
+            "normal": point([0.0, 0.0, 1.0]), "x_axis": point([1.0, 0.0, 0.0])});
+        op["pull"] = json!({"inputs": [{"role": {}}], "after": [], "resolved": point(pull),
+            "resolved_in": {}});
+        change(&mut op);
+        project("draft", &op, "f", &[state()], false, None, &binder)
+    };
+    let up = [0.0, 0.0, 1.0];
+    let down = [0.0, 0.0, -1.0];
+    for (angle, pull, outward) in [
+        (0.1, up, false),
+        (0.1, down, true),
+        (-0.1, up, true),
+        (-0.1, down, false),
+    ] {
+        let (row, _) = run(angle, pull, &|_| {}).unwrap();
+        let value = &row["value"];
+        assert_eq!(value["outward"], outward, "{angle} {pull:?}");
+        assert_eq!(value["faces"]["value"]["faces"], json!(["face"]));
+        assert_eq!(
+            value["anchor"]["plane"],
+            json!({"kind": "stated", "value":
+                {"origin": point([0.0, 0.0, 4.0]), "normal": point(up)}})
+        );
+    }
+    let slanted = run(0.1, [0.0, 0.6, 0.8], &|_| {}).unwrap_err();
+    assert!(slanted.contains("pull direction of its own"), "{slanted}");
+    // Without the numbers, with those of another frame, or where the pick says more about its
+    // face, that face has to be found.
+    let changes: [&dyn Fn(&mut Value); 4] = [
+        &|op| op["neutral"]["resolved"] = Value::Null,
+        &|op| op["pull"]["resolved"] = Value::Null,
+        &|op| op["neutral"]["resolved_in"] = json!({"component": "other"}),
+        &|op| {
+            op["neutral"]["inputs"][0]["reference"]["value"]["picks"]["value"][0]["witness"] =
+                json!({"curves": []});
+        },
+    ];
+    for change in changes {
+        assert!(run(0.1, up, change).is_err());
+    }
+}
+#[test]
+fn a_draft_takes_the_stated_plane_where_several_faces_on_it_name_it() {
+    let design = json!({});
+    let binder = Binder::new(&design);
+    let run = |origin: f64, normal: f64, change: &dyn Fn(&mut Value)| {
+        let mut state = state();
+        state["faces"] = json!(["face", "piece"]);
+        let row = |face: &str, z: f64, up: f64| {
+            json!({"face": face, "reversed": false, "surface": {"kind": "plane",
+                "origin": {"x": 5.0, "y": 0.0, "z": z}, "normal": {"x": 0.0, "y": 0.0, "z": up}}})
+        };
+        state["face_geometry"] = json!([row("face", 4.0, 1.0), row("piece", origin, normal)]);
+        let mut op = operands("draft");
+        let mut named = pick();
+        let picks = named["picks"]["value"].as_array_mut().unwrap();
+        let mut second = picks[0].clone();
+        second["target"]["value"] = json!("piece");
+        picks.push(second);
+        op["neutral"]["inputs"][0]["reference"]["value"] = named;
+        op["neutral"]["resolved"]["origin"] = json!({"x": 0.0, "y": 0.0, "z": 4.0});
+        change(&mut op);
+        project("draft", &op, "f", &[state], false, None, &binder)
+    };
+    for normal in [1.0, -1.0] {
+        let (row, _) = run(4.0, normal, &|_| {}).unwrap();
+        assert_eq!(row["value"]["outward"], false);
+        assert_eq!(row["value"]["anchor"]["plane"]["kind"], "stated");
+        assert_eq!(row["value"]["anchor"]["plane"]["value"]["origin"]["z"], 4.0);
+    }
+    // The pull runs against the plane's normal, or the angle is negative, or both.
+    for (reversed, negative) in [(true, false), (false, true), (true, true)] {
+        let (row, _) = run(4.0, 1.0, &|op| {
+            if reversed {
+                let pull = &mut op["pull"]["resolved"];
+                for axis in ["x", "y", "z"] {
+                    pull[axis] = json!(-pull[axis].as_f64().unwrap());
+                }
+            }
+            if negative {
+                op["sets"][0]["angle"]["value"]["value"] = json!(-0.1);
+            }
+        })
+        .unwrap();
+        assert_eq!(row["value"]["outward"], reversed != negative);
+    }
+    // One of the faces lies on another plane, no plane is stated, or the pull is another frame's.
+    for refused in [
+        run(4.1, 1.0, &|_| {}),
+        run(4.0, 1.0, &|op| {
+            op["pull"]["resolved_in"] = json!({"component": "other"});
+        }),
+        run(4.0, 1.0, &|op| op["neutral"]["resolved"] = Value::Null),
+    ] {
+        let why = refused.unwrap_err();
+        assert!(why.contains("more than one face"), "{why}");
+    }
+}
+#[test]
 fn missing_or_ambiguous_input_never_uses_final_geometry() {
     let design = json!({});
     let binder = Binder::new(&design);
