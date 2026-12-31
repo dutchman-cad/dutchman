@@ -587,7 +587,7 @@ fn narrowed_between(
     after: f64,
 ) -> Option<(V3, f64, V3, V3)> {
     let (origin, axis, radius) = wall;
-    let walls = walls_on(input, wall)?;
+    let walls = walls_on(input, wall, SAME_WALL)?;
     let before = match walls
         .iter()
         .find(|wall| picked.is_some_and(|id| wall.face == id))
@@ -600,15 +600,11 @@ fn narrowed_between(
         },
     };
     let (low, high) = before.ends.filter(|_| before.hole)?;
-    // A wall whose ends aren't known can lie anywhere on the axis.
-    let beside = |wall: &Wall| {
-        wall.ends
-            .is_none_or(|(a, b)| a < high - 1e-6 && b > low + 1e-6)
-    };
-    if walls_on(result, wall)?.iter().any(beside) {
+    let beside = |wall: &Wall| wall.meets(low, high);
+    if walls_on(result, wall, SAME_WALL)?.iter().any(beside) {
         return None;
     }
-    let left = walls_on(result, (origin, axis, after))?;
+    let left = walls_on(result, (origin, axis, after), SAME_WALL)?;
     let mut left = left.iter().filter(|&wall| beside(wall));
     let (narrow, None) = (left.next()?, left.next()) else {
         return None;
@@ -631,7 +627,79 @@ fn narrowed_between(
     Some((point, radius, axis, radial))
 }
 
-/// A cylindrical face of a sampled state.
+/// How far, in millimeters, the radius of a wall may be from the one a thread's own step looks for.
+const SAME_WALL: f64 = 1e-4;
+
+/// How far, in millimeters, the radius of a hole's wall may be from the drill size or the
+/// thread's size. The two can differ by a few thousandths, so this is far closer.
+const SAME_BORE: f64 = 1e-6;
+
+/// Whether the file proves that a hole with a cosmetic thread was made with the radius `minor`
+/// and not with `drill`. The hole starts at each of `starts` and runs `reach` along `direction`.
+/// The finished part and the state stored right after the hole both count: at least one start has
+/// a hole's wall of the radius `minor` there, and none has a wall of the radius `drill`.
+pub(super) fn bore_is_minor(
+    feature: &Value,
+    ctx: &Context,
+    starts: &[V3],
+    (direction, reach): (V3, f64),
+    drill: f64,
+    minor: f64,
+) -> bool {
+    // A cylinder without a readable radius stays, so that it settles nothing below.
+    let near = |surface: Option<&Value>| {
+        surface.is_some_and(|surface| {
+            surface.get("kind").and_then(Value::as_str) == Some("cylinder")
+                && number(surface.get("radius")).is_none_or(|radius| {
+                    (radius - drill).abs() <= SAME_BORE || (radius - minor).abs() <= SAME_BORE
+                })
+        })
+    };
+    let mut after = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .zip(ctx.states())
+        .and_then(|(id, states)| states.blend_result(id));
+    if let Some(rows) = after
+        .as_mut()
+        .and_then(|state| state.get_mut("face_geometry"))
+        .and_then(Value::as_array_mut)
+    {
+        rows.retain(|row| near(row.get("surface")));
+    }
+    let finished: Vec<(&Value, &Value)> = ctx
+        .arena("faces")
+        .iter()
+        .filter_map(|face| {
+            let surface = ctx
+                .row("surfaces", face.get("surface")?.as_str()?)?
+                .pointer("/geometry/value")?;
+            near(Some(surface)).then_some((face, surface))
+        })
+        .collect();
+    let walls = |start: V3, radius: f64| -> Option<Vec<Wall<'_>>> {
+        let on = (start, direction, radius);
+        let mut walls = finished_walls_on(ctx, &finished, on, SAME_BORE)?;
+        if let Some(after) = &after {
+            walls.extend(walls_on(after, on, SAME_BORE)?);
+        }
+        walls.retain(|wall| wall.meets(0.0, reach));
+        Some(walls)
+    };
+    let mut proven = false;
+    for start in starts {
+        let (Some(drilled), Some(narrow)) = (walls(*start, drill), walls(*start, minor)) else {
+            return false;
+        };
+        if !drilled.is_empty() {
+            return false;
+        }
+        proven |= narrow.iter().any(|wall| wall.hole);
+    }
+    proven
+}
+
+/// A cylindrical face of a sampled state or of the finished part.
 struct Wall<'a> {
     face: &'a Value,
     surface: &'a Value,
@@ -641,9 +709,56 @@ struct Wall<'a> {
     ends: Option<(f64, f64)>,
 }
 
-/// The faces of the sampled `state` that lie on the cylinder `on`, within 1e-4 mm of its radius.
-fn walls_on(state: &Value, on: Cylinder) -> Option<Vec<Wall<'_>>> {
+impl Wall<'_> {
+    /// Whether some of the wall lies between `low` and `high` along the axis. A wall whose ends
+    /// aren't known can lie anywhere on it.
+    fn meets(&self, low: f64, high: f64) -> bool {
+        self.ends
+            .is_none_or(|(a, b)| a < high - 1e-6 && b > low + 1e-6)
+    }
+}
+
+/// How a cylinder lies on the axis of another: how far along it its origin is, and whether its
+/// own axis runs the same way (1) or the other way (-1).
+struct Seat {
+    along: f64,
+    turn: f64,
+}
+
+impl Seat {
+    /// The two rims `ends`, measured along the cylinder's own axis, measured along the other one.
+    fn ends(&self, (a, b): (f64, f64)) -> (f64, f64) {
+        let (a, b) = (self.along + self.turn * a, self.along + self.turn * b);
+        (a.min(b), a.max(b))
+    }
+}
+
+/// How the cylinder `surface` lies on the cylinder `on`, or `Some(None)` when it is another one:
+/// off the axis, or not within `within` mm of the radius. None when it can't be read.
+fn seat(surface: &Value, on: Cylinder, within: f64) -> Option<Option<Seat>> {
     let (origin, axis, radius) = on;
+    let direction = unit(v3(surface.get("axis"))?)?;
+    let center = v3(surface.get("origin"))?;
+    let delta: V3 = std::array::from_fn(|i| {
+        center.get(i).copied().unwrap_or_default() - origin.get(i).copied().unwrap_or_default()
+    });
+    let along = dot(delta, axis);
+    let turn = dot(direction, axis);
+    if turn.abs() < 1.0 - 1e-9
+        || dot(delta, delta) - along * along > 1e-8
+        || (number(surface.get("radius"))? - radius).abs() > within
+    {
+        return Some(None);
+    }
+    Some(Some(Seat {
+        along,
+        turn: turn.signum(),
+    }))
+}
+
+/// The faces of the sampled `state` that lie on the cylinder `on`, within `within` mm of its
+/// radius.
+fn walls_on(state: &Value, on: Cylinder, within: f64) -> Option<Vec<Wall<'_>>> {
     let rows = state.get("face_geometry")?.as_array()?;
     let owners = state.get("face_owners")?.as_array()?;
     let solids = state.get("solid_bodies")?.as_array()?;
@@ -656,36 +771,58 @@ fn walls_on(state: &Value, on: Cylinder) -> Option<Vec<Wall<'_>>> {
         if surface.get("kind").and_then(Value::as_str) != Some("cylinder") {
             continue;
         }
-        let direction = unit(v3(surface.get("axis"))?)?;
-        let center = v3(surface.get("origin"))?;
-        let delta: V3 = std::array::from_fn(|i| {
-            center.get(i).copied().unwrap_or_default() - origin.get(i).copied().unwrap_or_default()
-        });
-        let along = dot(delta, axis);
-        let turn = dot(direction, axis);
-        if turn.abs() < 1.0 - 1e-9
-            || dot(delta, delta) - along * along > 1e-8
-            || (number(surface.get("radius"))? - radius).abs() > 1e-4
-        {
+        let Some(seat) = seat(surface, on, within)? else {
             continue;
-        }
+        };
         let solid = owners
             .iter()
             .find(|owner| owner.get("face") == Some(face))
             .and_then(|owner| owner.get("body"))
             .is_some_and(|body| solids.contains(body));
-        let ends = wall_ends(state, face, surface).map(|(a, b)| {
-            let (a, b) = (along + turn.signum() * a, along + turn.signum() * b);
-            (a.min(b), a.max(b))
-        });
         found.push(Wall {
             face,
             surface,
             hole: solid && row.get("reversed").and_then(Value::as_bool) == Some(true),
-            ends,
+            ends: wall_ends(state, face, surface).map(|ends| seat.ends(ends)),
         });
     }
     Some(found)
+}
+
+/// [`walls_on`], for the cylindrical `faces` of the finished part, each with its surface.
+fn finished_walls_on<'a>(
+    ctx: &Context,
+    faces: &[(&'a Value, &'a Value)],
+    on: Cylinder,
+    within: f64,
+) -> Option<Vec<Wall<'a>>> {
+    let mut found = Vec::new();
+    for &(face, surface) in faces {
+        let Some(seat) = seat(surface, on, within)? else {
+            continue;
+        };
+        found.push(Wall {
+            face,
+            surface,
+            hole: in_unmoved_solid(ctx, face)
+                && face.get("sense").and_then(Value::as_str) == Some("reversed"),
+            ends: band_ends(ctx, face, surface).map(|ends| seat.ends(ends)),
+        });
+    }
+    Some(found)
+}
+
+/// Whether `face` of the finished part is on a solid that stands where its surfaces say.
+fn in_unmoved_solid(ctx: &Context, face: &Value) -> bool {
+    let body = || {
+        let shell = ctx.row("shells", face.get("shell")?.as_str()?)?;
+        let region = ctx.row("regions", shell.get("region")?.as_str()?)?;
+        ctx.row("bodies", region.get("body")?.as_str()?)
+    };
+    body().is_some_and(|body| {
+        body.get("kind").and_then(Value::as_str) == Some("solid")
+            && body.get("transform").is_none_or(Value::is_null)
+    })
 }
 
 /// Compare at the precision actually stated by a secondary table value, with a small
@@ -1076,6 +1213,20 @@ fn band_point(ctx: &Context, face: &Value, geometry: &Value) -> Option<(V3, f64,
     let axis = unit(v3(geometry.get("axis"))?)?;
     let radial = unit(v3(geometry.get("ref_direction"))?)?;
     let radius = number(geometry.get("radius"))?;
+    let (a, b) = band_ends(ctx, face, geometry)?;
+    let mut point = [0.0; 3];
+    for (i, coordinate) in point.iter_mut().enumerate() {
+        *coordinate = origin.get(i)? + axis.get(i)? * ((a + b) * 0.5) + radial.get(i)? * radius;
+    }
+    Some((point, radius, axis, radial))
+}
+
+/// How far along its axis, from its origin, the two rims of the cylindrical `face` of the finished
+/// part lie, when its whole boundary is two full circles around the cylinder `geometry`.
+fn band_ends(ctx: &Context, face: &Value, geometry: &Value) -> Option<(f64, f64)> {
+    let origin = v3(geometry.get("origin"))?;
+    let axis = unit(v3(geometry.get("axis"))?)?;
+    let radius = number(geometry.get("radius"))?;
     let loops = face.pointer("/loops/loops")?.as_array()?;
     if loops.len() != 2 {
         return None;
@@ -1127,14 +1278,7 @@ fn band_point(ctx: &Context, face: &Value, geometry: &Value) -> Option<(V3, f64,
     }
     let a = *heights.first()?;
     let b = *heights.get(1)?;
-    if (a - b).abs() <= 1e-9 {
-        return None;
-    }
-    let mut point = [0.0; 3];
-    for (i, coordinate) in point.iter_mut().enumerate() {
-        *coordinate = origin.get(i)? + axis.get(i)? * ((a + b) * 0.5) + radial.get(i)? * radius;
-    }
-    Some((point, radius, axis, radial))
+    ((a - b).abs() > 1e-9).then_some((a, b))
 }
 
 /// The one earlier body a pick can be scoped to (SolidCraft 0.45 and later); none when
@@ -1359,7 +1503,7 @@ fn revolved_at(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn model() -> Value {
@@ -2310,7 +2454,7 @@ mod tests {
 
     /// A design of two steps, the second a thread, with a [`ring`] stored after each: the radius
     /// of its hole before and after the thread, or no state.
-    fn stored_around(holes: [Option<f64>; 2]) -> dutchman_core::Model {
+    pub(in super::super) fn stored_around(holes: [Option<f64>; 2]) -> dutchman_core::Model {
         use crate::testing::{cube, design_feature, designed, native_operation};
         let mut source = designed(
             cube(),

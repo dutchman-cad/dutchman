@@ -104,7 +104,8 @@ pub(crate) fn map(
     let diameter = number(shape.get("diameter"))
         .filter(|diameter| *diameter > 0.0)
         .ok_or("its positive bore diameter is not given")?;
-    let tapped = cosmetic_thread(construction.pointer("/value/specification"), diameter)?;
+    let specification = construction.pointer("/value/specification");
+    let mut tapped = cosmetic_thread(specification, diameter)?;
     let mut hole = match (
         construction.get("kind").and_then(Value::as_str),
         form.get("kind").and_then(Value::as_str),
@@ -177,15 +178,23 @@ pub(crate) fn map(
     let mut drilled_at = Vec::new();
     let mut depth = None;
     let mut to = None;
+    // The size the thread gave the bore, where the file proves it over the given depth.
+    let sized = |reach: f64, ctx: &Context| {
+        let starts = starts(points.as_ref(), position, direction, definition, ctx)?;
+        thread_bore(feature, definition, ctx, &starts, (direction, reach))
+    };
+    let thread_size;
     match extent.get("kind").and_then(Value::as_str) {
-        Some("through_all") => {}
+        Some("through_all") => thread_size = sized(f64::INFINITY, ctx),
         None => return Err("its hole extent is not resolved".to_owned()),
         Some("blind") => {
             let length = number(extent.get("length"))
                 .filter(|length| *length > 0.0)
                 .ok_or("its depth is not given")?;
+            thread_size = sized(length, ctx);
+            let bore = thread_size.unwrap_or(diameter);
             depth = Some(bottom_depth(
-                definition, form, &mut hole, length, diameter, recess_tip,
+                definition, form, &mut hole, length, bore, recess_tip,
             )?);
         }
         Some("to_face") => {
@@ -203,6 +212,8 @@ pub(crate) fn map(
             if let Some(entry) = face.entry.take() {
                 ctx.blends.push(entry.existing());
             }
+            let length = dot(sub(face.point, position), direction);
+            thread_size = sized(length, ctx);
             if drilled_recess
                 || hole.get("type").and_then(Value::as_str) == Some("drilled")
                 || definition.pointer("/bottom/kind").and_then(Value::as_str) == Some("angled")
@@ -210,9 +221,9 @@ pub(crate) fn map(
                 // A shoulder-measured extent leaves the point beyond the face
                 // (CADIR depth_to_tip = false). Resolve the distance only after
                 // proving that this cap exists in the preceding timeline state.
-                let length = dot(sub(face.point, position), direction);
+                let bore = thread_size.unwrap_or(diameter);
                 depth = Some(bottom_depth(
-                    definition, form, &mut hole, length, diameter, recess_tip,
+                    definition, form, &mut hole, length, bore, recess_tip,
                 )?);
             } else {
                 to = Some(face.point);
@@ -238,13 +249,15 @@ pub(crate) fn map(
             }
             drilled_at = places(points.as_ref(), position, definition, ctx)
                 .ok_or("its hole positions are not resolved")?;
+            thread_size = sized(f64::INFINITY, ctx);
+            let bore = thread_size.unwrap_or(diameter);
             let ends = first_ends(
                 feature,
                 ctx,
                 &drilled_at,
                 direction,
-                diameter / 2.0,
-                recess_depth(form, diameter)?,
+                bore / 2.0,
+                recess_depth(form, bore)?,
                 points.is_some(),
             )?;
             first_faces = by_depth(&ends)?;
@@ -263,6 +276,11 @@ pub(crate) fn map(
             return Err("a hole ending at a selected shape is not mapped yet".to_owned())
         }
         Some(other) => return Err(format!("a hole that ends {other} is not mapped yet")),
+    }
+    let bore = thread_size.unwrap_or(diameter);
+    if thread_size.is_some() {
+        // SolidCraft takes a thread label by the bore that is written.
+        tapped = cosmetic_thread(specification, bore)?;
     }
     let from_datum = definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum");
     // A selected entry face already proves the face a recess is cut from; a datum does not.
@@ -323,7 +341,7 @@ pub(crate) fn map(
         "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Hole{id}")),
         "type": "hole",
         "suppressed": false,
-        "diameter": format!("{diameter} mm"),
+        "diameter": format!("{bore} mm"),
         "direction": direction,
         "hole": hole,
         "position": position,
@@ -344,7 +362,9 @@ pub(crate) fn map(
     let plain = (first_faces.len() > 1).then(|| (out.clone(), tapped.clone()));
     let end = HoleEnd { wall, depth, to };
     let thread_note = finish(&mut out, end, points.clone(), tapped, form, ctx);
-    offer_parameters(&mut out, feature, diameter, depth, form, ctx);
+    // With the thread's size, the bore is no longer the value of the drill size's parameter.
+    let drill = thread_size.is_none().then_some(diameter);
+    offer_parameters(&mut out, feature, drill, depth, form, ctx);
     if let Some((plain, tapped)) = plain {
         let sketch_points = points
             .as_ref()
@@ -437,10 +457,94 @@ pub(crate) fn map(
             "it ends at a plane in the source; that end is now a fixed depth and no longer follows the plane",
         );
     }
+    if thread_size.is_some() {
+        report.push(
+            Severity::Info,
+            describe(feature),
+            format!(
+                "its bore has the size its thread gave it in the source, {bore} mm; the typed drill size, {diameter} mm, no longer drives it"
+            ),
+        );
+    }
     if let Some(note) = thread_note {
         report.push(Severity::Degraded, describe(feature), note);
     }
     Ok(out)
+}
+
+/// The minor diameter of the hole's cosmetic thread, when the bore was made with it and not with
+/// the drill size typed for the hole ([`super::thread::bore_is_minor`]). `starts` are the places
+/// the hole is drilled at, and it runs from them along a direction, for a length.
+fn thread_bore(
+    feature: &Value,
+    definition: &Value,
+    ctx: &Context,
+    starts: &[V3],
+    run: (V3, f64),
+) -> Option<f64> {
+    // These are written one position or one side at a time, so no one call sees all their walls.
+    if definition.get("both_sides").is_some() || super::placed_start::applies(feature, definition) {
+        return None;
+    }
+    let drill = number(definition.pointer("/shape/diameter"))?;
+    let minor = cosmetic_minor(feature, ctx).filter(|minor| (minor - drill).abs() > 1e-9)?;
+    // The entry keeps its own diameter, which has to stay wider than the bore.
+    let entry = number(definition.pointer("/shape/construction/value/kind/diameter"));
+    if entry.is_some_and(|entry| entry <= minor) {
+        return None;
+    }
+    super::thread::bore_is_minor(feature, ctx, starts, run, drill / 2.0, minor / 2.0)
+        .then_some(minor)
+}
+
+/// The minor diameter that the design record of `feature` gives the thread of its hole, when the
+/// record states it as a plain value and says that the thread isn't modeled.
+fn cosmetic_minor(feature: &Value, ctx: &Context) -> Option<f64> {
+    let id = feature.get("id")?;
+    let mut records = ctx
+        .design
+        .get("features")?
+        .as_array()?
+        .iter()
+        .filter(|record| record.get("id") == Some(id));
+    let (record, None) = (records.next()?, records.next()) else {
+        return None;
+    };
+    let operation = record.pointer("/definition/operation")?;
+    if operation.get("kind")?.as_str()? != "hole" {
+        return None;
+    }
+    let thread = operation.pointer("/value/thread")?;
+    let literal = |key: &str| {
+        let stated = thread.get(key)?;
+        (stated.get("kind")?.as_str()? == "literal").then(|| stated.get("value"))?
+    };
+    if literal("modeled")?.as_bool()? {
+        return None;
+    }
+    number(literal("minor_diameter")).filter(|diameter| *diameter > 0.0)
+}
+
+/// Every place the hole's bore starts at. An axis gives no such place of its own: it is where the
+/// axis meets the plane across it through `position`.
+fn starts(
+    points: Option<&Value>,
+    position: V3,
+    direction: V3,
+    definition: &Value,
+    ctx: &Context,
+) -> Option<Vec<V3>> {
+    places(points, position, definition, ctx).or_else(|| {
+        definition
+            .get("placements")?
+            .as_array()?
+            .iter()
+            .map(|row| {
+                let at = v3(row.get("position").or_else(|| row.get("origin")))?;
+                Some(add(at, direction, dot(sub(position, at), direction)))
+            })
+            .collect()
+    })
 }
 
 const UNCONFIRMED_OPEN_SIDE: &str = "its drilling direction is not confirmed by the file, and as \
@@ -463,14 +567,14 @@ fn keeps_open_side(points: Option<&Value>) -> bool {
 fn offer_parameters(
     out: &mut Value,
     feature: &Value,
-    diameter: f64,
+    diameter: Option<f64>,
     depth: Option<f64>,
     form: &Value,
     ctx: &Context,
 ) {
     let recess = |key: &str| number(form.get(key));
     let sizes = [
-        ("diameter", Slot::HoleDiameter, Some(diameter)),
+        ("diameter", Slot::HoleDiameter, diameter),
         ("depth", Slot::HoleDepth, depth),
         (
             "/hole/cb_diameter",
@@ -4597,3 +4701,7 @@ mod stored_first_tests {
 #[cfg(test)]
 #[path = "hole/first_face_tests.rs"]
 mod first_face_tests;
+
+#[cfg(test)]
+#[path = "hole/thread_bore_tests.rs"]
+mod thread_bore_tests;
