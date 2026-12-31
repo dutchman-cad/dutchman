@@ -12,6 +12,8 @@ pub(super) enum Found<'a> {
     /// The occurrences from the owning definition down to the member.
     One(Vec<&'a str>),
     Several,
+    /// Its key belongs to no placement, so the part was removed after the group was made.
+    Removed,
     Nothing,
 }
 
@@ -145,8 +147,28 @@ impl<'a> Keys<'a> {
             _ if !complete => Found::Nothing,
             (Some(path), None) if path.len() <= MAX_PATH => Found::One(path),
             (Some(_), Some(_)) => Found::Several,
+            (None, _) if start.is_none() && self.removed(listing, owner) => Found::Removed,
             _ => Found::Nothing,
         }
+    }
+
+    /// Whether the outermost part that `listing` names is placed nowhere. That is only certain
+    /// when every part placed where the listing can start has a known key.
+    fn removed(&self, listing: &str, owner: &str) -> bool {
+        let Some(key) = listing.split('/').find(|key| *key != ROOT_COMPONENT) else {
+            return false;
+        };
+        let known = |occurrence: &str| {
+            self.occurrences
+                .get(occurrence)
+                .and_then(|row| row.get("native_ref"))
+                .and_then(Value::as_str)
+                .is_some_and(|record| self.records.contains_key(record))
+        };
+        let mut starts = self.roots.iter().copied().chain([owner]);
+        self.listed(owner).next().is_some()
+            && starts.all(|definition| self.listed(definition).all(known))
+            && !self.occurrences.keys().any(|id| self.names(id, key))
     }
 
     fn prototype(&self, occurrence: &str) -> Option<&'a str> {

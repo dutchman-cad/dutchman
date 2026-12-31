@@ -384,6 +384,7 @@ fn rigid_group(
         members: ordered,
         unplaced,
         ambiguous,
+        removed,
     } = rigid_members_in_locator_order(members, definition, owner, occurrences, keys)?;
     for member in ordered {
         let found;
@@ -418,7 +419,13 @@ fn rigid_group(
         out.push(json!({"id":id,"name":feature.get("name"),
             "frame_projection_error":"a rigid group member is not placed by the design"}));
     }
-    if out.len().saturating_add(unplaced).saturating_add(ambiguous) > MAX_ROWS {
+    if out
+        .len()
+        .saturating_add(unplaced)
+        .saturating_add(ambiguous)
+        .saturating_add(removed)
+        > MAX_ROWS
+    {
         return Err("too many joint rows".to_owned());
     }
     out.extend((0..unplaced).map(|number| {
@@ -433,6 +440,13 @@ fn rigid_group(
             &format!("{id}:ambiguous:{number}"),
             feature.get("name"),
             "more than one part matches this member of the rigid group, so it isn't held",
+        )
+    }));
+    out.extend((0..removed).map(|number| {
+        left_out(
+            &format!("{id}:removed:{number}"),
+            feature.get("name"),
+            "this member of the rigid group is a part that is no longer in the design",
         )
     }));
     let Some((first, rest)) = connectors.split_first() else {
@@ -476,6 +490,8 @@ struct Ordered<'a> {
     unplaced: usize,
     /// Locators that more than one part matches.
     ambiguous: usize,
+    /// Locators that name a part the design no longer places.
+    removed: usize,
 }
 
 /// Match native locator paths to typed members without treating the sorted set as order.
@@ -490,6 +506,7 @@ fn rigid_members_in_locator_order<'a>(
         members: members.iter().map(RigidMember::Placed).collect(),
         unplaced,
         ambiguous: 0,
+        removed: 0,
     };
     let Some(options) = definition
         .pointer("/operation/value/native_options")
@@ -567,6 +584,7 @@ fn rigid_members_in_locator_order<'a>(
     let mut ordered = Vec::new();
     let mut root_held = false;
     let mut ambiguous = 0_usize;
+    let mut removed = 0_usize;
     let mut held = BTreeSet::new();
     // Members found by their keys go last, so the joints the others already have don't change.
     let mut by_keys = Vec::new();
@@ -600,6 +618,7 @@ fn rigid_members_in_locator_order<'a>(
                     }
                 }
                 members::Found::Several => ambiguous = ambiguous.saturating_add(1),
+                members::Found::Removed => removed = removed.saturating_add(1),
                 members::Found::Nothing => unplaced = unplaced.saturating_add(1),
             }
         }
@@ -611,6 +630,7 @@ fn rigid_members_in_locator_order<'a>(
         members: ordered,
         unplaced,
         ambiguous,
+        removed,
     })
 }
 

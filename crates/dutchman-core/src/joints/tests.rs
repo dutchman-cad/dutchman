@@ -1031,3 +1031,22 @@ fn a_rigid_group_member_that_cannot_be_found_or_told_apart_is_named() {
     let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
     assert_eq!(reasons(&result.rows), [several]);
 }
+
+#[test]
+fn a_rigid_group_member_whose_part_was_removed_is_named_as_removed() {
+    let removed = "this member of the rigid group is a part that is no longer in the design";
+    let unknown = "the design does not say which part this member of the rigid group is";
+    let mut wire = linked_group("key-old", 1);
+    wire["native"]["f3d"]["design_component_occurrences"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"record:anchor","occurrence_guid":"key-anchor"}));
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(reasons(&result.rows), [removed]);
+    // A placed part whose own key isn't known could still be the one the group names.
+    let result = read_for_export(
+        &ReadView::from_test_document(linked_group("key-old", 1)),
+        "assembly",
+    );
+    assert_eq!(reasons(&result.rows), [unknown]);
+}
