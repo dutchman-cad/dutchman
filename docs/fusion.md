@@ -1159,8 +1159,9 @@ plane, away from its axis. Dutchman uses the regions only when exactly one choic
 sketch's closed regions matches, every new edge in that plane follows a sketch curve, and any
 point stated with the pick lies in a chosen region. A full turn leaves no edges in the plane, so
 points just outside the chosen regions are compared too: the step must not have reached them. A
-separate piece of material farther away is not noticed. The report then has
-`design-history/profile-region-from-body` for that step.
+separate piece of material farther away is not noticed. Bodies that the file moves away from
+their own geometry don't matter as long as the step leaves them alone; one that it changes gives
+no proof. The report then has `design-history/profile-region-from-body` for that step.
 
 The step is named as not rebuilt when no choice matches, or when several do; the message then
 gives their number. It is also not rebuilt when the sketch has an ellipse or spline, or the
@@ -1169,8 +1170,8 @@ when it isn't a full turn, or when a region and one across the axis could make t
 Round faces other than cylinders and cones aren't read, so a revolve that makes a sphere or a
 ring with a round section often can't be proved.
 
-When the stored bodies give no answer at all for an extrude, and the file records one or two
-such picks by name or by point, the SolidCraft conversion tries the sketch's possible regions
+When the stored bodies give no answer at all for an extrude, or the file places any of them, and
+it records one or two such picks by name or by point, the SolidCraft conversion tries the sketch's possible regions
 and compares each rebuilt result with the source body. The extrude stays editable only when
 exactly one matches, and the report says the region was inferred. Without SolidCraft, or without
 a stored shape to compare with, it is not rebuilt.

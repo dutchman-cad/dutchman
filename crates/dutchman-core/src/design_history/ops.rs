@@ -3302,16 +3302,8 @@ fn unsettled_parts(
     let Some((named, parts)) = super::stored_profile::unnamed_parts(selection)? else {
         return Ok(None);
     };
-    // A pick the source records nothing of, by name or by point, is left as it is.
-    let recorded = parts.iter().all(|pick| {
-        ["native", "witness"]
-            .iter()
-            .any(|key| pick.get(*key).is_some_and(|value| !value.is_null()))
-    });
-    // A measurement tells apart the choices of one or two picks and no more.
     if stored.is_some()
-        || !recorded
-        || parts.len() > 2
+        || !super::stored_profile::measurable(&parts)
         || sketches.has_one_region(named)
         || super::stored_profile::settled(named, &parts, sketches)
     {

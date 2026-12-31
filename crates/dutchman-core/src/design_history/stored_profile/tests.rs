@@ -365,6 +365,11 @@ fn first_step(shapes: &[[f64; 4]], operation: Value, after: &[Value]) -> CadIr {
 
 /// `operation` on the body `before`, which an earlier extrude made.
 fn second_step(shapes: &[[f64; 4]], operation: Value, before: &Value, after: &[Value]) -> CadIr {
+    step_between(shapes, operation, std::slice::from_ref(before), after)
+}
+
+/// `operation` between the bodies `before` and `after`.
+fn step_between(shapes: &[[f64; 4]], operation: Value, before: &[Value], after: &[Value]) -> CadIr {
     let ir = design_only(
         vec![
             feature(1, "Base", extrude(2, Some(blind(5.)), new_body())),
@@ -373,7 +378,6 @@ fn second_step(shapes: &[[f64; 4]], operation: Value, before: &Value, after: &[V
         vec![square_sketch(2, 1), rectangles(2, shapes)],
         None,
     );
-    let before = std::slice::from_ref(before);
     stored(&ir, [state(1, 1, before), state(2, 2, after)].into_iter())
 }
 
@@ -627,4 +631,73 @@ fn an_assumed_body_proves_no_region_of_a_revolve() {
     );
     let said = regions_with(&ir, report).unwrap_err();
     assert!(said.contains(TODAY), "{said}");
+}
+
+/// `body`, moved by `x` along X where the state places it.
+fn placed(mut body: Value, x: f64) -> Value {
+    body["bodies"][0]["transform"] = json!([[1., 0., 0., x], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
+    body
+}
+
+#[test]
+fn a_placed_body_counts_only_where_it_lies_as_stated_or_stays_as_it_was() {
+    let used = || block("part", [20., 0., 0.], [26., 8., 5.]);
+    // A component can state that its body is not moved at all.
+    let still = made(&APART, Some(&[placed(used(), 0.)]));
+    assert_eq!(regions(&still).unwrap(), [SECOND]);
+    let moved = made(&APART, Some(&[placed(used(), 3.)]));
+    let said = regions(&moved).unwrap_err();
+    assert!(said.contains(TODAY), "{said}");
+    // Another component's body, moved, that the step leaves alone.
+    let other = |x| placed(block("other", [0.; 3], [10., 10., 5.]), x);
+    let ir = step_between(
+        &APART,
+        extrude(1, Some(blind(5.)), new_body()),
+        &[other(3.)],
+        &[other(3.), used()],
+    );
+    assert_eq!(regions(&ir).unwrap(), [SECOND]);
+    // The same body, moved elsewhere by the step, is no proof.
+    let ir = step_between(
+        &APART,
+        extrude(1, Some(blind(5.)), join()),
+        &[other(3.), used()],
+        &[other(4.), used()],
+    );
+    let said = regions(&ir).unwrap_err();
+    assert!(said.contains(TODAY), "{said}");
+}
+
+/// Whether the last step waits for a measured replay to choose its region, when the source
+/// records its pick by name.
+fn waits_for_a_replay(
+    shapes: &[[f64; 4]],
+    operation: Value,
+    before: &[Value],
+    after: &[Value],
+) -> bool {
+    let mut ir = crate::ir_wire::to_value(&step_between(shapes, operation, before, after)).unwrap();
+    let step = ir["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == feature_id(2))
+        .unwrap();
+    step["definition"]["operation"]["value"]["profile"]["picks"]["value"][0]["native"] =
+        json!({"codec": "f3d", "value": {"kind": "integers", "value": [7]}});
+    let ir = crate::ir_wire::from_str(&ir.to_string()).unwrap();
+    let (model, _) = project(&ir, &mut Report::default()).unwrap();
+    model.to_string().contains("\"needs_body_check\":true")
+}
+
+#[test]
+fn placed_bodies_leave_an_extrude_that_a_replay_can_measure_to_it() {
+    let used = || block("part", [20., 0., 0.], [26., 8., 5.]);
+    let other = |x| placed(block("other", [0.; 3], [10., 10., 5.]), x);
+    let step = || extrude(1, Some(blind(5.)), new_body());
+    let waits = |x| waits_for_a_replay(&APART, step(), &[other(x)], &[other(x), used()]);
+    assert!(waits(0.) && waits(3.));
+    // The same step without a recorded pick can only be proved.
+    let ir = step_between(&APART, step(), &[other(3.)], &[other(3.), used()]);
+    assert_eq!(regions(&ir).unwrap(), [SECOND]);
 }

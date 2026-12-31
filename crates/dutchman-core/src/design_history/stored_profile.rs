@@ -173,6 +173,18 @@ pub(super) fn settled(sketch: &str, picks: &[&Value], sketches: &Sketches<'_>) -
             .all(|pick| sketches.native_region(id, pick.get("witness")).is_ok())
 }
 
+/// Whether a measured replay may choose the region of an extrude with these picks. A pick the
+/// source records nothing of, by name or by point, is left as it is, and a measurement tells
+/// apart the choices of one or two picks and no more.
+pub(super) fn measurable(picks: &[&Value]) -> bool {
+    picks.len() <= 2
+        && picks.iter().all(|pick| {
+            ["native", "witness"]
+                .iter()
+                .any(|key| pick.get(*key).is_some_and(|value| !value.is_null()))
+        })
+}
+
 /// The regions of every extrude and revolve that picks unnamed parts of a sketch and whose stored
 /// bodies say something about them, or why they fit no single choice.
 pub(super) fn collect(
@@ -561,7 +573,7 @@ struct Ground {
 
 impl Ground {
     /// `None` when a state, the sketch or its plane is not read, a body beside the step is only
-    /// assumed, or no body changed.
+    /// assumed, no body changed, or one that changed is placed away from its geometry.
     fn read(
         feature: &str,
         step: &Step<'_>,
@@ -580,6 +592,14 @@ impl Ground {
         }
         let cells = Cells::read(&sketches.solid_curves(step.sketch)?).ok()?;
         let (before, after) = states.around(feature)?;
+        // An extrude that a replay can measure doesn't depend on states with placed bodies.
+        let placed = before
+            .iter()
+            .chain([&after])
+            .any(|state| Solid::any_placed(state.records()));
+        if placed && !step.through() && measurable(&step.picks) {
+            return None;
+        }
         let mut before = match before {
             Some(state) => Solid::read(state.records())?,
             None => BTreeMap::new(),
@@ -600,7 +620,9 @@ impl Ground {
                 after.remove(&id);
             }
         }
-        if after.is_empty() && before.is_empty() {
+        if after.is_empty() && before.is_empty()
+            || before.values().chain(after.values()).any(Solid::is_placed)
+        {
             return None;
         }
         let faces: usize = before

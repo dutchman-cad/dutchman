@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::topology::{BodyKind, FaceLoops, Sense};
+use cadmpeg_ir::transform::Transform;
 use serde_json::Value;
 
 use super::json::vector;
@@ -762,10 +763,12 @@ fn exact_surface(geometry: &Value) -> Option<Surface> {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Solid {
     faces: BTreeMap<String, Face>,
+    /// Where the state places the body, when that is not where its geometry already lies.
+    placed: Option<Transform>,
 }
 
 impl Solid {
-    /// The solids of a state, by id. `None` when a body is placed, or not stated in full.
+    /// The solids of a state, by id. `None` when a body is not stated in full.
     pub(super) fn read(records: &Topology) -> Option<BTreeMap<String, Self>> {
         if records.faces.len() > MAX_FACES || records.edges.len() > 8 * MAX_FACES {
             return None;
@@ -828,13 +831,14 @@ impl Solid {
             if body.kind != BodyKind::Solid {
                 continue;
             }
-            if body.transform.is_some() || body.unstated.is_some() {
+            if body.unstated.is_some() {
                 return None;
             }
             out.insert(
                 body.id.as_str().to_owned(),
                 Self {
                     faces: BTreeMap::new(),
+                    placed: body.transform.filter(|at| *at != Transform::identity()),
                 },
             );
         }
@@ -878,6 +882,19 @@ impl Solid {
         }
         out.retain(|_, solid| !solid.faces.is_empty());
         Some(out)
+    }
+
+    /// Whether a state says of any solid where it is placed, even if that moves nothing.
+    pub(super) fn any_placed(records: &Topology) -> bool {
+        records
+            .bodies
+            .iter()
+            .any(|body| body.kind == BodyKind::Solid && body.transform.is_some())
+    }
+
+    /// Whether the state moves the body away from its geometry, which is all that is read here.
+    pub(super) fn is_placed(&self) -> bool {
+        self.placed.is_some()
     }
 
     pub(super) fn faces(&self) -> impl Iterator<Item = &Face> {
@@ -1000,6 +1017,7 @@ mod tests {
                 .enumerate()
                 .map(|(k, face)| (k.to_string(), face))
                 .collect(),
+            placed: None,
         }
     }
 
