@@ -10,6 +10,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cadmpeg_ir::design::container::Container;
+use cadmpeg_ir::design::refs::Member;
 use cadmpeg_ir::CadIr;
 
 use crate::Loss;
@@ -302,6 +304,9 @@ pub(super) struct Unproven {
     pub(super) inferred: BTreeSet<String>,
     /// The features from which on the states can lack changes that no step accounts for.
     pub(super) short: BTreeSet<String>,
+    /// The container of each feature and its place there, in the whole design. Only where `short`
+    /// names a step: a part cut out of the design may not have that step.
+    order: BTreeMap<String, (String, usize)>,
     /// Any body can be one whose component is only assumed.
     owners_unsure: bool,
 }
@@ -344,13 +349,39 @@ impl Unproven {
         }
     }
 
+    /// Whether the design has `first` before `then` for certain: in one container that states an
+    /// order.
+    pub(super) fn precedes(&self, first: &str, then: &str) -> bool {
+        match (self.order.get(first), self.order.get(then)) {
+            (Some((held, first)), Some((same, then))) => held == same && first < then,
+            _ => false,
+        }
+    }
+
     fn add(&mut self, other: Self) {
         self.all |= other.all;
         self.timelines.extend(other.timelines);
         self.inferred.extend(other.inferred);
         self.short.extend(other.short);
+        self.order.extend(other.order);
         self.owners_unsure |= other.owners_unsure;
     }
+}
+
+/// The container of each feature of `ir` and its place there, where the container states an order.
+fn order(ir: &CadIr) -> BTreeMap<String, (String, usize)> {
+    let mut order = BTreeMap::new();
+    for container in &ir.design.containers {
+        let Container::Ordered { id, members, .. } = container else {
+            continue;
+        };
+        for (at, member) in members.iter().enumerate() {
+            if let Member::Feature(feature) = member {
+                order.insert(feature.as_str().to_owned(), (id.as_str().to_owned(), at));
+            }
+        }
+    }
+    order
 }
 
 /// What a loss about one scope says of it.
@@ -445,6 +476,11 @@ impl Doubts {
                 Some((_, ids)) => bodies.extend(ids.into_iter().map(str::to_owned)),
                 None if of_owners => unproven.owners_unsure = true,
                 None => read.unread = true,
+            }
+        }
+        for unproven in [&mut read.own, &mut read.merged] {
+            if !unproven.short.is_empty() {
+                unproven.order = order(ir);
             }
         }
         read

@@ -1950,11 +1950,27 @@ impl<'a> StateIndex<'a> {
         let rank = |position: &Position| self.outputs.positions.get(position).copied();
         let after = |step: &String| rank(&self.outputs.places.get(step)?.after);
         let here = rank(&place.after);
-        if unproven
-            .short
-            .iter()
-            .any(|step| after(step).is_none_or(|short| here.is_none_or(|here| here >= short)))
-        {
+        // A part cut out of a design may not have the step. The design then says whether this one
+        // and the states beside it come before it.
+        let before = |step: &String| {
+            unproven.precedes(feature, step)
+                && [false, true].into_iter().all(|side| {
+                    let Ok((_, Some(at))) = self.step_state_from(place, side) else {
+                        return false;
+                    };
+                    match &at {
+                        Position::After(Member::Feature(at)) => {
+                            unproven.precedes(at.as_str(), step)
+                        }
+                        Position::After(Member::Container(_)) => false,
+                        Position::Start(_) => true,
+                    }
+                })
+        };
+        if unproven.short.iter().any(|step| match after(step) {
+            Some(short) => here.is_none_or(|here| here >= short),
+            None => !before(step),
+        }) {
             return true;
         }
         !unproven.inferred.is_empty()

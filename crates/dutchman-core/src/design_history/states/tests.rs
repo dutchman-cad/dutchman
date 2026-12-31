@@ -1510,6 +1510,43 @@ fn a_rewrite_needs_states_the_file_itself_places() {
     }
 }
 
+/// A part whose history has none of the step that leaves the states short.
+#[test]
+fn a_part_without_the_step_that_leaves_states_short_asks_the_whole_design_where_it_stood() {
+    let whole = three_steps(extrude(2, Some(blind(1.0)), cut()));
+    let without = |step: u32| {
+        let mut wire = crate::ir_wire::to_value(&whole).unwrap();
+        let members = wire["design"]["containers"][0]["value"]["members"]
+            .as_array_mut()
+            .unwrap();
+        let all = members.len();
+        members.retain(|member| member["value"] != feature_id(step));
+        assert_eq!(members.len() + 1, all);
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|feature| feature["id"] != feature_id(step));
+        crate::ir_wire::from_value(wire).unwrap()
+    };
+    let short = |step: u32| {
+        format!("scope {SCOPE}: no timeline position joins the states 8, 9 of Asset[Active]/Breps.BlobParts/BREP.1.smbh, which it stores after state 7 of feature {}. They are the states of scopes that the timeline does not list.", feature_id(step))
+    };
+    let code = "f3d/history.state-tail-assumed";
+    // The step comes after the pattern in the design, or before it.
+    for (step, usable) in [(3, true), (1, false)] {
+        let part = without(step);
+        let mut index = super::StateIndex::new(&part);
+        index.doubt(doubts(&whole, code, &short(step)));
+        let read = index.rewritten(&feature_id(2));
+        assert_eq!(read.is_ok(), usable, "{step}: {:?}", read.err());
+    }
+    // The part alone doesn't say where the step stood.
+    let part = without(3);
+    let mut index = super::StateIndex::new(&part);
+    index.doubt(doubts(&part, code, &short(3)));
+    assert!(index.rewritten(&feature_id(2)).is_err());
+}
+
 #[test]
 fn a_later_step_that_may_give_the_body_away_leaves_its_owner_unknown() {
     let body_to_component = || crate::design_history::tests::native("f3d:BodyToComponent");
@@ -1521,6 +1558,11 @@ fn a_later_step_that_may_give_the_body_away_leaves_its_owner_unknown() {
     assert!(stays(&three_steps(extrude(2, Some(blind(1.0)), cut()))));
     let given = three_steps(body_to_component());
     assert!(!stays(&given));
+    // A PCB makes components of its own.
+    let board = "f3d:B0EEF272-DF39-419E-905C-38FDB5032817";
+    assert!(stays(&three_steps(crate::design_history::tests::native(
+        board
+    ))));
     // With one component there is no other to give it to.
     let mut single = given.clone();
     single
