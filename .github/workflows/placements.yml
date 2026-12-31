@@ -160,8 +160,8 @@ jobs:
             file: RailCore II 300ZL - Nov 2019.f3z
             url: https://raw.githubusercontent.com/railcore/parts/81ef3be6c712e56782142dbce4b736994c4a1477/DXF/f3z/RailCore%20II%20300ZL%20-%20Nov%202019.f3z
             sha256: eb4afd93e0a5bba9159090909532a91862385f8fcf17ee74c4b687fa45b434fe
-            # 0.6.2 wrote 219. The written number goes back up with #1950.
-            joints: --written 183 --accounted 289
+            # 0.6.2 wrote 219 too (#1950).
+            joints: --written 219 --accounted 289
           - name: robot-arm
             positions: last-shown
             file: Assem1.f3z
