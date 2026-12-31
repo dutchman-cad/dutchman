@@ -119,22 +119,46 @@ pub(super) fn map(
     };
     let minor = class_radius_of("minor_diameter");
     let stated = stated_in_hole(feature, ctx);
-    let picked = face_definition.get("face").and_then(picked_face);
+    let own = face_definition.get("face");
+    let picked = own.and_then(picked_face);
+    // The finished part is searched for a cylinder like the one before the thread. One on the
+    // other side than the record states is another face, such as a shaft on the axis of the hole.
+    let other_face = stated
+        .zip(
+            input_witness(selection, ctx)
+                .and_then(|witness| witnessed_face(witness, ctx))
+                .and_then(|(face, _)| faces_axis(face)),
+        )
+        .is_some_and(|(stated, found)| stated != found);
+    let searched = own.is_some_and(|face| input_witness(face, ctx).is_some());
+    let sense = own
+        .filter(|_| !(searched && other_face))
+        .and_then(|face| face_in_hole(face, ctx));
+    if stated.zip(sense).is_some_and(|(a, b)| a != b) {
+        return Err(SIDES_DISAGREE.to_owned());
+    }
+    // Without a stated side, a shaft found that way must not stand for a hole.
+    if stated.is_none()
+        && searched
+        && sense == Some(false)
+        && hole_before(feature, picked, ctx, selection)
+    {
+        return Err(SIDES_DISAGREE.to_owned());
+    }
     let mut narrowed = false;
-    let (mut face, radius, mut axis, mut radial) = match cylinder_point(feature, ctx, selection) {
+    let point = if other_face {
+        Err("its thread requires exactly one resolved cylindrical face".to_owned())
+    } else {
+        cylinder_point(feature, ctx, selection)
+    };
+    let (mut face, radius, mut axis, mut radial) = match point {
         Ok(found) => found,
         // Later steps can leave nothing of a hole's wall in the finished part. The states
         // stored around the thread still show it.
         Err(reason) => {
             let wall = input_witness(selection, ctx)
                 .filter(|_| stated == Some(true))
-                .and_then(|surface| {
-                    Some((
-                        v3(surface.get("origin"))?,
-                        unit(v3(surface.get("axis"))?)?,
-                        number(surface.get("radius")).filter(|radius| *radius > 0.0)?,
-                    ))
-                });
+                .and_then(cylinder);
             let Some((wall, after)) = wall.zip(minor) else {
                 return Err(reason);
             };
@@ -150,12 +174,6 @@ pub(super) fn map(
             }
         }
     };
-    let sense = face_definition
-        .get("face")
-        .and_then(|face| face_in_hole(face, ctx));
-    if stated.zip(sense).is_some_and(|(a, b)| a != b) {
-        return Err(SIDES_DISAGREE.to_owned());
-    }
     let side = stated.or(sense);
     // Without a side, only a thread whose two sizes are the same can go on.
     let one_size = match (class_radius_of("major_diameter"), minor) {
@@ -523,18 +541,21 @@ fn face_in_hole(selection: &Value, ctx: &Context) -> Option<bool> {
                     .and_then(Value::as_bool)
             });
     }
-    let sense = id
-        .and_then(Value::as_str)
+    id.and_then(Value::as_str)
         .and_then(|id| ctx.row("faces", id))
         .or_else(|| {
             let witness = input_witness(selection, ctx)?;
             Some(witnessed_face(witness, ctx)?.0)
         })
-        .and_then(|face| face.get("sense"))
-        .and_then(Value::as_str);
-    match sense {
-        Some("reversed") => Some(true),
-        Some("forward") => Some(false),
+        .and_then(faces_axis)
+}
+
+/// Whether the outward normal of a final cylindrical `face` points toward its axis, as the wall
+/// of a hole does. None when the face doesn't state its sense.
+fn faces_axis(face: &Value) -> Option<bool> {
+    match face.get("sense")?.as_str()? {
+        "reversed" => Some(true),
+        "forward" => Some(false),
         _ => None,
     }
 }
@@ -552,6 +573,36 @@ fn picked_face(selection: &Value) -> Option<&Value> {
 
 /// A cylinder: a point on its axis, the axis, and its radius.
 type Cylinder = (V3, V3, f64);
+
+fn cylinder(surface: &Value) -> Option<Cylinder> {
+    Some((
+        v3(surface.get("origin"))?,
+        unit(v3(surface.get("axis"))?)?,
+        number(surface.get("radius")).filter(|radius| *radius > 0.0)?,
+    ))
+}
+
+/// Whether the cylinder that the pick `selection` saw is the wall of a hole in the state stored
+/// right before the thread: the picked face, or else every face on it. False when the state
+/// doesn't show it.
+fn hole_before(feature: &Value, picked: Option<&Value>, ctx: &Context, selection: &Value) -> bool {
+    let shown = || {
+        let wall = cylinder(input_witness(selection, ctx)?)?;
+        let input = ctx.states()?.input_topology(feature.get("id")?.as_str()?)?;
+        if input.get("shell_complete")?.as_bool() != Some(true) {
+            return None;
+        }
+        let walls = walls_on(&input, wall)?;
+        let named = walls
+            .iter()
+            .find(|wall| picked.is_some_and(|id| wall.face == id));
+        Some(match named {
+            Some(wall) => wall.hole,
+            None => !walls.is_empty() && walls.iter().all(|wall| wall.hole),
+        })
+    };
+    shown().unwrap_or(false)
+}
 
 /// The wall of a hole that its thread narrowed from `wall` to the radius `after`, as the states
 /// stored right before and right after the thread show it: a point in the middle of the wall
@@ -2352,15 +2403,15 @@ mod tests {
         d["diameter"] = json!(10.0);
         d["pitch"] = json!(1.0);
         let literal = |value: Value| json!({"kind": "literal", "value": value});
+        let seen = json!({"kind": "cylinder", "radius": 5.0,
+            "origin": {"x": 0.0, "y": 0.0, "z": 0.0}, "axis": {"x": 0.0, "y": 0.0, "z": 1.0},
+            "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0}});
         let mut design = json!({"features": [{"id": THREAD, "definition": {"operation": {
             "kind": "thread", "value": {
                 "face": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
                     "target": {"kind": "native", "value": {}},
                     "resolved": [{"kind": "face", "value": face}],
-                    "witness": {"surface": {"kind": "cylinder", "radius": 5.0,
-                        "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
-                        "axis": {"x": 0.0, "y": 0.0, "z": 1.0},
-                        "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0}}}}]}},
+                    "witness": {"surface": seen}}]}},
                 "native_options": {},
                 "spec": {"major_diameter": literal(json!(10.0)),
                     "minor_diameter": literal(json!(8.9)), "pitch": literal(json!(1.0)),
@@ -2534,6 +2585,166 @@ mod tests {
             assert_eq!(run(Some(json!(!in_hole))).unwrap(), known);
             assert_eq!(run(Some(json!(in_hole))).unwrap_err(), SIDES_DISAGREE);
         }
+    }
+
+    /// As [`m10_picked_before`], for a pick that only the cylinder it saw describes.
+    fn m10_seen_only(external: Option<Value>, minor: f64) -> (Value, Value) {
+        let (mut d, mut design) = m10_picked_before("gone", external);
+        let thread = &mut design["features"][0]["definition"]["operation"]["value"];
+        thread["spec"]["minor_diameter"]["value"] = json!(minor);
+        thread["face"]["picks"]["value"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("resolved");
+        d["face"] = thread["face"].clone();
+        (d, design)
+    }
+
+    #[test]
+    fn a_shaft_on_the_axis_of_a_threaded_hole_is_not_taken_for_its_wall() {
+        // The finished part has no wall of the hole any more, but a shaft of the same radius.
+        let model = revolved_at_five();
+        for (minor, distance, unproven) in [
+            (8.9, "0.55 mm", HOLE_RESIZE),
+            (
+                9.8,
+                "0.1 mm",
+                "its thread requires exactly one resolved cylindrical face",
+            ),
+        ] {
+            let source = stored_around([Some(5.0), Some(minor / 2.0)]);
+            let stated = m10_seen_only(Some(json!(false)), minor);
+            let (_, extra, waiting, _) = map_m10(&model, &stated, Some(&source), "0.54.1").unwrap();
+            assert_eq!(extra.len(), 1);
+            assert_eq!(extra[0]["distance"], distance);
+            assert_eq!(extra[0]["faces"][0], json!([5.0, 0.0, 4.0]));
+            assert_eq!(waiting.len(), 1);
+            assert_eq!(
+                map_m10(&model, &stated, None, "0.54.1").unwrap_err(),
+                unproven
+            );
+            // Without a stated side, the state before the thread still shows a hole.
+            assert_eq!(
+                map_m10(&model, &m10_seen_only(None, minor), Some(&source), "0.54.1").unwrap_err(),
+                SIDES_DISAGREE
+            );
+        }
+        // A thread that the record puts on that shaft stays there.
+        let (_, extra, _, report) = map_m10(
+            &model,
+            &m10_seen_only(Some(json!(true)), 8.9),
+            None,
+            "0.54.1",
+        )
+        .unwrap();
+        assert!(extra.is_empty());
+        assert!(report.losses().is_empty(), "{report:?}");
+    }
+
+    /// Adds a wall of the given radius between two heights to a sampled state of a [`ring`].
+    fn add_wall(state: &mut Value, face: &str, radius: f64, ends: [f64; 2]) {
+        let rows = state["face_geometry"].as_array().unwrap();
+        let mut row = rows
+            .iter()
+            .find(|row| row["surface"]["kind"] == "cylinder" && row["reversed"] == true)
+            .unwrap()
+            .clone();
+        let old = row["face"].clone();
+        row["face"] = json!(face);
+        row["surface"]["radius"] = json!(radius);
+        let edge = state["edge_geometry"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|edge| edge["faces"].as_array().unwrap().contains(&old))
+            .unwrap()
+            .clone();
+        for (i, z) in ends.into_iter().enumerate() {
+            let mut edge = edge.clone();
+            edge["edge"] = json!(format!("{face}{i}"));
+            edge["faces"] = json!([face]);
+            edge["carrier"]["curve"]["radius"] = json!(radius);
+            edge["carrier"]["curve"]["center"]["z"] = json!(z);
+            state["edge_geometry"].as_array_mut().unwrap().push(edge);
+        }
+        let mut owner = state["face_owners"][0].clone();
+        owner["face"] = json!(face);
+        state["face_owners"].as_array_mut().unwrap().push(owner);
+        state["face_geometry"].as_array_mut().unwrap().push(row);
+    }
+
+    #[test]
+    fn stored_states_prove_a_narrowed_hole_only_over_its_whole_wall() {
+        let source = stored_around([Some(5.0), Some(4.45)]);
+        let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
+        let input = states.input_topology(THREAD).unwrap();
+        let result = states.blend_result(THREAD).unwrap();
+        let wall = ([0.0; 3], [0.0, 0.0, 1.0], 5.0);
+        let wall_id = json!("test:ring:face#0");
+        let height = |input: &Value, result: &Value, picked: Option<&Value>| {
+            narrowed_between(input, result, picked, wall, 4.45).map(|(point, ..)| point[2])
+        };
+        assert_eq!(height(&input, &result, None), Some(4.0));
+        // The axis can be stated the other way round.
+        assert_eq!(
+            narrowed_between(
+                &input,
+                &result,
+                None,
+                ([0.0, 0.0, 20.0], [0.0, 0.0, -1.0], 5.0),
+                4.45
+            )
+            .map(|(point, ..)| point),
+            Some([5.0, 0.0, 4.0])
+        );
+
+        // A second hole of the size farther up: only a named pick tells which one is threaded.
+        let mut two = input.clone();
+        add_wall(&mut two, "upper", 5.0, [20.0, 30.0]);
+        let mut upper_kept = result.clone();
+        add_wall(&mut upper_kept, "upper", 5.0, [20.0, 30.0]);
+        assert_eq!(height(&two, &upper_kept, None), None);
+        assert_eq!(height(&two, &upper_kept, Some(&wall_id)), Some(4.0));
+        // The upper one kept its size.
+        assert_eq!(height(&two, &upper_kept, Some(&json!("upper"))), None);
+
+        // A part of the wall kept the old size, or two walls have the new one.
+        for radius in [5.0, 4.45] {
+            let mut left = result.clone();
+            add_wall(&mut left, "left", radius, [6.0, 12.0]);
+            assert_eq!(height(&input, &left, None), None, "{radius}");
+        }
+
+        // The narrow wall ends before the old one did, or runs on past it.
+        for (top, proven) in [(7.0, None), (9.0, Some(4.0))] {
+            let mut moved = result.clone();
+            let rim = moved["edge_geometry"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|edge| {
+                    edge["faces"].as_array().unwrap().contains(&wall_id)
+                        && edge["carrier"]["curve"]["center"]["z"] == 8.0
+                })
+                .unwrap();
+            rim["carrier"]["curve"]["center"]["z"] = json!(top);
+            assert_eq!(height(&input, &moved, None), proven, "{top}");
+        }
+
+        // A shaft in either state, and a body that isn't a solid.
+        for changed in [true, false] {
+            let (mut input, mut result) = (input.clone(), result.clone());
+            let state = if changed { &mut input } else { &mut result };
+            for row in state["face_geometry"].as_array_mut().unwrap() {
+                if row["face"] == wall_id {
+                    row["reversed"] = json!(false);
+                }
+            }
+            assert_eq!(height(&input, &result, None), None);
+        }
+        let mut open = result.clone();
+        open["solid_bodies"] = json!([]);
+        assert_eq!(height(&input, &open, None), None);
     }
 
     /// A revolve profile drawn on the XZ plane: one line from `a` to `b` (sketch u = x, v = z).
