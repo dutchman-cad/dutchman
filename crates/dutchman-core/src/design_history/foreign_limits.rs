@@ -11,6 +11,8 @@ use cadmpeg_ir::report::loss::LossNote;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
+use super::chained_ends;
+
 /// Where the component of the face was in the extrude's component at the pick, when that is not
 /// where it is now: for a start, and for the end of either side.
 pub(crate) const START_PLACEMENT: &str = "f3d:StartFacePlacement";
@@ -110,10 +112,9 @@ impl Sides {
         let picks = |at: &str| {
             let picks = operation
                 .pointer(at)
-                .and_then(|at| at.pointer("/picks/value"));
-            let picks = picks
-                .and_then(Value::as_array)
-                .map_or(&[][..], Vec::as_slice);
+                .and_then(|at| at.get("picks"))
+                .and_then(chained_ends::named)
+                .unwrap_or_default();
             let named = picks
                 .iter()
                 .filter(|pick| pick.get("context").is_some_and(|value| !value.is_null()));
@@ -345,6 +346,17 @@ mod tests {
             LossTaxonomy::GeometryNotTransferred,
         );
         LossNote::new(code.unwrap(), message)
+    }
+
+    #[test]
+    fn a_face_picked_with_its_neighbors_counts_as_a_face() {
+        let mut selection = face(true);
+        selection["picks"] = json!({"kind": "rule", "value": {"terms": [{
+            "rule": {"kind": "explicit"}, "seeds": selection["picks"]["value"],
+            "propagation": {"kind": "connected", "value": {}}}]}});
+        let operation =
+            json!({"span": {"end": {"kind": "to_geometry", "value": {"target": selection}}}});
+        assert_eq!(Sides::of(&operation).end, (1, 1));
     }
 
     /// A pick of a face, of another component when `elsewhere`.
