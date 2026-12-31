@@ -531,6 +531,11 @@ impl Doubts {
         concerns(&self.filled, step, body)
     }
 
+    /// The steps whose state of any history was inferred, and may hold a change of another step.
+    pub(super) fn filled_steps(&self) -> impl Iterator<Item = &str> {
+        self.filled.iter().map(|(step, _)| step.as_str())
+    }
+
     /// Whether the state before `step` holds `body` although no step is known to have made it.
     pub(super) fn unborn(&self, step: &str, body: &str) -> bool {
         concerns(&self.unborn, step, body)

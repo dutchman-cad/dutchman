@@ -609,6 +609,8 @@ struct Ground {
     cells: Cells,
     /// The tests that comparing the step at its profile plane can take.
     spent: usize,
+    /// Whether the file itself says which states stand around the step.
+    proven: bool,
     before: Vec<Solid>,
     after: Vec<Solid>,
     origin: V,
@@ -630,6 +632,12 @@ impl Ground {
         if states.rests_on_assumed(feature) {
             return None;
         }
+        // An extrude compared next to its profile plane alone asks no more than that. Every other
+        // comparison also needs the file to say which states stand around the step.
+        let proven = states.proves_change(feature);
+        if step.through() && !proven {
+            return None;
+        }
         let [origin, u, normal] = sketches.frame(step.sketch)?;
         let straight = |a: V| (dot(a, a) - 1.).abs() <= 1e-7;
         if !straight(u) || !straight(normal) || dot(u, normal).abs() > 1e-7 {
@@ -637,12 +645,13 @@ impl Ground {
         }
         let cells = Cells::read(&sketches.solid_curves(step.sketch)?).ok()?;
         let (before, after) = states.around(feature)?;
-        // An extrude that a replay can measure doesn't depend on states with placed bodies.
+        // An extrude that a replay can measure doesn't depend on states with placed bodies, and
+        // no other one does while those states are only inferred.
         let placed = before
             .iter()
             .chain([&after])
             .any(|state| Solid::any_placed(state.records()));
-        if placed && !step.through() && measurable(&step.picks) {
+        if placed && !step.through() && (measurable(&step.picks) || !proven) {
             return None;
         }
         let mut before = match before {
@@ -685,6 +694,7 @@ impl Ground {
         Some(Self {
             cells,
             spent: cost,
+            proven,
             before: before.into_values().collect(),
             after: after.into_values().collect(),
             origin: along(origin, normal, step.offset),
@@ -723,7 +733,7 @@ impl Ground {
         let Sweep::Straight(reach) = &step.sweep else {
             return None;
         };
-        if reach.length <= 10. * PAST {
+        if reach.length <= 10. * PAST || !self.proven {
             return None;
         }
         let inside = cell.samples(CLEAR);

@@ -790,6 +790,7 @@ fn ground(before: &Value, after: &Value) -> Ground {
     Ground {
         cells: Cells::read(&curves).unwrap(),
         spent: 0,
+        proven: true,
         before: solids(before),
         after: solids(after),
         origin: [0.; 3],
@@ -822,4 +823,90 @@ fn the_regions_of_one_step_share_its_room_for_comparing() {
     assert_eq!(ground.deeper(&step, &cells[0], &mut room), Some(true));
     assert_eq!(ground.deeper(&step, &cells[1], &mut room), None);
     assert_eq!(room, one / 2);
+}
+
+/// What a reader reports that isn't certain which states stand around step 2 of `ir`.
+fn unproven_around(ir: &CadIr) -> Vec<(&'static str, String)> {
+    const SCOPE: &str = "scope test:design:product-definition#1";
+    const STREAM: &str = "Asset[Active]/Breps.BlobParts/BREP.1.smbh";
+    let timeline = ir.design.scopes[0].roots[0].as_str();
+    let mut out = Vec::new();
+    for step in [feature_id(1), feature_id(2)] {
+        out.push((
+            "f3d/history.state-inferred",
+            format!("{SCOPE}: the state after feature {step} is taken to be state 7 of {STREAM}: its parameter scope binds none of them."),
+        ));
+        // A gap that the reader filled.
+        out.push((
+            "f3d/history.state-inferred",
+            format!("{SCOPE}: the states after features {step} are inferred: no timeline item joins the states of {STREAM} after state 1."),
+        ));
+        out.push((
+            "f3d/history.state-tail-assumed",
+            format!("{SCOPE}: no timeline position joins the states 8, 9 of {STREAM}, which it stores after state 7 of feature {step}. They are the states of scopes that the timeline does not list."),
+        ));
+    }
+    for code in [
+        "f3d/history.rollback-unread",
+        "f3d/history.rollback-bound-unread",
+    ] {
+        out.push((
+            code,
+            format!("timeline {timeline}: rollback marker not read"),
+        ));
+    }
+    out
+}
+
+/// The regions of the last step while the reader reports one such loss at a time.
+fn all_unproven(ir: &CadIr) -> Vec<(String, Result<Vec<Vec<u64>>, String>)> {
+    unproven_around(ir)
+        .into_iter()
+        .map(|(code, text)| {
+            let mut report = Report::default();
+            report.push_coded(crate::Severity::Degraded, "history", code, text.clone());
+            (text, regions_with(ir, report))
+        })
+        .collect()
+}
+
+#[test]
+fn a_revolve_needs_states_the_file_itself_places() {
+    let before = tube("part", [2., 6.], [0., 10.]);
+    let after = tube("part", [2., 12.], [0., 10.]);
+    let shapes = [[6., 0., 12., 10.], [14., 0., 16., 10.]];
+    let ir = second_step(&shapes, spun(blind(TAU), join()), &before, &[after]);
+    assert_eq!(regions(&ir).unwrap(), [FIRST]);
+    for (text, found) in all_unproven(&ir) {
+        let said = found.unwrap_err();
+        assert!(said.contains(TODAY), "{text}: {said}");
+    }
+}
+
+#[test]
+fn material_farther_along_needs_states_the_file_itself_places() {
+    let plate = |height| block("part", [0.; 3], [10., 10., height]);
+    let step = extrude(1, Some(blind(5.)), join());
+    let ir = second_step(&HALVES, step, &plate(2.), &[plate(5.)]);
+    assert_eq!(regions(&ir).unwrap().len(), 2);
+    for (text, found) in all_unproven(&ir) {
+        assert!(found.is_err(), "{text}");
+    }
+}
+
+#[test]
+fn a_step_beside_placed_bodies_needs_states_the_file_itself_places() {
+    let used = block("part", [20., 0., 0.], [26., 8., 5.]);
+    let other = placed(block("other", [0.; 3], [10., 10., 5.]), 3.);
+    let ir = step_between(
+        &APART,
+        extrude(1, Some(blind(5.)), new_body()),
+        std::slice::from_ref(&other),
+        &[other.clone(), used],
+    );
+    assert_eq!(regions(&ir).unwrap(), [SECOND]);
+    for (text, found) in all_unproven(&ir) {
+        let said = found.unwrap_err();
+        assert!(said.contains(TODAY), "{text}: {said}");
+    }
 }
