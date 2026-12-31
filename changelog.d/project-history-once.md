@@ -1,4 +1,3 @@
 ### Formats
 
-- Read the names in a large design in one pass, so that it converts faster, with the same output.
-  Contributed by @zorbathut.
+- Convert Fusion files with long histories faster, with the same output. Contributed by @zorbathut.

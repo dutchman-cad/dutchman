@@ -616,11 +616,14 @@ pub fn read_with_progress(
     }
     // A Fusion assembly from a bulk export: the designs it inserts are in the export folder.
     let inserted = if format == Format::FusionArchive {
-        if let (Some(progress), Some(Ok(listing))) = (
-            progress,
-            export_folder::inserted(input, search.project.as_deref()),
-        ) {
-            progress.designs_total(1 + listing.references.len() as u64);
+        if let Some(Ok(listing)) = export_folder::inserted(input, search.project.as_deref()) {
+            if let Some(progress) = progress {
+                progress.designs_total(1 + listing.references.len() as u64);
+            }
+            // Decoding the inserted designs needs the memory more than the rows save time.
+            if !listing.references.is_empty() {
+                model.ir.release_history();
+            }
         }
         assembly::resolve_inserted(
             &model,
