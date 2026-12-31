@@ -50,6 +50,19 @@ fn extrude(end: &str) -> Value {
 }
 
 #[test]
+fn an_end_without_the_faces_beside_it_has_to_be_proved() {
+    let mut design = design(&extrude("to_geometry"));
+    let step = |design: &Value, id: &str| {
+        let written = Written::default();
+        reading(&json!({"id": id}), design, &Losses::of(&[]), written)
+    };
+    assert_eq!(step(&design, "f3d:model:feature#1"), None);
+    design["features"][0][NEIGHBORS_LEFT_OUT] = json!(true);
+    assert_eq!(step(&design, "f3d:model:feature#1"), Some(FACE_END));
+    assert_eq!(step(&design, "f3d:model:feature#11"), None);
+}
+
+#[test]
 fn a_loss_that_names_a_step_counts_for_that_step_alone() {
     for code in [
         "feature.profile-lengthened-line-assumed",

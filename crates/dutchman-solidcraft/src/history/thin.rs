@@ -755,21 +755,25 @@ fn to_geometry_termination(end: &Value) -> Result<Value, String> {
     let value = end
         .get("value")
         .ok_or_else(|| refusal("span end geometry"))?;
-    for key in ["offset", "extend"] {
-        if value.get(key).is_some() {
-            return Err(refusal(&format!("span end {key}")));
-        }
+    if value.get("offset").is_some() {
+        return Err(refusal("span end offset"));
     }
+    let literal = |key: &str| {
+        value
+            .get(key)
+            .map(|stated| {
+                stated
+                    .get("value")
+                    .filter(|_| stated.get("kind").and_then(Value::as_str) == Some("literal"))
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| refusal(&format!("span end {key}")))
+            })
+            .transpose()
+    };
+    // An end that runs on past the bounds of a flat face ends at its plane.
+    let extend = literal("extend")? == Some(true);
     // The place on the target matters only on a curved face. One plane is met at one place.
-    let far = value
-        .get("far")
-        .map(|far| {
-            far.get("value")
-                .filter(|_| far.get("kind").and_then(Value::as_str) == Some("literal"))
-                .and_then(Value::as_bool)
-                .ok_or_else(|| refusal("span end far"))
-        })
-        .transpose()?;
+    let far = literal("far")?;
     let picks = value
         .pointer("/target/picks/value")
         .and_then(Value::as_array)
@@ -792,6 +796,9 @@ fn to_geometry_termination(end: &Value) -> Result<Value, String> {
             // The extrude mapper proves whether the face is flat.
             if let (Some(far), Some(fields)) = (far, termination.as_object_mut()) {
                 fields.insert("far".to_owned(), json!(far));
+            }
+            if let (true, Some(fields)) = (extend, termination.as_object_mut()) {
+                fields.insert("extend".to_owned(), json!(true));
             }
             Ok(termination)
         }
@@ -1104,6 +1111,37 @@ mod tests {
                 json!({"kind":"to_face","face":{"kind":"faces","value":["synthetic:face"]},
                     "far":far})
             );
+        }
+    }
+
+    #[test]
+    fn an_end_past_the_bounds_of_its_face_maps_like_the_face() {
+        let picks = [
+            json!([{"target":{"kind":"entity","value":"synthetic:face"}}]),
+            json!([{"target":{"kind":"native","value":{}},"witness":{"surface":{"kind":"plane",
+                "origin":{"x":0.0,"y":0.0,"z":8.0},"normal":{"x":0.0,"y":0.0,"z":1.0}}}}]),
+        ];
+        let ends = |picks: &Value, extend: Option<Value>| {
+            let mut op = operation();
+            op["span"]["end"] = end_at(picks.clone());
+            if let Some(extend) = extend {
+                op["span"]["end"]["value"]["extend"] = extend;
+            }
+            typed(&op).map(|typed| typed.definition["extent"]["side"]["termination"].clone())
+        };
+        let literal = |extend: bool| json!({"kind":"literal","value":extend});
+        for (picks, flat) in picks.iter().zip([false, true]) {
+            let plain = ends(picks, None).unwrap();
+            assert_eq!(ends(picks, Some(literal(false))).unwrap(), plain);
+            let mut extended = plain;
+            // A plane has no bounds to pass.
+            if !flat {
+                extended["extend"] = json!(true);
+            }
+            assert_eq!(ends(picks, Some(literal(true))).unwrap(), extended);
+            let bound = json!({"kind":"parameter","value":"synthetic:p"});
+            let why = ends(picks, Some(bound)).unwrap_err();
+            assert!(why.contains("span end extend"), "{why}");
         }
     }
 

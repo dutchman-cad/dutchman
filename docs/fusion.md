@@ -606,6 +606,10 @@ Where an extrusion's start or end faces are stored as a selection rule, Dutchman
 result the design states for that rule and proves each face in the model before the extrusion,
 as it does for faces picked one by one. A rule with no stated result, or one that removes faces
 or extends past its picks, keeps the history blocker with that reason.
+There is one exception: where an extrusion ends at a picked face and the faces beside it, Dutchman
+ends it at the picked face. The faces beside it matter only where the profile runs past the picked
+face. The shapes the file stores after that step, after a later one, or at the end have to match.
+Otherwise the history stops at that step.
 A terminating face with arcs, circles, or inner loops in its outline is mapped when SolidCraft's
 replay before the hole contains exactly that face.
 Later features rebuild when the hole maps. A refused hole still stops body-building
