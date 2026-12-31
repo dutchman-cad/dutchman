@@ -1928,6 +1928,14 @@ such a part.
 
 A cut or an intersection that names all its target bodies changes only those. A body that stands
 in the stored state next to it, but in no finished part, doesn't make it a step of several parts.
+A step can name a target body of another component and leave it as it was. When both stored states
+around the step are complete and show that, the part's step keeps only its own targets, and the
+report says so (`history/untouched-target-left-out`). When the step changed that body too, or
+nothing shows that it did not, the history stops there.
+
+A step of another component that changes bodies of several components stays with its own
+component. The report names it for every other part it changes
+(`history/visiting-step-left-out`); the history of that part goes on without it.
 
 When a step of that timeline changes a part's body but can't be given to the part, the part's
 history stops at that step and the report names it with the reason. The steps before it stay.

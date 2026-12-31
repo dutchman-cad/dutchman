@@ -40,6 +40,60 @@ pub(super) struct Part<'a> {
     pub stated: &'a BTreeMap<&'a str, &'a cadmpeg_ir::design::feature::Feature>,
 }
 
+/// Where a part keeps its [`shared_steps`].
+pub(crate) const SHARED: &str = "dutchman.shared-steps";
+
+/// The steps that change a body of the part and one of another component and that the part's
+/// slice, which holds the rows `keep`, neither has nor stops at, by id with their names. `idle`
+/// tells a step the finished design does without.
+pub(super) fn shared_steps(
+    slices: &slicing::Index<'_>,
+    part: &Part<'_>,
+    keep: &BTreeMap<&str, ()>,
+    idle: &dyn Fn(&Value) -> bool,
+) -> BTreeMap<String, String> {
+    let ours = |body: &String| part.bodies.contains(&body.as_str());
+    let theirs = |body: &String| {
+        part.body_owners
+            .get(body.as_str())
+            .is_some_and(|owners| !owners.is_empty() && !owners.contains(part.definition))
+    };
+    let mut found = BTreeMap::new();
+    for (id, changed) in &part.states.feature_bodies {
+        // Only where the whole change of the step is known does it say whose bodies it changed.
+        if !part.states.settled.contains(id)
+            || !changed.iter().any(ours)
+            || !changed.iter().any(theirs)
+            || keep.contains_key(id.as_str())
+            || part
+                .histories
+                .iter()
+                .any(|history| history.rolled_back.contains(id))
+        {
+            continue;
+        }
+        let Some(entry) = slices
+            .rows
+            .get(id)
+            .filter(|entry| entry.arena == "features" && !idle(entry.row))
+        else {
+            continue;
+        };
+        let row = slices.whole(entry.row);
+        // Such a step places components; the bodies that come or move with them aren't its work.
+        if matches!(
+            row.pointer("/definition/value/kind")
+                .and_then(Value::as_str),
+            Some("insert_component" | "component_transfer" | "assembly_joint")
+        ) {
+            continue;
+        }
+        let name = row.get("name").and_then(Value::as_str).unwrap_or("a step");
+        found.insert(id.clone(), name.to_owned());
+    }
+    found
+}
+
 /// The slice with the visiting steps: its rows, the sketches it moves, and the features it takes.
 pub(super) struct Extended<'s> {
     pub keep: BTreeMap<&'s str, ()>,
