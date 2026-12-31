@@ -1597,8 +1597,10 @@ for rounding, inch units, and target limits.
 
 On SolidCraft 0.54.1 and newer, a cosmetic thread can also resize a cylinder to its
 stored class diameter: the external major diameter or internal minor diameter.
-The side the resolved face states decides between them: a face whose normal points toward
-its axis is the wall of a hole.
+The thread's own record decides between them when it states the side (`f3d:external`), and else
+the resolved face does: a face whose normal points toward its axis is the wall of a hole. When the
+two disagree, or neither gives a side and the two diameters differ, the history stops before the
+thread and says so.
 A face read from the thread's input state is picked in the middle of its wall, between its two
 rims. Where the state doesn't give both, the new size stays only when a comparison with the
 original confirmed the bodies; otherwise the history stops before that thread.
@@ -1608,7 +1610,9 @@ In the latter case, literal class dimensions and the captured input-cylinder wit
 establish the resize even when the legacy projection omits those dimensions. A resolved
 face identity still describes final geometry; it must not replace the input witness
 when the thread changed the cylinder's radius. The face still needs
-a complete cylindrical band, and the radius change must stay within 3 %.
+a complete cylindrical band, and the radius change must stay within 3 %. A hole can be
+narrowed further, or have lost its wall to later steps, when the states stored right before and
+right after the thread prove the change; see [cosmetic threads](history.md).
 Dutchman inserts an offset-face step before the annotation and requires complete replay
 verification. Cylinders already at the class radius keep their size; older targets keep
 the existing behavior and report an unproven resize as

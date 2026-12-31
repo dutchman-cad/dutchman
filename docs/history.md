@@ -557,6 +557,19 @@ geometry is not reconstructed. Cosmetic annotations do not change the body's geo
 
 Fusion may store a cosmetic thread's face at the thread class's diameter (Ø9.85 for an M10 thread) while the sketch that made the cylinder keeps the nominal size (Ø10). A SolidCraft cosmetic thread cannot make that change, so the history writes it as an offset-face feature that sets the cylinder to the stored size, followed by the cosmetic thread; the sketch and its extrude or revolve keep their history and the rebuilt body is checked against the stored one. Only a face within 3 % of the nominal radius counts, along the axis of a sketch circle of the nominal size (an extruded cylinder) or of a sketch line parallel to the axis at the nominal radius, in a sketch that holds the axis (a revolved one).
 
+Fusion also narrows a hole to the thread's minor diameter, by up to about 20 % for a coarse thread.
+Whether the thread is in a hole comes from the thread's own record, or else from the side its face
+states. The history stops before the thread, with the reason, when the two disagree, or when neither
+says it and the thread's major and minor diameters differ.
+
+A hole narrowed by more than 3 % is written only when the file proves it. The state stored right before
+the thread has to hold the hole's whole wall between two full circular rims, and the state stored right
+after has to hold a wall of the minor diameter (within 0.0001 mm in radius) over that whole stretch and
+none of the old size there. This works even when later steps cut the wall away. The size step then
+stays only when a comparison with the original confirmed the bodies. Without that proof, the history
+stops before the thread with "the thread changed the size of its hole, and resizing a threaded hole this
+far is not supported yet". No step is written when the cylinder already has its size.
+
 Modeled threads retain their original helical geometry and stop the editable history.
 The Degraded loss `history/modeled-thread-retained` keeps the source designation when
 available and names the missing construction data. SolidCraft 0.45 can cut a modeled
