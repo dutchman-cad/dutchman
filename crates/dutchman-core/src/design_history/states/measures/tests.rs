@@ -897,13 +897,12 @@ fn a_state_after_one_that_changes_nothing_is_the_same_as_without_it() {
     second["owners"] = json!({CUBE: OTHER});
     let part = model(crate::ir_wire::from_value(wire).unwrap());
     let states = states(&part, &[]);
-    assert!(states.after(&part, &feature_id(3)).is_some());
-    assert_eq!(
-        states
-            .after(&part, &feature_id(2))
-            .map_or(0, |step| step.bodies.len()),
-        0
-    );
+    let owner = |n: u32| {
+        states.measured().steps[&feature_id(n)].bodies[0]
+            .owner
+            .clone()
+    };
+    assert_eq!([owner(3), owner(2)], [SCOPE, OTHER]);
 }
 
 #[test]
