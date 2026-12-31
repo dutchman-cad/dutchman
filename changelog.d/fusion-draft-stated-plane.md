@@ -1,4 +1,5 @@
 ### History
 
-- A Fusion Draft whose neutral face can't be found, or was split by an earlier step, keeps its
-  history when cadmpeg states its neutral plane and its pull direction.
+- A Fusion Draft keeps its history when an earlier step split its neutral face, or when the file
+  records that face only in a form that can't be linked to the part, if its plane and pull
+  direction are known.

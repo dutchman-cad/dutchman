@@ -179,9 +179,28 @@ fn a_draft_takes_the_stated_plane_where_several_faces_on_it_name_it() {
         assert_eq!(row["value"]["anchor"]["plane"]["kind"], "stated");
         assert_eq!(row["value"]["anchor"]["plane"]["value"]["origin"]["z"], 4.0);
     }
-    // One of the faces lies on another plane, or no plane is stated.
+    // The pull runs against the plane's normal, or the angle is negative, or both.
+    for (reversed, negative) in [(true, false), (false, true), (true, true)] {
+        let (row, _) = run(4.0, 1.0, &|op| {
+            if reversed {
+                let pull = &mut op["pull"]["resolved"];
+                for axis in ["x", "y", "z"] {
+                    pull[axis] = json!(-pull[axis].as_f64().unwrap());
+                }
+            }
+            if negative {
+                op["sets"][0]["angle"]["value"]["value"] = json!(-0.1);
+            }
+        })
+        .unwrap();
+        assert_eq!(row["value"]["outward"], reversed != negative);
+    }
+    // One of the faces lies on another plane, no plane is stated, or the pull is another frame's.
     for refused in [
         run(4.1, 1.0, &|_| {}),
+        run(4.0, 1.0, &|op| {
+            op["pull"]["resolved_in"] = json!({"component": "other"});
+        }),
         run(4.0, 1.0, &|op| op["neutral"]["resolved"] = Value::Null),
     ] {
         let why = refused.unwrap_err();
