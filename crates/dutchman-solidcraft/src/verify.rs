@@ -703,7 +703,7 @@ pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 69];
 
 /// The oldest SolidCraft release published in the 14 days before the tag, never below
 /// OLDEST_SOLIDCRAFT. Update alongside NEWEST_SOLIDCRAFT and the CI roundtrip pins at release time.
-pub const WINDOW_OLDEST: [u64; 3] = [0, 65, 0];
+pub const WINDOW_OLDEST: [u64; 3] = [0, 69, 0];
 
 /// Writer capabilities whose output depends on the target release.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -7224,7 +7224,7 @@ mod cli_tests {
 
     #[test]
     fn target_window_bounds_and_default_are_consistent() {
-        assert_eq!(WINDOW_OLDEST, [0, 65, 0]);
+        assert_eq!(WINDOW_OLDEST, [0, 69, 0]);
         assert_eq!(NEWEST_SOLIDCRAFT, [0, 78]);
         assert_eq!(OLDEST_SOLIDCRAFT, [0, 18, 2]);
         assert!(OLDEST_SOLIDCRAFT <= WINDOW_OLDEST);

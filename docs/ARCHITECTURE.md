@@ -227,7 +227,7 @@ filters, and print faces) are not used by Dutchman. For SolidCraft 0.78 targets,
 its existing format 23 representation and header. Feature mapping also respects the writer's
 target SolidCraft release: the found CLI's version capped at the default, even with verification off, else
 `DEFAULT_SOLIDCRAFT` (currently 0.69; `NEWEST_SOLIDCRAFT` is 0.78 and stays supported), unless an explicit target is supplied.
-`WINDOW_OLDEST` (currently 0.65.0) marks the oldest release in the rolling 14-day window;
+`WINDOW_OLDEST` (currently 0.69.0) marks the oldest release in the rolling 14-day window;
 older targets down to the floor remain accepted with the existing feature gates. The
 CLI's `--solidcraft-version x.y.z` selects a target on `convert`, `convert-all`, and `watch`.
 Sketch-profile helical sweeps require a target of 0.25 patch 1 or newer; older targets block them
