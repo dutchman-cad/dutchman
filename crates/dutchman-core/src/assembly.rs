@@ -3919,9 +3919,6 @@ fn side_path(
             let world = |id: &str| worlds.get(id).copied().unwrap_or(IDENTITY);
             Ok((located.clone(), world(named), world(holder)))
         }
-        // An occurrence of a design placed more than once that couldn't be told, as the part
-        // it holds isn't placed.
-        Some("holder") => Err(NOT_PLACED.to_owned()),
         _ => Err("it is malformed".to_owned()),
     }
 }

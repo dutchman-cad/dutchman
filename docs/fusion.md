@@ -994,9 +994,9 @@ transform, and each component as a product definition.
   instead. A part inside a design inserted into a component, which Fusion names by its key
   alone, is found inside that component. A rigid group holds a part inside a linked design too,
   also where that design is inserted more than once: the joint goes to the copy the group names,
-  and holds that whole copy as above when the other side is outside it. A group in a design
-  inserted more than once can hold that design itself too: its members are held to the copy they
-  are in, which every other copy follows. A member that no part
+  and holds that whole copy as above when the other side is outside it. A group that holds the
+  design it is in, where that design is placed more than once, holds its parts to each other
+  instead, so each copy still moves alone, and the report says so. A member that no part
   matches, or that more than one part matches, is left out, and the report says which of the two
   it is, or that the part is no longer in the design. A component empty in its source becomes an empty
   SolidCraft component, so the joints to it are kept. A joint to a part inside a component that

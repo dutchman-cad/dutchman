@@ -104,14 +104,6 @@ pub(crate) fn project(model: &mut Value) -> Result<(), String> {
     }
     let out = tree.out;
     if let Some(model) = model.as_object_mut() {
-        if let Some(joints) = model
-            .get_mut("assembly_joints")
-            .and_then(Value::as_array_mut)
-        {
-            crate::joints::resolve_holders(joints, &out, |id, original| {
-                Uses::of(original).include(id)
-            });
-        }
         model.insert("occurrences".to_owned(), Value::Array(out));
     }
     Ok(())
@@ -776,62 +768,6 @@ mod tests {
             assert_eq!(outer[0][3], 10.);
             assert_eq!(selected[0][3], x);
         }
-    }
-
-    #[test]
-    fn a_joint_to_a_design_placed_twice_is_written_through_the_copy_its_part_is_in() {
-        let at = |x: f64| json!([[1., 0., 0., x], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
-        let joined = |part: &str| {
-            json!({"id":format!("to {part}"), "operands":{"kind":"pair", "value":{
-                "kind":{"kind":"fixed", "angle":0., "translation_offset":[0., 0., 0.]},
-                "frame_sense":"aligned", "connectors":[
-                    {"frame":at(4.), "operand":{"subelements":[],
-                        "container":{"kind":"holder", "of":part, "in":["again", "host"]}}},
-                    {"frame":at(0.), "operand":{"subelements":[],
-                        "container":{"kind":"occurrence", "occurrence":"leaf"}}}]}}})
-        };
-        let mut model = json!({"product_definitions":[
-            {"id":"root", "storage":{"kind":"file"}, "occurrences":["other", "host", "again"]},
-            {"id":"design", "storage":{"kind":"embedded"}, "occurrences":["leaf"]},
-            {"id":"part", "storage":{"kind":"embedded"}, "occurrences":[]}
-        ], "occurrences":[
-            {"id":"other", "prototype":"part", "transform":at(0.)},
-            {"id":"host", "prototype":"design", "transform":at(100.)},
-            {"id":"again", "prototype":"design", "transform":at(200.)},
-            {"id":"leaf", "prototype":"part", "transform":at(4.)}
-        ], "assembly_joints":[joined("leaf"), joined("gone")]});
-        project(&mut model).unwrap();
-        let side = "/operands/value/connectors/0/operand/container";
-        assert_eq!(
-            model["assembly_joints"][0].pointer(side),
-            Some(&json!({"kind":"occurrence", "occurrence":"host"}))
-        );
-        let mut positions = BTreeMap::new();
-        for row in model["occurrences"].as_array().unwrap() {
-            let outer = row
-                .pointer("/parent/occurrence")
-                .and_then(Value::as_str)
-                .and_then(|id| positions.get(id))
-                .copied()
-                .unwrap_or(IDENTITY);
-            positions.insert(
-                row["id"].as_str().unwrap().to_owned(),
-                compose(&outer, &transform(row).unwrap()),
-            );
-        }
-        let document = json!({"model":model});
-        let skeleton =
-            super::super::position_skeleton::Skeleton::build(&document, &positions).unwrap();
-        let worlds: BTreeMap<&str, Placement3x4> = positions
-            .iter()
-            .map(|(id, pose)| (id.as_str(), *pose))
-            .collect();
-        let resolve = |row: &Value| joint(row, &skeleton.paths, &worlds, &BTreeMap::new());
-        let rows = document["model"]["assembly_joints"].as_array().unwrap();
-        let (written, _, _) = resolve(&rows[0]).unwrap();
-        assert_eq!((written.a, written.b), (vec![1], vec![1, 0]));
-        // The part it names isn't placed, so which copy is meant can't be told.
-        assert_eq!(resolve(&rows[1]).unwrap_err(), NOT_PLACED);
     }
 
     /// A record of an archive member is named `f3d:<key>@<scope>` now and was named
