@@ -1649,6 +1649,7 @@ fn the_walls_of_a_hole_are_coaxial_and_of_its_size() {
                 omitted_faces,
             },
             &sketches,
+            None,
         )
     };
     let whole = vec![round(5.0, 2.0), cone(0.75), cone(-1.0), plane(UP)];
@@ -1675,6 +1676,50 @@ fn the_walls_of_a_hole_are_coaxial_and_of_its_size() {
     assert!(check(whole, vec![round(5.0, 2.0)])
         .unwrap_err()
         .contains("leave out"));
+}
+
+#[test]
+fn a_tapped_hole_is_known_by_a_wall_of_its_drill_size_or_of_its_threads_size() {
+    use super::super::states::HoleChange;
+
+    // Drilled at 4.2 mm, with a thread of the minor diameter 4.194 mm.
+    let row = json!({"placements": [directed(DOWN)], "shape": {"diameter": 4.2}});
+    let thread = |modeled: bool| json!({"thread": {"minor_diameter": lit(json!(4.194)), "modeled": lit(json!(modeled))}});
+    let minor = super::cosmetic_minor(&thread(false));
+    assert_eq!(minor, Some(4.194));
+    assert_eq!(super::cosmetic_minor(&thread(true)), None);
+    assert_eq!(super::cosmetic_minor(&json!({})), None);
+    let design = json!({});
+    let sketches = super::Sketches::new(&design);
+    let round = |radius: f64| {
+        json!({"kind": "cylinder", "origin": xyz([5.0, 5.0, 2.0]), "axis": xyz(UP),
+            "radius": radius})
+    };
+    let check = |new_faces: Vec<Value>, omitted_faces: Vec<Value>, minor: Option<f64>| {
+        super::drilled::prove(
+            row.as_object().unwrap(),
+            &HoleChange {
+                body: FIRST.to_owned(),
+                new_faces,
+                omitted_faces,
+            },
+            &sketches,
+            minor,
+        )
+    };
+    for radius in [2.1, 2.097] {
+        assert_eq!(check(vec![round(radius)], vec![], minor), Ok(()));
+    }
+    assert!(check(vec![round(2.097)], vec![], None).is_err());
+    assert!(check(vec![round(2.09)], vec![], minor).is_err());
+    // Walls of both sizes don't tell which one is the hole's.
+    assert!(check(vec![round(2.1), round(2.097)], vec![], minor).is_err());
+    // A body that the states leave out has a wall of either size on the axis.
+    for radius in [2.1, 2.097] {
+        assert!(check(vec![round(2.097)], vec![round(radius)], minor)
+            .unwrap_err()
+            .contains("leave out"));
+    }
 }
 
 #[test]
