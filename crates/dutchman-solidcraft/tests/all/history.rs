@@ -34224,3 +34224,5 @@ fn a_piece_that_makes_no_solid_stops_the_history_with_its_reason() {
         "{report:?}"
     );
 }
+
+mod own_result;

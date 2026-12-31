@@ -838,6 +838,7 @@ impl SolidCraftWriter {
                     |_, _, _| Err(why.clone()),
                     |_, _| history::infer::Fit::Unknown,
                     |_, _, _, _| Ok(history::infer::Fit::Unknown),
+                    |_| None,
                 );
             }
         }
@@ -852,6 +853,7 @@ impl SolidCraftWriter {
         model: &Model,
         mapping: &mut history::Mapping,
         step: &str,
+        stored: &DesignStates<'_>,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<(), Error> {
         let remaining = self.timeout;
@@ -988,6 +990,7 @@ impl SolidCraftWriter {
                     )
                 }
             },
+            |feature| history::stored_result(stored, model, feature),
         );
         match failure {
             Some(err) => Err(err),
@@ -1279,12 +1282,53 @@ impl SolidCraftWriter {
         }))
     }
 
+    /// [`Self::partial_prefix_once`], keeping what the history held before a chamfer could take
+    /// its side from its stored state. Where the cut falls on such a chamfer or before it, the
+    /// history instead stops at the chamfer, as it did when that side was unknown, and is
+    /// checked again.
+    #[allow(clippy::too_many_arguments)]
+    fn partial_prefix(
+        &self,
+        model: &Model,
+        mapping: &mut history::Mapping,
+        step: &str,
+        why: Option<String>,
+        report: &mut Report,
+        progress: Option<&dutchman_core::Progress<'_>>,
+        compared: &mut Compared,
+    ) -> Result<Check, Error> {
+        let before = mapping.result.as_ref().ok().and_then(|history| {
+            let stored = history.stored_side.clone()?;
+            let state = (
+                history.clone(),
+                mapping.features.clone(),
+                mapping.references.clone(),
+            );
+            Some((stored, state))
+        });
+        let mut notes = Report::default();
+        let check =
+            self.partial_prefix_once(model, mapping, step, why, &mut notes, progress, compared)?;
+        if let Some(((row, reason), (history, features, references))) = before {
+            if !mapping.result.as_ref().is_ok_and(|kept| kept.keeps(row)) {
+                (mapping.result, mapping.features, mapping.references) =
+                    (Ok(history), features, references);
+                history::shorten(mapping, row, reason);
+                *compared = Compared::default();
+                return self
+                    .partial_prefix_once(model, mapping, step, None, report, progress, compared);
+            }
+        }
+        report.append(notes);
+        Ok(check)
+    }
+
     /// [`Self::partial`]'s check. `compared` takes the source rows whose bodies were measured
     /// against the source's: each step that matches the state stored after it, and all kept ones
     /// when every body they make matches the ones stored at that point. Replaying successfully
     /// cannot establish that a differing body is correct.
     #[allow(clippy::too_many_arguments)]
-    fn partial_prefix(
+    fn partial_prefix_once(
         &self,
         model: &Model,
         mapping: &mut history::Mapping,
@@ -3384,7 +3428,7 @@ impl SolidCraftWriter {
                     mapping.result = Err(why);
                 }
             }
-            self.prove_blends(model, &mut mapping, &step, progress)?;
+            self.prove_blends(model, &mut mapping, &step, &stored, progress)?;
             let mut checked = None;
             if let Ok(history) = &mapping.result {
                 if history.stop.is_none() && !only_stored_geometry(&mapping.features) {
@@ -3728,6 +3772,7 @@ pub fn mapped_history(model: &Model, report: &mut Report) -> MappedHistory {
         |_, _, _| Err("only a SolidCraft design is replayed to find them".to_owned()),
         |_, _| history::infer::Fit::Unknown,
         |_, _, _, _| Ok(history::infer::Fit::Unknown),
+        |_| None,
     );
     for feature in &mut mapping.features {
         feature.output = Default::default();

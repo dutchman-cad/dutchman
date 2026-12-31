@@ -49,6 +49,7 @@ mod thread;
 mod touch;
 mod wire;
 
+pub(crate) use blend::stored_result;
 pub(crate) use extrude::{rebuild_outside, OUTSIDE_BOUNDS, OUTSIDE_TARGETS};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -151,6 +152,9 @@ pub(crate) struct History {
     /// the bar, so the document's timeline marker is written there and the body the source
     /// stores is the body at the marker. `None` when the source rolls back nothing.
     pub(crate) marker: Option<usize>,
+    /// The source row of the first chamfer whose side only its stored state shows, and the
+    /// reason it stopped the history without that state.
+    pub(crate) stored_side: Option<(usize, String)>,
 }
 
 /// What a source feature can do to the extent of the bodies before it.
@@ -754,6 +758,14 @@ impl History {
                 )
             };
             Some((*self.sources.get(&id)?, why))
+        })
+    }
+
+    /// Whether a feature of the source row `row` is still written.
+    pub(crate) fn keeps(&self, row: usize) -> bool {
+        self.features.iter().any(|feature| {
+            let id = feature.get("id").and_then(Value::as_u64);
+            id.and_then(|id| self.sources.get(&id)) == Some(&row)
         })
     }
 
@@ -3263,6 +3275,8 @@ pub(crate) fn prove_blends(
     mut replay: impl FnMut(&History, &[u64], bool) -> Replayed,
     mut measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
     mut result: impl FnMut(&mut History, u64, bool, bool) -> Result<infer::Fit, String>,
+    // The state the source stores after a feature, asked for only when a chamfer needs it.
+    mut own: impl FnMut(&str) -> Option<blend::OwnResult>,
 ) {
     let Ok(history) = &mut mapping.result else {
         return;
@@ -3292,6 +3306,8 @@ pub(crate) fn prove_blends(
     let mut step = 0usize;
     let mut first = None;
     let mut inserted = 0usize;
+    let mut own_results: BTreeMap<String, Option<std::sync::Arc<blend::OwnResult>>> =
+        BTreeMap::new();
     for (index, (pending, marker)) in blends.iter().zip(&after).enumerate() {
         let outside = history
             .features
@@ -3333,15 +3349,33 @@ pub(crate) fn prove_blends(
                                     fields.insert("path_edges".to_owned(), json!(selection.points));
                                     return Ok(Proven::Path);
                                 }
+                                let mut from_stored = false;
                                 let cuts = pending
                                     .unequal
                                     .as_ref()
                                     .map(|unequal| {
-                                        blend::cuts(
+                                        let source = mapping
+                                            .features
+                                            .get(pending.outcome)
+                                            .and_then(|outcome| outcome.source_id.clone());
+                                        blend::cuts_with_result(
                                             unequal,
                                             &pending.edges,
                                             &before.bodies,
                                             &before.faces,
+                                            || {
+                                                let source = source?;
+                                                let found = own_results
+                                                    .entry(source.clone())
+                                                    .or_insert_with(|| {
+                                                        own(&source).map(std::sync::Arc::new)
+                                                    })
+                                                    .clone();
+                                                // Used when the cuts below succeed: only then
+                                                // did it decide a side.
+                                                from_stored |= found.is_some();
+                                                found
+                                            },
                                         )
                                     })
                                     .transpose()?;
@@ -3354,6 +3388,12 @@ pub(crate) fn prove_blends(
                                     }
                                     None => false,
                                 };
+                                if from_stored {
+                                    history.stored_side.get_or_insert_with(|| {
+                                        let why = format!("{}: {}", pending.subject, blend::UNSHOWN);
+                                        (pending.outcome, why)
+                                    });
+                                }
                                 Ok(Proven::Bodies { added, flipped })
                             },
                         ),

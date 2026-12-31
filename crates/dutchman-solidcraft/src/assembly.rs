@@ -966,7 +966,7 @@ fn prepare_history(
             mapping.result = Err(why);
         }
     }
-    writer.prove_blends(part, &mut mapping, step, progress)?;
+    writer.prove_blends(part, &mut mapping, step, stored, progress)?;
     let mut checked = if let Ok(history) = &mapping.result {
         if history.stop.is_some() {
             None
