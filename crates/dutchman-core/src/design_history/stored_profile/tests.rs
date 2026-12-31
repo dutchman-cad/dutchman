@@ -8,6 +8,8 @@ use std::f64::consts::TAU;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
+use super::{untapered, Cells, Change, Ground, Reach, Solid, Step, Sweep};
+use crate::design_history::parameters::Binder;
 use crate::design_history::tests::{
     blind, cut, design_only, extrude, feature, feature_id, new_body, output, revolve, sketch_id,
     square_sketch,
@@ -700,4 +702,124 @@ fn placed_bodies_leave_an_extrude_that_a_replay_can_measure_to_it() {
     // The same step without a recorded pick can only be proved.
     let ir = step_between(&APART, step(), &[other(3.)], &[other(3.), used()]);
     assert_eq!(regions(&ir).unwrap(), [SECOND]);
+}
+
+/// Two regions side by side.
+const HALVES: [[f64; 4]; 2] = [[0., 0., 4., 10.], [4., 0., 10., 10.]];
+
+#[test]
+fn material_farther_along_tells_what_the_sketch_plane_leaves_open() {
+    let part = |low, high| block("part", low, high);
+    for (boolean, before, after) in [
+        // A join onto a thinner plate that fills the first half already.
+        (
+            join(),
+            part([0.; 3], [4., 10., 2.]),
+            part([0.; 3], [4., 10., 5.]),
+        ),
+        // A cut that starts in the gap below the body.
+        (
+            cut(),
+            part([0., 0., 2.], [10., 10., 5.]),
+            part([4., 0., 2.], [10., 10., 5.]),
+        ),
+    ] {
+        let step = extrude(1, Some(blind(5.)), boolean);
+        let found = regions(&second_step(&HALVES, step, &before, &[after])).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains(&103) && !found[0].contains(&111),
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn material_farther_along_has_to_end_with_the_region() {
+    let plate =
+        |x: f64, height: f64| block("part", [0. - x, 0. - x, 0.], [10. + x, 10. + x, height]);
+    let thicker = |x: f64| {
+        let step = extrude(1, Some(blind(5.)), join());
+        regions(&second_step(&HALVES, step, &plate(x, 2.), &[plate(x, 5.)]))
+    };
+    assert_eq!(thicker(0.).unwrap().len(), 2);
+    // The plate grew beyond both regions too.
+    let said = thicker(1.).unwrap_err();
+    assert!(!said.contains(CODE_STORED_REGION), "{said}");
+}
+
+#[test]
+fn only_an_extrude_without_a_taper_keeps_its_section() {
+    let design = json!({});
+    let binder = Binder::new(&design);
+    let with = |angle: Option<f64>| {
+        let mut step = extrude(1, Some(blind(5.)), join());
+        if let Some(angle) = angle {
+            step["value"]["native_options"]["f3d:TaperAngle"] = json!({"kind": "angle",
+                "value": {"kind": "literal", "value": angle}});
+        }
+        untapered(&step["value"], &binder)
+    };
+    assert!(with(None) && with(Some(0.)));
+    assert!(!with(Some(0.1)));
+}
+
+/// The bodies `before` and `after` an extrude of [`HALVES`], up from the XY plane.
+fn ground(before: &Value, after: &Value) -> Ground {
+    let solids = |body: &Value| {
+        let mut wire = crate::ir_wire::to_value(&made(&APART, None)).unwrap();
+        wire["geometry"] = body.clone();
+        let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        Solid::read(&ir.geometry).unwrap().into_values().collect()
+    };
+    let curves = HALVES
+        .iter()
+        .enumerate()
+        .flat_map(|(k, [x, y, z, w])| {
+            let corners = [[*x, *y], [*z, *y], [*z, *w], [*x, *w]];
+            (0..4).map(move |side| {
+                let (a, b) = (corners[side], corners[(side + 1) % 4]);
+                (
+                    format!("{k}-{side}"),
+                    json!({"kind": "line", "start": {"u": a[0], "v": a[1]},
+                        "end": {"u": b[0], "v": b[1]}}),
+                )
+            })
+        })
+        .collect();
+    Ground {
+        cells: Cells::read(&curves).unwrap(),
+        spent: 0,
+        before: solids(before),
+        after: solids(after),
+        origin: [0.; 3],
+        axes: ([1., 0., 0.], [0., 1., 0.]),
+        normal: [0., 0., 1.],
+    }
+}
+
+#[test]
+fn the_regions_of_one_step_share_its_room_for_comparing() {
+    let plate = |height| block("part", [0.; 3], [10., 10., height]);
+    let ground = ground(&plate(2.), &plate(5.));
+    let step = Step {
+        sketch: "",
+        picks: Vec::new(),
+        change: Change::Adds,
+        new_body: false,
+        offset: 0.,
+        sweep: Sweep::Straight(Reach {
+            forward: true,
+            length: 5.,
+        }),
+    };
+    let cells = &ground.cells.cells;
+    let mut room = usize::MAX;
+    assert_eq!(ground.deeper(&step, &cells[0], &mut room), Some(true));
+    let one = usize::MAX - room;
+    // Enough for the first region and not for the second.
+    let mut room = one + one / 2;
+    assert_eq!(ground.deeper(&step, &cells[0], &mut room), Some(true));
+    assert_eq!(ground.deeper(&step, &cells[1], &mut room), None);
+    assert_eq!(room, one / 2);
 }

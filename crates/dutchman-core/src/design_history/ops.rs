@@ -2414,7 +2414,7 @@ fn extrude_draft(
 
 /// Fusion's draft angles, kept as options where the reader has not settled which way they lean:
 /// on a cut, and on an extrude that starts away from its sketch plane.
-const UNSETTLED_DRAFTS: [&str; 2] = ["f3d:TaperAngle", "f3d:Side2TaperAngle"];
+pub(super) const UNSETTLED_DRAFTS: [&str; 2] = ["f3d:TaperAngle", "f3d:Side2TaperAngle"];
 
 /// The draft those options describe, read as on an extrude from its sketch plane: a positive
 /// angle grows the section along the travel. It is only a reading, so the row it goes into must

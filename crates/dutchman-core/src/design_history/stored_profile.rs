@@ -2,8 +2,9 @@
 //! stored right before and right after it, where the file itself does not say.
 //!
 //! Just past the profile plane, where the step runs to, material that a cut removed or a join
-//! added lies over a picked region and nowhere else. A region is taken only on that proof; a
-//! region the bodies say nothing about refuses the step instead.
+//! added lies over a picked region and nowhere else. Where the bodies say nothing about a region
+//! there, an extrude that keeps its section is compared farther along too. A region is taken only
+//! on that proof; a region the bodies say nothing about refuses the step instead.
 //!
 //! A full turn also passes through the sketch plane on the other side of its axis, so there
 //! material can come from a region or from its mirror image.
@@ -30,9 +31,13 @@ const CLEAR: f64 = 5e-3;
 const ON_CURVE: f64 = 1e-4;
 /// A turn this close to a full one, in radians, is full.
 const FULL: f64 = 1e-7;
+/// Where between the profile and the end of an extrude the bodies are compared for a region they
+/// say nothing about next to the profile plane.
+const DEEPER: [f64; 5] = [0.1, 0.3, 0.5, 0.7, 0.9];
 /// Tests of one point against one face or curve that a single step may take.
 const MAX_TESTS: usize = 40_000_000;
-/// The same for all revolves of a design together.
+/// The same for all steps of a design together, without what it takes to compare an extrude next
+/// to its profile plane.
 const DESIGN_TESTS: usize = 25 * MAX_TESTS;
 
 const NONE_FITS: &str = "it picks a part of a sketch without saying which region, and no combination of the sketch's closed regions matches the body stored right after this step; this is not supported yet";
@@ -75,10 +80,17 @@ struct Step<'a> {
 
 /// Where a step fills the space just past its profile.
 enum Sweep {
-    /// On one side: along the sketch normal when `true`, against it otherwise.
-    Straight(bool),
+    Straight(Reach),
     /// On both sides, away from the axis.
     Turn(Turn),
+}
+
+/// Where an extrude fills the space past its profile, on one side of it.
+struct Reach {
+    /// Along the sketch normal, or against it.
+    forward: bool,
+    /// How far it surely keeps the section of its profile. Nothing where that isn't certain.
+    length: f64,
 }
 
 /// A full turn of the profile about an axis in the sketch plane.
@@ -117,7 +129,7 @@ impl Step<'_> {
     /// The directions, along or against `normal`, in which the bodies are compared at `p`.
     fn ways(&self, normal: V, p: V) -> Vec<V> {
         let [ahead, behind] = match &self.sweep {
-            Sweep::Straight(forward) => [*forward, !*forward],
+            Sweep::Straight(reach) => [reach.forward, !reach.forward],
             // At the axis, the space just past the sketch is not where the turn takes it.
             Sweep::Turn(turn) => [turn.out(p).abs() >= CLEAR; 2],
         };
@@ -319,14 +331,15 @@ fn read_extrude<'a>(
         (_, "at_origin") => (start, true),
         _ => return None,
     };
-    let backward = if kind(far) == Some("amount") {
+    let (backward, length) = if kind(far) == Some("amount") {
         let amount = binder.number(payload(far)).ok()?;
         if amount.abs() <= 10. * PAST {
             return None;
         }
-        amount < 0.
+        let kept = amount.is_finite() && untapered(operation, binder);
+        (amount < 0., if kept { amount.abs() } else { 0. })
     } else {
-        false
+        (false, 0.)
     };
     Some(Step {
         sketch,
@@ -334,8 +347,23 @@ fn read_extrude<'a>(
         change,
         new_body,
         offset,
-        sweep: Sweep::Straight(stated_forward ^ against ^ backward),
+        sweep: Sweep::Straight(Reach {
+            forward: stated_forward ^ against ^ backward,
+            length,
+        }),
     })
+}
+
+/// Whether an extrude keeps the section of its profile all the way.
+fn untapered(operation: &Value, binder: &Binder<'_>) -> bool {
+    operation.get("draft").is_none()
+        && super::ops::UNSETTLED_DRAFTS
+            .iter()
+            .filter_map(|key| operation.get("native_options")?.get(*key))
+            .all(|option| {
+                kind(option) == Some("angle")
+                    && binder.angle(payload(option)).is_ok_and(|a| a == 0.)
+            })
 }
 
 fn read_revolve<'a>(
@@ -428,7 +456,7 @@ fn held(bodies: &[Solid], p: V, way: V) -> Option<bool> {
 }
 
 /// `Ok(None)` where the stored bodies give no answer at all, or getting one for a revolve takes
-/// more than the tests `left`.
+/// more than the tests `left`. Reading an extrude farther along takes from those too.
 fn prove(
     feature: &str,
     step: &Step<'_>,
@@ -446,7 +474,8 @@ fn prove(
         return Err(NONE_FITS.to_owned());
     }
     let mut picked = Vec::new();
-    let mut open = 0_u32;
+    // The regions nothing at the profile plane tells about.
+    let mut open: Vec<&Cell> = Vec::new();
     let mut unread = false;
     let mut mirrored = false;
     for cell in &ground.cells.cells {
@@ -484,7 +513,7 @@ fn prove(
                 continue;
             }
             unread |= unproved;
-            open = open.saturating_add(1);
+            open.push(cell);
             continue;
         };
         // One part of a region used and another not: the step used something else.
@@ -502,17 +531,31 @@ fn prove(
     if mirrored {
         return Err(MIRRORED.to_owned());
     }
+    // One step gets no more room for this than it has left after the profile plane.
+    let given = MAX_TESTS.saturating_sub(ground.spent).min(*left);
+    let mut room = given;
+    open.retain(|cell| match ground.deeper(step, cell, &mut room) {
+        Some(used) => {
+            if used {
+                picked.push(*cell);
+            }
+            false
+        }
+        None => true,
+    });
+    *left = left.saturating_sub(given.saturating_sub(room));
     // Bodies that say nothing about any region a turn could have used prove nothing.
-    if open > 0 && picked.is_empty() && step.through() {
+    if !open.is_empty() && picked.is_empty() && step.through() {
         return Ok(None);
     }
     if picked.is_empty() {
         return Err(NONE_FITS.to_owned());
     }
-    if open > 0 {
-        let choices = 1_u64
-            .checked_shl(open)
-            .filter(|_| open < 20)
+    if !open.is_empty() {
+        let choices = u32::try_from(open.len())
+            .ok()
+            .filter(|open| *open < 20)
+            .and_then(|open| 1_u64.checked_shl(open))
             .map_or_else(|| "more than a million".to_owned(), |n| n.to_string());
         return Err(format!(
             "it picks a part of a sketch without saying which region, and {choices} choices of the sketch's closed regions fit the body stored right after this step; this is not supported yet"
@@ -564,6 +607,8 @@ fn cost(step: &Step<'_>, cells: &Cells, faces: usize) -> Option<usize> {
 /// The bodies a step changed, and the plane its profile lies in.
 struct Ground {
     cells: Cells,
+    /// The tests that comparing the step at its profile plane can take.
+    spent: usize,
     before: Vec<Solid>,
     after: Vec<Solid>,
     origin: V,
@@ -639,6 +684,7 @@ impl Ground {
         }
         Some(Self {
             cells,
+            spent: cost,
             before: before.into_values().collect(),
             after: after.into_values().collect(),
             origin: along(origin, normal, step.offset),
@@ -667,6 +713,65 @@ impl Ground {
                 .cells
                 .iter()
                 .all(|cell| cell.contains(flat) == Some(false))
+    }
+
+    /// Whether the step swept a region that the bodies say nothing about next to the profile
+    /// plane, read farther along an extrude that keeps its section. `None` when the bodies don't
+    /// tell there either, when what they show isn't the region's shape or isn't read right beside
+    /// it, or when telling takes more than the `room` this step has left.
+    fn deeper(&self, step: &Step<'_>, cell: &Cell, room: &mut usize) -> Option<bool> {
+        let Sweep::Straight(reach) = &step.sweep else {
+            return None;
+        };
+        if reach.length <= 10. * PAST {
+            return None;
+        }
+        let inside = cell.samples(CLEAR);
+        let beyond = cell.beyond(2. * CLEAR);
+        let faces: usize = self
+            .before
+            .iter()
+            .chain(&self.after)
+            .map(|body| body.faces().count())
+            .sum();
+        // About 25 tries for each point, and twice every curve to tell whether it is clear.
+        let clear = self.cells.pieces().checked_mul(2 * beyond.len())?;
+        let cost = inside
+            .len()
+            .checked_add(beyond.len())?
+            .checked_mul(DEEPER.len())?
+            .checked_mul(faces.checked_mul(25)?)?
+            .checked_add(clear)?;
+        *room = room.checked_sub(cost)?;
+        // Whether the step swept a point, and whether both states were read there.
+        let swept = |p: V| {
+            step.ways(self.normal, p).into_iter().flat_map(move |way| {
+                DEEPER.map(|part| {
+                    let at = along(p, way, reach.length * part);
+                    let before = held(&self.before, at, way);
+                    let after = held(&self.after, at, way);
+                    let read = before.is_some() && after.is_some();
+                    (step.change.swept(before, after), read)
+                })
+            })
+        };
+        let mut found = None;
+        let answers = inside.into_iter().flat_map(|p| swept(self.place(p)));
+        for answer in answers.filter_map(|(answer, _)| answer) {
+            if found.is_some_and(|known| known != answer) {
+                return None;
+            }
+            found = Some(answer);
+        }
+        // Material the step changed right outside the region as well is another shape, and a body
+        // not read there can hide it.
+        let spills = found == Some(true)
+            && beyond
+                .into_iter()
+                .map(|p| self.place(p))
+                .filter(|p| self.clear_of_regions(*p))
+                .any(|p| swept(p).any(|(answer, read)| answer.unwrap_or(!read)));
+        found.filter(|_| !spills)
     }
 
     /// Whether what the step swept ends at the outline of the `picked` regions, wherever no region

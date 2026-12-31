@@ -1155,13 +1155,17 @@ construction ones. In any other sketch, the step needs proof of the regions it u
 Dutchman looks for that proof in the bodies Fusion stores right before and right after the
 step. Just past the profile plane, a cut leaves no material over the regions it used, and a
 join or new body adds material there. A full-turn revolve is compared on both sides of that
-plane, away from its axis. Dutchman uses the regions only when exactly one choice of the
-sketch's closed regions matches, every new edge in that plane follows a sketch curve, and any
-point stated with the pick lies in a chosen region. A full turn leaves no edges in the plane, so
-points just outside the chosen regions are compared too: the step must not have reached them. A
-separate piece of material farther away is not noticed. Bodies that the file moves away from
-their own geometry don't matter as long as the step leaves them alone; one that it changes gives
-no proof. The report then has `design-history/profile-region-from-body` for that step.
+plane, away from its axis. For a region that the bodies say nothing about there, such as one over
+material that a join only thickens, an extrude of a stated length without a taper is compared
+farther along too, where nothing may have changed right beside the regions.
+
+Dutchman uses the regions only when exactly one choice of the sketch's closed regions matches,
+every new edge in that plane follows a sketch curve, and any point stated with the pick lies in
+a chosen region. A full turn leaves no edges in the plane, so points just outside the chosen
+regions are compared too: the step must not have reached them. A separate piece of material
+farther away is not noticed. Bodies that the file moves away from their own geometry don't
+matter as long as the step leaves them alone; one that it changes gives no proof. The report
+then has `design-history/profile-region-from-body` for that step.
 
 The step is named as not rebuilt when no choice matches, or when several do; the message then
 gives their number. It is also not rebuilt when the sketch has an ellipse or spline, or the
