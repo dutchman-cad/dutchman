@@ -293,6 +293,56 @@ mod tests {
     }
 
     #[test]
+    fn two_pieces_under_one_name_are_compared_one_by_one() {
+        let named = |x: f64, volume: f64| {
+            let mut body = piece(x);
+            body["name"] = json!("Block");
+            body["volume_mm3"] = json!(volume);
+            body
+        };
+        // One body of two regions in the source, and two bodies.
+        for regions in [2, 0] {
+            for (left, right, same) in [(900.0, 1000.0, true), (1000.0, 900.0, false)] {
+                let (source, written) = evaluations(
+                    vec![named(0.0, 900.0), named(30.0, 1000.0)],
+                    vec![named(0.0, left), named(30.0, right)],
+                    regions,
+                )
+                .unwrap();
+                assert_eq!(written.bodies.len(), 2);
+                assert_eq!(
+                    match_bodies(&written.bodies, &source.bodies) == Outcome::Matches,
+                    same,
+                    "{regions} regions: {left} and {right}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_sum_with_its_material_in_the_wrong_piece_fails_by_its_center_of_mass() {
+        let mut short = piece(0.0);
+        short["volume_mm3"] = json!(900.0);
+        // Both bodies weigh 1900 mm3. The written one lacks its 100 mm3 on the other side.
+        for (center, status) in [
+            ((900.0 * 5.0 + 1000.0 * 35.0) / 1900.0, "pass"),
+            ((1000.0 * 5.0 + 900.0 * 35.0) / 1900.0, "fail"),
+        ] {
+            let mut body = joined();
+            body["volume_mm3"] = json!(1900.0);
+            body["center_of_mass"] = json!([center, 5.0, 5.0]);
+            let (source, written) =
+                evaluations(vec![short.clone(), piece(30.0)], vec![body], 2).unwrap();
+            let checks = evidence::measurements(&source, &written);
+            assert_eq!(checks["bodies"][0]["checks"]["volume"]["status"], "pass");
+            assert_eq!(
+                checks["bodies"][0]["checks"]["centroid"]["status"], status,
+                "{checks}"
+            );
+        }
+    }
+
+    #[test]
     fn single_region_and_split_replays_keep_the_existing_per_piece_checks() {
         let (source, written) =
             evaluations(vec![piece(0.0), piece(30.0)], vec![joined()], 1).unwrap();

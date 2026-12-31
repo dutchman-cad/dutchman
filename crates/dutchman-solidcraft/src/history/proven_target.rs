@@ -144,6 +144,11 @@ fn target_list(feature: &Value, body: &str, ctx: &Context) -> Result<Value, Stri
 }
 
 /// Whether the history holds only one body that the step can change, or none.
+///
+/// A body that an earlier step parted counts once, because its pieces have one name here. The
+/// state before the step can't show the other piece: it is the state after the step before, and
+/// one that lists two bodies proves no target. The comparison of the replay, body by body, finds
+/// a step that changed both pieces.
 fn one_live_body(feature: &Value, body: &str, ctx: &Context, preceding: &[Value]) -> bool {
     let named = named_bodies(feature, body, ctx);
     if !ctx.unnamed() && !preceding.iter().any(leaves_a_body_unnamed) {
