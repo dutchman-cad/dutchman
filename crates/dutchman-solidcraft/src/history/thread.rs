@@ -145,6 +145,7 @@ pub(super) fn map(
     {
         return Err(SIDES_DISAGREE.to_owned());
     }
+    let side = stated.or(sense);
     let mut narrowed = false;
     let point = if other_face {
         Err("its thread requires exactly one resolved cylindrical face".to_owned())
@@ -157,7 +158,7 @@ pub(super) fn map(
         // stored around the thread still show it.
         Err(reason) => {
             let wall = input_witness(selection, ctx)
-                .filter(|_| stated == Some(true))
+                .filter(|_| side == Some(true))
                 .and_then(cylinder);
             let Some((wall, after)) = wall.zip(minor) else {
                 return Err(reason);
@@ -174,7 +175,6 @@ pub(super) fn map(
             }
         }
     };
-    let side = stated.or(sense);
     // Without a side, only a thread whose two sizes are the same can go on.
     let one_size = match (class_radius_of("major_diameter"), minor) {
         (None, None) => true,
@@ -2488,6 +2488,27 @@ mod tests {
             assert_eq!(waiting, [resize["id"].as_u64().unwrap()]);
             assert!(report.losses().is_empty(), "{report:?}");
         }
+    }
+
+    #[test]
+    fn the_input_state_of_a_thread_can_say_that_its_lost_wall_is_a_hole() {
+        let source = stored_around([Some(5.0), Some(4.45)]);
+        let (mut d, design) = m10_picked_before("old", None);
+        d["face"] = json!({"kind": "historical", "value": {"state": "state", "faces": ["old"]}});
+        let mut model = revolved_at_five();
+        let surface = model["surfaces"][0]["geometry"]["value"].clone();
+        model["feature_input_topologies"] = json!([{"id": "state", "input_of": THREAD,
+            "face_geometry": [{"face": "old", "surface": surface, "reversed": true}]}]);
+        model["faces"] = json!([]);
+        let thread = (d, design);
+        let (_, extra, waiting, _) = map_m10(&model, &thread, Some(&source), "0.54.1").unwrap();
+        assert_eq!(extra.len(), 1);
+        assert_eq!(extra[0]["distance"], "0.55 mm");
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(
+            map_m10(&model, &thread, None, "0.54.1").unwrap_err(),
+            HOLE_RESIZE
+        );
     }
 
     #[test]
