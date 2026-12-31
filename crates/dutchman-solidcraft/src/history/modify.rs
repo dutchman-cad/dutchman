@@ -308,7 +308,7 @@ pub(super) fn input_state_body(
 /// The selected bodies of a several-body input state, each named by the one earlier step that
 /// made it. Other bodies in the state don't matter: the step's own stored result lists the
 /// picked body by the same id. `None` when a body has no such step, or more than one.
-fn made_bodies(
+pub(super) fn made_bodies(
     source: &Value,
     held: &[Value],
     selection: &Value,
@@ -536,7 +536,7 @@ fn remaining_name(
 
 /// The one step before `source` whose stored result lists `body` and that did not have it
 /// before.
-fn maker<'a>(source: &Value, body: &str, ctx: &Context<'a>) -> Option<&'a str> {
+pub(super) fn maker<'a>(source: &Value, body: &str, ctx: &Context<'a>) -> Option<&'a str> {
     let own = source.get("ordinal").and_then(Value::as_u64)?;
     let mut makers = std::collections::BTreeSet::new();
     for state in ctx.arena("feature_result_topologies") {

@@ -1952,7 +1952,7 @@ pub(super) fn result_only() -> super::blend::Pending {
 /// Prove that every written solid operation acts on the sole original seed.
 /// Datums are resolved separately and add no written timeline feature. With `one_body`, the
 /// source keeps the copies of that seed in its one body, so repeating the seed is allowed.
-fn unnamed_seed(preceding: &[Value], one_body: bool) -> bool {
+pub(super) fn unnamed_seed(preceding: &[Value], one_body: bool) -> bool {
     let mut seeded = false;
     for (index, feature) in preceding.iter().enumerate() {
         match feature.get("type").and_then(Value::as_str) {

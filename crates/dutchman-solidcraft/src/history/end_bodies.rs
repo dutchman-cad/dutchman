@@ -21,7 +21,7 @@ pub(super) struct End {
 }
 
 /// Steps that change bodies or build none, and never add one.
-const KEEPS_COUNT: [&str; 10] = [
+pub(super) const KEEPS_COUNT: [&str; 10] = [
     "sketch",
     "fillet",
     "chamfer",
@@ -35,7 +35,7 @@ const KEEPS_COUNT: [&str; 10] = [
 ];
 
 /// Steps that take material away or move faces, and so can part a body in two.
-const CAN_PART: [&str; 8] = [
+pub(super) const CAN_PART: [&str; 8] = [
     "hole",
     "thread",
     "shell",

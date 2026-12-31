@@ -7539,12 +7539,16 @@ fn sketched(row: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
-/// Every string inside `value`.
+/// Every string inside `value`, but not the body a stored state proves to be a step's target: the
+/// step doesn't state it, so it needs no record of its own.
 pub(crate) fn strings<'v>(value: &'v Value, out: &mut Vec<&'v str>) {
     match value {
         Value::String(s) => out.push(s),
         Value::Array(values) => values.iter().for_each(|v| strings(v, out)),
-        Value::Object(fields) => fields.values().for_each(|v| strings(v, out)),
+        Value::Object(fields) => fields
+            .iter()
+            .filter(|(key, _)| key.as_str() != "proven_target")
+            .for_each(|(_, v)| strings(v, out)),
         _ => {}
     }
 }
