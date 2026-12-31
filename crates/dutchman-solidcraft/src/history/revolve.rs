@@ -59,7 +59,12 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     if !surface {
         if let Some(side) = definition.get("open_side") {
             if open::applies(construction.get("profile"), ctx)? {
-                return open::map(feature, definition, construction, side, ctx);
+                let mut out = open::map(feature, definition, construction, side, ctx)?;
+                // Without the list the revolve would change every body.
+                if let (Some(targets), Some(fields)) = (scoped_targets, out.as_object_mut()) {
+                    fields.insert("targets".into(), json!(targets));
+                }
+                return Ok(out);
             }
         }
     }
