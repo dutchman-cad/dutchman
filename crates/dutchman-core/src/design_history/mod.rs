@@ -45,6 +45,7 @@ mod construction;
 mod consumed_picks;
 pub(crate) mod datum;
 mod dress_up;
+mod edge_names;
 mod emboss;
 mod end_body;
 mod extent;
@@ -2077,6 +2078,8 @@ impl<'a> Plan<'a> {
             let label = format!("{} profile", header.name);
             primitive::piece(
                 payload(&normalized),
+                id,
+                self,
                 &format!("{id}/profile"),
                 &label,
                 binder,

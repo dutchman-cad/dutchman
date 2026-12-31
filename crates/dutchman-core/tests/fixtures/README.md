@@ -821,3 +821,18 @@ files or private design data are used.
 The crossing-outline test in `tests/onshape_design.rs` redraws the sketch of the code-built
 plate bundle above as two overlapping rectangles, and as a bow tie, with invented sizes. Its
 sketch-region query has the spelling Onshape stores for a whole sketch.
+
+The mirrored-placement checks in `crates/dutchman-solidcraft/tests/all/assembly.rs`
+build an invented L plate with a square blind hole entirely in code. The boundary
+uses planar faces and straight edges; the optional history extrudes the L and cuts
+the blind hole. Product definitions and placements are synthetic CADIR records.
+No native CAD file, external design, or additional fixture is used.
+
+### Open surfaces beside a solid
+
+`../support/open_surfaces.rs` generates synthetic STEP in memory from round coordinates:
+a 10 mm box and separate 20 x 20 mm square sheets starting at x = 30 mm. It constructs
+shared box edges, outward face loops, one closed solid shell, and separate open sheet
+shells. No CAD file or geometry from an example or private design is copied. The core,
+CLI, and SolidCraft tests use this generator for source-kind reporting and repeated,
+translated, and rotated assembly placements.

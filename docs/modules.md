@@ -70,6 +70,10 @@ https://github.com/dutchman-cad/dutchman-electronics/releases.
 
 Desktop Settings can update the electronics module from its release manifest. Updates go into the per-user modules folder. A newer copy with a supported interface wins over the included copy; the bundled program is never modified. Downloads are checked against the manifest SHA-256 before installation.
 
+When checking a newly downloaded module, we briefly retry if the system reports "text file
+busy" because a write handle is still open. These waits count toward the existing query
+time limit. Other start errors keep their usual messages.
+
 Dutchman talks to a module with three commands, each with `--json`:
 
 1. `info --json` (`dutchman.module-info/1`) names the module, its version, its interface

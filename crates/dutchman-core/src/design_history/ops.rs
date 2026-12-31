@@ -1379,6 +1379,28 @@ pub(super) fn takes_sole_body(output: &Value, feature: &str, plan: &Plan) -> boo
         && sole_body_without_state(feature, plan)
 }
 
+/// `output` as a revolve, sweep, loft, or primitive reads it: where the stored input state holds
+/// exactly one body, the unread target list is dropped, by the same proof as for an extrude. A
+/// sheet writes no Boolean, so it keeps its reader's refusal.
+pub(super) fn settle_stored_body(output: &Value, feature: &str, plan: &Plan) -> Value {
+    let proven = output
+        .get("body")
+        .is_none_or(|body| kind(body) == Some("solid"))
+        && output.get("boolean").is_some_and(|boolean| {
+            let states = plan.input_topologies.iter();
+            kind(boolean) == Some("apply")
+                && takes_stored_body(
+                    boolean,
+                    states.filter(|state| super::implicit_input_of(state, feature)),
+                )
+        });
+    if proven {
+        super::boolean_scope::unscoped(output)
+    } else {
+        output.clone()
+    }
+}
+
 /// `output` as an extrude, revolve, sweep, or loft reads it: where the only body is the
 /// target, the unread target list is dropped, so the Boolean applies to every body there is.
 pub(super) fn settle_sole_body(output: &Value, feature: &str, plan: &Plan) -> Value {
@@ -1630,6 +1652,22 @@ pub(super) fn extrude_op(
     })
 }
 
+/// Whether the target of `boolean` is unread, and the one input state in `states` holds exactly
+/// one body, so only that body can be meant.
+fn takes_stored_body<'a>(boolean: &Value, mut states: impl Iterator<Item = &'a Value>) -> bool {
+    if boolean.get("targets")
+        != Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
+    {
+        return false;
+    }
+    let (Some(input), None) = (states.next(), states.next()) else {
+        return false;
+    };
+    let bodies = input.get("bodies").and_then(Value::as_array);
+    matches!(bodies.map(Vec::as_slice), Some([Value::String(body)])
+        if body != super::states::OMITTED_BODIES)
+}
+
 /// `states` yields every stored input state of `feature`.
 fn target_op<'a, I: Iterator<Item = &'a Value>>(
     output: &Value,
@@ -1655,29 +1693,12 @@ fn target_op<'a, I: Iterator<Item = &'a Value>>(
     }
     if kind(boolean) == Some("apply") {
         if let Some(op @ ("join" | "cut" | "intersect")) = boolean.get("op").and_then(kind) {
-            if boolean.get("targets")
-                == Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
-            {
-                let mut inputs = states();
-                if let (Some(input), None) = (inputs.next(), inputs.next()) {
-                    if input
-                        .get("bodies")
-                        .and_then(Value::as_array)
-                        .is_some_and(|bodies| {
-                            bodies.len() == 1
-                                && bodies
-                                    .first()
-                                    .and_then(Value::as_str)
-                                    .is_some_and(|body| body != super::states::OMITTED_BODIES)
-                        })
-                    {
-                        return Ok(match op {
-                            "join" => "join",
-                            "cut" => "cut",
-                            _ => "intersect",
-                        });
-                    }
-                }
+            if takes_stored_body(boolean, states()) {
+                return Ok(match op {
+                    "join" => "join",
+                    "cut" => "cut",
+                    _ => "intersect",
+                });
             }
         }
     }
@@ -3101,7 +3122,8 @@ pub(super) fn revolve(
         json!({"kind": if construction.get("profile").is_some_and(|p| kind(p) != Some("unresolved")) && construction.contains_key("axis") && construction.contains_key("extent") {"resolved"} else {"unresolved"}, "value": construction}),
     );
     let first = first_body_output(output, feature, plan);
-    let output = settle_sole_body(&first, feature, plan);
+    let stored = settle_stored_body(&first, feature, plan);
+    let output = settle_sole_body(&stored, feature, plan);
     row.insert(
         "op".to_owned(),
         json!(named_boolean_op(&output, feature, plan)?),
@@ -4966,7 +4988,16 @@ pub(super) fn resolve_blend_edge<'a>(
     {
         return Err("its native or generated edge identity has no resolved source geometry, which is not supported yet; its edge pick has no resolved input edge or witness".into());
     }
+    let named_by_faces = kind(target) == Some("entity") && kind(payload(target)) == Some("bounded");
+    if named_by_faces && candidates.is_empty() {
+        // The names say more than which two faces lie beside the edge, or the edge has more
+        // faces than the name states: compare the names by their meaning.
+        candidates = super::edge_names::Names::new(state)
+            .and_then(|names| names.bounded(payload(target), state, members))
+            .ok_or("its bounded edge name is missing input topology or exceeds the blend resolution limit")?;
+    }
     match candidates.as_slice() {
+        [id] if named_by_faces => checked_blend_edge(pick, state, id),
         [id] => Ok(*id),
         [] if kind(target) == Some("native") => Err("its witness differs from the input edge endpoints, point, direction, or curve kind (or that geometry is missing)".into()),
         [] => Err("its selected edges are not in its historical input topology".into()),
@@ -5023,6 +5054,46 @@ pub(super) fn witnessed_edge<'a>(
         return Err("its edge pick matches more than one edge of the model before it".into());
     }
     Ok(first)
+}
+
+/// An edge found by the faces beside it. A witness whose two endpoints lie elsewhere
+/// contradicts it. A witness that states less, or an edge without a sample, does not.
+fn checked_blend_edge<'a>(pick: &Value, state: &Value, id: &'a str) -> Result<&'a str, String> {
+    let position = |value: &Value| {
+        let [x, y, z] = ["x", "y", "z"].map(|axis| value.get(axis).and_then(Value::as_f64));
+        Some([x?, y?, z?])
+    };
+    let ends = pick
+        .pointer("/witness/endpoints")
+        .and_then(Value::as_array)
+        .and_then(|ends| match ends.as_slice() {
+            [a, b] => Some([position(a)?, position(b)?]),
+            _ => None,
+        });
+    let sample = state
+        .get("edge_geometry")
+        .and_then(Value::as_array)
+        .and_then(|samples| {
+            samples
+                .iter()
+                .find(|sample| sample.get("edge").and_then(Value::as_str) == Some(id))
+        })
+        .and_then(|sample| {
+            Some([
+                position(sample.get("start")?)?,
+                position(sample.get("end")?)?,
+            ])
+        });
+    if let Some(([a, b], [start, end])) = ends.zip(sample) {
+        let close = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1e-8);
+        if !(close(a, start) && close(b, end) || close(a, end) && close(b, start)) {
+            return Err(
+                "its witness has other endpoints than the input edge between its named faces"
+                    .into(),
+            );
+        }
+    }
+    Ok(id)
 }
 
 fn blend_witness_matches(witness: &Value, sample: &Value) -> bool {
@@ -5629,6 +5700,191 @@ mod blend_tests {
             &json!({"endpoints":witness["endpoints"]}),
             &sample
         ));
+    }
+
+    // A synthetic input has two edge pieces between the same named side faces.
+    // Each endpoint's face incidence is topological, independent of its coordinates.
+    fn bounded_input() -> (Value, Value) {
+        let face =
+            |i| json!({"kind":"generated","value":{"kind":"face","feature":"base","index":i}});
+        let sample = |id: &str, cap: &str, x: f64| {
+            json!({
+            "edge":id,"faces":["left","right"],
+            "ends_faces":{"start":["left","right",cap],"end":["left","right","top"]},
+            "start":{"x":x,"y":0.,"z":0.},"end":{"x":x,"y":0.,"z":2.},
+            "interior":{"x":x,"y":0.,"z":1.}})
+        };
+        let state = json!({"edges":["a","b"],"entity_names":[
+            {"entity":{"kind":"face","value":"left"},"name":face(0)},
+            {"entity":{"kind":"face","value":"right"},"name":face(1)},
+            {"entity":{"kind":"face","value":"bottom-a"},"name":face(2)},
+            {"entity":{"kind":"face","value":"bottom-b"},"name":face(3)},
+            {"entity":{"kind":"face","value":"top"},"name":face(4)}],
+            "edge_geometry":[sample("a","bottom-a",0.),sample("b","bottom-b",3.)]});
+        let pick = json!({"target":{"kind":"entity","value":{"kind":"bounded","value":{
+            "faces":[face(0),face(1)],"ends":[face(2),face(4)]}}}});
+        (state, pick)
+    }
+
+    #[test]
+    fn bounded_edges_with_named_ends_resolve_one_candidate_or_narrow_several() {
+        let (mut state, pick) = bounded_input();
+        assert_eq!(
+            resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap()).unwrap(),
+            "a"
+        );
+        // A unique candidate is kept even without any end-vertex adjacency.
+        state["edges"] = json!(["a"]);
+        state["edge_geometry"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("ends_faces");
+        assert_eq!(
+            resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap()).unwrap(),
+            "a"
+        );
+    }
+
+    #[test]
+    fn bounded_edges_ignore_absent_end_names_and_empty_narrowings() {
+        let (mut state, mut pick) = bounded_input();
+        pick["target"]["value"]["value"]["ends"] =
+            json!([{"kind":"generated","value":{"kind":"face","feature":"absent"}}]);
+        assert!(
+            resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap())
+                .unwrap_err()
+                .contains("ambiguous")
+        );
+        // A real named end face which meets neither candidate must not remove both.
+        state["entity_names"].as_array_mut().unwrap().push(json!({
+            "entity":{"kind":"face","value":"elsewhere"},"name":pick["target"]["value"]["value"]["ends"][0]}));
+        assert!(
+            resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap())
+                .unwrap_err()
+                .contains("ambiguous")
+        );
+        // Missing endpoint incidence is likewise no evidence to select one edge.
+        state["edge_geometry"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("ends_faces");
+        state["edge_geometry"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("ends_faces");
+        assert!(
+            resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap())
+                .unwrap_err()
+                .contains("ambiguous")
+        );
+        // An absent end name must not prevent another end name narrowing successfully.
+        let (state, original) = bounded_input();
+        pick["target"]["value"]["value"]["ends"]
+            .as_array_mut()
+            .unwrap()
+            .push(original["target"]["value"]["value"]["ends"][0].clone());
+        assert_eq!(
+            resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap()).unwrap(),
+            "a"
+        );
+    }
+
+    #[test]
+    fn bounded_edges_match_every_face_name_without_requiring_equal_face_counts() {
+        let (mut state, mut pick) = bounded_input();
+        // Both left and right carry the same semantic face name. One face matching
+        // that name is enough; a candidate can also border additional faces.
+        state["entity_names"][1]["name"] = state["entity_names"][0]["name"].clone();
+        state["edge_geometry"][0]["faces"] = json!(["right", "extra", "another"]);
+        pick["target"]["value"]["value"]["faces"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        assert_eq!(
+            resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap()).unwrap(),
+            "a"
+        );
+        // An unmatched side face is mandatory, unlike an unmatched end name.
+        pick["target"]["value"]["value"]["faces"][0]["value"]["feature"] = json!("absent");
+        assert!(
+            resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap())
+                .unwrap_err()
+                .contains("not in")
+        );
+    }
+
+    #[test]
+    fn bounded_edges_keep_exact_and_resolved_id_precedence_but_refuse_conflicting_witnesses() {
+        let (mut state, mut pick) = bounded_input();
+        // The faces/ends would select a; a stored exact name and then a resolved
+        // member each select b. A nonmember resolved id cannot override the state.
+        state["entity_names"].as_array_mut().unwrap().push(json!({
+            "entity":{"kind":"edge","value":"b"},"name":pick["target"]["value"]}));
+        assert_eq!(
+            resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap()).unwrap(),
+            "b"
+        );
+        pick["resolved"] = json!([{"kind":"edge","value":"a"}]);
+        assert_eq!(
+            resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap()).unwrap(),
+            "a"
+        );
+        pick["resolved"] = json!([{"kind":"edge","value":"outside"}]);
+        assert_eq!(
+            resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap()).unwrap(),
+            "b"
+        );
+        // Identity wins over a witness of another edge.
+        let other = &state["edge_geometry"][0];
+        pick["witness"] = json!({"endpoints":[other["start"],other["end"]]});
+        assert_eq!(
+            resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap()).unwrap(),
+            "b"
+        );
+        // Without an identity the faces select a.
+        state["entity_names"].as_array_mut().unwrap().pop();
+        pick.as_object_mut().unwrap().remove("resolved");
+        let members = state["edges"].as_array().unwrap();
+        assert_eq!(resolve_blend_edge(&pick, &state, members).unwrap(), "a");
+        // A witness that states no endpoints, or another interior point, is no contradiction.
+        pick["witness"] = json!({"point":{"x":0.,"y":0.,"z":0.5}});
+        assert_eq!(resolve_blend_edge(&pick, &state, members).unwrap(), "a");
+        let b = &state["edge_geometry"][1];
+        pick["witness"] = json!({"endpoints":[b["start"],b["end"]]});
+        assert!(resolve_blend_edge(&pick, &state, members)
+            .unwrap_err()
+            .contains("other endpoints"));
+    }
+
+    #[test]
+    fn bounded_edges_apply_source_indexes_before_end_narrowing() {
+        let (mut state, mut pick) = bounded_input();
+        pick["target"]["value"]["value"]["index"] = json!(7);
+        // No table entry states an edge discriminator: it cannot mean edge #7.
+        assert_eq!(
+            resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap()).unwrap(),
+            "a"
+        );
+        let mut other = pick["target"]["value"].clone();
+        other["value"]["index"] = json!(8);
+        for (id, index) in [("a", 8), ("b", 7)] {
+            let mut name = other.clone();
+            name["value"]["index"] = json!(index);
+            // Different ends avoid exact-name precedence; adjacency still matches.
+            name["value"]["ends"] = json!([]);
+            state["entity_names"].as_array_mut().unwrap().push(json!({
+                "entity":{"kind":"edge","value":id},"name":name}));
+        }
+        assert_eq!(
+            resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap()).unwrap(),
+            "b"
+        );
+        pick["target"]["value"]["value"]["index"] = json!(9);
+        assert!(
+            resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap())
+                .unwrap_err()
+                .contains("not in")
+        );
     }
 
     #[test]
@@ -6884,6 +7140,99 @@ mod sheet_output_tests {
 #[cfg(test)]
 mod boolean_target_tests {
     use super::*;
+
+    fn target_design() -> Value {
+        json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})
+    }
+
+    fn revolve_op(output: &Value, plan: &Plan) -> Result<Value, String> {
+        let design = json!({});
+        let (row, _) = revolve(
+            &json!({"output":output}),
+            "consumer",
+            plan,
+            &Sketches::new(&design),
+            &Binder::new(&design),
+        )?;
+        Ok(row["value"]["op"].clone())
+    }
+
+    #[test]
+    fn revolves_share_the_extrude_proof_for_unread_and_complete_named_targets() {
+        let design = target_design();
+        let mut plan = Plan::new(&design).unwrap();
+        for op in ["join", "cut", "intersect"] {
+            let mut output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+                "op":{"kind":op},"targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
+            plan.input_topologies =
+                vec![json!({"input_of":"consumer","bodies":["test:geometry:body#1"]})];
+            assert_eq!(revolve_op(&output, &plan).unwrap(), op);
+            assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), op);
+            let mut surface = output.clone();
+            surface["body"] = json!({"kind":"sheet"});
+            assert!(revolve_op(&surface, &plan).is_err());
+            for count in [1, 2] {
+                let bodies: Vec<_> = (1..=count)
+                    .map(|i| format!("test:geometry:body#{i}"))
+                    .collect();
+                let picks: Vec<_> = bodies
+                    .iter()
+                    .map(|id| {
+                        json!({
+                    "target":{"kind":"feature_result","value":"test:design:feature#producer"},
+                    "resolved":[{"kind":"body","value":id}]})
+                    })
+                    .collect();
+                plan.input_topologies = vec![json!({"input_of":"consumer","bodies":bodies})];
+                output["boolean"]["targets"]["picks"] = json!({"kind":"named","value":picks});
+                assert_eq!(revolve_op(&output, &plan).unwrap(), op);
+                assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), op);
+            }
+            output["boolean"]["targets"]["picks"]["value"]
+                .as_array_mut()
+                .unwrap()
+                .pop();
+            // A smaller list stays a list of the feature's own input state.
+            assert_eq!(revolve_op(&output, &plan).unwrap(), op);
+            assert_eq!(
+                boolean_subset(&output, "consumer", &plan).unwrap().unwrap()["value"]["bodies"],
+                json!(["test:geometry:body#1"])
+            );
+        }
+    }
+
+    #[test]
+    fn revolves_keep_unproven_unread_targets_refused_with_the_same_reason() {
+        let design = target_design();
+        let mut plan = Plan::new(&design).unwrap();
+        let targets = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
+        for op in ["join", "cut", "intersect"] {
+            let mut output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+                "op":{"kind":op},"targets":targets}});
+            plan.input_topologies = vec![json!({"input_of":"consumer","bodies":["a"]})];
+            assert_eq!(revolve_op(&output, &plan).unwrap(), op);
+            let refusal = required_op(&output).unwrap_err();
+            for inputs in [
+                vec![],
+                vec![json!({"input_of":"consumer","bodies":[]})],
+                vec![json!({"input_of":"consumer","bodies":["a","b"]})],
+                vec![json!({"input_of":"consumer","bodies":["a"]}); 2],
+                vec![json!({"input_of":"other","bodies":["a"]})],
+            ] {
+                plan.input_topologies = inputs;
+                assert_eq!(revolve_op(&output, &plan).unwrap_err(), refusal);
+            }
+            plan.input_topologies = vec![json!({"input_of":"consumer","bodies":["a"]})];
+            for at in ["pinned", "current", "native"] {
+                output["boolean"]["targets"]["at"] = json!({"kind":at});
+                assert_eq!(revolve_op(&output, &plan).unwrap_err(), refusal);
+            }
+            output["boolean"]["targets"] = targets.clone();
+            output["boolean"]["targets"]["native"] = json!({});
+            assert_eq!(revolve_op(&output, &plan).unwrap_err(), refusal);
+        }
+    }
 
     #[test]
     fn revolve_loft_and_sweep_readers_read_named_targets_against_the_input_bodies() {

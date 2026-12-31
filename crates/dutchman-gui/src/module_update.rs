@@ -134,7 +134,7 @@ fn offer(
     Ok(m.newer(&current)?.then_some(m))
 }
 fn downloaded_info(path: &Path) -> Result<dutchman_core::module::Info, String> {
-    dutchman_core::module::info(path, &Default::default())
+    dutchman_core::module::info_just_written(path, &Default::default())
         .map_err(|_| say(Text::ModuleUpdateDownloadedNotRunnable, &[]))
 }
 fn extract(archive: &Path, expected: &str, zip: bool) -> Result<Vec<u8>, String> {

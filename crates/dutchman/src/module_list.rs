@@ -155,7 +155,7 @@ pub struct Listing {
 pub trait World {
     /// Writes the body of `url` to `out`; refuses a body longer than `limit` bytes.
     fn get(&self, url: &str, limit: u64, out: &mut dyn Write) -> Result<(), String>;
-    /// Asks a program for its `info`.
+    /// Asks a program that was just unpacked for its `info`.
     fn info(&self, program: &Path, name: &str) -> Result<ModuleInfo, String>;
     /// Seconds since 1970.
     fn now(&self) -> u64;
@@ -170,7 +170,7 @@ impl World for Live {
     }
 
     fn info(&self, program: &Path, name: &str) -> Result<ModuleInfo, String> {
-        module_host::info(program, name)
+        module_host::info_just_written(program, name)
     }
 
     fn now(&self) -> u64 {

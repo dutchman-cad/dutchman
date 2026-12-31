@@ -28,6 +28,16 @@ fn operand(doc: &Value) -> Result<Value, String> {
     operand_with(doc, &[])
 }
 
+/// The loft with the target that the input states `inputs` prove.
+fn operand_with_inputs(doc: &Value, inputs: Vec<Value>) -> Result<Value, String> {
+    let mut plan = Plan::new(&doc["design"])?;
+    plan.input_topologies = inputs;
+    let mut proven = doc.clone();
+    let operation = &mut proven["design"]["features"][2]["definition"]["operation"]["value"];
+    *operation = settled(operation, "loft", &plan)?.0;
+    operand(&proven)
+}
+
 fn operand_with(doc: &Value, own: &[String]) -> Result<Value, String> {
     let design = &doc["design"];
     let sketches_rows: Vec<Value> = super::super::json::rows(design, "sketches")
@@ -925,4 +935,25 @@ fn a_lofted_flange_joins_the_only_body_before_it() {
     doc["design"]["features"][3]["suppressed"] = literal(true);
     let refusal = settled(&doc).unwrap_err();
     assert!(refusal.contains("combination targets"), "{refusal}");
+}
+
+#[test]
+fn unread_loft_targets_use_only_the_sole_stored_input_body() {
+    let mut doc = document();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["output"]["boolean"] = json!({"kind":"apply","op":{"kind":"cut"},"targets":{
+            "kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
+    let row = operand_with_inputs(&doc, vec![json!({"input_of":"loft","bodies":["a"]})]).unwrap();
+    assert_eq!(row["op"], "cut");
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["output"]["body"] =
+        json!({"kind":"sheet"});
+    assert_eq!(
+        operand_with_inputs(&doc, vec![json!({"input_of":"loft","bodies":["a"]})]).unwrap_err(),
+        "named loft combination targets are not supported yet"
+    );
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["output"]["body"] =
+        json!({"kind":"solid"});
+    assert_eq!(
+        operand_with_inputs(&doc, vec![json!({"input_of":"loft","bodies":["a","b"]})]).unwrap_err(),
+        "named loft combination targets are not supported yet"
+    );
 }

@@ -2838,8 +2838,8 @@ impl App {
                             row.report = None;
                         } else {
                             if let Some((path, stamp)) = report
-                                .get("ok")
-                                .filter(|ok| **ok == Value::Bool(true))
+                                .as_object()
+                                .filter(|_| dutchman::saved_report::output_written(&report))
                                 .and_then(|_| report.pointer("/output/path"))
                                 .and_then(Value::as_str)
                                 .map(PathBuf::from)
@@ -2847,7 +2847,7 @@ impl App {
                             {
                                 self.written.insert(path, stamp);
                             }
-                            row.status = if report.get("ok") == Some(&Value::Bool(true)) {
+                            row.status = if dutchman::saved_report::output_written(&report) {
                                 Status::Converted
                             } else {
                                 Status::Failed
@@ -2871,17 +2871,19 @@ impl App {
                         && self.rows.iter().any(|row| row.report.is_some());
                     if let Some(path) = self.diagnostic_path.clone() {
                         // The worst result of the files in this log; a file without a report
-                        // has failed.
+                        // has failed unless its row says otherwise.
                         let results = |wanted: &str| {
                             self.row_logs.iter().any(|(index, log)| {
                                 log == &path
                                     && self.rows.get(*index).is_some_and(|row| {
-                                        row.status != Status::Converted
-                                            && row
-                                                .report
-                                                .as_ref()
-                                                .map_or("failed", dutchman::diagnostics::log_result)
-                                                == wanted
+                                        let result = match &row.report {
+                                            Some(report) => {
+                                                dutchman::diagnostics::result_name(report)
+                                            }
+                                            None if row.status == Status::Converted => "converted",
+                                            None => "failed",
+                                        };
+                                        result == wanted
                                     })
                             })
                         };
@@ -6837,6 +6839,22 @@ fn row_ui(
         ui.add(egui::Label::new(RichText::new(&view.name).heading()).wrap())
             .on_hover_text(display(&row.input));
     });
+    if view.status == present::Status::Incomplete {
+        ui.label(crate::i18n::text(
+            locale,
+            crate::i18n::Text::ResultWrittenIncomplete,
+        ));
+        let cause = row.report.as_ref();
+        if let Some(cause) = cause.and_then(|r| crate::i18n::incomplete_cause(locale, r)) {
+            ui.label(cause);
+        }
+        if view.outcome.contains(present::UNCHECKED_MISSING) {
+            ui.label(crate::i18n::text(
+                locale,
+                crate::i18n::Text::ResultUncheckedMissing,
+            ));
+        }
+    }
     if let Some(headline) = row
         .report
         .as_ref()
@@ -7201,7 +7219,10 @@ fn row_ui(
             .and_then(dutchman::json::missing_links_message)
             .map(|message| view.outcome.replace(&message, ""))
             .unwrap_or_else(|| view.outcome.clone());
-        let (outcome, history) = outcome_and_history(&outcome_text, row.report.as_ref());
+        let outcome_text = outcome_text
+            .replace(present::INCOMPLETE_WRITTEN, "")
+            .replace(present::UNCHECKED_MISSING, "");
+        let (outcome, history) = outcome_and_history(outcome_text.trim(), row.report.as_ref());
         if let Some(outcome) = row
             .report
             .as_ref()
@@ -7331,7 +7352,11 @@ fn ai_prompt(
 ) -> Result<String, String> {
     let input = std::path::absolute(input).map_err(|err| err.to_string())?;
     let output = std::path::absolute(output).map_err(|err| err.to_string())?;
-    let report = dutchman::saved_report::path(&output, converted);
+    let report = if converted {
+        dutchman::saved_report::existing_path(&output)
+    } else {
+        dutchman::saved_report::path(&output, false)
+    };
     let executable = std::env::current_exe().map_err(|err| {
         format!(
             "Could not locate dutchman beside the app: {err}. Check where Dutchman is installed."
@@ -9030,6 +9055,80 @@ mod tests {
 
     #[test]
     #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn incomplete_result_screenshots() {
+        use egui_kittest::kittest::Queryable;
+        let Some(dir) = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").map(PathBuf::from) else {
+            return;
+        };
+        // One process per language, isolated from other tests.
+        let Some(name) = std::env::var_os("DUTCHMAN_INCOMPLETE_CHILD") else {
+            for (name, language) in [("en", "en-US"), ("de", "de-DE")] {
+                let status = dutchman_core::background_command(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "--ignored",
+                        "app::tests::incomplete_result_screenshots",
+                    ])
+                    .env("DUTCHMAN_INCOMPLETE_CHILD", name)
+                    .env("DUTCHMAN_LANGUAGE", language)
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+            }
+            return;
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        let locale = if name == "de" {
+            crate::i18n::Locale::De
+        } else {
+            crate::i18n::Locale::En
+        };
+        let input = PathBuf::from("/tmp/demo/assembly.f3z");
+        let output = PathBuf::from("/tmp/demo/Converted/assembly.sc");
+        let report = json!({
+            "ok": false, "mode": "import", "verify": false, "losses": [],
+            "input": {"path": input, "format": "fusion_archive"},
+            "output": {"path": output},
+            "reason": {"kind": "incomplete", "code": "missing_linked_components", "stage": "project"},
+            "missing_linked_components": {"count": 1, "message": "1 linked component is missing."}
+        });
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(move |cc| {
+                crate::set_diagnostics_folder(PathBuf::from("/tmp/demo/diagnostics"));
+                let mut app = App::new(cc);
+                app.sync_state_path = None;
+                app.preview_solidcraft(Some("0.74.0"));
+                app.checker = Ok(PathBuf::from("/tmp/demo/solidcraft-cli"));
+                app.inputs = vec![input.clone()];
+                app.size_inputs = Some(app.inputs.clone());
+                app.out_dir = Some(PathBuf::from("/tmp/demo/Converted"));
+                app.rows = vec![Row {
+                    input,
+                    output: Some(output),
+                    status: Status::Converted,
+                    progress: None,
+                    job: None,
+                    size: Some(100_000),
+                    report: Some(report),
+                }];
+                app.estimate_key = Some(app.current_estimate_key());
+                app
+            });
+        h.ctx.set_theme(egui::Theme::Light);
+        h.run_steps(16);
+        h.get_by_label(crate::i18n::text(
+            locale,
+            crate::i18n::Text::ResultWrittenIncomplete,
+        ));
+        h.render()
+            .unwrap()
+            .save(dir.join(format!("incomplete-{}.png", name.to_string_lossy())))
+            .unwrap();
+    }
+
+    #[test]
+    #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
     fn result_row_german_screenshots() {
         use egui_kittest::kittest::Queryable;
         let Some(dir) = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").map(PathBuf::from) else {
@@ -9602,6 +9701,102 @@ mod tests {
             legacy.effective_part_positions(),
             dutchman_core::PartPositions::FirstPlaced
         );
+    }
+
+    #[test]
+    fn written_incomplete_app_result_keeps_the_design_and_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = dir
+            .path()
+            .join("2026-11-02_163710_dutchman-0.2.6_running.jsonl");
+        std::fs::write(&running, "").unwrap();
+        let output = dir.path().join("result.sc");
+        std::fs::write(&output, b"synthetic output").unwrap();
+        let report = json!({"ok":false,"output":{"path":output},
+            "reason":{"kind":"incomplete","code":"missing_linked_components","stage":"project"},
+            "missing_linked_components":{"count":1,"message":"1 linked component is missing."}});
+        let mut harness = egui_kittest::Harness::builder().build_eframe(|cc| {
+            let mut app = App::new(cc);
+            app.sync_state_path = None;
+            app.diagnostic_path = Some(running.clone());
+            app.diagnostic_automatic = true;
+            app.row_logs.insert(0, running.clone());
+            app.rows = vec![Row {
+                input: PathBuf::from("synthetic.f3z"),
+                output: Some(output.clone()),
+                status: Status::Converting,
+                report: None,
+                progress: None,
+                job: None,
+                size: None,
+            }];
+            app.sender
+                .send(Message::Progress(Event::Finished(0, report.clone())))
+                .unwrap();
+            app.sender.send(Message::Done).unwrap();
+            app
+        });
+        harness.run_steps(2);
+        let app = harness.state();
+        let row = app.rows.first().unwrap();
+        assert_eq!(row.status, Status::Converted);
+        assert_eq!(row.view().status, present::Status::Incomplete);
+        assert_eq!(row.output.as_ref(), Some(&output));
+        assert!(app.written.contains_key(&output));
+        assert!(app
+            .row_logs
+            .get(&0)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .ends_with("_incomplete.jsonl"));
+    }
+
+    #[test]
+    fn written_incomplete_card_names_what_is_missing_in_both_languages() {
+        use crate::i18n::{self, Locale, Text};
+        use egui_kittest::kittest::Queryable;
+        for locale in [Locale::En, Locale::De] {
+            let row = Row {
+                input: PathBuf::from("synthetic.f3z"),
+                output: Some(PathBuf::from("result.sc")),
+                status: Status::Converted,
+                progress: None,
+                job: None,
+                size: None,
+                report: Some(
+                    json!({"ok":false,"output":{"path":"result.sc"},"mode":"import","verify":false,
+                "missing_linked_components":{"count":1,"message":"1 linked component is missing."},
+                "reason":{"code":"missing_linked_components"}}),
+                ),
+            };
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1200.0, 1600.0))
+                .build_state(
+                    move |ctx, row: &mut Row| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let palette = *theme::palette(ui);
+                            row_ui(
+                                ui,
+                                &palette,
+                                0,
+                                row,
+                                &row.view(),
+                                false,
+                                false,
+                                None,
+                                1,
+                                locale,
+                            );
+                        });
+                    },
+                    row,
+                );
+            harness.run_steps(3);
+            harness.get_by_label(i18n::text(locale, Text::ResultWrittenIncomplete));
+            harness.get_by_label(i18n::text(locale, Text::ResultMissingLinks));
+            harness.get_by_label(i18n::text(locale, Text::ResultUncheckedMissing));
+        }
     }
 
     #[test]

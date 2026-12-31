@@ -1,5 +1,10 @@
 use super::*;
 
+fn empty_design() -> Value {
+    json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})
+}
+
 /// Projects `value` as the operation of a feature that has the members of `feature`.
 fn project(
     value: &Value,
@@ -9,12 +14,23 @@ fn project(
     let mut row = feature.clone();
     row["id"] = json!("consumer");
     let source = json!({"features":[row]});
-    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
-        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let design = empty_design();
     let mut plan = Plan::new(&design).unwrap();
     plan.design = &source;
     super::project(value, "consumer", &plan, binder)
 }
+
+fn piece(
+    value: &Value,
+    sketch: &str,
+    name: &str,
+    binder: &Binder<'_>,
+) -> Result<Option<Piece>, String> {
+    let design = empty_design();
+    let plan = Plan::new(&design).unwrap();
+    super::piece(value, "consumer", &plan, sketch, name, binder)
+}
+
 #[test]
 fn missing_shape_is_refused() {
     let design = json!({});
@@ -394,5 +410,50 @@ fn a_leaning_cylinder_is_refused() {
             json!({"kind": "angle", "value": {"kind": "literal", "value": 0.1}});
         let why = project(&leaning, &json!({}), &binder).unwrap_err();
         assert!(why.contains("leans from its axis"), "{why}");
+    }
+}
+
+#[test]
+fn primitives_and_partial_primitive_revolves_share_the_input_target_proof() {
+    let empty = empty_design();
+    let mut plan = Plan::new(&empty).unwrap();
+    plan.input_topologies = vec![json!({"input_of":"consumer","bodies":["a"]})];
+    let design = json!({});
+    let binder = Binder::new(&design);
+    for partial in [false, true] {
+        let mut value = sphere(None, partial.then_some(90.0));
+        value["output"] = json!({"boolean":{"kind":"apply","op":{"kind":"cut"},
+            "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
+        if partial {
+            let piece = super::piece(
+                &value,
+                "consumer",
+                &plan,
+                "ball/profile",
+                "Ball profile",
+                &binder,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(piece.revolve["value"]["op"], "cut");
+        } else {
+            let (row, _) = super::project(&value, "consumer", &plan, &binder).unwrap();
+            assert_eq!(row["value"]["op"], "cut");
+        }
+        let mut multiple = Plan::new(&empty).unwrap();
+        multiple.input_topologies = vec![json!({"input_of":"consumer","bodies":["a","b"]})];
+        if partial {
+            assert!(super::piece(
+                &value,
+                "consumer",
+                &multiple,
+                "ball/profile",
+                "Ball profile",
+                &binder
+            )
+            .is_err());
+        } else {
+            assert!(super::project(&value, "consumer", &multiple, &binder).is_err());
+        }
     }
 }

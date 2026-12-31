@@ -53,13 +53,7 @@ pub(super) fn project(
     };
     // Use the same profile projection as extrude and revolve: a section can name
     // regions (including trimmed boundaries), not only a whole sketch.
-    let (mut normalized, scope) = scoped(operation, feature, plan)?;
-    // The body form comes first: the proof of a first body needs a stated solid.
-    let unstated_body = settle_unstated_body(&mut normalized, plan);
-    if let Some(output) = normalized.get_mut("output") {
-        let first = super::ops::first_body_output(output, feature, plan);
-        *output = super::ops::settle_sole_body(&first, feature, plan);
-    }
+    let (mut normalized, scope, unstated_body) = settled(operation, feature, plan)?;
     let section = if operation.get("section").and_then(kind) == Some("profile")
         && operation
             .pointer("/section/picks/kind")
@@ -170,14 +164,36 @@ pub(super) fn project(
         dependencies,
     ))
 }
+
+/// The sweep with the target its history proves, the bodies it is limited to, and whether its
+/// body form was unstated.
+fn settled(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<(Value, Option<Value>, bool), String> {
+    let (mut settled, scope) = scoped(operation, feature, plan)?;
+    // The body form comes first: the proof of a first body needs a stated solid.
+    let unstated_body = settle_unstated_body(&mut settled, plan);
+    if let Some(output) = settled.get_mut("output") {
+        let first = super::ops::first_body_output(output, feature, plan);
+        let stored = super::ops::settle_stored_body(&first, feature, plan);
+        *output = super::ops::settle_sole_body(&stored, feature, plan);
+    }
+    Ok((settled, scope, unstated_body))
+}
+
+/// A list that names every input body is left out: the Boolean applies to every body anyway.
 /// A target list the sweep's own reader does not take, such as a native reference with a resolved
 /// body, resolves in the sweep's input state instead. Lists that reader takes stay as they are,
 /// and so do those of a sheet, whose row has no Boolean to scope.
 fn scoped(operation: &Value, feature: &str, plan: &Plan) -> Result<(Value, Option<Value>), String> {
     let output = operation.get("output").unwrap_or(&Value::Null);
-    let unread = output
-        .pointer("/boolean/targets")
-        .is_some_and(|list| targets(list).is_err());
+    let unread = output.pointer("/boolean/targets").is_some_and(|list| {
+        targets(list).is_err()
+            || list.pointer("/picks/kind").and_then(Value::as_str) == Some("named")
+                && super::ops::all_input_bodies(list, feature, plan).is_ok()
+    });
     let stored = plan
         .input_topologies
         .iter()

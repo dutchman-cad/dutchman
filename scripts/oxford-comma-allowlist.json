@@ -65,21 +65,6 @@
     "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
   },
   {
-    "path": "docs/claiming.md",
-    "text": ", author and ",
-    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
-  },
-  {
-    "path": "docs/claiming.md",
-    "text": ", issue and ",
-    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
-  },
-  {
-    "path": "docs/claiming.md",
-    "text": ", issues write and ",
-    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
-  },
-  {
     "path": "docs/command-line.md",
     "text": ", minutes and ",
     "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."

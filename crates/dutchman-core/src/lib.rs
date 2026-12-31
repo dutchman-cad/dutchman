@@ -27,6 +27,7 @@ pub mod contents;
 mod decode;
 mod flexible_parts;
 mod open_bodies;
+mod open_surfaces;
 mod other_configurations;
 mod removed_note;
 #[doc(hidden)]
@@ -86,8 +87,10 @@ mod plain_notes;
 pub mod preflight;
 mod preview;
 pub use preview::{Preview, PREVIEW_CORNER_MM};
+mod program_start;
 mod progress;
 pub mod progress_words;
+pub use program_start::spawn_retrying;
 mod refusal;
 pub mod safe_output;
 pub mod source;
@@ -258,9 +261,9 @@ pub use plain_notes::{plain_view, row_for, PlainNote, PlainView, Shown, PLAIN_NO
 pub use report::{
     AppearanceLoss, Area, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput,
     FeatureStatus, Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingBody,
-    MissingCopies, MissingGeometry, MissingReason, Mode, Outcome, OutputMatch, PartHistory,
-    PreviewArea, PreviewSize, Report, RestImported, Severity, Size, SourceError, Stage,
-    VolumeDifference, HISTORY_CUT,
+    MissingCopies, MissingGeometry, MissingReason, Mode, OpenSurfaces, Outcome, OutputMatch,
+    PartHistory, PreviewArea, PreviewSize, Report, RestImported, Severity, Size, SourceError,
+    Stage, VolumeDifference, HISTORY_CUT,
 };
 pub use source_shape::{ShapeSource, SourceShape, SourceSolid};
 

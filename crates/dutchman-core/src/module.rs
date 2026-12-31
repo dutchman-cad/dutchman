@@ -16,7 +16,7 @@ use std::time::Instant;
 use serde_json::Value;
 
 use crate::module_process::{
-    clip, detail, lossy, run, status_words, MAX_OUTPUT_BYTES, MAX_STDOUT_BYTES,
+    clip, detail, lossy, run, run_with, status_words, Options, MAX_OUTPUT_BYTES, MAX_STDOUT_BYTES,
 };
 use crate::package::read_package;
 use crate::{Error, Format, Model, Report, Severity, Stage};
@@ -292,6 +292,20 @@ pub fn cached_version() -> Option<String> {
 /// modification time and size), so an upgraded module is asked again. A failure is never
 /// remembered: the next call tries again.
 pub fn info(program: &Path, limits: &Limits) -> Result<Info, Error> {
+    info_with_start_retry(program, limits, false)
+}
+
+/// Like [`info`], for a module we have just downloaded and written. Briefly retries
+/// "text file busy" within the same query time limit; installed modules use [`info`].
+pub fn info_just_written(program: &Path, limits: &Limits) -> Result<Info, Error> {
+    info_with_start_retry(program, limits, true)
+}
+
+fn info_with_start_retry(
+    program: &Path,
+    limits: &Limits,
+    just_written: bool,
+) -> Result<Info, Error> {
     let cache = INFO_CACHE.get_or_init(Default::default);
     let stamp = std::fs::metadata(program)
         .ok()
@@ -303,7 +317,7 @@ pub fn info(program: &Path, limits: &Limits) -> Result<Info, Error> {
             }
         }
     }
-    let fresh = ask_info(program, limits).map_err(Error::Module)?;
+    let fresh = ask_info(program, limits, just_written).map_err(Error::Module)?;
     if let (Some(stamp), Ok(mut cache)) = (stamp, cache.lock()) {
         cache.retain(|(path, _, _), _| path != &stamp.0);
         cache.insert(stamp, fresh.clone());
@@ -311,12 +325,17 @@ pub fn info(program: &Path, limits: &Limits) -> Result<Info, Error> {
     Ok(fresh)
 }
 
-fn ask_info(program: &Path, limits: &Limits) -> Result<Info, String> {
-    let run = run(
+fn ask_info(program: &Path, limits: &Limits, just_written: bool) -> Result<Info, String> {
+    let options = Options {
+        just_written,
+        ..Options::plain()
+    };
+    let run = run_with(
         program,
         &["info".as_ref(), "--json".as_ref()],
         limits.query_timeout,
         "ask the electronics module what it reads",
+        &options,
     )
     .map_err(|err| cannot_start(program, &err))?;
     if run.timed_out || !run.status.is_some_and(|status| status.success()) {
@@ -2094,6 +2113,39 @@ cat "$out/manifest.json""#
             error.to_string().contains("more than Dutchman accepts"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn program_start_info_preserves_errors_and_cache() {
+        let _scripts = scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("dutchman-electronics");
+        let limits = Limits::default();
+        // A missing or non-executable download keeps the installed-module error.
+        let missing = info(&program, &limits).unwrap_err().to_string();
+        assert_eq!(
+            info_just_written(&program, &limits)
+                .unwrap_err()
+                .to_string(),
+            missing
+        );
+        let program = fake(dir.path(), 1, "exit 0");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let denied = info(&program, &limits).unwrap_err().to_string();
+        assert_eq!(
+            info_just_written(&program, &limits)
+                .unwrap_err()
+                .to_string(),
+            denied
+        );
+        // Failed starts are not cached; a successful download fills the usual cache.
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            info_just_written(&program, &limits).unwrap().version,
+            "9.9.9"
+        );
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(info(&program, &limits).unwrap().version, "9.9.9");
     }
 
     #[test]

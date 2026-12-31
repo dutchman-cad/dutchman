@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use serde::Deserialize;
+use serde_json::Value;
 
 macro_rules! texts {
     ($($(#[$doc:meta])* $variant:ident => $id:literal $([$($arg:ident),+])?,)*) => {
@@ -132,6 +133,12 @@ texts! {
     ResultHistoryPartialBare => "result.history_partial_bare",
     ResultHistoryPartialFrozen => "result.history_partial_frozen" [rebuilt, total],
     ResultConvertedIntro => "result.converted_intro",
+    ResultWrittenIncomplete => "result.written_incomplete",
+    ResultUncheckedMissing => "result.unchecked_missing",
+    ResultMissingLinks => "result.missing_links",
+    ResultMissingGeometry => "result.missing_geometry",
+    ResultMissingPositions => "result.missing_positions",
+    ResultMissingParts => "result.missing_parts",
     ResultStatusFailed => "result.status_failed",
     ResultStatusNotSupported => "result.status_not_supported",
     ResultStatusNoHistory => "result.status_no_history",
@@ -1732,6 +1739,22 @@ fn check_text_in(locale: Locale, source: &str) -> String {
     source.to_owned()
 }
 
+/// The short cause in the window's language, when what is wrong is something missing; the
+/// converter's details follow unchanged and say every other cause.
+pub(crate) fn incomplete_cause(locale: Locale, report: &Value) -> Option<&'static str> {
+    let id = match report.pointer("/reason/code").and_then(Value::as_str) {
+        Some("missing_linked_components") => Text::ResultMissingLinks,
+        Some("missing_geometry") => Text::ResultMissingGeometry,
+        Some("unplaced_parts") => Text::ResultMissingPositions,
+        Some("parts_without_files") => Text::ResultMissingParts,
+        _ if report.get("missing_linked_components").is_some() => Text::ResultMissingLinks,
+        _ if report.get("missing_geometry").is_some() => Text::ResultMissingGeometry,
+        _ if dutchman::json::missing_parts_message(report).is_some() => Text::ResultMissingParts,
+        _ => return None,
+    };
+    Some(text(locale, id))
+}
+
 pub(crate) fn result_text(source: &str) -> String {
     result_text_in(current_locale(), source)
 }
@@ -3026,5 +3049,29 @@ mod tests {
         // No English at all shows the id, never an empty label.
         assert_eq!(lookup(&catalogs, Locale::De, "a.missing"), "a.missing");
         assert_eq!(lookup(&Catalogs::default(), Locale::En, "a.done"), "a.done");
+    }
+
+    #[test]
+    fn a_cause_that_is_nothing_missing_gets_no_missing_parts_line() {
+        let cause = |report: serde_json::Value| super::incomplete_cause(super::Locale::En, &report);
+        for code in ["steps_do_not_rebuild", "wrong_bodies", "misplaced_parts"] {
+            assert_eq!(cause(serde_json::json!({"reason": {"code": code}})), None);
+        }
+        assert_eq!(
+            cause(serde_json::json!({"reason": {"code": "parts_without_files"}})),
+            Some(super::text(
+                super::Locale::En,
+                super::Text::ResultMissingParts
+            ))
+        );
+        let left_out = serde_json::json!({"ok": true, "completeness":
+            {"placed": 1, "placed_empty": 0, "left_out": [{"file": "part.sldprt", "count": 1}]}});
+        assert_eq!(
+            cause(left_out),
+            Some(super::text(
+                super::Locale::En,
+                super::Text::ResultMissingParts
+            ))
+        );
     }
 }

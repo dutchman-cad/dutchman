@@ -47,6 +47,9 @@ pub(crate) struct Options<'a> {
     pub cwd: Option<&'a Path>,
     /// A folder whose size stops the program when it grows past its limit.
     pub watch: Option<Watch<'a>>,
+    /// The program was written a moment ago: a start that finds the file still open for writing
+    /// ("text file busy") is tried again within the same time limit.
+    pub just_written: bool,
 }
 
 impl<'a> Options<'a> {
@@ -58,6 +61,7 @@ impl<'a> Options<'a> {
             scrub_env: false,
             cwd: None,
             watch: None,
+            just_written: false,
         }
     }
 }
@@ -188,7 +192,16 @@ pub(crate) fn run_with(
             }
         }
     }
-    let mut child = crate::activity::spawn(&mut command, purpose)?;
+    let deadline = Instant::now() + timeout;
+    let mut child = if options.just_written {
+        crate::activity::Process::from_spawn(
+            crate::spawn_retrying(&mut command, Some(deadline)),
+            &program,
+            purpose,
+        )?
+    } else {
+        crate::activity::spawn(&mut command, purpose)?
+    };
     let cut = Arc::new(AtomicBool::new(false));
     let stdout = child.stdout.take().map(|p| {
         drain(
@@ -201,7 +214,6 @@ pub(crate) fn run_with(
         .stderr
         .take()
         .map(|p| drain(p, MAX_STDERR_BYTES, None));
-    let deadline = Instant::now() + timeout;
     let mut next_watch = Instant::now() + WATCH_EVERY;
     let (mut timed_out, mut flooded, mut overfull) = (false, false, false);
     let status = loop {

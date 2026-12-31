@@ -50,17 +50,7 @@ pub(super) fn project(
         input_after: plan.input_after(feature),
         own: plan.owned.get(feature).map_or(&[][..], Vec::as_slice),
     };
-    let mut settled = operation.clone();
-    // The body form comes first: the proof of a first body needs a stated solid.
-    let unstated_body = super::sweep::settle_unstated_body(&mut settled, plan);
-    if let Some(output) = settled.get_mut("output") {
-        let first = super::ops::first_body_output(output, feature, plan);
-        *output = settle_sole_body(&first, feature, plan);
-    }
-    if feature.starts_with("onshape:") {
-        drop_default_conditions(&mut settled);
-    }
-    let settled = super::ops::every_body_operation(&settled, feature, plan)?;
+    let (settled, unstated_body) = settled(operation, feature, plan)?;
     let mut row = normalize(&settled, &selections, binder)?;
     super::sweep::held_sections(
         operation,
@@ -76,11 +66,33 @@ pub(super) fn project(
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"loft","value":row}), dependencies))
 }
-/// As [`super::ops::settle_sole_body`], which reads a solid. A thin wall is a solid too, so it
+
+/// The loft with the target its history proves, and whether its body form was unstated.
+fn settled(operation: &Value, feature: &str, plan: &Plan) -> Result<(Value, bool), String> {
+    let mut settled = operation.clone();
+    // The body form comes first: the proof of a first body needs a stated solid.
+    let unstated_body = super::sweep::settle_unstated_body(&mut settled, plan);
+    if let Some(output) = settled.get_mut("output") {
+        let first = super::ops::first_body_output(output, feature, plan);
+        *output = settle_sole_body(&first, feature, plan);
+    }
+    if feature.starts_with("onshape:") {
+        drop_default_conditions(&mut settled);
+    }
+    let settled = super::ops::every_body_operation(&settled, feature, plan)?;
+    Ok((settled, unstated_body))
+}
+
+/// As [`super::ops::settle_stored_body`] and [`super::ops::settle_sole_body`], which read a
+/// solid. A thin wall is a solid too, so it
 /// takes the only body by the same proof.
 fn settle_sole_body(output: &Value, feature: &str, plan: &Plan) -> Value {
+    let settle = |output: &Value| {
+        let stored = super::ops::settle_stored_body(output, feature, plan);
+        super::ops::settle_sole_body(&stored, feature, plan)
+    };
     let Some(thin) = output.get("body").filter(|body| kind(body) == Some("thin")) else {
-        return super::ops::settle_sole_body(output, feature, plan);
+        return settle(output);
     };
     let with_body = |mut output: Value, body: Value| {
         if let Some(fields) = output.as_object_mut() {
@@ -89,10 +101,7 @@ fn settle_sole_body(output: &Value, feature: &str, plan: &Plan) -> Value {
         output
     };
     let solid = with_body(output.clone(), json!({"kind":"solid"}));
-    with_body(
-        super::ops::settle_sole_body(&solid, feature, plan),
-        thin.clone(),
-    )
+    with_body(settle(&solid), thin.clone())
 }
 fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
     let mut out = BTreeMap::new();

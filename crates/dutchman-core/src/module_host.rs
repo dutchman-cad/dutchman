@@ -195,6 +195,20 @@ fn stamp(program: &Path, name: &str) -> Option<Stamp> {
 /// Asks the module `name` at `program` about itself. A good answer is remembered for the program
 /// file as it is now (path, modification time and size); a failure never is.
 pub fn info(program: &Path, name: &str) -> Result<ModuleInfo, String> {
+    info_with_start_retry(program, name, false)
+}
+
+/// Like [`info`], for a module we have just downloaded and written: a start that finds the file
+/// still open for writing is tried again within the same time limit.
+pub fn info_just_written(program: &Path, name: &str) -> Result<ModuleInfo, String> {
+    info_with_start_retry(program, name, true)
+}
+
+fn info_with_start_retry(
+    program: &Path,
+    name: &str,
+    just_written: bool,
+) -> Result<ModuleInfo, String> {
     let cache = INFO_CACHE.get_or_init(Default::default);
     let stamp = stamp(program, name);
     if let Some(stamp) = &stamp {
@@ -204,7 +218,7 @@ pub fn info(program: &Path, name: &str) -> Result<ModuleInfo, String> {
             }
         }
     }
-    let fresh = ask_info(program, name)?;
+    let fresh = ask_info(program, name, just_written)?;
     if let (Some(stamp), Ok(mut cache)) = (stamp, cache.lock()) {
         cache.retain(|(path, ..), _| path != &stamp.0);
         cache.insert(stamp, fresh.clone());
@@ -212,7 +226,7 @@ pub fn info(program: &Path, name: &str) -> Result<ModuleInfo, String> {
     Ok(fresh)
 }
 
-fn ask_info(program: &Path, name: &str) -> Result<ModuleInfo, String> {
+fn ask_info(program: &Path, name: &str, just_written: bool) -> Result<ModuleInfo, String> {
     let label = label(name);
     let folder = scratch()?;
     let options = Options {
@@ -224,6 +238,7 @@ fn ask_info(program: &Path, name: &str) -> Result<ModuleInfo, String> {
             dir: folder.path(),
             bytes: INFO_SCRATCH_BYTES,
         }),
+        just_written,
     };
     let run = run_with(
         program,
@@ -672,6 +687,7 @@ pub fn write(
             dir: folder.path(),
             bytes: limits.output_bytes,
         }),
+        just_written: false,
     };
     let run = run_with(
         program,

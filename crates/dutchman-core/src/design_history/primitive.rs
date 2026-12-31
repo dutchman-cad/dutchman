@@ -182,6 +182,8 @@ pub(super) struct Piece {
 /// tube. FreeCAD, whose files are where these pieces come from, builds both that way.
 pub(super) fn piece(
     value: &Value,
+    feature: &str,
+    plan: &Plan,
     sketch: &str,
     name: &str,
     binder: &Binder<'_>,
@@ -203,7 +205,9 @@ pub(super) fn piece(
     // their own parameters.
     binder.take();
     let Frame { origin, x, z, .. } = frame(value)?;
-    let op = super::ops::required_op(value.get("output").ok_or("its result is malformed")?)?;
+    let (op, None) = scope(value, feature, plan)? else {
+        return Err("a Boolean targeting only some input bodies is not supported yet".into());
+    };
     let positive = |stated: Option<&Value>, what: &str| {
         radial(
             stated
@@ -356,6 +360,18 @@ fn sweep(body: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Resul
     }
 }
 
+/// The Boolean of the primitive `value`, and the bodies it is limited to.
+fn scope(value: &Value, feature: &str, plan: &Plan) -> Result<boolean_scope::Scope, String> {
+    let output = value.get("output").ok_or("its result is malformed")?;
+    match boolean_scope::named(output, feature, plan)? {
+        Some(scope) => Ok(scope),
+        None => {
+            let output = super::ops::settle_stored_body(output, feature, plan);
+            Ok((super::ops::required_op(&output)?, None))
+        }
+    }
+}
+
 /// Whether the reader marked `feature` as one with operands it could not read.
 fn partly_read(design: &Value, feature: &str) -> bool {
     super::json::rows(design, "features")
@@ -385,11 +401,7 @@ pub(super) fn project(
             .and_then(|v| binder.number(v))
     };
     let radial = |v: &Value| radial(v, binder);
-    let output = value.get("output").ok_or("its result is malformed")?;
-    let (op, targets) = match boolean_scope::named(output, feature, plan)? {
-        Some(scope) => scope,
-        None => (super::ops::required_op(output)?, None),
-    };
+    let (op, targets) = scope(value, feature, plan)?;
     let mut row = match label {
         "sphere" | "torus" => {
             if bounds(label, body, binder)?.is_some() {

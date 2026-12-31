@@ -1,5 +1,6 @@
 mod appearance_losses;
 mod background_commands;
+mod batch_incomplete;
 mod batch_report;
 mod cli;
 mod counts;
@@ -42,3 +43,5 @@ mod skills;
 mod text_report;
 
 mod windows_paths;
+
+mod open_surfaces;
