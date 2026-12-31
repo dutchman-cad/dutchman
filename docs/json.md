@@ -378,6 +378,8 @@ sketch, plane, axis, or point of another component where the step states it, whe
 are now, or where another step shows it, and says why that isn't certain to be its place. The step
 doesn't stop for this, but it can for another reason: a revolve that ends at a plane isn't supported
 yet.
+Both of these begin with the name of the component they are about, or of the design for its own
+bodies.
 `history/body-shown` (Degraded, subject `history`) names the bodies of a finished assembly that are
 the original ones at their place and are shown, though the original hides them.
 `history/body-hidden` says the same of bodies that are hidden, though the original shows them.
