@@ -39,6 +39,7 @@ mod body;
 mod body_targets;
 mod boolean_scope;
 mod carrier;
+pub(crate) mod chained_ends;
 mod coil;
 pub(crate) mod configuration;
 mod construction;
@@ -59,6 +60,7 @@ mod imported;
 mod json;
 pub(crate) mod left_out;
 mod loft;
+mod mirrored;
 mod native_picks;
 pub mod omitted;
 mod ops;
@@ -109,6 +111,11 @@ use crate::{Report, Severity};
 
 use json::{kind, payload, text};
 
+pub(crate) use body::pasted::{
+    is_cut, kept_copy, place_is_open, sources as paste_sources, KeptCopy, COPY_PLACE_OPEN,
+    CUT_WITHIN, NOTE as PASTE_NOTE,
+};
+pub(crate) use ops::PASTE_CHANGES_BODIES;
 pub use parameters::Parameter;
 pub(crate) use split::{
     CONSUMED as SPLIT_TOOLS_CONSUMED, CONSUMED_CODE as SPLIT_TOOLS_CONSUMED_CODE,
@@ -363,6 +370,7 @@ pub(crate) fn history_design(ir: &CadIr) -> Result<Value, serde_json::Error> {
     if let Some(fields) = design.as_object_mut() {
         fields.insert("evaluations".to_owned(), Value::Array(evaluations));
     }
+    chained_ends::settle(&mut design);
     Ok(design)
 }
 
@@ -558,6 +566,7 @@ fn project_planned<'a>(
         }
     };
     plan.idle_meshes = crate::assembly::consumed::idle_meshes(ir);
+    plan.mirrored = mirrored::holders(ir);
     #[cfg(feature = "onshape")]
     {
         plan.references = reference::references(ir, &plan.features);
@@ -617,6 +626,7 @@ fn project_planned<'a>(
     }
 
     plan.split_out = ir.fragment;
+    plan.sliced = crate::assembly::is_slice(&ir.design);
     plan.left_out = left_out::reasons(ir);
     plan.final_solids = ir
         .geometry
@@ -718,6 +728,7 @@ fn project_planned<'a>(
         &plan.owners,
         &plan.features,
         &plan.constructions,
+        &plan.mirrored,
     );
     for (id, reason) in refusals {
         plan.order.refusals.entry(id).or_insert(reason);
@@ -889,6 +900,22 @@ fn project_planned<'a>(
                     });
                 }
             }
+            // The states prove which bodies a paste made, also where a later step used them up.
+            let rebuilt = row
+                .pointer("/definition/value/kind")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| matches!(kind, "move_body" | "base_feature"));
+            if let Some(pasted) = plan
+                .pastes
+                .get(id)
+                .and_then(|paste| match &paste.shown {
+                    Ok(shown) => Some(&shown.made),
+                    Err(_) => paste.stored.as_ref(),
+                })
+                .filter(|_| rebuilt && outputs.is_empty())
+            {
+                outputs.clone_from(pasted);
+            }
             if !outputs.is_empty() {
                 bound.extend(outputs.iter().cloned());
                 row["outputs"] = json!(outputs);
@@ -943,6 +970,8 @@ struct Plan<'a> {
     stored_inputs: BTreeSet<String>,
     /// Features with an earlier possible body producer in their component.
     after_possible_body: BTreeSet<String>,
+    /// The components that hold the copies each component mirror makes, where they are known.
+    mirrored: mirrored::Holders,
     /// Positions in `input_topologies` by the feature that reads the state, built at the first
     /// lookup, after every state is collected.
     input_index: OnceCell<BTreeMap<String, Vec<usize>>>,
@@ -961,6 +990,10 @@ struct Plan<'a> {
     /// For each Boolean or combine with a pick the source does not resolve, what the states
     /// around it show it did to its input bodies, or why they do not show it.
     touched_bodies: BTreeMap<String, Result<states::Touched, String>>,
+    /// What the states around each paste of bodies show of it.
+    pastes: BTreeMap<String, states::Paste>,
+    /// Why each stored body that takes another one out of the design stops the history.
+    cuts: BTreeMap<String, String>,
     /// The one body each hole with unread targets changes among several, or why none is proven.
     hole_targets: BTreeMap<String, Result<String, String>>,
     /// The same for a hole beside a stored state that leaves bodies out. The hole's own size
@@ -992,6 +1025,8 @@ struct Plan<'a> {
     saved_general_count: usize,
     /// The design is a part cut out of a larger one, whose other components it does not hold.
     split_out: bool,
+    /// The document is the slice of one part, which the whole design's history was read for.
+    sliced: bool,
     /// How many solids the source saves, where one component builds them all.
     final_body_count: Option<usize>,
     /// The source saves a sheet body.
@@ -1386,8 +1421,13 @@ impl<'a> Plan<'a> {
             .map(|(position, id)| (id.clone(), position))
             .collect();
         // No step is known to make construction geometry only yet.
-        let after_possible_body =
-            after_possible_body(&order.members, &owners, &features, &BTreeSet::new());
+        let after_possible_body = after_possible_body(
+            &order.members,
+            &owners,
+            &features,
+            &BTreeSet::new(),
+            &mirrored::Holders::new(),
+        );
         Ok(Self {
             imported: BTreeMap::new(),
             design,
@@ -1396,6 +1436,7 @@ impl<'a> Plan<'a> {
             input_topologies: Vec::new(),
             stored_inputs: BTreeSet::new(),
             after_possible_body,
+            mirrored: mirrored::Holders::new(),
             input_index: OnceCell::new(),
             input_topology_limit_exceeded: false,
             parts: crate::state_parts::Parts::default(),
@@ -1404,6 +1445,8 @@ impl<'a> Plan<'a> {
             proven_joins: BTreeMap::new(),
             removed_bodies: BTreeMap::new(),
             touched_bodies: BTreeMap::new(),
+            pastes: BTreeMap::new(),
+            cuts: BTreeMap::new(),
             hole_targets: BTreeMap::new(),
             hole_changes: BTreeMap::new(),
             input_wires: BTreeMap::new(),
@@ -1420,6 +1463,7 @@ impl<'a> Plan<'a> {
             final_solids: 0,
             saved_general_count: 0,
             split_out: false,
+            sliced: false,
             final_body_count: None,
             saves_sheet: false,
             constructions: BTreeSet::new(),
@@ -1694,7 +1738,7 @@ impl<'a> Plan<'a> {
                             | "delete_bodies"
                             | "combine"
                     )
-                )
+                ) || body::pasted::is_copy(id, operation)
             })
     }
 
@@ -1812,7 +1856,7 @@ impl<'a> Plan<'a> {
         };
         let refusal = refusal.or_else(|| {
             let unresolved = |value: &Value| unresolved_body_free_reference(value, &self.features);
-            unresolved(operation).or_else(|| {
+            unresolved(mirrored::needed(operation)).or_else(|| {
                 let sketch = sketch_of(feature)?;
                 let plane = json::rows(self.design, "sketches")
                     .find(|row| text(row, "id") == Some(sketch))?
@@ -1903,7 +1947,8 @@ impl<'a> Plan<'a> {
                 // under its own kind, without a reason to stop the history at it.
                 Some(item)
                     if crate::is_native_occurrence_item(item)
-                        && ops::body_free_marker(operation).is_none() =>
+                        && ops::body_free_marker(operation).is_none()
+                        && !self.imported.contains_key(id) =>
                 {
                     let mut row = out.row(&header);
                     set_operation(&mut row, native_operation(item));
@@ -2153,6 +2198,18 @@ impl<'a> Plan<'a> {
                     &header.name,
                     "design-history/helix-taper-resolved",
                     "the zero helix taper is kept as its resolved angle; later changes to its parameter do not carry over",
+                );
+            }
+            if normalized
+                .pointer("/value/helix/hand/kind")
+                .and_then(Value::as_str)
+                == Some("parameter")
+            {
+                report.push_coded(
+                    Severity::Degraded,
+                    &header.name,
+                    "design-history/helix-hand-resolved",
+                    "the helix keeps its resolved turning direction; later changes to its parameter do not carry over",
                 );
             }
             if kind(&normalized) == Some("sweep") {
@@ -2552,17 +2609,24 @@ fn after_possible_body(
     owners: &BTreeMap<String, Option<String>>,
     features: &BTreeMap<String, &Value>,
     constructions: &BTreeSet<String>,
+    holders: &mirrored::Holders,
 ) -> BTreeSet<String> {
     let mut after = BTreeSet::new();
     let mut producing = BTreeSet::new();
+    let mut copies = mirrored::Reached::default();
     for id in members {
         let owner = owners.get(id).cloned();
-        if producing.contains(&owner) {
+        let component = owner.as_ref().and_then(Option::as_deref);
+        if producing.contains(&owner) || copies.step(component).is_some() {
             after.insert(id.clone());
         }
         let operation = features
             .get(id)
             .and_then(|feature| feature.pointer("/definition/operation"));
+        if operation.is_some_and(mirrored::brings_bodies) {
+            copies.add(holders, id, id, component);
+            continue;
+        }
         if !constructions.contains(id)
             && !matches!(operation.and_then(kind), Some("sketch" | "datum"))
         {
@@ -3083,6 +3147,10 @@ impl Rows {
             _ => reason,
         };
         let native = match kind(operation) {
+            // Under its own kind it would count as a step that only places components.
+            Some("native") if reason == ops::PASTE_CHANGES_BODIES => {
+                "component paste with bodies".to_owned()
+            }
             Some("native") => text(payload(operation), "kind").unwrap_or(label).to_owned(),
             Some("unresolved") => payload(operation)
                 .get("family")

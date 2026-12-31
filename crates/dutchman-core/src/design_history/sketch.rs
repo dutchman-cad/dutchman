@@ -2613,7 +2613,8 @@ fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 // Onshape's LENGTH reads as the distance between a line's ends. Keep it as the
                 // line's length; an arc's ends are its chord, not its length.
                 if sketch.starts_with("onshape:")
-                    && v.get("along").is_none_or(Value::is_null)
+                    && v.get("along").filter(|along| !along.is_null())
+                        .is_none_or(|along| kind(along) == Some("aligned"))
                     && payload(&first).as_str().is_some_and(is_line)
                     && first.get("value") == second.get("value")
                     && matches!((kind(&first), kind(&second)),
@@ -3204,6 +3205,41 @@ mod curve_tests {
                 "second":{"kind":"entity","value":"q"}, "parameter":"d"}})]
             );
         }
+    }
+
+    #[test]
+    fn an_onshape_length_stays_the_length_of_its_line() {
+        let sketch = "onshape:model:sketch#s";
+        let project = |along: Value, first: &str| {
+            let point = |id: &str, role: &str, u: f64| {
+                json!({"id":id,"sketch":sketch,"roles":[{"role":{"kind":role},"of":"line"}],
+                    "definition":{"kind":"free","value":{"kind":"point","value":{"u":u,"v":0.0}}}})
+            };
+            let design = json!({"parameters":[{"id":"d","value":{"kind":"number","value":2.0}}],
+                "sketch_entities":[
+                    {"id":"line","sketch":sketch,"definition":{"kind":"free","value":{"kind":"line",
+                        "value":{"start":{"u":0.0,"v":0.0},"end":{"u":2.0,"v":0.0}}}}},
+                    point("start", "start", 0.0), point("end", "end", 2.0)],
+                "sketch_constraints":[{"id":"c","sketch":sketch,"relation":{"kind":"distance",
+                    "value":{"a":{"kind":"entity","value":first},
+                        "b":{"kind":"entity","value":"end"}, "along":along,
+                        "value":{"kind":"parameter","value":"d"}}}}]});
+            constraints(&design, &[json!({"id":sketch})])[0]["definition"].clone()
+        };
+        for along in [json!(null), json!({"kind":"aligned"})] {
+            assert_eq!(
+                project(along, "start"),
+                json!({"kind":"distance", "entities":["line"], "parameter":"d"})
+            );
+        }
+        assert_eq!(
+            project(json!({"kind":"horizontal"}), "start")["kind"],
+            "horizontal_distance"
+        );
+        assert_eq!(
+            project(json!({"kind":"aligned"}), "other")["kind"],
+            "distance_loci"
+        );
     }
 
     #[test]

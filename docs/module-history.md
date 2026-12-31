@@ -107,6 +107,8 @@ component.
   their half.
 - An extrusion ends at a `distance`, `through_all`, at the `next` face, or at a `face`, `plane`, or
   `point`. `taper` is positive when the section grows on the way.
+  On a `face`, `far` says at which place it ends when the source states it: `true` is the farthest
+  place where the profile meets the face, and `false` the nearest.
 - `start` is the sketch plane (`profile`), an `offset` from it along the sketch's normal, or a
   `face` or `plane`.
 - A revolve turns right-handed around `axis` for `first`, and the other way for `second`.

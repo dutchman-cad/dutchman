@@ -47,9 +47,9 @@ fn block(tag: &str, low: V3, high: V3) -> (Vec<ReplayedEdge>, Vec<ReplayedFace>)
 }
 
 /// A box by its tag and its low and high corners.
-type Block<'a> = (&'a str, V3, V3);
+pub(in crate::history) type Block<'a> = (&'a str, V3, V3);
 
-fn replay(bodies: &[(&str, &[Block<'_>])]) -> Replay {
+pub(in crate::history) fn replay(bodies: &[(&str, &[Block<'_>])]) -> Replay {
     let mut out = Replay::default();
     for (body, blocks) in bodies {
         let (mut edges, mut faces) = (Vec::new(), Vec::new());
