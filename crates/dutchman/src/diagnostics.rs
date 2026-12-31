@@ -470,6 +470,8 @@ pub(crate) fn anonymous_failure(report: &Value) -> Value {
                 | "lost"
         )
     });
+    // A reason whose code isn't one of ours still says that there is one.
+    let code = code.or(reason.as_ref().map(|_| "other"));
     let counts = |field: &str, accept: &dyn Fn(&str) -> bool| -> BTreeMap<String, u64> {
         error
             .get(field)

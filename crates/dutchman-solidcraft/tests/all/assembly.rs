@@ -3096,7 +3096,9 @@ fn one_sided_plate() -> Model {
     let mut ir = common::legacy::from_str(&wire.to_string()).unwrap();
     ir.finalize();
     Model {
-        ir,
+        ir: ir.into(),
+        preview: None,
+        linked_copies: Default::default(),
         name: "One-sided plate".into(),
         source_file: None,
         source_step: None,
@@ -3145,7 +3147,7 @@ fn plate_assembly(
     }
     wire["model"]["occurrences"] = json!(rows);
     let mut model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         name: "Plate assembly".into(),
         source_file: Some("invented-plate-assembly.sldasm".into()),
         ..part
@@ -5409,7 +5411,7 @@ fn box_and_sheet_assembly(sheets: usize, placements: usize) -> Model {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![part.clone()],
+            parts: vec![part.clone()].into(),
             placements: placed,
         }),
         ..part

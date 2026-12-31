@@ -1860,7 +1860,7 @@ impl Report {
         }
         self.missing_parts
             .extend(other.missing_parts.iter().cloned());
-        for surfaces in other.open_surfaces {
+        for surfaces in other.open_surfaces.iter().cloned() {
             self.record_open_surfaces(surfaces);
         }
         self.missing_geometry
@@ -1943,7 +1943,7 @@ impl Report {
             .extend(other.missing_parts.iter().cloned());
         self.released_meshes
             .extend(other.released_meshes.iter().cloned());
-        for mut surfaces in other.open_surfaces {
+        for mut surfaces in other.open_surfaces.iter().cloned() {
             if surfaces.part != prefix && !surfaces.part.is_empty() {
                 surfaces.part = format!("{prefix}: {}", surfaces.part);
             } else {

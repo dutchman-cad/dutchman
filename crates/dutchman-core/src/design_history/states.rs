@@ -4279,10 +4279,7 @@ fn sample_input(state: &StoredState) -> Option<Value> {
     // edges. Build this before sampling so an unread carrier cannot hide adjacency.
     let mut vertex_faces: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for (edge, beside) in &edge_faces {
-        if let Some(ends) = stored_edges
-            .get(edge.as_str())
-            .and_then(|row| row.get("ends"))
-        {
+        if let Some(ends) = stored_edges.get(edge.as_str()).and_then(Option::as_ref) {
             for at in ["start", "end"] {
                 if let Some(vertex) = ends.get(at).and_then(Value::as_str) {
                     vertex_faces
