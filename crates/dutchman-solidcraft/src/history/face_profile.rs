@@ -28,6 +28,8 @@ use super::sketch::{cross, dot, synthesized, unit, v3, V3};
 use super::Context;
 use crate::verify::{Replay, ReplayedEdge, ReplayedFace};
 
+pub(super) mod moved_cylinder;
+
 /// Most faces one profile may select, and edges all of them may have.
 const FACES: usize = 64;
 const EDGES: usize = 4096;
@@ -1927,6 +1929,9 @@ fn prove_selected(
         }
     }
     let mirrored = sides.first().copied().ok_or("its face is not found")?;
+    if moved_cylinder::moves_others(proof, replay, &identities)? {
+        return Err(moved_cylinder::NOT_PLANAR.to_owned());
+    }
     if sides.iter().any(|side| *side != mirrored) {
         return Err("its faces do not face the same way".to_owned());
     }

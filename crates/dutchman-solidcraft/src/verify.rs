@@ -719,6 +719,8 @@ pub enum VersionGate {
     PinchedRegion,
     /// Planar face translation and rotation with a replay proof.
     TransformFace,
+    /// Offset Face of whole cylinders, proven on the replay before it.
+    OffsetCylinders,
     /// Linked Insert Design with cached bodies and a source file.
     LinkedDesign,
     /// Thin walls verified against the current SolidCraft document format.
@@ -809,6 +811,7 @@ impl VersionGate {
             Self::SplitTwoSidedExtrude => SolidCraftVersion::V0_52_0,
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
+            Self::OffsetCylinders => SolidCraftVersion::V0_69_0,
             Self::MoveBody => SolidCraftVersion::V0_45_0,
             Self::Draft => SolidCraftVersion::V0_46_1,
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,

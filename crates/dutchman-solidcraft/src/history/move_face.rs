@@ -1,4 +1,4 @@
-//! Planar faces moved along their normal, as SolidCraft's offset-face feature.
+//! Planar faces, and whole cylinders being offset, moved along their normal, as SolidCraft's offset-face feature.
 //!
 //! CADIR gives the faces as faces of the feature's own input topology, known by the geometry of
 //! the edges around them ([`super::face_profile`]). SolidCraft picks a face by a point on it, on
@@ -49,10 +49,19 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
     } else {
         None
     };
+    // Set when whole cylinders are offset, which SolidCraft's replay has to confirm.
+    let mut cylinders = None;
     let points = match selection.get("kind").and_then(Value::as_str) {
         Some("historical") if affine => {
             let value = selection.get("value").unwrap_or(&Value::Null);
             face_profile::transform_points(feature, value, ctx)?
+        }
+        Some("historical") if kind == Some("offset") => {
+            let value = selection.get("value").unwrap_or(&Value::Null);
+            let (points, proof) =
+                face_profile::moved_cylinder::offset_points(feature, value, ctx, distance)?;
+            cylinders = proof;
+            points
         }
         Some("historical") => face_profile::planar_points(
             feature,
@@ -150,6 +159,12 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
         return Ok(Value::Object(fields));
     }
     let id = ctx.id();
+    if let Some(proof) = cylinders {
+        // The offset shows only in the result: check it against the stored bodies.
+        ctx.topological_replay_required = true;
+        ctx.offset_cylinders.push(id);
+        ctx.blends.push(proof);
+    }
     let mut out = Map::new();
     out.insert("type".to_owned(), json!("offset_face"));
     out.insert("suppressed".to_owned(), json!(false));

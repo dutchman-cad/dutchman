@@ -139,6 +139,9 @@ pub(crate) struct History {
     /// profile. Which of them it takes isn't stated, so each is kept only when SolidCraft's
     /// check confirms the replay ([`History::first_unconfirmed`]).
     pub(crate) unconfirmed: BTreeSet<u64>,
+    /// Ids of offsets of whole cylinders. Which way their distance runs shows only in their
+    /// result, so a partial history keeps one only where a comparison confirms it.
+    pub(crate) offset_cylinders: Vec<u64>,
     /// What Dutchman inferred for each feature by measuring every candidate ([`infer`]).
     /// A final shape that differs from the source suspects these features as it suspects
     /// unconfirmed profiles, so the timeline keeps no more than it would without them.
@@ -727,6 +730,27 @@ impl History {
             .map(Vec::as_slice)
     }
 
+    /// The source row of the first kept offset of whole cylinders that `confirmed` lacks, and
+    /// why it cannot stay.
+    pub(crate) fn first_offset_cylinder(
+        &self,
+        confirmed: &BTreeSet<usize>,
+    ) -> Option<(usize, String)> {
+        self.features.iter().find_map(|feature| {
+            let id = feature.get("id").and_then(Value::as_u64)?;
+            let row = *self.sources.get(&id)?;
+            if confirmed.contains(&row) || !self.offset_cylinders.contains(&id) {
+                return None;
+            }
+            let name = feature.get("name").and_then(Value::as_str).unwrap_or("?");
+            let why = format!(
+                "feature \"{name}\": which way its offset moves the cylindrical faces could not \
+                 be confirmed against the source's stored bodies, so it is not written yet"
+            );
+            Some((row, why))
+        })
+    }
+
     /// The source row of the first kept feature whose selection needs confirmation,
     /// and why it cannot stay unconfirmed. The bodies after the rows in `confirmed` were
     /// themselves found to match the source's.
@@ -1300,6 +1324,7 @@ pub(crate) struct Context<'a> {
     hollow_coils: BTreeSet<String>,
     pattern_replay_required: bool,
     topological_replay_required: bool,
+    offset_cylinders: Vec<u64>,
     native_loft_replay_required: bool,
     /// The source bodies the history makes under their own names: (CADIR body id, name).
     named_bodies: Vec<(String, String)>,
@@ -1405,6 +1430,7 @@ impl<'a> Context<'a> {
             hollow_coils: BTreeSet::new(),
             pattern_replay_required: false,
             topological_replay_required: false,
+            offset_cylinders: Vec::new(),
             native_loft_replay_required: false,
             named_bodies: Vec::new(),
             body_aliases: std::collections::BTreeSet::new(),
@@ -2917,6 +2943,7 @@ fn map_into(
     history.next_id = ctx.next_id;
     history.pattern_replay_required = ctx.pattern_replay_required;
     history.topological_replay_required = ctx.topological_replay_required;
+    history.offset_cylinders = std::mem::take(&mut ctx.offset_cylinders);
     history.native_loft_replay_required = ctx.native_loft_replay_required;
     history.blends = std::mem::take(&mut ctx.blends);
     Ok(history)

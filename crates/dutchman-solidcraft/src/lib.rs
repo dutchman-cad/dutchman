@@ -1251,8 +1251,50 @@ impl SolidCraftWriter {
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<Check, Error> {
         let mut compared = Compared::default();
-        let check =
-            self.partial_prefix(model, mapping, step, why, report, progress, &mut compared)?;
+        // What `partial_prefix` may cut, kept while an offset cylinder still needs confirming.
+        let before = mapping
+            .result
+            .as_ref()
+            .ok()
+            .filter(|history| history.first_offset_cylinder(&Default::default()).is_some())
+            .map(|history| {
+                (
+                    history.clone(),
+                    mapping.features.clone(),
+                    mapping.references.clone(),
+                )
+            });
+        let mut notes = Report::default();
+        let mut check = self.partial_prefix(
+            model,
+            mapping,
+            step,
+            why,
+            &mut notes,
+            progress,
+            &mut compared,
+        )?;
+        if let Some((history, features, references)) = before {
+            if let Some((row, why)) = history.first_offset_cylinder(&compared.confirmed) {
+                // The history stops before it, as before such offsets were written, and the
+                // steps before it are compared on their own.
+                (mapping.result, mapping.features, mapping.references) =
+                    (Ok(history), features, references);
+                history::shorten(mapping, row, why);
+                compared = Compared::default();
+                notes = Report::default();
+                check = self.partial_prefix(
+                    model,
+                    mapping,
+                    step,
+                    None,
+                    &mut notes,
+                    progress,
+                    &mut compared,
+                )?;
+            }
+        }
+        report.append(notes);
         let Check::Partial(message) = check else {
             return Ok(check);
         };

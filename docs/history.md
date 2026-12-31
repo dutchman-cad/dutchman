@@ -50,7 +50,13 @@ history, with no flattened-history warning.
     owner, are refused. Circular trims
     use interior candidates with clearance from both outer boundaries and holes, accounting
     for the exact curves beyond their sampled chords. Older targets keep the previous
-    point-only representation. SolidCraft 0.52 or newer also supports translation and rotation
+    point-only representation. SolidCraft 0.69 or newer also offsets whole
+    cylindrical faces, when the replayed input body has exactly those cylinders; this needs
+    `solidcraft-cli`, and a partial cylinder or any other curved face stays refused. Which way the
+    distance runs shows only in the result, so a history that stops at a later step, or whose result
+    differs, keeps such an offset only where a state the source stores confirms it, and otherwise
+    stops before it.
+    SolidCraft 0.52 or newer also supports translation and rotation
     of one planar or whole cylindrical face as Transform Face, when cadmpeg resolves the direction and distance
     or the axis, pivot, and angle. Its complete boundary must match exactly one face on the
     replayed input body. This needs `solidcraft-cli`. Older targets keep the existing motion

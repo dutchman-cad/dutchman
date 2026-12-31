@@ -19,6 +19,8 @@ use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
 use zip::ZipArchive;
 
+mod moved_cylinder;
+
 const SKETCH: &str = "f3d:model:sketch#1";
 
 fn entity(key: u32, geometry: Value) -> Value {
