@@ -21,8 +21,7 @@
 //!   faces only), `feature.fillet-run-flag-unread`, `history.edge-first-name-assumed`,
 //!   `history.edge-selection-updated-edge-assumed`
 //! - `feature.sheet-metal-settings-*-assumed`, which name a record and no step
-//! - `feature.draft-sides-assumed`, but for a draft from a plane stated without one face, which
-//!   stopped before
+//! - `feature.draft-sides-assumed`
 //! - `feature.hole-start-face-assumed`, but for the face the step replaces. The other text covers
 //!   holes that were left unread before as well, and does not tell them apart.
 //!
@@ -77,7 +76,7 @@ const ALWAYS: IsNew = |_| true;
 
 /// Losses that name the step they are about, by its id or by the id of its source record, what
 /// the decoder assumed, and when that reading is a new one.
-const NAMED: [(&str, &str, IsNew); 33] = [
+const NAMED: [(&str, &str, IsNew); 32] = [
     ("/feature.profile-lengthened-line-assumed", REGION, ALWAYS),
     ("/feature.profile-parts-outline-assumed", REGION, ALWAYS),
     // Regions that were never compared are the ones stated before. The others can hold further
@@ -116,10 +115,6 @@ const NAMED: [(&str, &str, IsNew); 33] = [
     }),
     // Such a draft was read as not flipped before, which its file contradicts.
     ("/feature.draft-earlier-control-assumed", TILT, ALWAYS),
-    // Drafts from one neutral face were read so before.
-    ("/feature.draft-sides-assumed", TILT, |said| {
-        from_stated_plane(said.operation)
-    }),
     ("/feature.mirror-plane-frame-assumed", MIRROR, ALWAYS),
     ("/feature.mirror-plane-stored-frame-assumed", MIRROR, ALWAYS),
     ("/feature.mirror-plane-result-assumed", MIRROR, ALWAYS),
@@ -214,14 +209,6 @@ const NAMED: [(&str, &str, IsNew); 33] = [
     ),
     ("/feature.contour-rule-radius-assumed", BEND, ALWAYS),
 ];
-
-/// Whether a draft tilts its faces about a plane that the source states, not about one face.
-fn from_stated_plane(operation: &Value) -> bool {
-    operation
-        .pointer("/value/anchor/plane/kind")
-        .and_then(Value::as_str)
-        == Some("stated")
-}
 
 /// Whether a section of a loft states how the loft leaves it, other than freely, or the
 /// sections can't be read.
@@ -343,7 +330,18 @@ fn about(loss: &Loss, row: &Value) -> bool {
         .any(|id| names(loss, id))
 }
 
-/// What the decoder newly assumed to read `feature`, or `None` when it reports nothing of it.
+/// Whether a draft tilts its faces about a plane that the source states, not about one face. It can
+/// be a work plane, which has no outward side, and nothing says so.
+fn from_stated_plane(feature: &Value) -> bool {
+    super::operation_kind(feature) == Some("draft")
+        && super::operation(feature)
+            .pointer("/anchor/plane/kind")
+            .and_then(Value::as_str)
+            == Some("stated")
+}
+
+/// What the decoder newly assumed to read `feature`, or `None` when it reports nothing of it. A
+/// draft from a stated plane is doubted without a report.
 pub(super) fn reading(
     feature: &Value,
     design: &Value,
@@ -367,6 +365,7 @@ pub(super) fn reading(
         })
         .map(|(_, what, _)| *what)
         .or_else(|| unnamed(operation, losses))
+        .or_else(|| from_stated_plane(feature).then_some(TILT))
 }
 
 /// Whether the decoder took the component of `feature` from its place in the file or from the

@@ -38907,32 +38907,37 @@ fn a_fixed_plane_draft_pulls_along_its_neutral_faces_outward_normal() {
     }
 }
 
+/// [`cube_draft`] about a plane 3 mm up, stated as numbers with the `pull`, but without a face.
+fn stated_draft(pull: [f64; 3]) -> Model {
+    let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+    let mut model = cube_draft(|_| {}, false);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let steps = wire["design"]["features"].as_array_mut().unwrap();
+    let draft = steps
+        .iter_mut()
+        .find(|step| step["name"] == "Draft1")
+        .unwrap();
+    let operation = &mut draft["definition"]["operation"]["value"];
+    operation["neutral"]["inputs"] = json!([{
+        "role": {"subject": "whole", "relation": {"kind": "coincident"}},
+        "reference": {"kind": "picks", "value": {"at": {"kind": "input"},
+            "picks": {"kind": "named", "value": [{"target": {"kind": "native", "value": {}},
+                "native": {"codec": "f3d", "value": {"kind": "integers", "value": [7]}}}]}}}}]);
+    operation["neutral"]["resolved"] = json!({"origin": point([0.0, 3.0, 0.0]),
+        "normal": point([0.0, 1.0, 0.0]), "x_axis": point([1.0, 0.0, 0.0])});
+    operation["pull"]["inputs"] = operation["neutral"]["inputs"].clone();
+    operation["pull"]["resolved"] = point(pull);
+    let source = model.ir.source.clone();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir.source = source;
+    model
+}
+
 #[test]
 fn a_draft_pulls_along_the_normal_of_a_plane_stated_without_a_face() {
     let _integration_test = crate::parallel_test();
-    let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
     for pull in [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]] {
-        let mut model = cube_draft(|_| {}, false);
-        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        let steps = wire["design"]["features"].as_array_mut().unwrap();
-        let draft = steps
-            .iter_mut()
-            .find(|step| step["name"] == "Draft1")
-            .unwrap();
-        let operation = &mut draft["definition"]["operation"]["value"];
-        operation["neutral"]["inputs"] = json!([{
-            "role": {"subject": "whole", "relation": {"kind": "coincident"}},
-            "reference": {"kind": "picks", "value": {"at": {"kind": "input"},
-                "picks": {"kind": "named", "value": [{"target": {"kind": "native", "value": {}},
-                    "native": {"codec": "f3d", "value": {"kind": "integers", "value": [7]}}}]}}}}]);
-        operation["neutral"]["resolved"] = json!({"origin": point([0.0, 3.0, 0.0]),
-            "normal": point([0.0, 1.0, 0.0]), "x_axis": point([1.0, 0.0, 0.0])});
-        operation["pull"]["inputs"] = operation["neutral"]["inputs"].clone();
-        operation["pull"]["resolved"] = point(pull);
-        let source = model.ir.source.clone();
-        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
-        model.ir.source = source;
-        let (document, report) = convert(&model, &draft_writer());
+        let (document, report) = convert(&stated_draft(pull), &draft_writer());
         let features = document["features"].as_array().unwrap();
         let draft = features
             .iter()
@@ -38943,6 +38948,29 @@ fn a_draft_pulls_along_the_normal_of_a_plane_stated_without_a_face() {
         }
         assert_eq!(draft["neutral"]["plane"]["origin"], json!([0.0, 3.0, 0.0]));
     }
+}
+
+/// The saved body is the whole cube, so it speaks against the draft. Nothing in the file says that
+/// the side was assumed.
+#[test]
+fn solidcraft_has_to_confirm_a_draft_from_a_stated_plane() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let version =
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
+    if version < dutchman_solidcraft::SolidCraftVersion::V0_46_1 {
+        eprintln!("skipped: drafts need SolidCraft 0.46.1 or newer");
+        return;
+    }
+    let writer = SolidCraftWriter::new().verification(Verification::With(cli));
+    let (document, report) = convert(&stated_draft([0.0, 1.0, 0.0]), &writer);
+    let line = history_line(&report);
+    assert!(
+        line.contains("the file doesn't say for certain which way its faces tilt"),
+        "{line}"
+    );
+    let features = document["features"].as_array().unwrap();
+    assert!(!features.iter().any(|f| f["type"] == "draft"), "{line}");
 }
 
 #[test]

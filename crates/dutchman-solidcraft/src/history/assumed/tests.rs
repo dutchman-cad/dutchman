@@ -140,18 +140,6 @@ fn a_reading_that_was_always_given_changes_nothing() {
 }
 
 #[test]
-fn the_assumed_side_of_a_draft_matters_where_no_single_face_gives_its_plane() {
-    let draft = |plane: &str| {
-        json!({"kind": "draft", "value": {"anchor": {"kind": "neutral_plane",
-            "plane": {"kind": plane, "value": {}}}}})
-    };
-    let code = "f3d/feature.draft-sides-assumed";
-    let detail = "feature f3d:model:feature#1: a note.";
-    assert_eq!(read(&draft("historical"), code, detail), None);
-    assert_eq!(read(&draft("stated"), code, detail), Some(TILT));
-}
-
-#[test]
 fn the_named_bodies_of_a_hole_matter_only_among_several() {
     let hole = json!({"kind": "hole", "value": {}});
     let code = "f3d/feature.hole-participant-body-unverified";

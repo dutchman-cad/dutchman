@@ -801,9 +801,9 @@ reverse when the draft is flipped. cadmpeg's flag already accounts for a negativ
 angle's size is written. This was checked against Fusion's own results for flipped, unflipped,
 negative and slanted drafts. Where cadmpeg gives only the raw record of the neutral face, but
 states its plane and the pull as numbers, the draft uses those. It also does where the file names
-several faces, as when an earlier step split the face, and all of them lie on that plane. If
-cadmpeg only assumes which way such a draft tilts, the bodies the file stores have to match the
-result. A neutral plane given in any other way, and an angle of 0 or of 90 degrees or more, are
+several faces, as when an earlier step split the face, and all of them lie on that plane. The
+bodies the file stores have to match the result of such a draft, because the plane can also be a
+construction plane, and cadmpeg may have assumed which way the faces tilt. A neutral plane given in any other way, and an angle of 0 or of 90 degrees or more, are
 refused with that reason, and the original geometry is kept. A pattern or mirror that repeats a draft stops
 the history there for now. Drafts need SolidCraft 0.46.1 or newer; older
 targets keep the original geometry with a named version reason.
