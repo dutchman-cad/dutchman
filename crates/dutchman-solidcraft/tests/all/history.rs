@@ -34676,8 +34676,10 @@ const SHORT_CUT: &[[f64; 2]] = &[
 /// pieces. The state stored before that cut holds the long piece alone, and the design ends with
 /// only that piece cut. The replay's total is then 10 mm3 of 1000900 mm3 short, which is within
 /// what two exact measurements of one shape may differ by, but the short piece lacks 1 % of its
-/// own volume. The design says it was read from the same kind of file as `source`.
-fn a_parted_bar_and_a_later_cut(source: Option<&Model>) -> Model {
+/// own volume. The design says it was read from the same kind of file as `source`. `more` adds a
+/// step that Dutchman doesn't map, so the history stops after the later cut, and the state stored
+/// after that cut, which holds the long piece alone too.
+fn a_parted_bar_and_a_later_cut(source: Option<&Model>, more: bool) -> Model {
     use super::stored_states::{plate, together};
     let through = |n: u32, boolean: Value| {
         design_feature(
@@ -34692,15 +34694,17 @@ fn a_parted_bar_and_a_later_cut(source: Option<&Model>) -> Model {
     };
     let unread = json!({"kind": "apply", "op": {"kind": "cut"}, "targets": {"kind": "selected",
         "at": {"kind": "input"}, "picks": {"kind": "unread"}}});
-    let model = design_cube(
-        vec![
-            design_step(1, 10.0, json!({"kind": "new_body"})),
-            through(2, design_apply("cut", &[1])),
-            through(3, unread),
-        ],
-        &[(1, 1), (2, 2), (3, 3)],
-        None,
-    );
+    let mut steps = vec![
+        design_step(1, 10.0, json!({"kind": "new_body"})),
+        through(2, design_apply("cut", &[1])),
+        through(3, unread),
+    ];
+    if more {
+        let unmapped = json!({"kind": "native", "value": {"kind": "f3d:Align",
+            "native_options": {}, "source_settings": {}}});
+        steps.push(design_feature(4, "Step 4", unmapped));
+    }
+    let model = design_cube(steps, &[(1, 1), (2, 2), (3, 3)], None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let rectangles = [
         ("se:design:sketch#1", [[0.0, 0.0], [10020.0, 10.0]]),
@@ -34739,10 +34743,14 @@ fn a_parted_bar_and_a_later_cut(source: Option<&Model>) -> Model {
             "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
                 "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
     };
-    wire["design"]["evaluations"] = json!([
+    let mut states = vec![
         after(1, plate("bar", kept, "Bar", BAR)),
         after(2, plate("long", kept, "Bar", LONG)),
-    ]);
+    ];
+    if more {
+        states.push(after(3, plate("later", kept, "Bar", LONG_CUT)));
+    }
+    wire["design"]["evaluations"] = Value::Array(states);
     let mut ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     if let Some(source) = source {
         ir.source = source.ir.source.clone();
@@ -34754,8 +34762,8 @@ fn a_parted_bar_and_a_later_cut(source: Option<&Model>) -> Model {
 }
 
 /// The parted bar without a source format, and as a Fusion design, whose stored states are also
-/// compared step by step.
-fn parted_bars() -> [Model; 2] {
+/// compared step by step. `more`: see [`a_parted_bar_and_a_later_cut`].
+fn parted_bars(more: bool) -> [Model; 2] {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
     let fusion = dutchman_core::read(
@@ -34766,8 +34774,8 @@ fn parted_bars() -> [Model; 2] {
     .unwrap();
     assert!(fusion.ir.source.is_some());
     [
-        a_parted_bar_and_a_later_cut(None),
-        a_parted_bar_and_a_later_cut(Some(&fusion)),
+        a_parted_bar_and_a_later_cut(None, more),
+        a_parted_bar_and_a_later_cut(Some(&fusion), more),
     ]
 }
 
@@ -34857,7 +34865,7 @@ fn assert_the_later_cut_is_left_out(model: &Model, writer: &SolidCraftWriter) ->
 fn a_later_cut_of_a_parted_body_is_written_for_both_pieces_until_it_is_compared() {
     let _integration_test = crate::parallel_test();
     // The two pieces have one name here, so the cut looks like one of the only body.
-    let (document, report) = projected(a_parted_bar_and_a_later_cut(None));
+    let (document, report) = projected(a_parted_bar_and_a_later_cut(None, false));
     assert!(history_line(&report).starts_with("6 of 6"), "{report:?}");
     assert!(step(&document, "Step 3").get("targets").is_none());
 }
@@ -34868,12 +34876,50 @@ fn a_later_cut_that_reaches_both_pieces_of_a_parted_body_is_left_out() {
     let writer = SolidCraftWriter::new()
         .evaluator(std::sync::Arc::new(PartedBar))
         .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0));
-    for model in parted_bars() {
+    for model in parted_bars(false) {
         let why = assert_the_later_cut_is_left_out(&model, &writer);
         // The long piece agrees, and the totals nearly do: only the short piece tells.
         assert!(
             why.contains("a body's volume is 990.000000 mm³, the original's 1000.000000 mm³"),
             "{why}"
+        );
+    }
+}
+
+/// A step after the cut that Dutchman doesn't map leaves no whole replay to compare. The state
+/// after the cut lists only one of the pieces, which refutes nothing. So the cut may stay, but
+/// only with the mark that says its body was not compared.
+#[test]
+fn a_later_cut_of_a_parted_body_in_a_partial_history_never_counts_as_checked() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .evaluator(std::sync::Arc::new(PartedBar))
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0));
+    for model in parted_bars(true) {
+        let (document, report) = convert(&model, &writer);
+        let outcome = report.outcome().unwrap();
+        assert!(!matches!(outcome.check, Check::Verified), "{report:?}");
+        assert_ne!(outcome.mode, Mode::History, "{report:?}");
+        let cut = outcome
+            .features
+            .iter()
+            .find(|feature| feature.name.as_deref() == Some("Step 3"))
+            .unwrap();
+        match cut.status {
+            dutchman_core::FeatureStatus::Mapped => assert!(cut.body_unchecked, "{report:?}"),
+            status => {
+                assert_eq!(status, dutchman_core::FeatureStatus::Blocked, "{report:?}");
+                assert!(cut.reason.is_some(), "{report:?}");
+            }
+        }
+        // The source's own shape is what the design shows.
+        assert!(
+            document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["type"] == "import" && row["suppressed"] != true),
+            "{document}"
         );
     }
 }
@@ -34885,7 +34931,7 @@ fn solidcraft_leaves_out_a_later_cut_that_reaches_both_pieces_of_a_parted_body()
         return;
     };
     let writer = SolidCraftWriter::new().verification(Verification::With(cli.clone()));
-    for model in parted_bars() {
+    for model in parted_bars(false) {
         let why = assert_the_later_cut_is_left_out(&model, &writer);
         assert!(why.contains("replay differs ("), "{why}");
         // The design shows the source's bodies: the long piece cut, and the short one whole.
