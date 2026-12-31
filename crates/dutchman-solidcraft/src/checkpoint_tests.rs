@@ -735,6 +735,7 @@ fn stated_fixture() -> (Model, String, history::History) {
                     faces: None,
                     volume: Some((1000.0, 0.0)),
                     centroid: Some(([5.0; 3], 0.0)),
+                    area: None,
                     pieces: 1,
                     as_it_ends: false,
                 }],
@@ -1140,6 +1141,58 @@ impl SolidCraftEvaluator for Unchanging {
             .iter()
             .map(|_| json!({"bodies": self.bodies, "timeline": []}))
             .collect())
+    }
+}
+
+/// The first two steps are stored with a face whose direction nothing confirms, so they have an
+/// area and neither a volume nor a box. The third is stored with a volume the replay misses.
+#[test]
+fn steps_that_agree_only_in_area_stay_before_a_later_difference() {
+    use dutchman_core::design_history::states::measures::StoredArea;
+    let (model, step, mut history) = stated_fixture();
+    // As SolidCraft reports a body with one torus among its faces.
+    let bodies = json!([{"volume_mm3": 1000.0, "area_mm2": 600.0, "faces": 6,
+        "face_types": {"plane": 5, "other": 1}, "center_of_mass": [5, 5, 5],
+        "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}]);
+    set_volume(&mut history, 2, Some(900.0));
+    let mut found = |area: f64, batch: bool| {
+        for row in 0..2 {
+            let stored = &mut history.stored_states.get_mut(&row).unwrap().bodies[0];
+            (stored.bounds, stored.volume, stored.centroid) = (None, None, None);
+            stored.area = Some(StoredArea {
+                value: area,
+                declared: true,
+                bounds: Some(([0.0; 3], [10.0; 3])),
+                faces: Some((6, 6)),
+            });
+        }
+        SolidCraftWriter::new()
+            .evaluator(std::sync::Arc::new(Unchanging {
+                bodies: bodies.clone(),
+                batch,
+            }))
+            .target_version(Some(SolidCraftVersion::default()))
+            .state_walk(&model, &history, &step)
+    };
+    for batch in [false, true] {
+        let kept = found(600.0, batch);
+        assert!(confirmed(&kept).is_empty(), "nothing checked their shape");
+        let (source, reason) = kept.stop.unwrap();
+        assert_eq!(source, 2, "batch {batch}: {reason}");
+        assert!(
+            reason.contains("Synthetic edit 4: body differs from the source after this feature")
+                && reason.contains("the source's 900.000000 mm³")
+                && !reason.contains("could not be checked"),
+            "{reason}"
+        );
+        // An area that is off says nothing: no difference there, and nothing to keep them by.
+        let (source, reason) = found(600.06, batch).stop.unwrap();
+        assert_eq!(source, 0, "batch {batch}: {reason}");
+        assert!(
+            reason.contains("Synthetic edit 4: body differs")
+                && reason.contains("the steps from Synthetic edit 2 on could not be checked"),
+            "{reason}"
+        );
     }
 }
 
