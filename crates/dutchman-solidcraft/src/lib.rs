@@ -4237,6 +4237,15 @@ impl history::infer::Host for Measuring<'_, '_> {
     }
 
     fn elsewhere(&mut self, feature: &str) -> std::collections::BTreeSet<String> {
+        // Reading them measures the whole design, which is wasted where nothing can be replayed.
+        if self.writer.memory_refusal().is_some()
+            || self
+                .writer
+                .selected_evaluator(&self.writer.verification)
+                .is_err()
+        {
+            return Default::default();
+        }
         self.stored.elsewhere(self.model, feature)
     }
 

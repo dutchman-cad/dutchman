@@ -236,6 +236,8 @@ fn add<'s>(
     let mut sketches: BTreeSet<&str> = BTreeSet::new();
     let mut features: BTreeSet<&str> = BTreeSet::new();
     for reference in refs {
+        // Also a target body of another part that the step left as it was. In a part's own step
+        // such a target is taken out (`own_targets`), but a visiting step is declined for it.
         if part
             .states
             .holders(reference)

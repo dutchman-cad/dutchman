@@ -119,7 +119,8 @@ pub(crate) trait Host {
     }
 
     /// The bodies a Fusion design stores right after the source feature with this id that
-    /// certainly belong to another component, so that this history never builds them.
+    /// certainly belong to another component, without those that a step of this history is known
+    /// to have built. Empty when no SolidCraft can replay the history: nothing is compared then.
     fn elsewhere(&mut self, _feature: &str) -> std::collections::BTreeSet<String> {
         std::collections::BTreeSet::new()
     }

@@ -2458,15 +2458,14 @@ pub(super) fn keep_own_samples(
     }
 }
 
-/// Whether one of `samples` is no edge sample of the state right before `feature`. `false` when
-/// the source does not store both whole shapes right beside the step: in a state from further
-/// away, or one that leaves bodies out, another step's edges would look new.
+/// Whether one of `samples` is no edge sample of the state this history has before `feature`.
+/// `false` when it does not have both whole shapes beside the step: in a state from further away,
+/// or one that leaves bodies out, another step's edges would look new. A part's history has the
+/// states between its own steps only. A step of another component that it leaves out can lie
+/// between the state and `feature`, and an edge that step made looks new here too.
 fn shows_the_step(samples: &[Value], feature: &Value, ctx: &Context) -> bool {
-    feature
-        .get("id")
-        .and_then(Value::as_str)
-        .and_then(|id| ctx.states()?.shapes_around(id).ok())
-        .is_some_and(|(before, _)| adds_a_sample(samples, &before))
+    ctx.shapes_around(feature)
+        .is_some_and(|shapes| adds_a_sample(samples, &shapes.0))
 }
 
 /// Whether one of `samples` is no edge sample of the shape `before`. A stored state keeps the
@@ -2569,12 +2568,8 @@ fn start_result_samples(
     // Edges of bodies the step left alone would match without it. That was not looked at before
     // any edge was left out, and stays so where the source does not store both shapes.
     if compared.len() < edges.len() {
-        let around = feature
-            .get("id")
-            .and_then(Value::as_str)
-            .and_then(|id| ctx.states()?.shapes_around(id).ok());
-        if around.is_some_and(|(before, after)| !shows_a_change(&compared, state, &before, &after))
-        {
+        let around = ctx.shapes_around(feature);
+        if around.is_some_and(|shapes| !shows_a_change(&compared, state, &shapes.0, &shapes.1)) {
             return Err(
                 "the extrusion's stored result has no edge of a body that the extrusion changed"
                     .to_owned(),

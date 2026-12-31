@@ -1618,26 +1618,172 @@ fn the_writer_names_the_bodies_of_other_components_beside_a_part() {
         .design
         .features
         .retain(|feature| feature.id.as_str() == design::feature_id(2));
-    let writer = SolidCraftWriter::new();
+    #[derive(Debug)]
+    struct Present;
+    impl SolidCraftEvaluator for Present {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            Err("Synthetic evaluation was not requested".into())
+        }
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            Err("Synthetic commands were not requested".into())
+        }
+    }
     let stored = DesignStates::new(&whole, &[], true);
-    let mut measuring = Measuring {
-        writer: &writer,
-        model: &own,
-        step: "",
-        progress: None,
-        stored: &stored,
-        search: None,
-        rejected: None,
-        choices: Default::default(),
-        clock: Default::default(),
-        readings: Default::default(),
-        rebuilds: Default::default(),
+    let found = |verification: Verification| -> Vec<String> {
+        let writer = SolidCraftWriter::new()
+            .evaluator(std::sync::Arc::new(Present))
+            .verification(verification);
+        let mut measuring = Measuring {
+            writer: &writer,
+            model: &own,
+            step: "",
+            progress: None,
+            stored: &stored,
+            search: None,
+            rejected: None,
+            choices: Default::default(),
+            clock: Default::default(),
+            readings: Default::default(),
+            rebuilds: Default::default(),
+        };
+        let found = measuring.elsewhere(&design::feature_id(2));
+        found.into_iter().collect()
     };
-    let found: Vec<String> = measuring
-        .elsewhere(&design::feature_id(2))
-        .into_iter()
+    assert_eq!(found(Verification::Auto), ["synthetic:beside:body#0"]);
+    // With no replay nothing is held against them.
+    assert!(found(Verification::Off).is_empty());
+}
+
+/// `model` as a part that its slicing noted as made without a target of its steps `untouched`, and
+/// without the steps `shared` that change other parts too.
+fn noted(mut model: Model, untouched: &[&str], shared: &[&str]) -> Model {
+    let shared: std::collections::BTreeMap<String, &str> = shared
+        .iter()
+        .enumerate()
+        .map(|(at, name)| (format!("test:step#{at}"), *name))
         .collect();
-    assert_eq!(found, ["synthetic:beside:body#0"]);
+    let attributes = &mut model.ir.source.as_mut().unwrap().attributes;
+    for (key, value) in [
+        ("dutchman.untouched-targets", json!(untouched)),
+        ("dutchman.shared-steps", json!(shared)),
+    ] {
+        let key = cadmpeg_core::text::NonBlankString::new(key).unwrap();
+        attributes.insert(key, value.to_string());
+    }
+    model
+}
+
+/// The subjects and details of the rows `report` has under `code`.
+fn rows_of(report: &Report, code: &str) -> Vec<(String, String)> {
+    report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(code))
+        .map(|loss| (loss.subject.clone(), loss.detail.clone()))
+        .collect()
+}
+
+const UNTOUCHED: &str = "history/untouched-target-left-out";
+const VISITING: &str = "history/visiting-step-left-out";
+
+#[test]
+fn the_report_names_what_a_written_history_was_made_without() {
+    let row = |id: &str, status: FeatureStatus| FeatureOutcome {
+        source_id: Some(id.to_owned()),
+        selected_face_ids: Vec::new(),
+        fillet_order_evidence: None,
+        blend_diagnostics: Vec::new(),
+        output: Default::default(),
+        name: Some(format!("Step {id}")),
+        kind: "extrude".to_owned(),
+        status,
+        reason: None,
+        ordinal: None,
+        variant: None,
+        profile_unverified: false,
+        body_unchecked: false,
+        reapplied: false,
+        final_body: false,
+        inferred: None,
+        stated: None,
+    };
+    let report = |shared: &[&str], written: bool| {
+        let part = noted(crate::testing::cube(), &["a", "c"], shared);
+        let mut mapping = history::assumed_step(history::History::default(), 1, "synthetic");
+        mapping.features = vec![
+            row("a", FeatureStatus::Mapped),
+            row("b", FeatureStatus::Mapped),
+            row("c", FeatureStatus::Blocked),
+        ];
+        if !written {
+            mapping.result = Err("no history".to_owned());
+        }
+        let mut report = Report::default();
+        report_components(&part, &mapping, &mut report);
+        report
+    };
+    // Only the written step that lost a target is named.
+    let three = report(&["One", "Two", "Three"], true);
+    let subjects: Vec<String> = rows_of(&three, UNTOUCHED)
+        .into_iter()
+        .map(|(subject, _)| subject)
+        .collect();
+    assert_eq!(subjects, ["feature \"Step a\""]);
+    // All shared steps go in one row, which names three of them.
+    let shared = rows_of(&three, VISITING);
+    assert_eq!(shared.len(), 1);
+    assert!(shared[0].1.contains("\"One\", \"Two\", \"Three\"; they"));
+    let five = rows_of(
+        &report(&["One", "Two", "Three", "Four", "Five"], true),
+        VISITING,
+    );
+    assert_eq!(five.len(), 1);
+    assert!(five[0]
+        .1
+        .contains("\"One\", \"Two\", \"Three\" and 2 more; they"));
+    assert!(rows_of(&report(&[], true), VISITING).is_empty());
+    // Nothing is said of a part without a history.
+    assert!(report(&["One"], false).losses().is_empty());
+}
+
+#[test]
+fn a_design_and_a_part_of_an_assembly_both_report_what_their_history_lacks() {
+    use crate::testing::design;
+    let model = design::with_design(
+        crate::testing::cube(),
+        vec![
+            design::feature(
+                1,
+                "Profile",
+                json!({"kind": "sketch", "value": design::sketch_id(1)}),
+            ),
+            design::feature(
+                2,
+                "Block",
+                design::extrude(1, Some(design::blind(10.0)), design::new_body()),
+            ),
+        ],
+        vec![design::square_sketch(1, 1, 10.0)],
+        Vec::new(),
+    );
+    let model = noted(model, &[design::feature_id(2).as_str()], &["Shared cut"]);
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let named = |report: &Report| {
+        let untouched = rows_of(report, UNTOUCHED);
+        assert_eq!(untouched.len(), 1, "{report:?}");
+        assert_eq!(untouched[0].0, "feature \"Block\"");
+        let shared = rows_of(report, VISITING);
+        assert_eq!(shared.len(), 1, "{report:?}");
+        assert!(shared[0].1.contains("\"Shared cut\""));
+    };
+    let mut report = Report::default();
+    writer.write(&model, &mut Vec::new(), &mut report).unwrap();
+    named(&report);
+
+    let step = step::restate(&model, &mut Report::default()).unwrap();
+    let stored = DesignStates::new(&model, &[], false);
+    let prepared = assembly::prepare_history(&writer, &stored, &model, &step, &[], None).unwrap();
+    named(&prepared.report);
 }
 
 #[test]

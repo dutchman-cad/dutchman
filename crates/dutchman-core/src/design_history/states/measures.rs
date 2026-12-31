@@ -221,9 +221,11 @@ impl<'a> DesignStates<'a> {
     }
 
     /// The bodies the source stores after `feature` that certainly belong to another component
-    /// than `part` and that `part` did not build. A replay of the part's history never holds
-    /// them. None where the owners there are not certain: the step that a body first shows after
-    /// need not be the one that built it, so it can't tell whose a body was.
+    /// than `part`, without those that a step of `part` is known to have built. A body counts as
+    /// not built by `part` also where the step that built it is not known, because a step before it
+    /// has no state: its owner is certain all the same. None where the owners there are not
+    /// certain: the step that a body first shows after need not be the one that built it, so it
+    /// can't tell whose a body was.
     pub fn elsewhere(&self, part: &Model, feature: &str) -> BTreeSet<String> {
         // Nothing is measured for a part that is the whole design.
         let owner = match self.owner(part) {

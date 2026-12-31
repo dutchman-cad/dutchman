@@ -1828,6 +1828,10 @@ fn of_fusion(feature: &Value) -> bool {
         .is_some_and(|id| id.starts_with("f3d:"))
 }
 
+/// The shapes stored before and after a step, with the step's id. No shapes when the source does
+/// not store both whole.
+type LastShapes = Option<(String, Option<std::rc::Rc<(Value, Value)>>)>;
+
 /// The model and what has been mapped so far.
 #[derive(Clone)]
 pub(crate) struct Context<'a> {
@@ -1844,6 +1848,8 @@ pub(crate) struct Context<'a> {
     /// What the state stored right after the last unequal chamfer shows, with the chamfer's id:
     /// all its edge groups read the same.
     chamfer_result: std::rc::Rc<std::cell::RefCell<Option<blend::OwnResult>>>,
+    /// The shapes stored around the last step that asked for them, with the step's id.
+    shapes_around: std::rc::Rc<std::cell::RefCell<LastShapes>>,
     /// The CADIR `model` object.
     model: &'a Value,
     /// Current topology, separate from the model records on CADIR v11.
@@ -2024,6 +2030,7 @@ impl<'a> Context<'a> {
         self.blend_order = Default::default();
         self.blend_states = Default::default();
         self.chamfer_result = Default::default();
+        self.shapes_around = Default::default();
         self.states = Some(std::rc::Rc::new(
             dutchman_core::design_history::states::StateIndex::of_model(&source.ir),
         ));
@@ -2046,6 +2053,19 @@ impl<'a> Context<'a> {
         self.states.as_deref()
     }
 
+    /// The whole shapes stored before and after `feature`, when the source stores both. Reading
+    /// them copies two states of the model, so those of the last step asked for are kept.
+    fn shapes_around(&self, feature: &Value) -> Option<std::rc::Rc<(Value, Value)>> {
+        let id = feature.get("id").and_then(Value::as_str)?;
+        let states = self.states()?;
+        let mut last = self.shapes_around.borrow_mut();
+        if last.as_ref().is_none_or(|(step, _)| step != id) {
+            let shapes = states.shapes_around(id).ok().map(std::rc::Rc::new);
+            *last = Some((id.to_owned(), shapes));
+        }
+        last.as_ref().and_then(|(_, shapes)| shapes.clone())
+    }
+
     #[cfg(test)]
     fn testing(model: &'a Value) -> Self {
         Self::new(model).with_geometry(model)
@@ -2059,6 +2079,7 @@ impl<'a> Context<'a> {
             blend_order: Default::default(),
             blend_states: Default::default(),
             chamfer_result: Default::default(),
+            shapes_around: Default::default(),
             model,
             geometry: &Value::Null,
             design: &Value::Null,
@@ -4360,6 +4381,8 @@ fn map_into(
                 extrude::keep_own_samples(emitted, feature, &ctx, &elsewhere);
             }
         }
+        // No later step asks for these.
+        *ctx.shapes_around.borrow_mut() = None;
         for emitted in history.features.iter().skip(before) {
             if let Some(id) = emitted.get("id").and_then(Value::as_u64) {
                 if let Some(kind) = measured {

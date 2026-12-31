@@ -512,6 +512,18 @@ fn the_bodies_of_other_components_are_told_apart_from_the_parts_own() {
     assert!(states(&whole, &[])
         .elsewhere(&part, &feature_id(2))
         .is_empty());
+    // Without a state after the first step, nothing says which step built the cube. Its owner is
+    // certain all the same.
+    for steps in [&[2, 3][..], &[1, 2, 3]] {
+        let (mut whole, part) = component(extrude(3, Some(blind(2.0)), cut()), steps);
+        whole
+            .ir
+            .design
+            .evaluations
+            .retain(|evaluation| evaluation.id.as_str() != "test:design:evaluation#1");
+        let found = states(&whole, &[]).elsewhere(&part, &feature_id(2));
+        assert_eq!(found, id(CUBE), "{steps:?}");
+    }
     // A later step may have moved a body to another component, so its owner here is not known.
     // An inserted mesh moves none.
     for (kind, told) in [("f3d:BodyToComponent", false), ("f3d:Mesh", true)] {
