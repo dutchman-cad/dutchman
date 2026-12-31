@@ -788,6 +788,16 @@ and newer also keep an ISO tolerance class such as `6H`. What doesn't carry acro
 length in a through or recessed hole, or any of these on an older target) is listed in the
 report as Degraded. Taper, exit treatments, and modeled threads are not supported yet,
 and the report names the option.
+
+A file can give a tapped hole two sizes a few thousandths of a millimeter apart: the drill size typed
+in the hole's dialog, and the minor diameter of its cosmetic thread, which is the size of the wall.
+Dutchman writes the minor diameter only when the file proves it: the finished part, or the state
+stored right after the hole, has a hole's wall of that size on the hole's axis (within 0.000001 mm in
+radius), and neither has a wall of the drill size along the hole. A hole at several points needs
+this at one of them, and none may show the drill size. The bore is then a plain value that no longer
+follows the drill size's parameter, and the report says so. Without that proof, the hole keeps its
+drill size.
+
 Through-all holes omit the drill-point angle because no bottom forms, for every entry form and
 every target down to SolidCraft 0.18.2. This preserves the geometry without a loss note. Blind
 and to-face counterbores, countersinks, and chamfered entries retain their point on SolidCraft
