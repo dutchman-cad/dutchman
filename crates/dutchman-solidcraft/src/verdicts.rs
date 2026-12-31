@@ -28,7 +28,7 @@ const SHELL_DIRECTION: &str = "its direction is not stated in the file; SolidCra
 const TOGETHER: &str = "it picks one of several bodies that one step made together; SolidCraft's \
                         replay has to show which one while converting";
 const KEPT: &str = "it picks the body that an earlier join of several bodies leaves; SolidCraft's \
-                    replay has to show the bodies before that join while converting";
+                    replay has to show that body while converting";
 const PROFILE: &str = "its profile region is not checked against the source; SolidCraft's check \
                        of the converted history compares the result";
 
@@ -80,7 +80,7 @@ struct AcceptEvery {
     shells: Vec<u64>,
     /// Source steps that pick a body only a replay can tell apart.
     picks: BTreeSet<String>,
-    /// Source steps that pick the body a join names once a replay has shown those before it.
+    /// Source steps that pick the body a join names once a replay has shown it.
     keeps: BTreeSet<String>,
 }
 

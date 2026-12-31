@@ -32215,6 +32215,56 @@ fn a_fusion_join_names_the_body_a_later_step_picks_first() {
     }
 }
 
+#[test]
+fn a_plan_says_that_the_body_a_join_keeps_needs_a_replay() {
+    let _integration_test = crate::parallel_test();
+    let mut model = design_join_into_the_second_body(true, true);
+    let verdict = |model: &Model| {
+        SolidCraftWriter::new()
+            .target_version(Some("0.69.0".parse().unwrap()))
+            .verdicts(model)[0]
+            .features
+            .last()
+            .unwrap()
+            .clone()
+    };
+    let named = verdict(&model);
+    assert_eq!(named.verdict, dutchman_solidcraft::Verdict::Mapped);
+    // The first step makes one body more, which the join takes too and no later step picks.
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let own = |rows: &Value| -> Value {
+        let text = rows
+            .to_string()
+            .replace("synthetic:first:", "synthetic:extra:");
+        serde_json::from_str(&text).unwrap()
+    };
+    let state = |wire: &Value, at: usize| {
+        wire["design"]["evaluations"][at]["content"]["delta"]["records"].clone()
+    };
+    let extra = own(&state(&wire, 0));
+    for at in [0, 1] {
+        let mut records = state(&wire, at);
+        for (arena, rows) in extra.as_object().unwrap() {
+            if let (Some(all), Some(rows)) = (records[arena].as_array_mut(), rows.as_array()) {
+                all.extend(rows.clone());
+            }
+        }
+        wire["design"]["evaluations"][at]["content"]["delta"]["records"] = records;
+    }
+    let picks = &mut wire["design"]["features"][2]["definition"]["operation"]["value"]["output"]
+        ["boolean"]["targets"]["picks"]["value"];
+    let mut pick = own(&picks[0]);
+    pick["native"]["value"]["value"] = json!([3]);
+    picks.as_array_mut().unwrap().push(pick);
+    *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let kept = verdict(&model);
+    assert!(
+        matches!(kept.verdict, dutchman_solidcraft::Verdict::NeedsCheck(why)
+            if why.contains("an earlier join of several bodies leaves")),
+        "{kept:?}"
+    );
+}
+
 /// Three 10 mm blocks, A, B and C, 10 mm apart, and a join as wide as the gap between A and B and
 /// half of each, with these `targets`. With `removed`, a last step removes that body.
 fn bridged_blocks(targets: Option<&[&str]>, removed: Option<&str>) -> Vec<u8> {
