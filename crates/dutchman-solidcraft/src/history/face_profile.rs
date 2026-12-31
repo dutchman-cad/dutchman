@@ -3776,8 +3776,8 @@ type Nearest<'a> = (
     &'a [ReplayedFace],
 );
 
-/// What keeps the edges of a face from being the `named` ones although each lies along one of them:
-/// there are more or fewer of them, or their ends are apart.
+/// How the outline of a face differs from the `named` edges although each of its edges has one of
+/// them along it.
 fn edges_apart(face: &Boundary, named: &[&ReplayedEdge]) -> String {
     let source = straight_runs(
         face.edges
@@ -3810,10 +3810,33 @@ fn edges_apart(face: &Boundary, named: &[&ReplayedEdge]) -> String {
                 .min_by(f64::total_cmp)
         })
         .fold(0.0, f64::max);
+    let curved = (
+        face.edges
+            .iter()
+            .filter(|edge| !matches!(edge, Edge::Line { .. }))
+            .count(),
+        named.iter().filter(|edge| !is_straight(edge)).count(),
+    );
+    let mut differs = Vec::new();
+    if source.len() != rebuilt.len() {
+        differs.push(format!(
+            "{} straight sides against {}",
+            source.len(),
+            rebuilt.len()
+        ));
+    }
+    if curved.0 != curved.1 {
+        differs.push(format!("{} curved edges against {}", curved.0, curved.1));
+    }
+    if most > NEAR {
+        differs.push(format!("ends of straight sides up to {most:.6} mm apart"));
+    }
+    if differs.is_empty() {
+        differs.push("another area or other curves".to_owned());
+    }
     format!(
-        "its edges all lie along those, with {} straight sides against {} and ends up to {most:.6} mm apart",
-        source.len(),
-        rebuilt.len()
+        "each of its edges has a rebuilt one along it, but the outlines differ: {}",
+        differs.join(", ")
     )
 }
 
@@ -6266,8 +6289,27 @@ mod tests {
             Ok((false, vec![(0, 0)]))
         );
         // An edge of that part can't take the place of one that runs elsewhere.
-        replay.bodies[0].1[0].end[0] += 1.0;
+        let long = &mut replay.bodies[0].1[0];
+        let along = scale(sub(long.end, long.start), 0.1);
+        long.end = add(long.end, along);
+        long.mid = scale(add(long.start, long.end), 0.5);
+        long.length = norm(sub(long.end, long.start));
         assert!(prove_selected(&proof, &replay, &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn a_refused_face_names_what_differs_in_its_outline() {
+        let face = square_boundary(false);
+        let edges = replay_lines(&face);
+        let mut named: Vec<&ReplayedEdge> = edges.iter().collect();
+        assert!(edges_apart(&face, &named).ends_with("differ: another area or other curves"));
+        // The rim of a hole that the source's face doesn't have.
+        let rim = rebuilt((1.0, 1.0), (1.5, 1.5), (2.0, 1.0));
+        named.push(&rim);
+        assert!(edges_apart(&face, &named).ends_with("differ: 0 curved edges against 1"));
+        named.pop();
+        named.push(&edges[0]);
+        assert!(edges_apart(&face, &named).ends_with("differ: 4 straight sides against 5"));
     }
 
     #[test]
