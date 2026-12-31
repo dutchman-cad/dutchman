@@ -798,6 +798,8 @@ radius), and neither has a wall of the drill size along the hole. A hole at seve
 this at one of them, and none may show the drill size. The bore is then a plain value that no longer
 follows the drill size's parameter, and the report says so. Without that proof, the hole keeps its
 drill size.
+A Solid Edge hole keeps its drill size too, because Dutchman reads no statement there of whether the
+thread is modeled.
 
 Through-all holes omit the drill-point angle because no bottom forms, for every entry form and
 every target down to SolidCraft 0.18.2. This preserves the geometry without a loss note. Blind

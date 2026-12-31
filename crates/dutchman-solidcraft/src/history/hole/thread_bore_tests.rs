@@ -291,3 +291,129 @@ fn an_axis_starts_the_bore_at_the_height_of_the_hole() {
     );
     assert_eq!(found, Some(vec![[1.0, 0.0, 10.0], [5.0, 0.0, 10.0]]));
 }
+
+#[test]
+fn a_wall_of_the_drill_size_counts_only_along_the_hole() {
+    // The hole runs from z = 10 to z = 4. Another one on its axis runs from z = -2 to z = -9.
+    let mut model = finished(&[
+        (TWO[0], [4.0, 10.0], MINOR),
+        (TWO[0], [-9.0, -2.0], DRILL),
+    ]);
+    for turned in [false, true] {
+        if turned {
+            // The same walls, on cylinders that start elsewhere and run the other way.
+            for wall in 0..2 {
+                let surface = &mut model["surfaces"][wall]["geometry"]["value"];
+                surface["origin"]["z"] = json!(20.0);
+                surface["axis"]["z"] = json!(-1.0);
+            }
+        }
+        let (row, _) =
+            written(&model, &design("bore", |_| {}), &TWO[..1], &tapped(|_| {})).unwrap();
+        assert_eq!(row["diameter"], "4.194 mm", "{turned}");
+        // A hole through all reaches the other one as well.
+        let through = tapped(|hole| hole["extent"] = json!({"kind": "through_all"}));
+        keeps_the_drill_size(&model, &TWO[..1], &through);
+    }
+}
+
+#[test]
+fn a_tapped_hole_through_all_takes_the_threads_size() {
+    let model = finished(&[(TWO[0], [0.0, 10.0], MINOR)]);
+    let through = tapped(|hole| hole["extent"] = json!({"kind": "through_all"}));
+    let (row, report) = written(&model, &design("bore", |_| {}), &TWO[..1], &through).unwrap();
+    assert_eq!(row["diameter"], "4.194 mm");
+    assert!(row.get("depth").is_none());
+    assert!(report.contains("no longer drives it"), "{report}");
+}
+
+#[test]
+fn a_wall_that_a_later_step_cut_open_still_shows_its_size() {
+    // Its lower rim is half a circle, so where it ends along the axis isn't known.
+    let open = |walls: &[([f64; 2], [f64; 2], f64)]| {
+        let mut model = finished(walls);
+        let rim = 2 * walls.len() - 2;
+        model["edges"][rim]["carrier"]["param_range"] = json!([0.0, std::f64::consts::PI]);
+        model
+    };
+    let narrow = open(&[(TWO[0], [4.0, 10.0], MINOR)]);
+    let (row, _) = written(&narrow, &design("bore", |_| {}), &TWO[..1], &tapped(|_| {})).unwrap();
+    assert_eq!(row["diameter"], "4.194 mm");
+    // One of the drill size can lie anywhere on the axis, so also along the hole.
+    let both = open(&[
+        (TWO[0], [4.0, 10.0], MINOR),
+        (TWO[0], [-9.0, -2.0], DRILL),
+    ]);
+    keeps_the_drill_size(&both, &TWO[..1], &tapped(|_| {}));
+}
+
+#[test]
+fn a_countersink_keeps_its_own_diameter_and_angle() {
+    // At 90 degrees, the cone from 9 mm to the bore is 2.403 mm deep.
+    let model = finished(&[(TWO[0], [4.0, 7.597], MINOR)]);
+    let recessed = tapped(|hole| {
+        hole["shape"]["construction"]["value"]["kind"] = json!({"kind": "countersink",
+            "diameter": 9.0, "angle": std::f64::consts::FRAC_PI_2});
+    });
+    let (row, _) = written(&model, &design("bore", |_| {}), &TWO[..1], &recessed).unwrap();
+    assert_eq!(row["diameter"], "4.194 mm");
+    assert_eq!(row["hole"]["cs_diameter"], "9 mm");
+    assert_eq!(row["hole"]["cs_angle"], "90");
+}
+
+#[test]
+fn a_thread_wider_than_the_entry_recess_keeps_the_drill_size() {
+    let model = finished(&[(TWO[0], [4.0, 8.0], 4.4)]);
+    let record = design("bore", |thread| {
+        thread["minor_diameter"] = literal(json!(4.4));
+    });
+    let recessed = |entry: f64| {
+        tapped(|hole| {
+            hole["shape"]["construction"]["value"]["kind"] =
+                json!({"kind": "counterbore", "diameter": entry, "depth": 2.0});
+        })
+    };
+    for (entry, size) in [(4.3, "4.2 mm"), (9.0, "4.4 mm")] {
+        let (row, _) = written(&model, &record, &TWO[..1], &recessed(entry)).unwrap();
+        assert_eq!(row["diameter"], size, "{entry}");
+    }
+}
+
+#[test]
+fn every_hole_of_several_depths_gets_the_threads_size() {
+    let model = finished(&[(TWO[0], [3.0, 10.0], MINOR), (TWO[1], [5.0, 10.0], MINOR)]);
+    let record = design("bore", |_| {});
+    let source = crate::testing::from_format("creo");
+    let mut ctx = Context::testing(&model);
+    ctx.source = Some(&source);
+    ctx.design = &record;
+    ctx.params.insert("p".to_owned(), "drill".to_owned());
+    with_sketch(&mut ctx, 10.0, &TWO);
+    let last = map(
+        &json!({"id": "bore", "name": "Bore", "ordinal": 1}),
+        &tapped(|hole| hole["extent"] = json!({"kind": "to_first"})),
+        &mut ctx,
+        &mut Report::default(),
+    )
+    .unwrap();
+    let mut rows = std::mem::take(&mut ctx.extra);
+    rows.push(last);
+    let depths: Vec<_> = rows.iter().map(|row| row["depth"].clone()).collect();
+    assert_eq!(depths, ["5 mm", "7 mm"]);
+    for row in &rows {
+        assert_eq!(row["diameter"], "4.194 mm");
+        assert_eq!(row["thread"], "M5x0.8");
+        assert!(row.pointer(&format!("/{NAMES}/diameter")).is_none());
+    }
+}
+
+#[test]
+fn a_hole_to_both_sides_keeps_the_drill_size() {
+    // Its two sides are written apart, so its walls are not compared here.
+    let model = finished(&[(TWO[0], [0.0, 10.0], MINOR)]);
+    let both = tapped(|hole| {
+        hole["both_sides"] = json!(true);
+        hole["extent"] = json!({"kind": "through_all"});
+    });
+    keeps_the_drill_size(&model, &TWO[..1], &both);
+}
