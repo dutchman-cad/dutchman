@@ -8,6 +8,12 @@ fail-fast = false
 # instead of holding it until the job times out.
 slow-timeout = { period = "60s", terminate-after = 15 }
 
+# This test converts hundreds of damaged files one after another, which takes 8 to 13 minutes on
+# GitHub's machines. It gets twice the time, so a busy machine doesn't stop it near its end.
+[[profile.ci.overrides]]
+filter = 'test(=robustness::hostile_inputs_end_in_a_design_or_an_error)'
+slow-timeout = { period = "60s", terminate-after = 30 }
+
 [profile.ci.junit]
 # Written to target/nextest/ci/junit.xml in the checkout, also when CARGO_TARGET_DIR is set.
 path = "junit.xml"

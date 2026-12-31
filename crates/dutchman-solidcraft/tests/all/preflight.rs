@@ -62,7 +62,7 @@ fn components_without_exportable_geometry_have_no_planned_history() {
         model.ir.geometry.bodies.clear();
         model.assembly = Some(Assembly {
             own_part: None,
-            parts: vec![cube.clone(), empty],
+            parts: vec![cube.clone(), empty].into(),
             definitions: Vec::new(),
             identities: vec![Some("cube".to_owned()), Some("empty".to_owned())],
             placements: (0..2)

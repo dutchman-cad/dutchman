@@ -143,7 +143,7 @@ CAD extension selects conversion.
 | `--solidcraft-version x.y.z` | Target SolidCraft release, at least 0.18.2. Default: the found CLI's version capped at the default, even with `--no-verify`, else the default (currently 0.69). |
 | `--no-verify` | Write the history without checking it in SolidCraft. Cannot be combined with `--solidcraft`. |
 | `--write-replay` | For a `.sc` design, also write `<design>.replay.json` beside it (the design's name with `.replay.json` in place of `.sc`): the command script that rebuilds the history step by step. See [Replay a history by hand](troubleshooting.md#replay-a-history-by-hand). Works with `convert` and `convert-all`; a feature SolidCraft refused is kept as its last step, with a `note`; the JSON report names it as `replay_script`. |
-| `--verify-timeout SECONDS` | How long each SolidCraft check may run before the history is written unverified. Default 120. |
+| `--verify-timeout SECONDS` | How long the check of the saved design may take before it is reported as not confirmed. Default 120. The checks made while the design is built have no time limit, so that every computer writes the same design. |
 | `--replace` | Replace any existing design at the output, without asking; the old file goes to the trash. Without it only a design Dutchman made from the same input, unchanged since, is replaced: a taken name gets the next free one (`part (2).sc`, `part (3).sc`), and the `.report.json`, `.failed.json`, and `.replay.json` beside it, the logs, and the anonymous report follow the same rule. The report states the path written. |
 | `--no-clobber` | Does nothing: not replacing is the default. Kept so existing scripts work. |
 | `--project DIR` | The project folder an assembly's part files are searched in when they are not at their stored paths. Default: the nearest folder above the assembly holding an `.ipj`, else two folders up. See [Finding the part files](inventor.md#finding-the-part-files). |
@@ -155,7 +155,7 @@ CAD extension selects conversion.
 | `--json` | One final JSON report on stdout, with progress JSON lines on stderr. |
 | `--quiet`, `-q` | Hide conversion progress and the volunteer invitation. |
 | `--verbose` | Print every loss, each note in full. Without it, a file with more than 12 losses is summarized by component (below), repeated notes of the same kind are grouped with a count, and long notes are cut to their first sentence. The JSON report always has them all in full. |
-| `--part N`, `--with-children` | Convert only part N, as `dutchman diagnose` numbers it (with the parts inside it, for a sub-assembly). See [Find what breaks in a large private file](diagnose.md). |
+| `--part N`, `--with-children` | Convert only part N, as `dutchman diagnose` numbers it (with the parts inside it, for a sub-assembly). Part N alone returns exit code 0 even when other parts of the assembly are missing. See [Find what breaks in a large private file](diagnose.md). |
 | `--log FILE` | Also write the whole text report, every loss in full, grouped by component, to `FILE`. |
 
 History checks remain enabled by default. After reading, Dutchman estimates the extra
@@ -236,8 +236,8 @@ dutchman: Degraded: f3d/sketch.dimension-native: 1 sketch dimension retains nati
 The first line counts the bodies and faces read. The second says whether the design would keep
 its feature history or be written as geometry, and why, or, as here, that converting it would
 fail and why. Then comes each feature of the history
-with its status (`mapped`, `not_needed`, `left_out`, or `blocked`, with the reason for a
-blocked one), and the loss report. `inspect --json` prints the same as a
+with its status (`mapped`, `not_needed`, `left_out`, `blocked`, or `frozen`, with the reason
+for a blocked or frozen one), and the loss report. `inspect --json` prints the same as a
 `dutchman.inspect/1` report.
 
 If the format is recognized but cannot be read yet, plain-text `inspect` says
@@ -321,8 +321,12 @@ with the designs read when batch counts exist. The skip hint disappears after a 
 These per-step thresholds apply when the existing whole-file estimates cannot describe an
 individual part or subprocess. They are notices, not deadlines.
 
-SolidCraft's `--verify-timeout` defaults to 120 s per subprocess evaluation. Comparing a
-history with the original can run two evaluations, each with its own clock. The line
+While it builds a design, Dutchman limits the number of SolidCraft evaluations and not their
+time, so that every computer writes the same design. A body that SolidCraft opens slowly can
+therefore take minutes. `--verify-timeout` (default 120 s) sets the time for the check of the
+saved design only. Comparing a
+history with the original can run two evaluations, each with its own clock, and the comparison
+of their surfaces has a clock of its own after them. The line
 distinguishes **Checking Bracket (original geometry)** and **Checking Bracket (rebuilt
 history)**, so a fresh clock identifies the next evaluation. Blend proofs, retained
 history and converted geometry also identify their check. Blend proofs
@@ -364,9 +368,9 @@ minutes (the 60 follows at three times it; `0` turns the limit off). In a Fusion
 out and the archive converted again without it, so the other designs still convert; the report
 names the design that was left out (at most three per archive). A stuck single-design file
 fails with a message naming it. Mapping and writing have no independent wall-clock limit.
-`convert-all --timeout` is a separate whole-file limit (900 s by default): it stops that
-file's worker and reports failure. The desktop has no practical whole-file timeout, but the
-per-design limit above applies there too. **Stop** starts no further files and promptly terminates the isolated converter and its children. Closing the app ends its workers through their parent-exit
+`convert-all --timeout` is a separate whole-file limit (1800 s by default): it stops that
+file's worker and reports failure. The desktop has no practical whole-file timeout, also for
+**Update from source** in the Send to App window, but the per-design limit above applies there too. **Stop** starts no further files and promptly terminates the isolated converter and its children. Closing the app ends its workers through their parent-exit
 guard. The shared CLI supervisor separately allows a 30 s grace period when a shutdown
 flag is supplied; the desktop does not supply that flag. CLI version queries stop after 3 s; a CLI that gives no version can still be used for
 checks. Memory guards remain independent of these time limits.
@@ -389,14 +393,19 @@ read-only folder or volume fails with exit code `1`; the message names the folde
 you to choose a writable folder or enable write access. For a new folder, the check uses
 its nearest existing parent. Write access can still change after this check.
 
-- **Exit code:** `0` when the design was written; `3` when it was written but some parts
-  couldn't be placed (the JSON report says which); `1` when it was not written (missing or
+- **Exit code:** `0` when the design was written; `3` when it was written but linked parts
+  are missing, parts couldn't be placed, or geometry is missing (the report says which);
+  this includes a design without any solid whose source has a step that makes one;
+  `1` when it was not written (missing or
   unreadable file, a format Dutchman cannot read, a decode refusal). Check the exit code first.
 - **stdout:** exactly one JSON line, schema `dutchman.convert/1` (see
   [the JSON report](json.md)). With `--quiet`, stderr has no progress lines; without it,
   stderr carries `dutchman.progress/1` lines, which a script can ignore.
-- **What came across:** `ok` is `true` whenever the design was written, including a design
-  written as geometry only. To tell an editable part from a geometry-only import, read
+- **What came across:** `ok` is `true` when the design was written without unplaced parts,
+  parts without separate files, or missing geometry, including a design written as geometry
+  only. Missing linked parts alone keep `ok: true`, but return exit code `3`;
+  read `missing_linked_components` and `completeness.left_out` for the omissions.
+  To tell an editable part from a geometry-only import, read
   `mode` (`history`, `partial_history` or `import`) and `history.rebuilt` out of
   `history.needing`; each `history.features[]` row names a feature that did not come across
   and gives its `reason`.
@@ -468,6 +477,13 @@ It takes the same options as
 `dutchman.convert/1` report per file. One run converts at most 10,000 files and searches
 folders at most 32 levels deep.
 
+A written design with missing linked parts has an `incomplete` line naming the missing
+parts and their count. The summary counts it as incomplete, separately from converted
+and failed files, including members of archives and project ZIPs. For example, two complete
+designs and one assembly missing a linked part give `2 converted, 1 incomplete, 0 failed`.
+The command exits with code `3` when any file is incomplete and none failed. A failed
+file keeps the usual failure exit code. Per-file JSON values stay unchanged.
+
 Files beyond the 10,000-file cap receive failure reports. Split larger batches into
 separate folders of at most 10,000 files and run each folder separately.
 
@@ -483,14 +499,19 @@ edited companions are kept and the conversion reports the conflict.
 Large batches:
 
 - **Each file in its own process.** A file that takes longer than `--timeout SECONDS` (default
-  900) or holds more than `--max-memory MB` (default `0`, no limit) is stopped and
+  1800) or holds more than `--max-memory MB` (default `0`, no limit) is stopped and
   reported as failed. Any file also stops if the computer really runs low on memory, and the rest carry on. A file that crashes the converter fails alone.
 - **Carry on where you stopped.** `--journal FILE` records each file's result as it finishes. Its folder is made if it does not exist yet, as are those of `--report-anon` and `--report-key` (for `convert` too).
   Run the same command again and the files already recorded, unchanged since, are not
   converted again; their results come from the journal. A file counts as changed when its
   size or its modification time differs from what the journal recorded; it is converted again
-  and its new result is recorded. Files another version of Dutchman
-  recorded, or an older journal format (before 0.1.4), are converted again.
+  and its new result is recorded. Assemblies record the linked files they used and the
+  filenames they could not find. A changed or removed linked file, a missing part appearing
+  in the search folders, or changed search options converts only the affected assemblies again. Unrelated files
+  do not affect reuse. If we cannot check a dependency, we convert the assembly again.
+  An unchanged incomplete result is reused and still counts as incomplete, with exit `3`
+  if no file failed. Unchanged project ZIP members are reused too.
+  Files another version of Dutchman recorded, or an older journal format, are converted again.
 - **Every positional argument is an input.** `convert-all` takes files and folders only; the
   output folder is `--out-dir DIR`. A missing argument that looks like an output path (no
   extension, or an output extension such as `.sc`) draws a warning on stderr before
@@ -596,7 +617,7 @@ The inbox is only read: mount it read-only in a container if desired. Choose a s
 output folder, with neither folder inside the other and no symbolic links in output subfolders.
 
 Each conversion runs in the existing isolated batch worker. `--jobs` defaults to the
-machine's cores, at most 8. `--timeout` defaults to 900 seconds per file, and
+machine's cores, at most 8. `--timeout` defaults to 1800 seconds per file, and
 `--max-memory` to 0, no limit. A file also stops if the computer really runs low on memory. The same conversion options as
 `convert-all` apply, including `--to`, `--import-only`, `--no-verify`, `--solidcraft`, `--solidcraft-version`,
 `--project` and `--search`.
@@ -649,7 +670,9 @@ dutchman convert-all project/ --out-dir converted/ --threads 1
 ```
 
 `--jobs` limits simultaneous files in a batch; `--threads` limits part workers within
-each file. Account for both when tuning memory use. Native decoding remains serial.
+each file. Account for both when tuning memory use. Native decoding remains serial:
+one design is read at a time. The CAD reader itself uses at most four threads, because more take much
+memory and save little time. Set `CADMPEG_THREADS` to a number to choose another limit.
 Other writers use the shared slicing stage only. The JSON report's `threads` field records the
 requested limit and the number of workers used. `--no-memory-check` does not disable
 the part-worker cap.
@@ -660,7 +683,7 @@ Dutchman is made for the current SolidCraft (any release from the last two weeks
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
 `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The target defaults to the found CLI's version, even with `--no-verify`, else the
-default minor (currently 0.69). The current window is 0.62–0.72.
+default minor (currently 0.69). The current window is 0.67–0.78.
 Constant-radius FreeCAD helices keep editable sketch-profile coils only for targets
 0.25 patch 1 or newer; older targets preserve the original geometry and report the version needed.
 Onshape fillets and chamfers blend exactly the edges Onshape blended (its tangent chain resolved
@@ -705,6 +728,35 @@ caches are ignored, and timeouts are remembered only for the current process.
 With an explicit target (`--solidcraft-version` or the desktop target selector) and
 verification off, Dutchman does not run the version command. Reports reuse a matching
 cached version, or leave `solidcraft.found` null when it has not been checked.
+
+## Hand a design to a module: module export and module write
+
+For people who write [modules that write](modules.md#modules-that-write) another program's files.
+
+```sh
+dutchman module export part.FCStd --out handover
+dutchman module write part.FCStd --with workpiece
+dutchman module write part.FCStd --with ./target/debug/dutchman-workpiece --out part.wpc --force --json
+```
+
+`module export FILE --out DIR` writes the folder a module receives: `manifest.json`,
+`history.json`, and `shape.step` (see [The history a module gets](module-history.md)). The folder
+must be empty or not exist yet. Assemblies and OpenSCAD scripts are not supported yet.
+
+`module write FILE --with NAME_OR_PATH` exports the design into a temporary folder, runs the module,
+and puts the file it wrote beside the input, named like the input with the module's extension. It
+prints where the file is, how many steps the module mapped, froze, or dropped and how many it did
+not report, and each step that was not mapped with the module's reason (the first 20, then "and N
+more").
+
+| Option | Meaning |
+|---|---|
+| `--with NAME_OR_PATH` | The module: its name, looked up in your modules folder, beside Dutchman, and on `PATH`; or the path to its program (anything with a `/` or `\` in it). Required. |
+| `--out FILE` | The file to write. Needed when the module writes more than one kind of file, and its extension must be one the module writes. |
+| `--force` | Replace the file when it is already there. Without it, nothing that exists is replaced. |
+| `--json` | Print one `dutchman.module-write/1` object instead of text, also when it fails. See [the JSON reference](json.md#modules-that-write-dutchmanmodule-write1). |
+
+When anything fails, the output file is as it was and nothing is left behind.
 
 ## Other Dutchman CAD tools
 
@@ -761,6 +813,33 @@ On macOS, the replaced file goes to the Trash without asking for Finder access.
 If moving it to the Trash fails, or `DUTCHMAN_NO_TRASH` is set, it stays beside
 the new file as `name.replaced-<time>.sc`.
 
+## Community modules: list, install, remove
+
+```sh
+dutchman module list [--json]
+dutchman module install NAME [--yes] [--force]
+dutchman module remove NAME [--force]
+```
+
+`list` shows the [list of community modules](modules.md#community-modules): each module's
+version, author, standing, the extensions it reads and writes, whether you have it, and whether an
+update is listed; then the modules you have that are not on the list, and a warning for each one
+that was withdrawn. `--json` prints `dutchman.modules/1` (see [Machine-readable reports](json.md#community-modules-dutchmanmodules1)).
+Without a connection it shows the copy saved last time and says how old it is.
+
+`install` prints who made the module, its repository, license, standing, and version, and warns
+that a module is a full program made by someone else that can do anything you can do on this
+computer, that we do not maintain it, and that we have not done a security review. It asks before
+it goes on (the default is no). Without a terminal it needs `--yes`, which still prints the
+warning. It checks the download's size and SHA-256 before it opens anything, runs the program once
+to ask `info`, and replaces the old file only when everything matches. A program of the same name
+that we did not install is not replaced without `--force`. `remove` removes only a program we
+installed and that has not changed since; `--force` removes another one. Neither command touches
+the Electronics module, follows a link, or leaves your per-user modules folder.
+
+A command that fails exits with status 1 and says why and what to do. `DUTCHMAN_NO_DOWNLOADS=1`
+turns the downloads off.
+
 ## Dutchman's own folders
 
 Dutchman keeps settings, caches, logs, and installed modules in your user folders (for example
@@ -784,7 +863,7 @@ explicitly requested. Read the actual output path from the report.
 | 0 | Successful conversion. Ordinary loss notes can still be present; inspect `losses`. |
 | 1 | Conversion failed. Read the JSON error. |
 | 2 | Usage error or memory-budget refusal. |
-| 3 | Partial conversion: an output was produced, but parts are unplaced or geometry is missing (`verification.status` is `partial`). The message says which. |
+| 3 | Partial conversion: an output was produced, but linked parts are missing, parts are unplaced, or geometry is missing. Missing linked parts alone keep the existing JSON values, including `ok: true`; read `missing_linked_components` and `completeness.left_out`. Unplaced parts and missing geometry set `verification.status` to `partial`. The message says which. |
 | 101 | An unexpected internal panic stopped the command. Report the diagnostic to Dutchman. |
 | 130 | Handled cancellation. |
 | 141 | The program reading stdout closed the pipe early. |
@@ -833,6 +912,12 @@ are described above. Run `dutchman help COMMAND` or add `--help` for usage.
 | `dutchman addin` | Install the export add-ins that run inside Fusion and Inventor. |
 | `dutchman addin status` | Show whether each export add-in is installed. |
 | `dutchman addin install` | Download, check, and install an export add-in's newest release. |
+| `dutchman module` | Work with modules: separate programs that add a file format. |
+| `dutchman module export` | Write the folder a module gets for a design. |
+| `dutchman module write` | Write a design as another program's file, with a module. |
+| `dutchman module list` | Show the community modules and which you have. |
+| `dutchman module install` | Download, check, and install a community module. |
+| `dutchman module remove` | Remove a module that `module install` installed. |
 | `dutchman pilot` | Run Pilot; see its own help for options. |
 | `dutchman convert` | Convert one design or project. |
 | `dutchman convert-all` | Convert several files or projects. |

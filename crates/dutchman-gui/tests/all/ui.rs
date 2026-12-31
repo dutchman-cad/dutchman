@@ -860,13 +860,15 @@ fn addin_install_screenshots() {
     let installed = || State::Installed {
         version: Some(version.into()),
     };
-    let cases: Vec<(
-        &str,
+    /// Its picture's name, each program's state, the busy one, what was done, and what it shows.
+    type Case = (
+        &'static str,
         Vec<(Program, State)>,
         Option<Program>,
         Vec<(Program, Outcome)>,
-        &str,
-    )> = vec![
+        &'static str,
+    );
+    let cases: Vec<Case> = vec![
         (
             "1-not-installed",
             vec![
@@ -938,7 +940,7 @@ fn addin_install_screenshots() {
             harness.get_by_label(last_row).scroll_to_me();
             harness.run_steps(8);
             if language == "en" && state == "3-installed" {
-                harness.get_by_label(Program::Fusion.next_step());
+                harness.get_by_label("How to use it");
             }
             shot(
                 &mut harness,
@@ -951,6 +953,160 @@ fn addin_install_screenshots() {
         }
     }
     std::fs::write(dir.join(format!("addins-index-{language}.md")), index).unwrap();
+}
+
+/// Settings > Community modules, on invented modules: a current list, the saved copy, downloads
+/// turned off, no list at all, an install running, the question before an install, an update, and
+/// a removal, a failed install, and a withdrawn module that is installed. Day and night at
+/// 1280x800 and day in a smaller window. Run it with `DUTCHMAN_GUI_SCREENSHOTS=<folder>`; it
+/// re-runs itself per language.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn community_modules_screenshots() {
+    use dutchman_gui::modules_panel::Scene;
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::fs::canonicalize(dir).unwrap();
+    let Some(language) = std::env::var_os("DUTCHMAN_MODULES_SHOT_LANGUAGE") else {
+        std::fs::create_dir_all("/tmp/demo").unwrap();
+        for language in ["en", "de"] {
+            let screenshot_state = screenshot_state::State::new();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "community_modules_screenshots"])
+                .env("DUTCHMAN_MODULES_SHOT_LANGUAGE", language)
+                .env("DUTCHMAN_LANGUAGE", language)
+                .env("DUTCHMAN_GUI_SCREENSHOTS", &dir)
+                .current_dir("/tmp/demo")
+                .envs(screenshot_state.env())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        return;
+    };
+    let language = language.to_string_lossy().into_owned();
+    let cases = [
+        (
+            "1-current",
+            Scene::Fresh,
+            "A current list: one module installed with an update waiting, one to install, one with no download here, one for another Dutchman.",
+        ),
+        (
+            "2-saved",
+            Scene::Saved,
+            "The copy saved earlier, with its age and why; Install and Update give way to the reason.",
+        ),
+        (
+            "3-downloads-off",
+            Scene::DownloadsOff,
+            "Downloads are turned off: the saved copy, and no way to install.",
+        ),
+        (
+            "4-no-list",
+            Scene::NoList,
+            "Downloads are turned off and nothing was saved.",
+        ),
+        (
+            "5-installing",
+            Scene::Installing,
+            "An install is running; every button waits.",
+        ),
+        (
+            "6-confirm-install",
+            Scene::ConfirmInstall,
+            "The question before installing: the facts, the warning, and Cancel first.",
+        ),
+        (
+            "7-confirm-update",
+            Scene::ConfirmUpdate,
+            "The question before updating, with the version it replaces.",
+        ),
+        (
+            "8-confirm-remove",
+            Scene::ConfirmRemove,
+            "The question before removing.",
+        ),
+        (
+            "9-failed",
+            Scene::Failed,
+            "An install that failed says why and changes nothing.",
+        ),
+        (
+            "10-withdrawn",
+            Scene::Withdrawn,
+            "An installed module the list withdrew: a warning with the reason, and Remove.",
+        ),
+    ];
+    let mut index = String::new();
+    for (state, scene, description) in cases {
+        for (theme, preference, size) in [
+            ("day", ThemePreference::Light, egui::vec2(1280.0, 800.0)),
+            ("night", ThemePreference::Dark, egui::vec2(1280.0, 800.0)),
+            ("narrow", ThemePreference::Light, egui::vec2(820.0, 620.0)),
+        ] {
+            if language != "en" && theme != "day" {
+                continue;
+            }
+            let mut harness = Harness::builder()
+                .with_size(size)
+                .build_eframe(|cc| test_app(cc));
+            harness.ctx.set_theme(preference);
+            harness.state_mut().preview_solidcraft(Some("0.66.0"));
+            harness.state_mut().preview_modules(scene);
+            harness.run_steps(8);
+            let heading = match language.as_str() {
+                "de" => "Community-Module",
+                _ => "Community modules",
+            };
+            harness
+                .query_all_by_label(heading)
+                .next()
+                .unwrap()
+                .scroll_to_me();
+            harness.run_steps(8);
+            shot(
+                &mut harness,
+                &dir,
+                &mut index,
+                &format!("modules-{state}-{language}"),
+                theme,
+                description,
+            );
+        }
+    }
+    std::fs::write(dir.join(format!("modules-index-{language}.md")), index).unwrap();
+}
+
+/// The section shows in Settings with its explanation and a button per state, and the question
+/// before an install has Cancel first. Invented modules; nothing is read or fetched.
+#[cfg(feature = "test-support")]
+#[test]
+fn settings_has_community_modules_with_a_question_before_installing() {
+    use dutchman_gui::modules_panel::Scene;
+    let mut h = harness();
+    h.state_mut().preview_modules(Scene::Fresh);
+    h.run_steps(8);
+    assert!(h.query_all_by_label("Community modules").count() >= 1);
+    h.get_by_label("Example Viewer");
+    h.get_by_label("Update Example Viewer");
+    h.get_by_label("Remove Example Viewer");
+    h.get_by_label("Install Example Reports");
+    // No button for a module that cannot be installed here.
+    assert!(h.query_by_label("Install Example Exporter").is_none());
+    assert!(h.query_by_label("Install Example Future").is_none());
+
+    h.state_mut().preview_modules(Scene::ConfirmInstall);
+    h.run_steps(8);
+    assert!(h.query_all_by_label("Install Example Reports?").count() >= 1);
+    h.get_by_label("Before you install:");
+    assert!(h.get_by_label("Cancel").accesskit_node().is_focused());
+
+    h.state_mut().preview_modules(Scene::Withdrawn);
+    h.run_steps(8);
+    h.get_by_label_contains("Warning: example-legacy was withdrawn from the list.");
+    h.get_by_label("Remove Example Legacy");
+    assert!(h.query_by_label("Update Example Legacy").is_none());
 }
 
 #[test]
@@ -2602,7 +2758,7 @@ fn solidworks_folder_shows_the_plan_and_hides_inventor_settings() {
     let dir = tempfile::tempdir().unwrap();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dutchman-core/tests/fixtures");
     for (source, name) in [
-        ("solidworks_cube.sldprt", "solidworks_cube.sldprt"),
+        ("solidworks_cube_default.sldprt", "solidworks_cube.sldprt"),
         ("placed_cubes.sldasm", "main.SLDASM"),
     ] {
         std::fs::copy(fixtures.join(source), dir.path().join(name)).unwrap();
@@ -5356,9 +5512,9 @@ fn solidcraft_target_default_screenshots() {
         "Match installed SolidCraft (0.69 if none is found)"
     };
     let newest = if de {
-        "SolidCraft 0.72 (neueste)"
+        "SolidCraft 0.78 (neueste)"
     } else {
-        "SolidCraft 0.72 (newest)"
+        "SolidCraft 0.78 (newest)"
     };
     let default = "SolidCraft 0.69";
     let legacy = if de {
@@ -9886,6 +10042,26 @@ fn helper_discovery_finds_the_packaged_macos_sibling() {
     assert!(dutchman_gui::app::sync_helper_installed(&app, None));
 }
 
+#[test]
+fn helper_discovery_prefers_the_enclosed_macos_sync() {
+    use dutchman_gui::app::sync_helper_program;
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir
+        .path()
+        .join("Dutchman Convert.app/Contents/MacOS/Dutchman");
+    let enclosed = dir.path().join("Dutchman Convert.app/Contents/Library/LoginItems/Dutchman Sync.app/Contents/MacOS/DutchmanSync");
+    let sibling = dir
+        .path()
+        .join("Dutchman Sync.app/Contents/MacOS/DutchmanSync");
+    std::fs::create_dir_all(app.parent().unwrap()).unwrap();
+    for path in [&enclosed, &sibling] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"helper").unwrap();
+    }
+    let search = std::env::join_paths([sibling.parent().unwrap()]).unwrap();
+    assert_eq!(sync_helper_program(&app, Some(&search)), Some(enclosed));
+}
+
 /// The post-conversion offer in both actual catalog languages at the default desktop size.
 #[cfg(feature = "test-support")]
 #[test]
@@ -10680,6 +10856,38 @@ fn batch_review_screenshots(private_review: bool) {
     std::fs::write(dir.join(format!("{test}-{locale}.md")), index).unwrap();
 }
 
+/// The Onshape panel on a computer without CAD Lifeboat. `DUTCHMAN_LANGUAGE` picks the language.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn onshape_lifeboat_missing_screenshot() {
+    let directory = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&directory).unwrap();
+    let cad = tempfile::tempdir().unwrap();
+    let files = cad.path().to_path_buf();
+    let link = format!(
+        "https://cad.onshape.com/documents/{}/w/{}/e/{}",
+        "a".repeat(24),
+        "b".repeat(24),
+        "c".repeat(24)
+    );
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1180.0, 800.0))
+        .build_eframe(move |cc| {
+            let mut app = test_app(cc);
+            app.preview_solidcraft(Some("0.75.0"));
+            app.preview_onshape_lifeboat_missing(&link, files);
+            app
+        });
+    h.ctx.set_theme(ThemePreference::Light);
+    h.run_steps(16);
+    let language = std::env::var("DUTCHMAN_LANGUAGE").unwrap_or_else(|_| "en".to_owned());
+    // This panel is still English in the German app.
+    h.get_by_label("Install CAD Lifeboat");
+    let path = directory.join(format!("onshape-lifeboat-missing-{language}.png"));
+    h.render().unwrap().save(path).unwrap();
+}
+
 /// CI's screenshots workflow runs this integration target with test-support enabled.
 #[cfg(feature = "test-support")]
 #[test]
@@ -10944,4 +11152,118 @@ fn copy_report_matches_convert_text_report() {
         copied_texts(&harness),
         vec![std::fs::read_to_string(log).unwrap()]
     );
+}
+
+/// Fixed result and installation states: no Fusion folders or release endpoints are read.
+#[cfg(feature = "test-support")]
+fn fusion_exporter_preview(state: dutchman::addins::State, guide: bool) -> Harness<'static, App> {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_eframe(|cc| test_app(cc));
+    h.state_mut().preview_solidcraft(Some("0.69.0"));
+    h.state_mut().preview_fusion_exporter(state, guide);
+    let row = |name: &str| dutchman_gui::app::Row {
+        input: PathBuf::from(name),
+        output: None,
+        status: Status::Failed,
+        progress: None,
+        report: Some(serde_json::json!({"ok": false, "input": {"path": name},
+            "error": {"message": "Synthetic failed conversion"}})),
+        job: None,
+        size: None,
+    };
+    h.state_mut()
+        .preview_batch_for_test(vec![row("bracket.f3d"), row("plate.f3z")]);
+    h.run_steps(8);
+    h
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn fusion_exporter_card_opens_guide_and_dismisses_batch() {
+    use dutchman::addins::State;
+    let mut h = fusion_exporter_preview(State::NotInstalled, false);
+    assert_eq!(
+        h.query_all_by_label("Do you have this design in Fusion?")
+            .count(),
+        1
+    );
+    h.get_by_label("Use the Fusion exporter").click();
+    h.run_steps(8);
+    h.get_by_label("Export from inside Fusion");
+    h.get_by_label("4. In Fusion: Utilities > Add-Ins, select DutchmanExport, and press Run. Tick Run on Startup to keep it.");
+    h.get_by_label("Tell us").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_label("Tell us").click();
+    h.run_steps(8);
+    assert!(h.query_by_label("Export from inside Fusion").is_none());
+    let mut h = fusion_exporter_preview(State::NotInstalled, false);
+    h.get_by_label("Not now").click();
+    h.run_steps(8);
+    assert!(h
+        .query_by_label("Do you have this design in Fusion?")
+        .is_none());
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn fusion_exporter_elsewhere_card_has_no_install_action() {
+    use dutchman::addins::State;
+    for state in [State::ProgramNotFound, State::NotAvailable] {
+        let h = fusion_exporter_preview(state, false);
+        h.get_by_label("If you have Fusion on another computer, try our Fusion exporter.");
+        h.get_by_label("Fusion exporter releases");
+        assert!(h.query_by_label("Use the Fusion exporter").is_none());
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn fusion_exporter_screenshots() {
+    use dutchman::addins::State;
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut index = String::new();
+    for (theme, preference) in [
+        ("day", ThemePreference::Light),
+        ("night", ThemePreference::Dark),
+    ] {
+        for (case, state, guide) in [
+            ("card", State::NotInstalled, false),
+            ("elsewhere", State::NotAvailable, false),
+            (
+                "guide",
+                State::Installed {
+                    version: Some("0.1.0-preview.2".into()),
+                },
+                true,
+            ),
+        ] {
+            let mut h = fusion_exporter_preview(state, guide);
+            h.ctx.set_theme(preference);
+            h.run_steps(8);
+            shot(
+                &mut h,
+                &dir,
+                &mut index,
+                &format!("fusion-exporter-{case}"),
+                theme,
+                "Timeline exporter suggestion and guide, using frozen local states.",
+            );
+            if guide {
+                h.get_by_label("Tell us").scroll_to_me();
+                h.run_steps(8);
+                shot(
+                    &mut h,
+                    &dir,
+                    &mut index,
+                    "fusion-exporter-guide-next-steps",
+                    theme,
+                    "The manual Fusion steps and the reviewed steps report.",
+                );
+            }
+        }
+    }
+    std::fs::write(dir.join("fusion-exporter-index.md"), index).unwrap();
 }

@@ -160,6 +160,10 @@ fn fixture(name: &str) -> PathBuf {
 #[test]
 fn freecad_techdraw_pages_become_a_solidcraft_drawing() {
     let _integration_test = crate::parallel_test();
+    if !cfg!(feature = "freecad") {
+        eprintln!("skipped: this build has no FreeCAD support");
+        return;
+    }
     let Some(cli) = solidcraft_cli() else {
         eprintln!("skipped: SOLIDCRAFT_CLI is not set");
         return;

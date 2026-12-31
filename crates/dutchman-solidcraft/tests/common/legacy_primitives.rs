@@ -125,17 +125,19 @@ pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
         }
         "primitive" => {
             let solid = value.get("solid")?;
-            let shape = match solid.get("kind")?.as_str()? {
+            let mut shape = match solid.get("kind")?.as_str()? {
                 "cylinder" => json!({"kind": "cylinder", "value": {
                     "radius": radius(solid.get("radius")?),
-                    "height": lit(solid.get("height")?.clone()),
-                    "angle": lit(solid.get("angle")?.clone())}}),
+                    "height": lit(solid.get("height")?.clone())}}),
                 "cone" => json!({"kind": "cone", "value": {
                     "radii": [radius(solid.get("radius1")?), radius(solid.get("radius2")?)],
-                    "height": lit(solid.get("height")?.clone()),
-                    "angle": lit(solid.get("angle")?.clone())}}),
+                    "height": lit(solid.get("height")?.clone())}}),
                 _ => return None,
             };
+            // A full cylinder or cone may state no sweep, as Fusion's do.
+            if let Some(angle) = solid.get("angle") {
+                shape["value"]["angle"] = lit(angle.clone());
+            }
             (shape, matrix_frame(value.get("placement")?)?)
         }
         _ => return None,

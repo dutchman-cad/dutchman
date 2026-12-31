@@ -8,7 +8,8 @@ synthetic test files and pull requests are all welcome.
 
 ## Where to start
 
-Open a pull request when you're ready. For a bigger change, a short comment on the issue first
+Issues aren't assigned or claimed here, so there's no need to ask for one: open a pull request
+when you're ready. For a bigger change, a short comment on the issue first
 helps avoid two people building the same thing; it isn't a reservation.
 
 Pick a CAD program below, then an unchecked item on its parent issue, and open a pull

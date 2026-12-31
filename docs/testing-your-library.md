@@ -47,7 +47,7 @@ sending anything anywhere. The button only copies text; nothing is sent.
    `dutchman` command inside it, which the guide shows how to put on your `PATH`); elsewhere, the release archive. Check that `dutchman --version`
    prints the version.
 2. Optional, recommended: install a current SolidCraft (any release from the last
-   two weeks, currently 0.62–0.72). Older targets down to 0.18.2 get simplified features. With it, Dutchman checks every converted design
+   two weeks, currently 0.67–0.78). Older targets down to 0.18.2 get simplified features. With it, Dutchman checks every converted design
    in SolidCraft: whether a feature history replays to the same shape, and whether the
    geometry shows whole, with a volume. Dutchman finds the command-line tool inside an
    installed SolidCraft app (`SolidCraft.app` on macOS, under Program Files on Windows). If
@@ -90,7 +90,7 @@ dutchman convert-all ~/CAD \
 - A thousand files take from minutes to a few hours, depending on their size and whether
   SolidCraft checks them. `--jobs N` sets how many convert at once (default: your cores, at
   most 8); use fewer if the machine is busy.
-- A file that takes over 15 minutes, or that runs the computer low on memory, is stopped and
+- A file that takes over 30 minutes, or that runs the computer low on memory, is stopped and
   counted as failed; set your own limits with `--timeout SECONDS` and `--max-memory MB`.
 - **Stopped part way?** Run the same command again. The journal remembers every file already
   done, and only the rest are converted.
