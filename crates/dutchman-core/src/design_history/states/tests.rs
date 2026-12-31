@@ -2825,6 +2825,58 @@ fn mirrors_and_linear_patterns_of_a_natively_picked_body_are_projected() {
 }
 
 #[test]
+fn a_mirror_after_a_plane_finds_its_body_in_the_state_before_the_plane() {
+    // The mirror comes last, and only the state after the first step is stored.
+    let seeds = |between: Vec<Value>| {
+        let own = between.len() as u32 + 2;
+        let mut features = vec![feature(1, "Base", extrude(1, Some(blind(5.0)), new_body()))];
+        features.extend(between);
+        let plane = construction(
+            json!({"origin": xyz([0.0; 3]), "normal": xyz([1.0, 0.0, 0.0]),
+            "x_axis": xyz([0.0, 1.0, 0.0])}),
+        );
+        let bodies = json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+            "target": {"kind": "native", "value": {}},
+            "native": {"codec": "f3d", "value": {"kind": "integers", "value": [7]}},
+            "resolved": [{"kind": "body", "value": "synthetic:earlier:body#0"}]}]}});
+        features.push(feature(
+            own,
+            "Mirror",
+            json!({"kind": "pattern", "value": {
+                "seeds": {"kind": "bodies", "bodies": bodies},
+                "layout": {"kind": "mirror", "value": {"plane": plane}},
+                "instances": {"kind": "implicit", "value": []},
+                "native_options": {}, "source_settings": {}}}),
+        ));
+        let ir = design_only(
+            features,
+            vec![square_sketch(1, 1), square_sketch(2, 2)],
+            None,
+        );
+        let earlier = elsewhere(&ir);
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["evaluations"] = json!([state(1, 1, &earlier)]);
+        let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        let mut report = crate::Report::default();
+        let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+        let rows = rows["features"].as_array().unwrap();
+        let mirror = rows.iter().find(|row| row["name"] == "Mirror").unwrap();
+        mirror["definition"]["value"]["value"]["seeds"][0]["value"].clone()
+    };
+    for between in [Vec::new(), vec![plane_feature(2)]] {
+        let seeds = seeds(between);
+        assert_eq!(seeds["kind"], "historical", "{seeds}");
+        assert_eq!(
+            seeds["value"]["bodies"],
+            json!(["synthetic:earlier:body#0"])
+        );
+    }
+    // A step that can change the body leaves the state before the mirror unknown.
+    let cut = feature(2, "Cut", extrude(2, Some(blind(2.0)), cut()));
+    assert_eq!(seeds(vec![cut]), Value::Null);
+}
+
+#[test]
 fn unchanged_writer_requires_complete_empty_deltas() {
     use cadmpeg_ir::design::evaluation::{StateBase, StateDelta};
 

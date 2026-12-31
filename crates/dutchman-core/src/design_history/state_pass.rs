@@ -117,7 +117,7 @@ pub(super) fn read(
     for at in readers {
         let Some(id) = members.get(at) else { continue };
         let visit = if reads_bodies_only(plan, id) {
-            index.before_visit(id)
+            index.before_visit(id).max(index.input_visit(id))
         } else {
             index.input_visit(id)
         };
@@ -637,6 +637,12 @@ fn splits_bodies_by_a_plane(operation: &Value) -> bool {
         && stated("/value/mode/tools/kind") == Some("plane")
 }
 
+/// The bodies right before `id`, from the state stored there, or from the last one before it when
+/// only steps that change no body, such as a sketch or a plane, stand between.
+fn patterned_input(index: &StateIndex<'_>, id: &str) -> Option<Value> {
+    index.input_bodies(id).or_else(|| index.moved_input(id))
+}
+
 /// The input state of `id` when it holds no body: that proves that nothing precedes the feature.
 fn empty_input(index: &StateIndex<'_>, id: &str) -> Option<Value> {
     index.input_bodies(id).filter(|state| {
@@ -657,7 +663,7 @@ fn changes_a_corner(plan: &Plan<'_>, id: &str) -> bool {
 /// The faces and edges a pick can only name in the state just before its feature.
 fn input(plan: &Plan<'_>, index: &StateIndex<'_>, id: &str) -> Option<Value> {
     if reads_bodies_only(plan, id) {
-        return index.input_bodies(id);
+        return patterned_input(index, id);
     }
     let topology = index
         .input_topology(id)
@@ -676,7 +682,7 @@ fn input(plan: &Plan<'_>, index: &StateIndex<'_>, id: &str) -> Option<Value> {
                     if matches!(kind, "transform_bodies" | "extract" | "split") {
                         index.moved_input(id)
                     } else {
-                        index.input_bodies(id)
+                        patterned_input(index, id)
                     }
                 })
         })
