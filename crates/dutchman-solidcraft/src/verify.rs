@@ -696,7 +696,7 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
 pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 
 /// The newest minor known at build time. Patch releases need no constant update.
-pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 78];
+pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 79];
 
 /// The minor targeted when no CLI or explicit target says otherwise.
 pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 69];
@@ -7260,7 +7260,7 @@ mod cli_tests {
     #[test]
     fn target_window_bounds_and_default_are_consistent() {
         assert_eq!(WINDOW_OLDEST, [0, 69, 0]);
-        assert_eq!(NEWEST_SOLIDCRAFT, [0, 78]);
+        assert_eq!(NEWEST_SOLIDCRAFT, [0, 79]);
         assert_eq!(OLDEST_SOLIDCRAFT, [0, 18, 2]);
         assert!(OLDEST_SOLIDCRAFT <= WINDOW_OLDEST);
         assert!(SolidCraftVersion(WINDOW_OLDEST) <= SolidCraftVersion::default());
@@ -7616,6 +7616,7 @@ mod version_tests {
         assert!(target_version_notice(target, "0.76.0").is_none());
         assert!(target_version_notice(target, "0.77.0").is_none());
         assert!(target_version_notice(target, "0.78.0").is_none());
+        assert!(target_version_notice(target, "0.79.0").is_none());
         assert!(target_version_notice(target, "0.18.1").is_none());
         assert!(target_version_notice("0.61.0".parse().unwrap(), "0.60")
             .unwrap()
@@ -8695,6 +8696,58 @@ mod version_tests {
     }
 
     #[test]
+    fn target_079_keeps_078_writer_capabilities() {
+        // The 0.79 release notes require no change to our written commands.
+        let target: SolidCraftVersion = "0.79.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.78.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::HistoricalProfileRecovery,
+            VersionGate::MultiSideTaper,
+            VersionGate::SplitTwoSidedExtrude,
+            VersionGate::MoveBody,
+            VersionGate::Draft,
+            VersionGate::PinchedRegion,
+            VersionGate::TransformFace,
+            VersionGate::LinkedDesign,
+            VersionGate::ThinExtrude,
+            VersionGate::TopologicalEdges,
+            VersionGate::EntryRecessTip,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::ConePrimitive,
+            VersionGate::HoleThreadDepth,
+            VersionGate::HoleThreadClass,
+            VersionGate::BlendListedEdges,
+            VersionGate::TwoDistanceFillet,
+            VersionGate::SquareFaceChamfer,
+            VersionGate::SignedRevolve,
+            VersionGate::SlantedFaceExtent,
+            VersionGate::CircularFaceExtent,
+            VersionGate::CurvedTerminalFace,
+            VersionGate::CylindricalTerminalFace,
+            VersionGate::RemoveBody,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::SplitFaceHistory,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::SpatialHoleLocations,
+            VersionGate::HoleSketchPointSide,
+            VersionGate::DirectedThroughHoleSide,
+            VersionGate::UnifiedThread,
+            VersionGate::WorkPlaneExtent,
+            VersionGate::CornerJoin,
+            VersionGate::HollowCoil,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
         let [major, minor] = NEWEST_SOLIDCRAFT;
         let newer = format!("{major}.{}.0", minor + 1);
@@ -8801,6 +8854,9 @@ mod version_tests {
             ("0.78.0", "current"),
             ("0.78.1", "current"),
             ("0.78.9", "current"),
+            ("0.79.0", "current"),
+            ("0.79.1", "current"),
+            ("0.79.9", "current"),
             (newer.as_str(), "newer"),
             ("0.17.99", "too_old"),
         ] {
