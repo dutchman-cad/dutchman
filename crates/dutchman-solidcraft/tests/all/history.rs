@@ -34128,7 +34128,7 @@ fn shaft_with_unread_target_cut(family: &str) -> Model {
             "value":{"kind":"feature","value":previous}}},
         "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],
             "names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}}]);
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap().into();
     model
 }
 
