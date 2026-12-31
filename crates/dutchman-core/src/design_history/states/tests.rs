@@ -157,6 +157,18 @@ fn the_input_topology_of_a_feature_is_the_state_stored_before_it() {
         sample["ends_vertices"]["start"].is_string()
             && sample["ends_vertices"]["start"] != sample["ends_vertices"]["end"]
     }));
+    // Every cube vertex lies on three faces, including a third face not beside
+    // this particular edge. The two end caps differ.
+    for sample in samples {
+        let start = sample["ends_faces"]["start"].as_array().unwrap();
+        let end = sample["ends_faces"]["end"].as_array().unwrap();
+        assert_eq!(start.len(), 3);
+        assert_eq!(end.len(), 3);
+        assert_ne!(start, end);
+        for face in sample["faces"].as_array().unwrap() {
+            assert!(start.contains(face) && end.contains(face));
+        }
+    }
     let view = crate::ir_wire::to_value(&ir).unwrap();
     assert_eq!(view["model"]["feature_input_topologies"], json!([input]));
     let again = crate::ir_wire::from_value(view).unwrap();
@@ -1032,4 +1044,35 @@ fn a_boolean_target_named_by_its_feature_is_refused_without_one_held_body() {
     assert!(several.contains("made 2 bodies"), "{several}");
     let own = refusal(&itself, Value::clone);
     assert!(own.contains("does not come earlier"), "{own}");
+}
+
+#[test]
+fn results_read_ahead_match_direct_reads_and_resolve_no_state_again() {
+    let ir = history(|earlier, nothing| {
+        // A captured tool result that names a body without a face for it.
+        let mut named = nothing.clone();
+        named["bodies"] = json!([earlier["bodies"][0].clone()]);
+        named["bodies"][0]["id"] = json!("synthetic:tool:body#0");
+        let mut tool = state(3, 2, &named);
+        tool["of"] = json!({"kind": "tool", "value": feature_id(2)});
+        vec![state(1, 1, earlier), state(2, 2, nothing), tool]
+    });
+    let direct = super::StateIndex::new(&ir);
+    let ahead = super::StateIndex::new(&ir);
+    let features = [feature_id(1), feature_id(2)];
+    for id in &features {
+        ahead.read_results(id);
+    }
+    let resolved = ahead.resolve_calls.get();
+    for id in &features {
+        assert_eq!(ahead.identity_results(id), direct.identity_results(id));
+        assert_eq!(ahead.made_by(id), direct.made_by(id));
+        assert_eq!(ahead.final_outputs(id), direct.final_outputs(id));
+    }
+    assert_eq!(ahead.made_by(&features[0]).len(), 1);
+    assert_eq!(
+        ahead.identity_results(&features[1]),
+        ["synthetic:tool:body#0"]
+    );
+    assert_eq!(ahead.resolve_calls.get(), resolved);
 }

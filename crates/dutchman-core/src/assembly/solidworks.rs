@@ -88,10 +88,16 @@ pub(super) fn resolve(
             "the assembly places over {MAX_PLACEMENTS} components"
         )));
     }
+    // Suppressed components (and their children) are not part of the saved assembly.
+    // Filter before resolving references, including placements with no path at all.
+    // The component-tree builder also excludes them from placement counts.
+    let mut rows: Vec<&Value> = rows.iter().collect();
+    leave_out_solidworks_suppressed(&mut rows, &mut Report::default(), true);
     let folder = input_folder(input);
     let mut external = ExternalParts::new();
     let mut files: BTreeMap<(PathBuf, Option<String>), LoadedPart> = BTreeMap::new();
     let mut unresolved = Vec::new();
+    let mut pathless_names: BTreeMap<String, String> = BTreeMap::new();
     for row in rows {
         if scope(row) == Some("local") {
             continue;
@@ -100,8 +106,24 @@ pub(super) fn resolve(
         let name = row.get("name").and_then(Value::as_str).map(str::to_owned);
         let stored = row
             .pointer("/prototype/document/path")
-            .and_then(Value::as_str);
+            .and_then(Value::as_str)
+            .filter(|path| !path.trim().is_empty());
         let file = stored.map(file_name);
+        let part_without_file = stored.is_none().then(|| {
+            let label = row
+                .pointer("/prototype/name")
+                .and_then(Value::as_str)
+                .or(name.as_deref())
+                .unwrap_or("unnamed part");
+            let identity = row
+                .pointer("/prototype/definition")
+                .and_then(Value::as_str)
+                .unwrap_or(label);
+            pathless_names
+                .entry(identity.to_owned())
+                .or_insert_with(|| label.to_owned())
+                .clone()
+        });
         let configuration = row.pointer("/prototype/object").and_then(Value::as_str);
         let result = (|| {
             let stored = stored.ok_or((
@@ -205,6 +227,7 @@ pub(super) fn resolve(
             let subject = format!("occurrence \"{}\"", name.as_deref().unwrap_or("unnamed"));
             report.push_at(stage, Severity::Dropped, subject, reason.clone());
             LeftOut {
+                part_without_file,
                 name,
                 file: file.map(str::to_owned),
                 reason,
@@ -315,6 +338,133 @@ mod tests {
             ir: crate::test_products::read(&assembly_wire(cube, rows)),
             ..cube.clone()
         }
+    }
+
+    fn without_file(key: usize, name: &str) -> Value {
+        let mut row = occurrence(key, "unused.sldprt", json!({"kind":"root"}));
+        // A definition the file does not supply projects to an external placement
+        // without a document path. Several occurrences can reference that same part.
+        row["prototype"] = json!("synthetic:assembly:part#inside");
+        row["name"] = json!(name);
+        row
+    }
+
+    fn omissions(rows: Vec<Value>) -> (Completeness, Report) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Present.sldprt"), []).unwrap();
+        let cube = cube();
+        let mut all = vec![occurrence(0, "Present.sldprt", json!({"kind":"root"}))];
+        all.extend(rows);
+        let mut source = assembly(&cube, all);
+        source.source_file = Some("Top.sldasm".into());
+        let decode = |_: Format, _: &Path, _: &mut Report| Ok(cube.clone());
+        let mut report = Report::default();
+        let assembly = resolve(
+            &source,
+            &dir.path().join("Top.sldasm"),
+            &mut report,
+            &decode,
+            &Finder::new(&PartSearch::default()),
+            &mut Vec::new(),
+            &mut SolidWorksReads::new(),
+        )
+        .unwrap()
+        .unwrap();
+        let completeness = assembly.completeness();
+        report.set_completeness(completeness.clone());
+        report.set_outcome(crate::Outcome {
+            mode: crate::Mode::Import,
+            check: crate::Check::Verified,
+            features: Vec::new(),
+        });
+        (completeness, report)
+    }
+
+    #[test]
+    fn missing_files_alone_do_not_make_the_result_partial() {
+        let (counts, report) = omissions(vec![occurrence(
+            1,
+            "Missing.sldprt",
+            json!({"kind":"root"}),
+        )]);
+        assert_eq!(counts.left_out_count(), 1);
+        assert!(counts.parts_without_files().is_empty());
+        assert!(report.incomplete_message().is_none());
+        assert_eq!(report.outcome().unwrap().check, crate::Check::Verified);
+    }
+
+    #[test]
+    fn a_part_without_a_file_makes_the_result_partial_and_names_the_part() {
+        let (counts, report) = omissions(vec![without_file(1, "Inside")]);
+        assert_eq!(
+            counts.parts_without_files(),
+            BTreeMap::from([("Inside".into(), 1)])
+        );
+        let message = report.incomplete_message().unwrap();
+        assert!(message.contains("1 part without a separate file: Inside (1 placement)"));
+        assert!(message.contains("not supported yet"));
+        assert_eq!(
+            report.outcome().unwrap().check,
+            crate::Check::Partial(message)
+        );
+    }
+
+    #[test]
+    fn pathless_parts_and_missing_files_are_both_named() {
+        let (_, report) = omissions(vec![
+            without_file(1, "Inside"),
+            occurrence(2, "Missing.sldprt", json!({"kind":"root"})),
+        ]);
+        let message = report.incomplete_message().unwrap();
+        assert!(message.contains("Inside (1 placement)"));
+        assert!(message.contains("also needs 1 part file: Missing.sldprt"));
+    }
+
+    #[test]
+    fn three_pathless_placements_count_as_one_part() {
+        let (counts, report) = omissions(vec![
+            without_file(1, "Inside"),
+            without_file(2, "Inside instance 2"),
+            without_file(3, "Inside instance 3"),
+        ]);
+        assert_eq!(counts.placements(), 4);
+        assert_eq!(
+            counts.parts_without_files(),
+            BTreeMap::from([("Inside".into(), 3)])
+        );
+        let message = report.incomplete_message().unwrap();
+        assert!(message.contains("1 part without a separate file: Inside (3 placements)"));
+        assert_eq!(message.matches("Inside").count(), 1);
+    }
+
+    #[test]
+    fn pathless_part_summary_names_three_and_counts_the_rest() {
+        let rows = (1..=5)
+            .map(|key| {
+                let mut row = without_file(key, &format!("Inside {key}"));
+                row["prototype"] = json!(format!("synthetic:assembly:part#inside{key}"));
+                row
+            })
+            .collect();
+        let (counts, report) = omissions(rows);
+        assert_eq!(counts.parts_without_files().len(), 5);
+        let message = report.incomplete_message().unwrap();
+        assert!(message.contains("missing 5 parts without a separate file"));
+        assert!(message.contains("Inside 1 (1 placement)"));
+        assert!(message.contains("Inside 3 (1 placement)"));
+        assert!(message.contains("2 more"));
+        assert!(!message.contains("Inside 4"));
+    }
+
+    #[test]
+    fn a_suppressed_pathless_part_does_not_count() {
+        let mut row = without_file(1, "Suppressed");
+        row["suppressed"] = json!(true);
+        let (counts, report) = omissions(vec![row]);
+        assert_eq!(counts.placements(), 1);
+        assert_eq!(counts.left_out_count(), 0);
+        assert!(report.incomplete_message().is_none());
+        assert_eq!(report.outcome().unwrap().check, crate::Check::Verified);
     }
 
     /// Gives `part` the saved configuration `name` and, when `stored` is given, the states
@@ -1025,5 +1175,46 @@ mod tests {
             1
         );
         assert_eq!(result.left_out.len(), 1);
+    }
+
+    #[test]
+    fn a_component_with_unread_contents_is_left_out_beside_bodies_of_the_assembly() {
+        let cube = cube();
+        let mut unread = occurrence(1, "unused", json!({"kind":"root"}));
+        unread["prototype"] = json!({"kind":"local", "definition":"sldprt:assembly:unresolved#1"});
+        unread["name"] = json!("Bracket^Top-1");
+        let rows = vec![unread, occurrence(2, "Pin.SLDPRT", json!({"kind":"root"}))];
+        let mut wire = assembly_wire(&cube, rows);
+        // A body of the assembly itself, which no component owns.
+        wire["geometry"]["bodies"] =
+            crate::ir_wire::to_value(&cube.ir).unwrap()["geometry"]["bodies"].clone();
+        wire["model"]["product_definitions"] =
+            json!([{"id":"sldprt:assembly:unresolved#1", "unstated":"members"}]);
+        let source = Model {
+            ir: crate::test_products::read(&wire),
+            ..cube.clone()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Pin.SLDPRT"), b"").unwrap();
+        let decode = |_: Format, _: &Path, _: &mut Report| Ok(cube.clone());
+        let mut report = Report::default();
+        let result = resolve(
+            &source,
+            &dir.path().join("Top.SLDASM"),
+            &mut report,
+            &decode,
+            &Finder::new(&PartSearch::project(dir.path())),
+            &mut Vec::new(),
+            &mut SolidWorksReads::new(),
+        )
+        .unwrap()
+        .unwrap();
+        // The pin and the assembly's own body.
+        assert_eq!(result.placements.len(), 2);
+        let [left] = result.left_out.as_slice() else {
+            panic!("{:?}", result.left_out);
+        };
+        assert_eq!(left.name.as_deref(), Some("Bracket^Top-1"));
+        assert!(left.reason.contains("not in a separate file"), "{left:?}");
     }
 }

@@ -701,7 +701,7 @@ When a partial history is checked against the source's stored bodies, each kept 
 sit where the source has it: within the larger of 1 mm and 2% of its box diagonal when the
 source's position is approximate, or 0.5 mm and 1% when it is exact.
 
-Dutchman targets SolidCraft 0.60 by default with the writer capabilities available for that target and
+Dutchman targets SolidCraft 0.69 by default with the writer capabilities available for that target and
 keeps design format 23, as for earlier targets. SolidCraft 0.50 opens every earlier
 design format. Saving in SolidCraft 0.50 upgrades a design to format 69 (drawing format 8);
 SolidCraft 0.49 warns about a design saved in 0.50, opens what it can read and keeps the rest.
@@ -917,7 +917,7 @@ ellipse profiles whole, which can change replay face counts.
 SolidCraft 0.60.0 saves design format 85 and drawing format 22 (0.59.0 is
 supported as well). Dutchman still writes design format 23; drawings are created
 through SolidCraft's drawing commands, so SolidCraft writes its own drawing
-format. Dutchman targets SolidCraft 0.60 by default. The release notes announce
+format. The release notes announce
 Joints capturing position on their own, STEP import fixes, and Thin Extrude
 following a picked area's outline, without changing the commands Dutchman calls,
 so writer settings stay unchanged. Designs saved by 0.59 rebuild
@@ -926,7 +926,7 @@ their fillets, booleans, shells, lofts, splits, and imports once on first open i
 
 SolidCraft 0.61.0 saves design format 88; drawings stay at format 23. Dutchman
 still writes design format 23, and SolidCraft writes drawings through its own
-drawing commands. The default Dutchman target is 0.60. No command or CLI
+drawing commands. No command or CLI
 changes affect what Dutchman writes, so writer settings and version gates stay
 unchanged. Designs saved by 0.60 rebuild features whose kernel results changed
 once on first open in 0.61, which can make that first open slower.
@@ -938,7 +938,7 @@ with a stated sketch carrier still require the existing region and source-body c
 
 SolidCraft 0.62.0 saves design format 89 and drawings format 24. Dutchman
 still writes design format 23; SolidCraft writes drawings through its own drawing
-commands. The default target is 0.60. Joint origins use explicit coordinate
+commands. Joint origins use explicit coordinate
 frames, so the new refusal of ambiguous plane names does not affect Dutchman.
 Existing writer settings and version gates stay unchanged. Designs saved by 0.61
 rebuild features whose kernel results changed once on first open in 0.62.
@@ -956,7 +956,7 @@ sketch curves: several regions may share those curves without making a self-cros
 whole profile.
 
 SolidCraft 0.63.0 lists no design-format change. Dutchman still writes design
-format 23, keeps the default target at 0.60, and preserves all existing writer
+format 23 and preserves all existing writer
 settings and version gates.
 
 A nested unordered group containing modeling features stops editable history at
@@ -980,8 +980,8 @@ Several validation issues on one feature share a single refusal recipe. Its
 reason retains each distinct issue text. Diagnostics and recovery consume the
 same attribution results, so the reported owning features are the ones refused.
 
-SolidCraft 0.64.0 lists no design-format change. Dutchman keeps design format 23,
-the default target at 0.60, and all existing writer settings and version gates.
+SolidCraft 0.64.0 lists no design-format change. Dutchman keeps design format 23
+and all existing writer settings and version gates.
 STEP import now places Onshape assembly parts where the file puts them and keeps
 part names; the release also fixes fillet, chamfer, shell, and Boolean kernel
 operations. These fixes do not relax Dutchman's existing history refusals.
@@ -995,12 +995,12 @@ is retained. Existing complete-face history mappings keep their current behavior
 SolidCraft 0.65.0 folds the design format at the release bump (#32844) and saves
 `solidcraft/92`, confirmed with the 0.65.0 release CLI. The CLI also reopens an
 empty format 23 design. Dutchman keeps writing `solidcraft/23` for its existing
-representation, preserves the 0.18.2 floor and the default target at 0.60, and
+representation, preserves the 0.18.2 floor, and
 keeps all existing writer gates and history refusals. The release's STEP shell
 and face-operation fixes do not require a writer command change.
 
 SolidCraft 0.66.0 saves `solidcraft/93` and still opens our format 23 designs.
-We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+We keep the 0.18.2 floor and every writer gate.
 No command we write changed.
 
 A variable-radius fillet set whose source states its chain start becomes a SolidCraft variable
@@ -1029,13 +1029,82 @@ along single edges or at constructed points are not converted. Each radius set s
 SolidCraft fillet.
 
 SolidCraft 0.67.0 saves `solidcraft/95` and still opens our format 23 designs.
-We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+We keep the 0.18.2 floor and every writer gate.
 No command we write changed.
 
 SolidCraft 0.68.0 still opens our format 23 designs.
-We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+We keep the 0.18.2 floor and every writer gate.
 No command we write changed.
 
 SolidCraft 0.69.0 folds its design format and still opens earlier designs, including our
-format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
-writer gate. No command we write changed.
+format 23 designs. We keep the 0.18.2 floor and every writer gate. No command we
+write changed.
+
+SolidCraft 0.70.0 still opens our format 23 designs. We keep the 0.18.2 floor and every
+writer gate. No command we write changed. SolidCraft lists very large designs saved by
+earlier versions, with large sketches, as not opening in 0.70.0
+([tangency-labs/solidcraft#36938](https://github.com/tangency-labs/solidcraft/issues/36938)).
+They open again in 0.71.0.
+
+SolidCraft 0.71 and 0.72 still open our format 23 designs. We keep the 0.18.2 floor and
+every writer gate. No command we write changed.
+
+For SolidCraft 0.73 targets, we keep design format 23, the 0.18.2 floor, and every
+existing writer gate. The release adds optional feature-based targets for holes and
+primitives, and solid tools for Split Body; we keep our existing body selections and
+plane splits. It fixes deep inward extrude tapers and patterns or mirrors of cuts on
+moved bodies. These fixes need no change to the commands we write.
+
+For SolidCraft 0.74 targets, we keep design format 23, the 0.18.2 floor, and every
+existing writer gate. The release fixes extrudes whose hole crosses the plate's edge,
+holes that end on a slanted far face, chamfers with two distances or an angle beside a
+round face, and copies of a fillet or chamfer in a pattern or mirror. These fixes need
+no change to the commands we write. SolidCraft still lists cases where Delete Face,
+Offset Face, Chamfer, Fillet, or Combine can give a wrong shape without a message, so
+keep the history check on.
+
+For SolidCraft 0.75 targets, we keep design format 23, the 0.18.2 floor, and every
+existing writer gate. The release notes name no new design format. Fixes to Shell,
+Chamfer, Fillet, Offset Face, Delete Face, Extrude, Hole, Loft, Combine, and sheet
+metal need no change to our written commands. Stitch now refuses overlapping solids;
+we do not write Stitch. Our revolves use explicit lines or sketch lines, so the fix
+for world X, Y, and Z axes inside placed components does not change their axes.
+Sheet flanges use proven edge points, without a sheet name. The multi-sheet
+selection fix improves how those picks are applied; no new field is needed.
+
+SolidCraft 0.75 still lists silent shape errors in Shell, Fillet at a boss's foot,
+Offset Face, Delete Face, Chamfer of two pins, Combine, and STEP imports whose
+solids share a wall. Keep the history check on. It can detect differences in the
+available source measurements beyond the stated tolerances, but cannot guarantee
+that a local wall is right or detect material lost in both the reference import
+and the rebuilt history. Check a suspect wall in a section view.
+
+For SolidCraft 0.76 targets, we keep design format 23, the 0.18.2 floor, and every
+existing writer gate. SolidCraft 0.76 saves its own designs in a newer format and still
+opens ours. A new Split Body now gives the body's name to its largest piece; designs
+without that record, such as ours, keep the piece they named before. Offset Face,
+Transform Face, and Replace Face now refuse to move a face beside a fillet that rests on
+an edge, and Circular Pattern refuses an angle that puts every copy on the original.
+When SolidCraft refuses a step we wrote, the history check names it and keeps the
+original geometry. SolidCraft still lists cases where Shell, Fillet, Chamfer, Offset
+Face, or Combine can give a wrong shape without a message, so keep the history check on.
+
+For SolidCraft 0.77 targets, we keep design format 23, the 0.18.2 floor, and every
+existing writer gate. SolidCraft 0.77 saves its own designs in a newer format and still
+opens ours. A line, circle, or arc that is tangent to a spline, conic, or ellipse now
+really touches it, so a sketch with such a tangent can move when the design opens;
+SolidCraft then names the sketch and the distance. We therefore keep such a tangent only
+where the two touch in the source to within 0.001 mm or share an end point, for every
+target, and name the ones left out. An Extrude cut that misses one of its target bodies
+now says so.
+
+For SolidCraft 0.78 targets, we keep design format 23, the 0.18.2 floor, and every
+existing writer gate. SolidCraft 0.78 can refuse a Fillet or Chamfer that earlier versions
+built at the wrong size, so a step like that can stop there. The history check then names
+the step.
+
+The default target moved from SolidCraft 0.60 to 0.69 when 0.60 left the 14-day window.
+No existing threshold moved. The found version is capped at the default, so an installed
+SolidCraft 0.61 or newer is now written for its own version, up to 0.69, instead of 0.60. One
+feature differs between those targets: fillets with a different size on each face stay
+editable from 0.68.

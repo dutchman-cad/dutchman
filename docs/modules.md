@@ -1,8 +1,8 @@
 # Modules
 
 The included electronics module reads Altium boards (`.PcbDoc`) and projects (`.PrjPcb`),
-and KiCad 9 and 10 boards (`.kicad_pcb`, file version 20241229 or later). Open older KiCad
-boards in KiCad 9 or 10 and save before converting. It also reads tscircuit boards (see
+KiCad 4 to 10 boards (`.kicad_pcb`), Eagle boards (`.brd`, also from Fusion Electronics), and IPC-2581
+revision C files (`.xml`) and ODB++ jobs as a ZIP, both in millimeters. It also reads tscircuit boards (see
 [tscircuit boards](#tscircuit-boards)).
 
 ## Infrastructure status and scope
@@ -52,8 +52,8 @@ and uses the newer copy; equal versions use the bundled copy (build metadata doe
 A Dutchman release candidate may bundle a release candidate of the module (for example 0.2.0-rc.2);
 a final Dutchman release bundles a final module. A candidate module sorts below its final version,
 so the final module replaces it when it is published.
-The version a download bundles is pinned in `packaging/electronics.lock`; from Dutchman 0.5.2 it is
-electronics module 0.3.0.
+The version a download bundles is pinned in `packaging/electronics.lock`: electronics module 0.3.0 in
+Dutchman 0.5.2 to 0.6.5, and 0.5.0 after that.
 A copy whose info fails or whose version is not SemVer is skipped with a report note, allowing the
 other copy to run. PATH is used only when neither copy exists, even if both copies fail info.
 Non-module companion programs keep the order: beside the program, per-user folder, then PATH.
@@ -66,6 +66,10 @@ when unset or empty). Missing folders are skipped silently. Source builds can ge
 https://github.com/dutchman-cad/dutchman-electronics/releases.
 
 Desktop Settings can update the electronics module from its release manifest. Updates go into the per-user modules folder. A newer copy with a supported interface wins over the included copy; the bundled program is never modified. Downloads are checked against the manifest SHA-256 before installation.
+
+When checking a newly downloaded module, we briefly retry if the system reports "text file
+busy" because a write handle is still open. These waits count toward the existing query
+time limit. Other start errors keep their usual messages.
 
 Dutchman talks to a module with three commands, each with `--json`:
 

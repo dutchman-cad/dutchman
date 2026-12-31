@@ -20,6 +20,7 @@ geometry. It uses no external design or fixture file.
 | `design_copy_paste.f3d` | A Fusion design placing one component twice (a copy and paste), whose component does not list its bodies. | Copied unchanged from cadmpeg `main` at `5d345a29ccd6`, same folder as the other Fusion files. |
 | `extrude_two_sided_signs.f3d` | A Fusion design (CC0-1.0, by tommrazek) of seven two-sided extrudes, each with a stored state. | Copied unchanged from cadmpeg's corpus, `corpus/f3d/` at `main` `8763b86798` (SHA-256 `0678d40f…d49f25`). |
 | `joint_revolute_limits.f3d` | A Fusion design (CC0-1.0, by tommrazek) of two components with one extruded body each, joined by a revolute joint. | As above (SHA-256 `b8b10e17…7eb7a`). |
+| `joint_revolute_angle_offset_limits.f3d` | A Fusion design (CC0-1.0) of a 40 x 30 x 10 mm box and a 10 mm cube, joined by a revolute joint about Z with the angle offset 20 degrees and the limits -30 to 60 degrees, driven to 25 degrees. Its joint frames are aligned. | Copied unchanged from cadmpeg's corpus, `corpus/f3d/` in cadmpeg PR #5006 (SHA-256 `fa671e24…4e32d63`). |
 | `synthetic_cube.ipt` | An Inventor part envelope holding one solid 10 mm cube (one body, six faces) as its ASM kernel stream. | Generated (see below). |
 | `synthetic_cube.eprt` | A synthetic eDrawings part holding one solid 10 mm cube (one body, six faces) as a display mesh. | Copied unchanged from cadmpeg, `crates/cadmpeg-codec-edrawings/tests/golden/fixtures/`, written by that crate's synthetic test writer (`UPDATE_GOLDEN_FIXTURES=1`). |
 | `synthetic_assembly.easm` | A synthetic eDrawings assembly holding two bodies, three leaf instances, a group nested in a group, a turned shell instance and a display state hiding one instance, all in the one file. | Same folder and writer as `synthetic_cube.eprt`. |
@@ -759,3 +760,18 @@ The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs
 `seam_model`, built from `generated_unit_cube.f3d` with synthetic repeated bodies,
 private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
 and dimensions are invented in code; no additional native file is stored.
+
+The mirrored-placement checks in `crates/dutchman-solidcraft/tests/all/assembly.rs`
+build an invented L plate with a square blind hole entirely in code. The boundary
+uses planar faces and straight edges; the optional history extrudes the L and cuts
+the blind hole. Product definitions and placements are synthetic CADIR records.
+No native CAD file, external design, or additional fixture is used.
+
+### Open surfaces beside a solid
+
+`../support/open_surfaces.rs` generates synthetic STEP in memory from round coordinates:
+a 10 mm box and separate 20 x 20 mm square sheets starting at x = 30 mm. It constructs
+shared box edges, outward face loops, one closed solid shell, and separate open sheet
+shells. No CAD file or geometry from an example or private design is copied. The core,
+CLI, and SolidCraft tests use this generator for source-kind reporting and repeated,
+translated, and rotated assembly placements.

@@ -938,7 +938,7 @@ fn addin_install_screenshots() {
             harness.get_by_label(last_row).scroll_to_me();
             harness.run_steps(8);
             if language == "en" && state == "3-installed" {
-                harness.get_by_label(Program::Fusion.next_step());
+                harness.get_by_label("How to use it");
             }
             shot(
                 &mut harness,
@@ -3862,6 +3862,15 @@ fn output_settings_collapse_after_conversion_and_reopen() {
         let footer = h.get_by_label("Convert").rect().top();
         let clip = h.state().left_scroll_clip_for_test();
         assert!(clip.top() >= 80.0 && clip.bottom() <= footer);
+        // The note on the release the file needs stands with the results, not in the footer,
+        // where each line takes room from the left column.
+        if let Some(note) = h.query_by_label_contains("This file needs SolidCraft") {
+            let note = note.rect();
+            assert!(
+                note.left() >= clip.right() && note.bottom() < footer,
+                "{size:?}: {note:?}, clip {clip:?}, footer {footer}"
+            );
+        }
         for label in [
             dutchman_gui::report_panel::QUESTION,
             "Join our Discord",
@@ -3878,7 +3887,8 @@ fn output_settings_collapse_after_conversion_and_reopen() {
             );
         }
         if size[1] == 1000.0 {
-            assert!(h.get_by_label("More").rect().bottom() < footer);
+            let more = h.get_by_label("More").rect();
+            assert!(more.bottom() < footer, "{more:?}, footer {footer}");
         }
         h.get_by_label("Change…").click_accesskit();
         h.run_steps(8);
@@ -5326,9 +5336,9 @@ fn solidcraft_target_default_screenshots() {
         "SolidCraft version"
     };
     let target = if de {
-        "SolidCraft-Zielversion 0.60"
+        "SolidCraft-Zielversion 0.69"
     } else {
-        "Target SolidCraft 0.60"
+        "Target SolidCraft 0.69"
     };
     let missing = if de {
         "SolidCraft wurde nicht gefunden. Installieren Sie SolidCraft, um den Konstruktionsverlauf zu prüfen und Modelle zu öffnen."
@@ -5341,16 +5351,16 @@ fn solidcraft_target_default_screenshots() {
         "Download SolidCraft"
     };
     let automatic = if de {
-        "Installierter SolidCraft-Version folgen (0.60, falls keine gefunden wird)"
+        "Installierter SolidCraft-Version folgen (0.69, falls keine gefunden wird)"
     } else {
-        "Match installed SolidCraft (0.60 if none is found)"
+        "Match installed SolidCraft (0.69 if none is found)"
     };
     let newest = if de {
-        "SolidCraft 0.62 (neueste)"
+        "SolidCraft 0.78 (neueste)"
     } else {
-        "SolidCraft 0.62 (newest)"
+        "SolidCraft 0.78 (newest)"
     };
-    let default = "SolidCraft 0.60";
+    let default = "SolidCraft 0.69";
     let legacy = if de {
         "Öffnet in SolidCraft 0.25 und neuer"
     } else {
@@ -5396,7 +5406,7 @@ fn solidcraft_target_default_screenshots() {
             &mut index,
             &format!("solidcraft-target-warning-{language}"),
             name,
-            "Default target 0.60 and the installation warning at 1280×800.",
+            "Default target 0.69 and the installation warning at 1280×800.",
         );
         h.get_by_label(target).click_accesskit();
         h.run_steps(8);
@@ -10934,4 +10944,118 @@ fn copy_report_matches_convert_text_report() {
         copied_texts(&harness),
         vec![std::fs::read_to_string(log).unwrap()]
     );
+}
+
+/// Fixed result and installation states: no Fusion folders or release endpoints are read.
+#[cfg(feature = "test-support")]
+fn fusion_exporter_preview(state: dutchman::addins::State, guide: bool) -> Harness<'static, App> {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_eframe(|cc| test_app(cc));
+    h.state_mut().preview_solidcraft(Some("0.69.0"));
+    h.state_mut().preview_fusion_exporter(state, guide);
+    let row = |name: &str| dutchman_gui::app::Row {
+        input: PathBuf::from(name),
+        output: None,
+        status: Status::Failed,
+        progress: None,
+        report: Some(serde_json::json!({"ok": false, "input": {"path": name},
+            "error": {"message": "Synthetic failed conversion"}})),
+        job: None,
+        size: None,
+    };
+    h.state_mut()
+        .preview_batch_for_test(vec![row("bracket.f3d"), row("plate.f3z")]);
+    h.run_steps(8);
+    h
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn fusion_exporter_card_opens_guide_and_dismisses_batch() {
+    use dutchman::addins::State;
+    let mut h = fusion_exporter_preview(State::NotInstalled, false);
+    assert_eq!(
+        h.query_all_by_label("Do you have this design in Fusion?")
+            .count(),
+        1
+    );
+    h.get_by_label("Use the Fusion exporter").click();
+    h.run_steps(8);
+    h.get_by_label("Export from inside Fusion");
+    h.get_by_label("4. In Fusion: Utilities > Add-Ins, select DutchmanExport, and press Run. Tick Run on Startup to keep it.");
+    h.get_by_label("Tell us").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_label("Tell us").click();
+    h.run_steps(8);
+    assert!(h.query_by_label("Export from inside Fusion").is_none());
+    let mut h = fusion_exporter_preview(State::NotInstalled, false);
+    h.get_by_label("Not now").click();
+    h.run_steps(8);
+    assert!(h
+        .query_by_label("Do you have this design in Fusion?")
+        .is_none());
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn fusion_exporter_elsewhere_card_has_no_install_action() {
+    use dutchman::addins::State;
+    for state in [State::ProgramNotFound, State::NotAvailable] {
+        let h = fusion_exporter_preview(state, false);
+        h.get_by_label("If you have Fusion on another computer, try our Fusion exporter.");
+        h.get_by_label("Fusion exporter releases");
+        assert!(h.query_by_label("Use the Fusion exporter").is_none());
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn fusion_exporter_screenshots() {
+    use dutchman::addins::State;
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut index = String::new();
+    for (theme, preference) in [
+        ("day", ThemePreference::Light),
+        ("night", ThemePreference::Dark),
+    ] {
+        for (case, state, guide) in [
+            ("card", State::NotInstalled, false),
+            ("elsewhere", State::NotAvailable, false),
+            (
+                "guide",
+                State::Installed {
+                    version: Some("0.1.0-preview.2".into()),
+                },
+                true,
+            ),
+        ] {
+            let mut h = fusion_exporter_preview(state, guide);
+            h.ctx.set_theme(preference);
+            h.run_steps(8);
+            shot(
+                &mut h,
+                &dir,
+                &mut index,
+                &format!("fusion-exporter-{case}"),
+                theme,
+                "Timeline exporter suggestion and guide, using frozen local states.",
+            );
+            if guide {
+                h.get_by_label("Tell us").scroll_to_me();
+                h.run_steps(8);
+                shot(
+                    &mut h,
+                    &dir,
+                    &mut index,
+                    "fusion-exporter-guide-next-steps",
+                    theme,
+                    "The manual Fusion steps and the reviewed steps report.",
+                );
+            }
+        }
+    }
+    std::fs::write(dir.join("fusion-exporter-index.md"), index).unwrap();
 }

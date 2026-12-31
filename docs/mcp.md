@@ -221,7 +221,8 @@ existing schemas and contain local input paths, never the original share link.
 
 `read_report` takes `input`, the absolute path of a `.sc` design or its adjacent
 `<stem>.report.json`. Legacy `.solidcraft`/`.solvecraft` design paths and explicit
-`.failed.json` reports also work. It reads only the saved JSON; neither the original nor
+`.failed.json` reports also work, including older incomplete reports. A design's
+`.report.json` is preferred, with `.failed.json` as a fallback when it is absent. It reads only the saved JSON; neither the original nor
 the design needs to exist, and nothing is decoded, converted, verified again, or written.
 Desktop conversions and watch mode save these per-file reports. A missing sidecar is
 reported as an error; the tool never falls back to converting.
@@ -690,8 +691,8 @@ map to sketch-profile coils when targeting SolidCraft 0.25 patch 1 or newer. Old
 the helix with `needs SolidCraft 0.25 patch 1 or newer` and the target version, preserving the
 original geometry. The CLI equivalent is `--solidcraft-version x.y.z` on `convert`,
 `convert-all`, and `watch` (default: found CLI version, even with `--no-verify`, else
-the default, currently 0.60). The rolling 14-day window
-is currently 0.58–0.69; older targets down to 0.18.2 get simplified features.
+the default, currently 0.69). The rolling 14-day window
+is currently 0.67–0.78; older targets down to 0.18.2 get simplified features.
 Pitch/height/turn laws, handedness, axis, reversed travel, and Boolean operation carry across. Feature parameter
 bindings are retained when available, otherwise dimensions use resolved values. Conical
 and spiral sweeps report the missing SolidCraft cone-angle/radial-growth option.
@@ -769,7 +770,7 @@ The formats report includes each reader's status and cadmpeg's published headlin
 | `inputs` | array of strings, at least one | Absolute paths of files, and of folders to search (with their subfolders) for files Dutchman knows. |
 | `out_dir` | string | Absolute path of the folder for the designs, keeping paths relative to each input folder. Linked design companions stay beside each design. Created if missing; repeated runs reuse the same paths. |
 | `jobs` | integer, at least 1 | How many files to convert at once. Default: the machine's cores, at most 8. |
-| `timeout` | integer, at least 1 | Seconds one file may take before it is stopped and reported as failed. Default 900. |
+| `timeout` | integer, at least 1 | Seconds one file may take before it is stopped and reported as failed. Default 1800. |
 | `max_memory_mb` | integer | Megabytes one file may hold before it is stopped and reported as failed. Default 0, no limit; a file also stops if the computer really runs low on memory. |
 | `journal` | path | A file recording each file's result as it finishes; files it already records, unchanged since, are not converted again. |
 | `report_anon` | path | Also write the anonymous report ([`dutchman.report-anon/1`](report-anon.md)) there. The result then carries `report_anon: {"path", "salt"}`; the salt stays private. |
@@ -782,7 +783,7 @@ The formats report includes each reader's status and cadmpeg's published headlin
 | `import_only` | boolean | Leave feature history out; keep geometry and the preset's reference sketches. |
 | `verify` | boolean | Check a converted history in SolidCraft. Default `true`; skipped, and the history marked unverified, when no `solidcraft-cli` is found. |
 | `solidcraft` | string | Path of `solidcraft-cli` for the check. Default: `$SOLIDCRAFT_CLI`, else `solidcraft-cli` on `PATH`, else the one inside an installed SolidCraft app (macOS `SolidCraft*.app`, newest first; Windows `Program Files\SolidCraft`). |
-| `solidcraft_version` | string | Target release as x.y.z, at least 0.18.2. Default: the found CLI's version capped at the default, else the default (currently 0.60), including when `verify` is false. |
+| `solidcraft_version` | string | Target release as x.y.z, at least 0.18.2. Default: the found CLI's version capped at the default, else the default (currently 0.69), including when `verify` is false. |
 | `verify_timeout` | integer, at least 1 | Seconds each SolidCraft check may run before the history is written unverified. Default 120. |
 | `stand_up` | boolean | Always rotate so +Y becomes SolidCraft's +Z axis (+90° about +X). By default a design is stood up only when its source states that it is Y-up. |
 | `no_stand_up` | boolean | Keep the file's axes and never rotate (the CLI's `--keep-axes`). |
@@ -1013,6 +1014,9 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `solidcraft.target_reason` | Why the target was selected. |
 | `link_record` | Written local link-record path. |
 | `link_record_error` | Why the link record could not be written. |
+| `fusion_exporter` | Advice when a Fusion archive fails, is incomplete, or loses history steps. |
+| `fusion_exporter.install_command` | Command that installs the Fusion add-in. |
+| `fusion_exporter.releases` | Where the exporter's releases are. |
 | `error` | Failure details. |
 | `error.kind` | Finer step that failed, as `kind` in `dutchman.convert/1` errors; `canceled` when the client canceled the conversion. |
 | `error.message` | What failed and what to do next. |
@@ -1270,7 +1274,7 @@ fields require no network check. See [JSON reports](json.md).
 SolidCraft version presentation uses minors: `solidcraft.target` and
 `solidcraft.known_newest` now contain `x.y` strings (for example, `"0.50"`), changing their
 previous `x.y.z` representation. `solidcraft.found` keeps the full CLI release (for example,
-`"0.44.0"`). Status comparisons use minors, so all 0.69 patches are current; 0.70 is newer
+`"0.44.0"`). Status comparisons use minors, so all 0.78 patches are current; 0.79 is newer
 and 0.17 is too old. Patch-sensitive writer gates and the internal 0.18.2 verification
 floor remain unchanged. Explicit `solidcraft_version` inputs still accept `x.y.z` for
 precise gate control.
@@ -1780,3 +1784,8 @@ requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB
 Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
+
+Conversion reports may include the optional `fusion_exporter` object when a Fusion archive
+fails, is incomplete, or loses history steps. It supplies an install command and a releases
+URL as advice; it installs nothing. See [the JSON field](json.md) and
+[Export from inside Fusion](fusion.md#export-from-inside-fusion).

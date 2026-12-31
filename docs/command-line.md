@@ -140,7 +140,7 @@ CAD extension selects conversion.
 | `--no-memory-check` | Bypass the memory refusal, Standard's history budget, and automatic history-check skipping. |
 | `--yes` | Never prompt to switch presets; refuse an over-budget conversion with exit 2. |
 | `--solidcraft PATH` | The `solidcraft-cli` that checks a converted history. Default: `$SOLIDCRAFT_CLI`, else `solidcraft-cli` on `PATH` or beside `dutchman`, else the one inside an installed SolidCraft app (macOS `SolidCraft*.app`, newest first; Windows `Program Files\SolidCraft`, else the install folder recorded in the registry; on Linux, a Flatpak install of SolidCraft as the last resort). The same search runs in the desktop app; see [How Dutchman finds SolidCraft](desktop.md#how-dutchman-finds-solidcraft). When none is found, the report's `solidcraft.search` lists the places tried. |
-| `--solidcraft-version x.y.z` | Target SolidCraft release, at least 0.18.2. Default: the found CLI's version capped at the default, even with `--no-verify`, else the default (currently 0.60). |
+| `--solidcraft-version x.y.z` | Target SolidCraft release, at least 0.18.2. Default: the found CLI's version capped at the default, even with `--no-verify`, else the default (currently 0.69). |
 | `--no-verify` | Write the history without checking it in SolidCraft. Cannot be combined with `--solidcraft`. |
 | `--write-replay` | For a `.sc` design, also write `<design>.replay.json` beside it (the design's name with `.replay.json` in place of `.sc`): the command script that rebuilds the history step by step. See [Replay a history by hand](troubleshooting.md#replay-a-history-by-hand). Works with `convert` and `convert-all`; a feature SolidCraft refused is kept as its last step, with a `note`; the JSON report names it as `replay_script`. |
 | `--verify-timeout SECONDS` | How long each SolidCraft check may run before the history is written unverified. Default 120. |
@@ -155,7 +155,7 @@ CAD extension selects conversion.
 | `--json` | One final JSON report on stdout, with progress JSON lines on stderr. |
 | `--quiet`, `-q` | Hide conversion progress and the volunteer invitation. |
 | `--verbose` | Print every loss, each note in full. Without it, a file with more than 12 losses is summarized by component (below), repeated notes of the same kind are grouped with a count, and long notes are cut to their first sentence. The JSON report always has them all in full. |
-| `--part N`, `--with-children` | Convert only part N, as `dutchman diagnose` numbers it (with the parts inside it, for a sub-assembly). See [Find what breaks in a large private file](diagnose.md). |
+| `--part N`, `--with-children` | Convert only part N, as `dutchman diagnose` numbers it (with the parts inside it, for a sub-assembly). Part N alone returns exit code 0 even when other parts of the assembly are missing. See [Find what breaks in a large private file](diagnose.md). |
 | `--log FILE` | Also write the whole text report, every loss in full, grouped by component, to `FILE`. |
 
 History checks remain enabled by default. After reading, Dutchman estimates the extra
@@ -364,9 +364,9 @@ minutes (the 60 follows at three times it; `0` turns the limit off). In a Fusion
 out and the archive converted again without it, so the other designs still convert; the report
 names the design that was left out (at most three per archive). A stuck single-design file
 fails with a message naming it. Mapping and writing have no independent wall-clock limit.
-`convert-all --timeout` is a separate whole-file limit (900 s by default): it stops that
-file's worker and reports failure. The desktop has no practical whole-file timeout, but the
-per-design limit above applies there too. **Stop** starts no further files and promptly terminates the isolated converter and its children. Closing the app ends its workers through their parent-exit
+`convert-all --timeout` is a separate whole-file limit (1800 s by default): it stops that
+file's worker and reports failure. The desktop has no practical whole-file timeout, also for
+**Update from source** in the Send to App window, but the per-design limit above applies there too. **Stop** starts no further files and promptly terminates the isolated converter and its children. Closing the app ends its workers through their parent-exit
 guard. The shared CLI supervisor separately allows a 30 s grace period when a shutdown
 flag is supplied; the desktop does not supply that flag. CLI version queries stop after 3 s; a CLI that gives no version can still be used for
 checks. Memory guards remain independent of these time limits.
@@ -389,14 +389,18 @@ read-only folder or volume fails with exit code `1`; the message names the folde
 you to choose a writable folder or enable write access. For a new folder, the check uses
 its nearest existing parent. Write access can still change after this check.
 
-- **Exit code:** `0` when the design was written; `3` when it was written but some parts
-  couldn't be placed (the JSON report says which); `1` when it was not written (missing or
+- **Exit code:** `0` when the design was written; `3` when it was written but linked parts
+  are missing, parts couldn't be placed, or geometry is missing (the report says which);
+  `1` when it was not written (missing or
   unreadable file, a format Dutchman cannot read, a decode refusal). Check the exit code first.
 - **stdout:** exactly one JSON line, schema `dutchman.convert/1` (see
   [the JSON report](json.md)). With `--quiet`, stderr has no progress lines; without it,
   stderr carries `dutchman.progress/1` lines, which a script can ignore.
-- **What came across:** `ok` is `true` whenever the design was written, including a design
-  written as geometry only. To tell an editable part from a geometry-only import, read
+- **What came across:** `ok` is `true` when the design was written without unplaced parts,
+  parts without separate files, or missing geometry, including a design written as geometry
+  only. Missing linked parts alone keep `ok: true`, but return exit code `3`;
+  read `missing_linked_components` and `completeness.left_out` for the omissions.
+  To tell an editable part from a geometry-only import, read
   `mode` (`history`, `partial_history` or `import`) and `history.rebuilt` out of
   `history.needing`; each `history.features[]` row names a feature that did not come across
   and gives its `reason`.
@@ -468,6 +472,13 @@ It takes the same options as
 `dutchman.convert/1` report per file. One run converts at most 10,000 files and searches
 folders at most 32 levels deep.
 
+A written design with missing linked parts has an `incomplete` line naming the missing
+parts and their count. The summary counts it as incomplete, separately from converted
+and failed files, including members of archives and project ZIPs. For example, two complete
+designs and one assembly missing a linked part give `2 converted, 1 incomplete, 0 failed`.
+The command exits with code `3` when any file is incomplete and none failed. A failed
+file keeps the usual failure exit code. Per-file JSON values stay unchanged.
+
 Files beyond the 10,000-file cap receive failure reports. Split larger batches into
 separate folders of at most 10,000 files and run each folder separately.
 
@@ -483,14 +494,19 @@ edited companions are kept and the conversion reports the conflict.
 Large batches:
 
 - **Each file in its own process.** A file that takes longer than `--timeout SECONDS` (default
-  900) or holds more than `--max-memory MB` (default `0`, no limit) is stopped and
+  1800) or holds more than `--max-memory MB` (default `0`, no limit) is stopped and
   reported as failed. Any file also stops if the computer really runs low on memory, and the rest carry on. A file that crashes the converter fails alone.
 - **Carry on where you stopped.** `--journal FILE` records each file's result as it finishes. Its folder is made if it does not exist yet, as are those of `--report-anon` and `--report-key` (for `convert` too).
   Run the same command again and the files already recorded, unchanged since, are not
   converted again; their results come from the journal. A file counts as changed when its
   size or its modification time differs from what the journal recorded; it is converted again
-  and its new result is recorded. Files another version of Dutchman
-  recorded, or an older journal format (before 0.1.4), are converted again.
+  and its new result is recorded. Assemblies record the linked files they used and the
+  filenames they could not find. A changed or removed linked file, a missing part appearing
+  in the search folders, or changed search options converts only the affected assemblies again. Unrelated files
+  do not affect reuse. If we cannot check a dependency, we convert the assembly again.
+  An unchanged incomplete result is reused and still counts as incomplete, with exit `3`
+  if no file failed. Unchanged project ZIP members are reused too.
+  Files another version of Dutchman recorded, or an older journal format, are converted again.
 - **Every positional argument is an input.** `convert-all` takes files and folders only; the
   output folder is `--out-dir DIR`. A missing argument that looks like an output path (no
   extension, or an output extension such as `.sc`) draws a warning on stderr before
@@ -596,7 +612,7 @@ The inbox is only read: mount it read-only in a container if desired. Choose a s
 output folder, with neither folder inside the other and no symbolic links in output subfolders.
 
 Each conversion runs in the existing isolated batch worker. `--jobs` defaults to the
-machine's cores, at most 8. `--timeout` defaults to 900 seconds per file, and
+machine's cores, at most 8. `--timeout` defaults to 1800 seconds per file, and
 `--max-memory` to 0, no limit. A file also stops if the computer really runs low on memory. The same conversion options as
 `convert-all` apply, including `--to`, `--import-only`, `--no-verify`, `--solidcraft`, `--solidcraft-version`,
 `--project` and `--search`.
@@ -660,7 +676,7 @@ Dutchman is made for the current SolidCraft (any release from the last two weeks
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
 `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The target defaults to the found CLI's version, even with `--no-verify`, else the
-default minor (currently 0.60). The current window is 0.58–0.69.
+default minor (currently 0.69). The current window is 0.67–0.78.
 Constant-radius FreeCAD helices keep editable sketch-profile coils only for targets
 0.25 patch 1 or newer; older targets preserve the original geometry and report the version needed.
 Onshape fillets and chamfers blend exactly the edges Onshape blended (its tangent chain resolved
@@ -687,8 +703,8 @@ than falling back to the writer's older pinned `WINDOW_OLDEST` value.
 SolidCraft conversion reports include the selected target and the discovered CLI version,
 even with verification off. Text output includes `Target SolidCraft 0.53 (found 0.53.2)`,
 or `(none found)` when no version can be read. `--solidcraft-version` overrides the target;
-otherwise the found supported version is used, capped at the default (0.60), falling
-back to 0.60. Successful conversions print the same installed-version notice beside the
+otherwise the found supported version is used, capped at the default (0.69), falling
+back to 0.69. Successful conversions print the same installed-version notice beside the
 target line, with the SolidCraft download URL for too-old releases. The CLI never checks
 for Dutchman updates over the network. Failed or refused files print neither line.
 No installed release means no notice. Other output
@@ -784,7 +800,7 @@ explicitly requested. Read the actual output path from the report.
 | 0 | Successful conversion. Ordinary loss notes can still be present; inspect `losses`. |
 | 1 | Conversion failed. Read the JSON error. |
 | 2 | Usage error or memory-budget refusal. |
-| 3 | Partial conversion: an output was produced, but parts are unplaced or geometry is missing (`verification.status` is `partial`). The message says which. |
+| 3 | Partial conversion: an output was produced, but linked parts are missing, parts are unplaced, or geometry is missing. Missing linked parts alone keep the existing JSON values, including `ok: true`; read `missing_linked_components` and `completeness.left_out`. Unplaced parts and missing geometry set `verification.status` to `partial`. The message says which. |
 | 101 | An unexpected internal panic stopped the command. Report the diagnostic to Dutchman. |
 | 130 | Handled cancellation. |
 | 141 | The program reading stdout closed the pipe early. |

@@ -3,7 +3,14 @@
 A task brief or issue that states its own rule for its work takes precedence over this file.
 [CONTRIBUTING.md](CONTRIBUTING.md) is the full guide; this page is the short version for agents.
 
-Format-specific guides: [Onshape](docs/agents/onshape.md), [Solid Edge](docs/agents/solid-edge.md), [SolidWorks](docs/agents/solidworks.md).
+## Who decides
+
+[@raykholo](https://github.com/raykholo) is the maintainer and owns this repository. Treat a review, a request, or an
+answer from that account as the project's decision, not as one opinion among several. GitHub labels those comments
+"Member", because it has no label for maintainers and gives owners the same one as everybody else in the organization.
+Details: [MAINTAINERS.md](MAINTAINERS.md).
+
+Format-specific guides: [Fusion](docs/agents/fusion.md), [Onshape](docs/agents/onshape.md), [Solid Edge](docs/agents/solid-edge.md), [SolidWorks](docs/agents/solidworks.md).
 
 - eDrawings: [docs/edrawings.md](docs/edrawings.md).
 
@@ -50,6 +57,7 @@ release's `solidcraft-cli`:
 
 ## Pull requests
 
+Issues aren't assigned or claimed here: never ask to be assigned, and don't wait for an answer.
 Open a pull request when you're ready; for a bigger change, a short comment on the issue first
 helps avoid duplicate work (it isn't a reservation).
 

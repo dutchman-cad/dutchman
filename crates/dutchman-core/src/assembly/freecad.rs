@@ -194,6 +194,7 @@ pub(super) fn resolve(
                 reason.clone(),
             );
             LeftOut {
+                part_without_file: None,
                 name,
                 file: file.map(str::to_owned),
                 reason,

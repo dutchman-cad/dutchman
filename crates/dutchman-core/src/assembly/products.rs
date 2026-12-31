@@ -331,6 +331,29 @@ impl<'a> Uses<'a> {
 /// Marks a placed row whose occurrence states no transform, its overrides included.
 pub(super) const UNSTATED: &str = "placement_unstated";
 
+/// Whether a definition stands for a SolidWorks component whose own part was not found: the
+/// assembly places it, but names no file and states nothing it holds. It is no component of
+/// this design without bodies, so it is left out by name like a part whose file is missing.
+fn is_unread_component(definition: &Value) -> bool {
+    let empty = |key: &str| {
+        definition
+            .get(key)
+            .is_none_or(|value| value.as_array().is_some_and(Vec::is_empty) || value.is_null())
+    };
+    definition
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("sldprt:assembly:unresolved#"))
+        && [
+            "bodies",
+            "occurrences",
+            "instance_bodies",
+            "representations",
+        ]
+        .into_iter()
+        .all(empty)
+}
+
 /// The placed view always carries a transform; [`UNSTATED`] tells a stand-in apart from a
 /// stated identity, so the assembly can use a displayed pose or refuse the occurrence.
 fn place_at_identity_if_unstated(fields: &mut serde_json::Map<String, Value>) {
@@ -505,7 +528,8 @@ impl Products<'_> {
             }
             let id = self.fresh_id(original);
             let storage = prototype.get("storage").unwrap_or(&Value::Null);
-            let external = storage.get("kind").and_then(Value::as_str) == Some("external");
+            let external = storage.get("kind").and_then(Value::as_str) == Some("external")
+                || is_unread_component(prototype);
             let fields = placed
                 .as_object_mut()
                 .ok_or("a component placement has no fields")?;
@@ -516,7 +540,8 @@ impl Products<'_> {
             fields.insert(
                 "prototype".to_owned(),
                 if external {
-                    json!({"kind":"external", "document":storage, "object":storage.get("object")})
+                    json!({"kind":"external", "document":storage, "object":storage.get("object"),
+                        "definition":row.get("prototype"), "name":prototype.get("name")})
                 } else {
                     json!({"kind":"local", "definition":row.get("prototype"), "document":storage.get("document")})
                 },

@@ -12,6 +12,8 @@ See it first: [converted designs in your browser](https://dutchmancad.xyz/demo/)
 
 ## Download
 
+This page describes the development version, which can read more formats and write newer SolidCraft versions than the released one. What the version you download can do is in its [release notes](https://github.com/dutchman-cad/dutchman/releases/latest) and in the `docs/formats.md` inside the package.
+
 - **Mac:** [download the app](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-macos-universal.dmg), or `brew install --cask dutchman-cad/tap/dutchman-convert` for the app; `brew install dutchman-cad/tap/dutchman` for `dutchman`, `dutchman-mcp`, and `dutchman-gui` (the [command-line archive](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-macos-universal.tar.gz) holds the command line programs; the disk image and cask install the Launchpad app).
 - **Windows:** [download the 64-bit installer](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.msi) and open **Dutchman Convert** from Start. The installer sets Dutchman up for your account only, so it needs no administrator rights, and Dutchman updates itself from the app's Updates window. A [portable ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.zip) is also available; or `scoop bucket add dutchman-cad https://github.com/dutchman-cad/scoop-bucket` then `scoop install dutchman-cad/dutchman`.
 - **Linux:** download for [x86_64](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-unknown-linux-gnu.tar.gz) or [ARM64](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-aarch64-unknown-linux-gnu.tar.gz), extract it, and open `dutchman-gui`; or `brew install dutchman-cad/tap/dutchman`.
@@ -67,7 +69,7 @@ The [Dutchman add-on for FreeCAD](https://github.com/dutchman-cad/freecad-addon)
 
 ## What's new in v0.6.2
 
-- **SolidCraft 0.67 is supported:** The default target stays SolidCraft 0.60.
+- **SolidCraft 0.67 is supported:** Every older target stays available.
 - **SolidCraft from Flatpak is found on Linux:** Dutchman finds the newest SolidCraft Flatpak CLI, names the Flatpak app in `dutchman doctor` and the desktop app, and explains how to grant access when its sandbox can't reach a file.
 - **More of the desktop app is in German:** This includes result notes, report actions, help cards, input source headings, completion counts, and the footer.
 
@@ -138,7 +140,7 @@ Early development: **Reads** says whether a format's geometry can be read, and e
 | Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; mates are not supported yet |
 | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
 | OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
-| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
+| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 4 to 10 boards, Eagle `.brd` (also from Fusion Electronics), IPC-2581 revision C `.xml` in millimeters, and ODB++ ZIPs in millimeters; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
 | Unidentified part (Creo or NX) | `.prt` | Recognized, not read yet | – | Not yet |
 | Inventor drawing | `.idw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
 | SolidWorks drawing | `.slddrw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
@@ -157,9 +159,9 @@ Fusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools`
 Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro (`.FCMacro`, `--to freecad`).
 <!-- /formats -->
 
-Convert v0.6.2 bundles Electronics v0.3.0 with the app and CLI packages. The bundled module reads KiCad 9 and 10 files; open older boards in KiCad 9 and save. [Electronics v0.4.0](https://github.com/dutchman-cad/dutchman-electronics/releases/tag/v0.4.0) is available in **Settings > Updates** or from the [standalone releases](https://github.com/dutchman-cad/dutchman-electronics/releases). The separately updated module supports KiCad 6–10, Eagle/Fusion Electronics XML .brd, IPC-2581 revision C .xml, millimeter ODB++ folders or .zip/.tar/.tgz/.tar.gz, and Gerber fabrication sets in ZIP, tar, or gzip archives. Ordinary project ZIPs are unpacked for project conversion.
+The app and CLI packages include [electronics module 0.5.0](https://github.com/dutchman-cad/dutchman-electronics/releases/tag/v0.5.0). It reads Altium boards and projects, KiCad 4 to 10, Eagle XML `.brd` (also from Fusion Electronics), IPC-2581 revision C `.xml` in millimeters, ODB++ ZIPs in millimeters, and Gerber fabrication sets as a ZIP. Newer versions install from **Settings > Updates**. Ordinary project ZIPs are unpacked for project conversion.
 
-Dutchman targets SolidCraft 0.60 by default and supports targets down to 0.18.2. Files written for the default target need SolidCraft 0.60 or newer to open. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
+Dutchman targets SolidCraft 0.69 by default and supports targets down to 0.18.2. Files written for the default target need SolidCraft 0.69 or newer to open. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
 
 
 A design Dutchman can't finish reading is stopped after 20 minutes with no progress (60 in all); in a Fusion `.f3z` archive it's left out and named, and the rest converts. Set `DUTCHMAN_DESIGN_TIME_LIMIT` to more minutes to give a large design longer.
@@ -300,4 +302,4 @@ The plugin opens one Fusion, Inventor, SolidWorks, Solid Edge, FreeCAD, or downl
 | A very large assembly or long history | Up to what SolidCraft allows a plugin ([details](docs/solidcraft-plugin.md#the-memory-ceiling)) | Yes |
 | A full failure report file and the problem-report steps | Report text in the message | Yes |
 
-Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.69. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, choose **Match installed SolidCraft (0.60 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.
+Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. The newest known release is 0.78. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, choose **Match installed SolidCraft (0.69 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.

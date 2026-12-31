@@ -895,6 +895,8 @@ fn the_plugin_path_never_reads_the_std_clock() {
         "dutchman-core/src/package.rs",
         // Runs a board module as a process, which the plugin cannot start.
         "dutchman-core/src/module.rs",
+        // Starts programs, which the plugin cannot do either.
+        "dutchman-core/src/program_start.rs",
         // Compiled out on wasm.
         "dutchman-solidcraft/src/drawing.rs",
         "dutchman-solidcraft/src/compare.rs",
@@ -1257,6 +1259,7 @@ fn readable_assembly_summary_includes_all_omissions() {
         placed: 4,
         unplaced: [("Spacer".to_owned(), 3)].into(),
         left_out: vec![dutchman_core::LeftOutGroup {
+            part_without_file: None,
             file: Some("Plate".to_owned()),
             reason: "not found".to_owned(),
             stage: dutchman_core::Stage::Input,

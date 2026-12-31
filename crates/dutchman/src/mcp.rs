@@ -544,7 +544,7 @@ fn tools() -> Value {
     );
     all.insert(
         "timeout".to_owned(),
-        json!({"type": "integer", "minimum": 1, "description": "Seconds one file may take before it is stopped and reported as failed (default 900)."}),
+        json!({"type": "integer", "minimum": 1, "description": "Seconds one file may take before it is stopped and reported as failed (default 1800)."}),
     );
     all.insert(
         "max_memory_mb".to_owned(),
@@ -592,7 +592,7 @@ fn tools() -> Value {
             "name": "read_report",
             "description": "Read a saved per-file conversion report without decoding or converting. Returns the full dutchman.convert/1 report plus loss_groups by code and stage, including feature outcomes, placements, and verification when recorded. LOCAL USE ONLY: like convert and inspect, this reply contains private names and paths; keep it out of remote assistants and public reports. Anonymous diagnostic tools remain anonymous.",
             "inputSchema": {"type": "object", "properties": {
-                "input": {"type": "string", "description": "Absolute path of a .sc design (reads its adjacent <stem>.report.json), .report.json, or .failed.json. The original and design need not exist."}
+                "input": {"type": "string", "description": "Absolute path of a .sc design (reads its adjacent <stem>.report.json, or an older <stem>.failed.json when absent), .report.json, or .failed.json. The original and design need not exist."}
             }, "required": ["input"], "additionalProperties": false},
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}
         },

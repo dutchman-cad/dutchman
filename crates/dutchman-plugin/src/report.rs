@@ -170,6 +170,10 @@ const APP_CODE: &str = "dutchman.app";
 fn app_line(report: &Report, onshape: bool) -> Option<String> {
     if onshape {
         Some(crate::notice::onshape_needs_app())
+    } else if report.completeness().is_some_and(|c| {
+        !c.parts_without_files().is_empty() && c.left_out.iter().all(|part| part.file.is_none())
+    }) {
+        None
     } else if status(report) == "Incomplete" {
         Some(crate::notice::missing_parts_need_app())
     } else {
@@ -334,7 +338,7 @@ pub(crate) fn readable(report: &Report) -> Value {
             "result": match f.status { FeatureStatus::Mapped => "Converted", FeatureStatus::NotNeeded => "Not needed", FeatureStatus::LeftOut => "Left out", FeatureStatus::Blocked => "Not supported yet" },
             "reason": f.reason.as_deref().map(crate::notice::plain)
         })).collect::<Vec<_>>()),
-        "assembly": report.completeness().map(|c| json!({"placed_parts": c.placed, "empty_parts": c.placed_empty, "unplaced_parts": c.unplaced.iter().map(|(name, count)| json!({"part": crate::notice::plain(name), "placements": count})).collect::<Vec<_>>(), "placement_summary": c.unplaced_message(), "summary": dutchman_core::Completeness::summary_headline(c.placed, c.placements(), c.placed_empty), "missing_parts": c.left_out.iter().map(|p| json!({"part": p.file.as_deref().map(crate::notice::plain), "reason": crate::notice::plain(&p.reason), "placements": p.count})).collect::<Vec<_>>()})),
+        "assembly": report.completeness().map(|c| json!({"placed_parts": c.placed, "empty_parts": c.placed_empty, "unplaced_parts": c.unplaced.iter().map(|(name, count)| json!({"part": crate::notice::plain(name), "placements": count})).collect::<Vec<_>>(), "placement_summary": c.unplaced_message(), "summary": dutchman_core::Completeness::summary_headline(c.placed, c.placements(), c.placed_empty), "missing_parts": c.left_out.iter().map(|p| json!({"part": p.file.as_deref().or(p.part_without_file.as_deref()).map(crate::notice::plain), "reason": crate::notice::plain(&p.reason), "placements": p.count})).collect::<Vec<_>>()})),
         "parts": report.parts().iter().map(|p| json!({"name": crate::notice::plain(&p.name), "shape_check": verification(&p.check), "converted_features": p.mapped, "source_features": p.total})).collect::<Vec<_>>(),
         "losses": report.losses().iter().map(|l| json!({"level": match l.severity { Severity::Info => "Info", Severity::Degraded => "Degraded", Severity::Dropped => "Dropped" }, "part_or_feature": crate::notice::plain(&l.subject), "reason": crate::notice::plain(&l.detail), "summary": crate::notice::plain(&view(l).summary), "shown_by_default": view(l).shown})).collect::<Vec<_>>()
     })
@@ -541,6 +545,35 @@ mod tests {
         assert_eq!(items.last().unwrap()["code"], "dutchman.report.truncated");
         assert_eq!(value["details"]["truncation"]["omitted_items"], 3);
         assert_eq!(value["details"]["losses"].as_array().unwrap().len(), 4099);
+    }
+
+    #[test]
+    fn pathless_parts_share_the_incomplete_message_without_asking_for_a_file() {
+        let mut report = Report::default();
+        report.set_completeness(dutchman_core::Completeness {
+            placed: 1,
+            left_out: vec![dutchman_core::LeftOutGroup {
+                file: None,
+                part_without_file: Some("Inside".into()),
+                reason: "No separate file".into(),
+                stage: dutchman_core::Stage::Input,
+                count: 3,
+            }],
+            ..Default::default()
+        });
+        let message = report.incomplete_message().unwrap();
+        assert_eq!(summary(&report), format!("Incomplete. {message}"));
+        assert!(app_line(&report, false).is_none());
+        let value = host(&report, false);
+        assert_eq!(value["details"]["result"], "Incomplete");
+        assert_eq!(
+            value["details"]["assembly"]["missing_parts"][0]["part"],
+            "Inside"
+        );
+        assert_eq!(
+            value["details"]["assembly"]["missing_parts"][0]["placements"],
+            3
+        );
     }
 
     #[test]

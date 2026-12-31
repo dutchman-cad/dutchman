@@ -332,6 +332,14 @@ pub struct StateIndex<'a> {
     /// The same evaluations by the scope that states them.
     scope_evaluations: BTreeMap<&'a str, BTreeMap<usize, Option<&'a Evaluation>>>,
     pinned_evaluations: BTreeMap<Position, Option<&'a Evaluation>>,
+    results: RefCell<BTreeMap<String, Results>>,
+}
+
+/// What [`StateIndex::read_results`] keeps of one feature.
+struct Results {
+    identity: Vec<String>,
+    made: Vec<StateBody>,
+    finals: Vec<String>,
 }
 
 struct StoredState {
@@ -408,7 +416,23 @@ impl<'a> StateIndex<'a> {
             input_evaluations,
             scope_evaluations,
             pinned_evaluations,
+            results: RefCell::new(BTreeMap::new()),
         }
+    }
+
+    /// Reads what the states around `feature` say it made, and keeps the answers of
+    /// [`Self::identity_results`], [`Self::made_by`] and [`Self::final_outputs`]. The cache of
+    /// states is bounded, so asking each of them for a whole long timeline in turn would resolve
+    /// every state again each time; asking feature by feature resolves it once.
+    pub(super) fn read_results(&self, feature: &str) {
+        let results = Results {
+            identity: self.identity_results(feature),
+            made: self.made_by(feature),
+            finals: self.final_outputs(feature),
+        };
+        self.results
+            .borrow_mut()
+            .insert(feature.to_owned(), results);
     }
 
     fn resolve(&self, evaluation: &Evaluation) -> Option<Rc<StoredState>> {
@@ -511,6 +535,9 @@ impl<'a> StateIndex<'a> {
     /// The bodies a feature's tool result names without stating any geometry for them. They
     /// prove which body the feature made, and nothing about its shape.
     pub(super) fn identity_results(&self, feature: &str) -> Vec<String> {
+        if let Some(results) = self.results.borrow().get(feature) {
+            return results.identity.clone();
+        }
         let Some(place) = self.outputs.places.get(feature) else {
             return Vec::new();
         };
@@ -535,6 +562,9 @@ impl<'a> StateIndex<'a> {
     }
 
     pub fn made_by(&self, feature: &str) -> Vec<StateBody> {
+        if let Some(results) = self.results.borrow().get(feature) {
+            return results.made.clone();
+        }
         if self.outputs.bodyless.contains(feature) {
             return Vec::new();
         }
@@ -626,6 +656,9 @@ impl<'a> StateIndex<'a> {
         Some(self.resolve(evaluation)?.state.records().clone())
     }
     pub(super) fn final_outputs(&self, feature: &str) -> Vec<String> {
+        if let Some(results) = self.results.borrow().get(feature) {
+            return results.finals.clone();
+        }
         if self.outputs.bodyless.contains(feature) {
             return Vec::new();
         }
@@ -1060,6 +1093,7 @@ fn input_topology_in(
     if state.state.records().bodies.is_empty()
         || state.state.records().bodies.len() > SAMPLED_EDGES
         || state.state.records().faces.len() > SAMPLED_EDGES
+        || state.state.records().edges.len() > SAMPLED_EDGES
     {
         return None;
     }
@@ -1169,6 +1203,24 @@ fn sample_input(state: &StoredState) -> Option<Value> {
     if edge_faces.len() > SAMPLED_EDGES {
         return None;
     }
+    // All faces incident to each vertex, including faces reached through other
+    // edges. Build this before sampling so an unread carrier cannot hide adjacency.
+    let mut vertex_faces: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (edge, beside) in &edge_faces {
+        if let Some(ends) = stored_edges
+            .get(edge.as_str())
+            .and_then(|row| row.get("ends"))
+        {
+            for at in ["start", "end"] {
+                if let Some(vertex) = ends.get(at).and_then(Value::as_str) {
+                    vertex_faces
+                        .entry(vertex)
+                        .or_default()
+                        .extend(beside.iter().copied());
+                }
+            }
+        }
+    }
     let mut sampled = Vec::new();
     let mut unsampled: BTreeSet<&str> = BTreeSet::new();
     let mut geometry_ir = CadIr::empty();
@@ -1209,6 +1261,19 @@ fn sample_input(state: &StoredState) -> Option<Value> {
                     if let Some(ends) = stored_edges.get(edge.as_str()).and_then(|e| e.get("ends"))
                     {
                         fields.insert("ends_vertices".to_owned(), ends.clone());
+                        let at = |key: &str| {
+                            ends.get(key)
+                                .and_then(Value::as_str)
+                                .and_then(|id| vertex_faces.get(id))
+                                .into_iter()
+                                .flatten()
+                                .copied()
+                                .collect::<Vec<_>>()
+                        };
+                        fields.insert(
+                            "ends_faces".to_owned(),
+                            json!({"start": at("start"), "end": at("end")}),
+                        );
                     }
                 }
                 sampled.push(sample);

@@ -87,7 +87,7 @@ struct Args {
         long,
         env = "DUTCHMAN_WEB_TIMEOUT",
         value_name = "SECONDS",
-        default_value_t = 900
+        default_value_t = dutchman::worker::DEFAULT_TIMEOUT.as_secs()
     )]
     timeout: u64,
     /// Megabytes of memory one file may hold before it is stopped and reported as failed

@@ -155,8 +155,11 @@ MCP input arguments remain local paths. There are no schema or field changes.
 ## Saved desktop and watch reports
 
 The desktop app saves each converted file's full `dutchman.convert/1` report as
-`<stem>.report.json` beside its design. Failed files save `<stem>.failed.json` in the
-output folder. Watch mode uses the same names and schema. These are the same per-file
+`<stem>.report.json` beside its design, including a design that was written but is
+incomplete (`ok: false` with `reason`). Runs without written output save
+`<stem>.failed.json` in the output folder. Readers still accept older incomplete reports
+named `.failed.json`; choosing a design checks `.report.json` first, then `.failed.json`.
+Watch mode uses the same names and schema. These are the same per-file
 reports as CLI `convert --json`, including local paths, names, and detailed losses; keep
 them local. They are not anonymous reports.
 
@@ -222,6 +225,16 @@ content and as text, with `isError` set when `ok` is false. The schema is named 
 added: none is renamed, retyped, or removed. A change that would break a reader gets a new
 version (`dutchman.convert/2`).
 
+`dutchman.convert/1` optionally adds `fusion_exporter` when a Fusion `.f3d` or `.f3z`
+conversion fails, is incomplete, or loses history steps (including steps replaced by
+finished shapes). The object contains `install_command` (`dutchman addin install fusion`)
+and `releases` (`https://github.com/dutchman-cad/dutchman-export-fusion/releases`).
+It is omitted for complete results, other formats, and a file that couldn't be opened at
+all, and may be absent from older reports. Each affected result in a batch may include it. It offers an alternative;
+it performs no download or installation. This additive field retains schema version 1.
+The text hint goes to stderr once per batch and is suppressed by `--json` and `--quiet`.
+
+
 Sketch losses describe unresolved distance operands and ambiguous curve-only coincidences
 specifically, including dimension values that match neither the line nor its finite endpoint. Cosmetic thread blockers distinguish missing diameter/pitch from historical
 faces without input surface geometry. Unspecified modeled construction, when an annotation
@@ -277,7 +290,7 @@ Batch path plans have no decoded feature estimates, so each planned root design
 contributes one unit (reported in millionths for fractional assembly work).
 For `convert-all`, the batch total also includes skipped files and planning failures,
 which count as completed when discovery finishes. The final `job.done` and `job.total`
-therefore equal the sum of the report's `converted`, `failed`, and `skipped` counts.
+therefore equal the sum of the report's `converted`, `incomplete`, `failed`, and `skipped` counts.
 Partial conversions count once, under the same outcome as in the final report.
 
 `running` is an additive, nullable object. Older workers may omit it; consumers should
@@ -362,7 +375,7 @@ report schemas and field names are unchanged.
 |---|---|
 | 0 | The design was converted with no unplaced parts and no missing geometry (`convert`) or read (`inspect`, `contents`). Other losses do not change this. `diagnose --narrow`, `--same-failure`, and `--make-report` say what their codes mean in their own schemas below. |
 | 1 | It could not be: unsupported or unreadable input, no geometry, or an output that could not be written. Partial outputs use code 3. With `--json`, the report has `"ok": false`. |
-| 3 | Partial conversion with unplaced parts or missing geometry; an output was produced and `verification.status` is `partial`. |
+| 3 | Partial conversion with missing linked parts, unplaced parts, parts without separate files, or missing geometry. Missing linked parts alone preserve the per-file JSON values. A batch returns 3 when linked parts are missing and no file failed. |
 | 2 | A usage error (unknown option, missing argument), or a memory-budget refusal. Usage errors print clap text on stderr. Memory refusals with `--json` return a failure report with `estimate` and `choices`. |
 
 Disk-full failures while saving a design return code 1. A log write failure
@@ -452,11 +465,11 @@ Explicit output paths keep their given extension. The container format stays `so
 
 | Field | Meaning |
 |---|---|
-| `ok` | `true` when the design was written with no unplaced parts and no missing geometry. An output can be written with `ok: false` and partial verification when occurrence positions could not be read; the conversion CLI returns exit code 3. See `completeness`. |
+| `ok` | `true` when the design was written with no unplaced parts, no parts without separate files, and no missing geometry. Missing linked parts alone keep `ok: true` and the existing verification status, but the conversion CLI returns exit code 3; read `missing_linked_components` and `completeness.left_out`. An output can be written with `ok: false` and partial verification when occurrence positions could not be read; the conversion CLI also returns exit code 3. See `completeness`. |
 | `estimate` | Quick pre-read estimate, including on memory refusals: `peak_bytes` and `seconds` are unsigned integers; `seconds_exact` is an additive fractional-second elapsed estimate (`seconds` is its ceiling); time bands apply to `seconds_exact`; `band` is the legacy shared heuristic (`0.5` means ±50%); `memory_band` is the separate relative RAM band and `time_band` is a relative time band or `null` when uncalibrated. `history_memory_uncertain` is `true` when history is kept and its memory is not measured well for the format (SolidWorks parts and assemblies): the peak can then be far above `peak_bytes` and `memory_band`. `band` remains the shared compatibility field; current phase models use their total-memory envelope there, while older combined models retain their heuristic. `null` when unavailable. No design is decoded; a Fusion archive's designs are read one at a time for their own directories. Calibrated on measured conversions (see [Choosing what to keep](presets.md)). Measured formats add independent read, conversion, and checking costs; other formats keep their combined heuristic. |
 | `source_version` | The version of the program that saved the input file, as `major.minor.revision` numbers, read from the file's own numeric record. Recorded for Inventor files only (the `RSeDb` database's saving-application version; the newest when a file holds several; Inventor's major number is its release year minus 1996, so `25` is 2021). Omitted for every other format and when the file states none. Only the input file's own version is recorded, never a part's or component's. This is not preflight's `scan.source_version`, which is always `null` today and is read before conversion. |
 | `threads` | `{requested, used}` records the per-part worker limit (`0`: automatic, `1`: serial) and the bounded maximum used across component slicing and SolidCraft preparation. Counts are limited by part count and available memory, and never below `1`. Present on SolidCraft writes and on assembly reads that reach component slicing, including inspection and other output formats; omitted for pre-read estimates and reads/writers with no part-worker stage. Batch entries and watch reports carry it within each conversion report. Native decoding stays serial. |
-| `solidcraft` | SolidCraft output only: `target` is the selected `x.y` minor; `found` is the discovered CLI release as `x.y.z`, or null when unavailable or not checked. `known_newest` is the newest known minor (`0.69`). `status` is `newer`, `too_old`, `older_than_target`, `older_loses_history`, `current`, or `none_found`. `older_than_target` means the installed release meets the 0.18.2 floor but is older than the selected output target; update SolidCraft or select an older target. The history status requires an older installed release and a selected target whose writer gates retain less history than newest; `current` includes older releases with no gated history loss. Included even with verification off. When `found` is null, `search` says why: `outcome` (`not_found`, or `found_no_answer` when a CLI was found but did not report its version in time) and `places`, each `{"place", "outcome"}` for `SOLIDCRAFT_CLI`, `PATH`, `beside Dutchman` and the platform's install folders (`Program Files`, `Program Files (x86)`, `per-user install folder`, `Windows registry`, `Applications`, `user Applications`, and on Linux `Flatpak`, tried only when nothing else was found), with `outcome` `unset`, `set_but_missing`, `not_found`, `found` or `used`. This local report adds each `path` and the `cli` chosen; the [anonymous report](report-anon.md) does not. An explicit target wins; otherwise the supported found or cached version capped at the default, or the support-window floor (`WINDOW_OLDEST`, currently 0.58.0) when an installed CLI cannot answer after a 3-second probe and one 15-second retry. With no CLI, the built-in default (0.60) is targeted. `target_reason` explains the selection: `explicit`, `installed_or_cached`, `cli_unreadable` (support-window floor), or `no_cli` (built-in default). |
+| `solidcraft` | SolidCraft output only: `target` is the selected `x.y` minor; `found` is the discovered CLI release as `x.y.z`, or null when unavailable or not checked. `known_newest` is the newest known minor (`0.78`). `status` is `newer`, `too_old`, `older_than_target`, `older_loses_history`, `current`, or `none_found`. `older_than_target` means the installed release meets the 0.18.2 floor but is older than the selected output target; update SolidCraft or select an older target. The history status requires an older installed release and a selected target whose writer gates retain less history than newest; `current` includes older releases with no gated history loss. Included even with verification off. When `found` is null, `search` says why: `outcome` (`not_found`, or `found_no_answer` when a CLI was found but did not report its version in time) and `places`, each `{"place", "outcome"}` for `SOLIDCRAFT_CLI`, `PATH`, `beside Dutchman` and the platform's install folders (`Program Files`, `Program Files (x86)`, `per-user install folder`, `Windows registry`, `Applications`, `user Applications`, and on Linux `Flatpak`, tried only when nothing else was found), with `outcome` `unset`, `set_but_missing`, `not_found`, `found` or `used`. This local report adds each `path` and the `cli` chosen; the [anonymous report](report-anon.md) does not. An explicit target wins; otherwise the supported found or cached version capped at the default, or the support-window floor (`WINDOW_OLDEST`, currently 0.65.0) when an installed CLI cannot answer after a 3-second probe and one 15-second retry. With no CLI, the built-in default (0.69) is targeted. `target_reason` explains the selection: `explicit`, `installed_or_cached`, `cli_unreadable` (support-window floor), or `no_cli` (built-in default). With `no_cli` nobody picked a release and none was found, so say that the written file needs SolidCraft `target` or newer; an explicit target (`--solidcraft-version x.y.z`, or `solidcraft_version` over MCP) picks an older one. |
 | `choices` | `part_positions` is `smart` (default), `last-shown`, or `first-placed`. Smart admits current poses after checking touching joints, assembly bounds, and repeated inserted designs; last-shown uses available current poses; first-placed ignores later moves. Compatibility `stored_placements` is true only for first-placed. Selected `preset` (`fast`, `standard`, or `full`) and effective `history`, `sketches`, and `joints` booleans after narrowing. `history` is false when Standard leaves history out to fit memory. These describe requested retention, not proof that every feature maps. FreeCAD output honors history only. |
 | `verify` | SolidCraft output: false when SolidCraft checking was turned off (`--no-verify`, MCP `verify: false`), true otherwise. Kept out of `choices` so it never changes when a journal entry is reused. The text reports use it to say whether an unchecked history needs checking turned back on or only a STEP export beside the file. |
 | `part_positions` | Per-conversion placement summary: `mode`, `total`, and disjoint rule counts `displayed`, `current`, `first_placed` whose sum equals `total`. `displayed` counts saved-scene poses, directly bound or derived from agreeing displayed children, which take precedence without the current-pose guards. `bound_displayed` and `derived_holders` partition `displayed`. Only bound rows are used; an absent arena supplies none. `derived_holders` counts world poses inferred bottom-up from displayed children whose estimates agree within 0.001 mm and 1e-6 rotation entries; `holder_conflicts` counts disagreements; the holder keeps its first placement. In Smart a displayed holder whose subtree would leave the grown bounds is counted under `bounds` and reverts with everything inside it, so `derived_holders` counts only holders still displayed. `fallbacks` counts `no_current_pose`, `ambiguous`, `unsupported`, `joints`, `bounds`, and `instances`. Fallback reasons can overlap for ambiguous carriers and are not a partition. Counts describe source occurrences including holders, excluding extra history representations. Smart keeps first placements for unsupported checks; bounds use conservative geometry envelopes. The matching Info note has subject `part positions`. `assumed` lists each part (not holders) whose position nothing confirms, as `{"part", "reason"}`, with `part` naming what holds it, outermost first: `identity` (the placement could not be read and the part sits at its design's origin; a Degraded loss names these), `later_pose_unused` (the file holds a later pose that was not used), or `only_stored_pose` (the stored pose is all the file holds and no joint holds the part). The last two are usually right, so an Info note names the first 20. With `first-placed`, only `identity` is listed, since that mode ignores later poses by choice. The anonymous report leaves part names out. A non-assembly read has zero counts; decode refusals may have no summary. |
@@ -479,9 +492,9 @@ Explicit output paths keep their given extension. The container format stays `so
 | `history.mapped`, `history.total` | Mapped or not-needed features, out of all but left-out ones. `mapped` counts features that needed nothing, such as component inserts and joints, so it isn't a count of editable features. |
 | `history.features[].source`, `category`, `upstream`, `reason_raw` | Present only on a feature SolidCraft itself refused when it replayed the history. `source` is `solidcraft`; `reason` then reads `SolidCraft refused feature "X": ...` without SolidCraft's internal site number, and `reason_raw` keeps the original text. For a fillet or chamfer too wide for the faces beside its edges, `reason` says so in plain words, with the largest size that fits when SolidCraft reports one. `category` is `solidcraft-refused` for a refusal not yet recognized, or a specific name such as `fillet-overflows-neighboring-face` (the blend is larger than the neighboring faces; older reports spell it `fillet-overflows-neighbouring-face`). `upstream` is the link to the SolidCraft issue that tracks a known category, else `null`. Absent for Dutchman's own mapping limits. |
 | `history.parts` | For an assembly written as SolidCraft components: each part's history, in the order written. `name`; `status` and `reason` as in `verification` (`not_applicable` when the part has no source features, else `flattened` with its first blocker, including features held only in its design layer, `partial`, `unverified` or `verified`; the design's own independent sketches, listed as `<design> independent sketches`, are `not_applicable` when SolidCraft checks the design: they have no bodies to compare, and the final opening check replays them; without that check they are `unverified`, saying why). The design-level `unverified`, `partial` and `flattened` reasons name the parts concerned, grouped by reason, listing at most 3 names per reason and 3 reasons, and counting the rest; `mapped`, `total`, `rebuilt`, `needing`, `reapplied`, and `unchecked` as in `history`. A part placed several times is listed once. Absent for a single part. |
-| `completeness` | For an assembly or a single design with unreadable local occurrence positions: `placed` counts placements with geometry and assembly holders of children; `placed_empty` counts placements of leaf parts with no bodies. Empty leaves no longer inflate `placed`. `unplaced` maps part names to occurrence counts whose positions were assumed or could not be decoded, including children that depend on such a parent. These do not count in `placed` or `placed_empty`. `placements` is `placed + placed_empty + sum(unplaced values) + sum(left_out.count)`. Such conversions use `verification.status: "partial"` with a plain explanation; `ok` is `false` when parts are unplaced, even though output was written. Counts include every recorded placement through placed sub-assemblies, each as often as placed. `left_out` lists those not placed by cause, most first: `file` (the file placed, or `null`), `reason`, `stage`, and `count`. Absent for a single part without unreadable local occurrences. For a flattened single design, overlapping reader counts use the largest count under `Local components with unreadable positions`; this is a conservative count because the reader cannot bind those carriers to distinct occurrences. Decoded bodies absent from every written component occurrence appear in `left_out` at stage `map`, counted once per body, with loss code `dutchman/assembly.bodies-without-occurrences`. |
+| `completeness` | For an assembly or a single design with unreadable local occurrence positions: `placed` counts placements with geometry and assembly holders of children; `placed_empty` counts placements of leaf parts with no bodies. Empty leaves no longer inflate `placed`. `unplaced` maps part names to occurrence counts whose positions were assumed or could not be decoded, including children that depend on such a parent. These do not count in `placed` or `placed_empty`. `placements` is `placed + placed_empty + sum(unplaced values) + sum(left_out.count)`. Such conversions use `verification.status: "partial"` with a plain explanation; `ok` is `false` when parts are unplaced, even though output was written. Counts include every recorded placement through placed sub-assemblies, each as often as placed. `left_out` lists those not placed by cause, most first: `file` (the file placed, or `null`), `reason`, `stage`, and `count`. A SolidWorks placement without a path also has `part_without_file` (the part name); it makes the result partial, unlike a referenced file that was not supplied. Absent for a single part without unreadable local occurrences. For a flattened single design, overlapping reader counts use the largest count under `Local components with unreadable positions`; this is a conservative count because the reader cannot bind those carriers to distinct occurrences. Decoded bodies absent from every written component occurrence appear in `left_out` at stage `map`, counted once per body, with loss code `dutchman/assembly.bodies-without-occurrences`. |
 | `missing_linked_components` | Present only when the design places linked or inserted components whose designs the file doesn't contain: `count` (how many), `names` (up to 200 known component names in source order; empty when unknown), `designs` (up to 200 distinct known designs in source order, each with `name` and complete `copies` count), `design_count` (the number of distinct known designs before the cap), and `message`, the same sentence as the Dropped `linked components` loss, such as "2 linked components aren't in this file (Pin, Bracket). In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it". It is set even when the design's own bodies make no assembly and `completeness` is absent; such a result is never `verified`, and the command line, the app card and the batch line call it incomplete. |
-| `reason` | Present when `ok` is `false` and there is no `error`: the conversion wrote output but is incomplete. `stage` (`project`), `kind` (`incomplete`), `code`, and `message`. `code` is `unplaced_parts` (parts whose archive positions could not be read) or `missing_linked_components` (linked components that are not in the file; `message` is the `missing_linked_components` sentence, followed by the unplaced-parts sentence when both apply). The app's "Error: …" line in a message to support shows this `code`, never `unknown`. |
+| `reason` | Present when `ok` is `false` and there is no `error`: the conversion wrote output but is incomplete. `stage` (`project`, `write`, or `input`), `kind` (`incomplete`), `code`, and `message`. `code` is `parts_without_files` (SolidWorks parts without separate files, at stage `input`), `missing_geometry` (at stage `write`), `unplaced_parts` (parts whose archive positions could not be read), or `missing_linked_components` (linked components that are not in the file; `message` is the `missing_linked_components` sentence, followed by the unplaced-parts sentence when both apply). The app's "Error: …" line in a message to support shows this `code`, never `unknown`. |
 | `joints` | For an assembly whose joints were written: how many of each kind, `{"revolute": 5, "rigid": 1}` (kinds `revolute`, `slider`, `rigid`). Grounded joints count as `rigid`, fixing their occurrence to the design at its stored placement. Absent when none were. |
 | `names` | Every name the conversion met, sorted: the paths and folders it read from, and the names the design gives its parts, components, bodies, features, sketches, parameters, and properties. For tools that take names out of a report before it is shared (the anonymous report does); absent when there were none. |
 | `losses` | What did not survive intact. `level` is `Info` (no effect on geometry), `Degraded` (carried in a weaker form) or `Dropped` (left out). `code` is a stable cadmpeg or Dutchman loss code when available, else `null`; `subject` says what was affected; `message` is for people. `stage` and `upstream` say where it arose (below). `summary` is one plain sentence for the person who opens the design: what is missing or different and, when there is something to do, what to do; for a note without a plain sentence it is the `message`. `shown_by_default` is `false` for notes that change nothing the person sees (records STEP has no place for, a placement statistic or any other count of nothing); the app, plugin, and command line leave those out of their default view, and the app's Details, and keep them in the saved full log or behind `--verbose`. Every note stays in `losses`, and `code`, `subject`, and `message` are unchanged. |
@@ -675,7 +688,7 @@ change replay order: the neutral ordinal controls it.
 SolidCraft version presentation uses minors: `solidcraft.target` and
 `solidcraft.known_newest` now contain `x.y` strings (for example, `"0.50"`), changing their
 previous `x.y.z` representation. `solidcraft.found` keeps the full CLI release (for example,
-`"0.44.0"`). Status comparisons use minors, so all 0.69 patches are current; 0.70 is newer
+`"0.44.0"`). Status comparisons use minors, so all 0.78 patches are current; 0.79 is newer
 and 0.17 is too old. Patch-sensitive writer gates and the internal 0.18.2 verification
 floor remain unchanged. Explicit `solidcraft_version` inputs still accept `x.y.z` for
 precise gate control.
@@ -813,7 +826,7 @@ For older targets, `history.features[].reason` says
 `needs SolidCraft 0.25 patch 1 or newer (target 0.18)` (with the actual target), and the history
 line explains the blocker. `--solidcraft-version x.y.z` selects the target on `convert`,
 `convert-all`, and `watch`; it must be at least 0.18.2. By default the found verification
-CLI's version is used, even with `--no-verify`, else the default (currently 0.60). The supported rolling 14-day window is currently 0.58–0.69;
+CLI's version is used, even with `--no-verify`, else the default (currently 0.69). The supported rolling 14-day window is currently 0.67–0.78;
 older targets down to 0.18.2 retain the existing feature simplifications.
 When a written coil or flat entry-recess tip uses the newer mapping, the history line
 includes the actual target, such as `target SolidCraft 0.25 patch 1`. No new report fields are added. Counterbore and countersink holes use an explicit flat tip
@@ -879,6 +892,19 @@ SolidWorks assembly reports use `input.format: "solidworks_assembly"` and
 external occurrences left out and configuration fallbacks.
 When no referenced part can be read, `error.message` names up to three distinct part files,
 followed by `...` if there are more; repeated placements do not repeat the file name.
+
+A SolidWorks placement without a file path is recorded separately from a referenced file
+that was not supplied. Reading such parts saved inside the assembly (virtual components)
+is not supported yet. When output is produced, `ok` is `false`, `verification.status` is
+`partial`, and the CLI exits 3. `parts_without_files` contains `message` and `parts`;
+each part has `name` and `placements`. The message names up to three parts, counts the
+rest, and also names missing referenced files when both cases occur. Repeated placements
+of a part share one entry and its placement count. Suppressed components do not count.
+The corresponding `completeness.left_out` groups carry `part_without_file`, the part's
+name, instead of treating it as an unnamed missing file. These are additive fields in
+schema version 1. A conversion that only lacks referenced files returns exit 3 when it
+produces output; supplying those files can complete it. Its JSON fields stay unchanged,
+including `ok: true` when nothing else makes the result partial.
 
 A failed file always names what stopped it: `error.message`, `error.stage`, `error.kind`, and a
 reason code in `error.code`. A converter that stopped without a report says how: for example
@@ -1011,6 +1037,7 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `completeness.left_out[]` | object | One omitted group. | For each omitted group. |
 | `completeness.left_out[].count` | unsigned integer | Omitted placement count. | For each omitted group. |
 | `completeness.left_out[].file` | string or null | Referenced file. | For each omitted group. |
+| `completeness.left_out[].part_without_file` | string | Part name when the placement has no separate file to supply. | Only for SolidWorks placements without a path. |
 | `completeness.left_out[].reason` | string | Reason omitted. | For each omitted group. |
 | `completeness.left_out[].stage` | string | Stage of omission. | For each omitted group. |
 | `completeness.placed` | unsigned integer | Placements with geometry. | When assembly completeness is recorded. |
@@ -1087,6 +1114,14 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `losses[].subject` | string | Affected feature or component. | For every loss. |
 | `losses[].summary` | string | Plain display summary. | For every loss. |
 | `losses[].upstream` | string or null | Upstream owner. | For every loss. |
+| `open_surfaces` | array of objects | Source sheet bodies written beside solid geometry, grouped once per part. | Only for parts holding both kinds. |
+| `open_surfaces[]` | object | One part's informational surface note. | For each affected part. |
+| `open_surfaces[].code` | string | Stable code `geometry/source-open-surfaces`. | For each affected part. |
+| `open_surfaces[].part` | string | Part name, with the part-file prefix when available. | For each affected part. |
+| `open_surfaces[].count` | unsigned integer | Number of source sheet bodies, independent of placement count. | For each affected part. |
+| `open_surfaces[].names` | array of strings | Source surface body names, or stable body identities when unnamed. | For each affected part. |
+| `open_surfaces[].classification` | string | `source_body_kind`: classification uses the effective source model's `BodyKind::Sheet`. | For each affected part. |
+| `open_surfaces[].message` | string | Same named, counted explanation as the text report's Info note. | For each affected part. |
 | `missing_geometry` | object | Faces or bodies of the source that the written design lacks; see [Missing geometry](#missing-geometry). | When the result lacks source geometry. |
 | `missing_geometry.message` | string | What is missing, in words. | With `missing_geometry`. |
 | `missing_geometry.parts` | array of objects | What is missing from each part. | With `missing_geometry`. |
@@ -1112,6 +1147,12 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `missing_linked_components.message` | string | Explanation and next step. | When missing links are recorded. |
 | `missing_linked_components.names` | array of strings | Missing component names. | When missing links are recorded. |
 | `mode` | string | history, partial_history, or import. | When an outcome is recorded. |
+| `parts_without_files` | object | Parts without separate files, which make the result partial. | When such SolidWorks placements are left out. |
+| `parts_without_files.message` | string | Explanation naming up to three parts and counting the rest, plus missing referenced files when present. | When parts without files are recorded. |
+| `parts_without_files.parts` | array of objects | All distinct named parts without files. | When parts without files are recorded. |
+| `parts_without_files.parts[]` | object | One part without a separate file. | For each such part. |
+| `parts_without_files.parts[].name` | string | Part name. | For each such part. |
+| `parts_without_files.parts[].placements` | unsigned integer | Placements left out for this part. | For each such part. |
 | `names` | array of strings | Sorted source names seen during conversion. | When names were recorded. |
 | `note` | string | Result explanation that is neither an error nor a loss. | When the writer supplies a result note. |
 | `ok` | boolean | Whether the design was written without unplaced parts. | Always in a successful report. |
@@ -1364,7 +1405,7 @@ Files beyond the 10,000-file cap receive failure reports. Split larger batches i
 separate folders of at most 10,000 files and run each folder separately.
 
 ```json
-{"schema": "dutchman.convert-all/1", "ok": false, "converted": 1, "failed": 1, "skipped": 1,
+{"schema": "dutchman.convert-all/1", "ok": false, "converted": 1, "incomplete": 0, "failed": 1, "skipped": 1,
  "skipped_by_extension": {"txt": 1}, "skipped_revisions": [], "resumed": 0,
  "results": [ {"schema": "dutchman.convert/1", "ok": true, "input": {"path": "part.f3d", "format": "fusion_archive"}, "output": {"path": "part.sc", "format": "solidcraft/23"}, "elapsed_ms": 412},
               {"schema": "dutchman.convert/1", "ok": false, "input": {"path": "empty.f3d", "format": "fusion_archive"}, "error": {"stage": "map", "message": "The design has no solids or surfaces to convert."}, "elapsed_ms": 96} ]}
@@ -1394,8 +1435,34 @@ counts older numbered saves and files in the folders searched that are not in a 
 converted and not reported one by one, and `skipped_by_extension` counts them by extension
 (lower case; `none`, or `other` for one that is not 1–8 letters and digits). `resumed` counts
 the files whose reports came from `--journal` rather than a new conversion. `ok` is `true` only
-when no conversions failed, including when there was nothing to convert. The exit
-code is then 0, else 1; skipped files do not count as failures.
+when no conversions failed, including when there was nothing to convert.
+
+`incomplete` is an added unsigned count of written designs with missing linked parts that
+still have per-file `ok: true`. They do not count in `converted` or `failed`. Each result
+keeps its existing `ok`, verification status, `missing_linked_components`, and
+`completeness` values. This includes native archive contents and project ZIP members.
+The text line says `incomplete` and gives the missing-part count and known names.
+For two complete files and one assembly missing a linked part, `converted` is `2`,
+`incomplete` is `1`, `failed` is `0`, and batch `ok` stays `true`.
+The CLI exits `3` when `incomplete` is positive and no file failed, or `0` when both
+counts are zero. A failed file keeps the usual failure exit code (`1`, or `2` for a
+memory-budget refusal), even when another file is incomplete. Skipped files do not count
+as failures. Results with per-file `ok: false` keep counting under `failed`.
+
+With `--journal`, unchanged incomplete reports are reused without changing their values
+or converting the files again; they still count under `incomplete`. Each journal line
+keeps `sources` beside the unchanged per-file `report`: `project` and `also` record the
+search options, `roots` records search folders, and `files` maps used linked paths to
+`[size_bytes, modified_seconds, modified_nanoseconds]` (time since the Unix epoch).
+`missing` records filenames not found.
+`unknown` marks dependencies we cannot identify or check. A changed or removed linked
+file, a missing filename appearing in the search folders, or changed search options
+converts only the affected assemblies again. Unrelated files do not affect reuse.
+Missing names share a lazy folder index for the run, with the part finder's name rules
+and search limits. Unknown names, unreadable folders, or a search limit prevent reuse.
+ZIP members use the original archive's path, size, and modification time, together with
+the member path, rather than the temporary extraction path. Older journal records without
+this tracking are converted again.
 
 When explicitly named files share an output name, the first keeps that name and
 later inputs get `-2`, `-3`, and so on before the extension. For example,
@@ -1699,7 +1766,7 @@ per completed attempt. There is no enclosing array or final batch report. Each o
 | Field | Meaning |
 |---|---|
 | `schema` | `"dutchman.watch-event/1"` |
-| `event` | `"converted"`, `"failed"` or `"skipped"` |
+| `event` | `"converted"`, `"failed"`, or `"skipped"` |
 | `path` | Input path relative to the inbox, using platform path separators |
 | `elapsed_ms` | Milliseconds spent converting and publishing this result |
 | `message` | Empty on success; the error or skip reason otherwise |
@@ -1713,7 +1780,10 @@ For example:
 
 An existing unrelated destination produces `skipped`; its nested report describes the
 staged conversion, while `event` describes publication. Successful reports name the final
-output path and are also saved as `<stem>.report.json`; failed reports are saved as
+output path and are also saved as `<stem>.report.json`. Incomplete written designs and
+their reports are published under those same names. Plain watch output says `incomplete`;
+for compatibility, its JSON event follows the nested report's `ok` (`converted` or `failed`),
+and that report explains the written output and missing items. Reports without written output are saved as
 `<stem>.failed.json`, always under the output folder. Reports include `elapsed_ms`.
 Ignored files, unsettled uploads, and previously recorded hashes emit no event.
 The private `.dutchman-watch.json` state has schema `dutchman.watch-state/1`, an `inbox`
@@ -1842,9 +1912,11 @@ Live diagnostics are opt-in on CLI `convert`, `convert-all`, and `watch`, MCP `c
 and `convert_all`, and the desktop app. See [locations and sharing](troubleshooting.md#diagnostic-logs-for-unfinished-runs).
 `--diagnostics-default` creates a unique UTC timestamp file in the platform's diagnostic
 folder, retaining 50 logs, including legacy time-only names. Automatic names include the
-Dutchman version and `running`, then change to `converted`, `failed`, or `stopped` after all
+Dutchman version and `running`, then change to `converted`, `incomplete`, `failed`, or `stopped` after all
 writers close. A crash or rename failure leaves `running`; a rename failure never changes
-the conversion result. `--diagnostics PATH` appends to an explicit file without retention
+the conversion result. Written but incomplete designs use `_incomplete.jsonl`; a run
+with any failure without output uses `_failed.jsonl`. Older `_failed.jsonl` logs remain
+available in the app's log review and copy controls. `--diagnostics PATH` appends to an explicit file without retention
 or renaming. Reusing an older version's log gives an advisory version notice.
 MCP uses `diagnostics_default: true` or `diagnostics: "/absolute/path/run.jsonl"`.
 
@@ -1863,6 +1935,11 @@ conversion's start. A batch/watch log interleaves conversions; group by `file` a
 | `member_classified` | `member` (the same salted id as member rows); `ms` (total preparation duration); `nested_scan_ms` (member expansion and nested scanning); `layers_ms` (layer classification and merging); `metadata_ms` (reference metadata extraction). All durations are milliseconds. |
 | `phase` | `phase` (fixed category); `event`: `start` or `finish`; `ms` (0 at start, elapsed duration at finish); `bytes` (source container length, not inflated bytes). |
 | `end` | `error` (anonymous failure facts, or null on success); `ok` (boolean); `stage` last reached; `losses` (code-to-count object); `repeated_losses` (total extra occurrences of identical losses); `member_decodes` (member-id-to-start-count object); `redecoded` (sum of starts after each member's first start). |
+
+For an incomplete written design, `end.error` takes its categories from `reason`, with
+`kind: "incomplete"` and an added `code`: `parts_without_files`, `missing_geometry`,
+`unplaced_parts`, or `missing_linked_components` (unknown codes become `other`). It never
+includes the reason's message or names. Existing failure fields are unchanged.
 
 `end.error` contains `stage` (failure stage, or null if unavailable), `kind` (fixed error
 category, or `other`), `findings` (cadmpeg check-code counts), and `curve_kinds` (counts of
@@ -2695,8 +2772,9 @@ reports. Flattened verification always gives Geometry only.
 First reason uses the failure message, otherwise the first `blocked` or
 `left_out` feature reason, excluding downstream notes (including “after the
 first” and “follows … blocker”), then the verification reason or first loss.
-When both success and failure sidecars name the same input, the newest sidecar
-wins; equal timestamps choose the last report in path order. Other duplicate
+When `.report.json` and `.failed.json` sidecars name the same input, the newest sidecar
+wins, including older incomplete reports saved as `.failed.json`; equal timestamps
+choose the last report in path order. Other duplicate
 input paths follow the same rule. Unreadable or unrecognized reports stop the
 export with an error. Reads skip symbolic links and are bounded to 32 directory
 levels, 100,000 entries, 10,000 reports, 64 MiB per report, and 256 MiB in total.
@@ -2946,6 +3024,12 @@ with the existing `subject: "joints"`. Each note identifies the joint and drive
 position, and the drive name or id when available, even if the joint connectors
 cannot resolve. No report fields are added.
 
+Joint mapping notes in losses with `subject: "joints"` identify a named source joint
+as `joint "Latch pivot"`. Unnamed or blank-named joints keep the one-based number
+(`joint 1`); duplicate names include both (`joint "Latch pivot" (joint 2)`). Names
+containing quotes or line breaks are escaped. This changes note text only, with no
+new fields or schema version.
+
 Alibre geometry conversion reports `alibre/history.not-supported` as a degraded
 loss only when no history rows are written: the geometry is retained, but feature
 history, sketches, and parameters are not transferred. When datums, parameters and
@@ -3158,6 +3242,11 @@ vertex). Each sampled input edge gains `ends_vertices`, the vertex ids at its `s
 `variable fillets` and carry `history/fillet-construction-unresolved`. No report schema
 version changes.
 
+Sampled input edges also carry `ends_faces`, an object with `start` and `end`
+arrays of face ids incident to each end vertex. These include faces reached
+through other edges at that vertex and support bounded edge names with named
+ends. This is additive projected-history data; report schemas are unchanged.
+
 `history.features[].fillet_order_evidence` is optional for two-offset fillets:
 `schema convention` identifies order established by CADIR's forward-loop or first-face-set
 convention; `none` means it was not established. Absent when that proof was not attempted.
@@ -3214,6 +3303,28 @@ the CLI option for byte, time, feature count, and decoder resource budget stops.
 Byte and feature observations can be lower bounds after an early stop. Decoder
 resource diagnostics are retained, including fixed limits that CLI options
 cannot raise. No fields or reason codes change.
+
+### Open surfaces beside solids
+
+`open_surfaces` lists sheet bodies written beside a part's solid geometry. The matching
+`Info` note in `losses` uses code `geometry/source-open-surfaces` and stage `write`.
+The text report names the part, the surface count, and every surface body. Repeated
+placements name the part once. This is a note about retained geometry: it does not change
+`ok`, verification, or the exit code, and it does not remove or reposition any body.
+Parts containing only sheets keep their existing wording and do not gain this note.
+
+`classification: "source_body_kind"` means the effective source model, after existing
+source-marked hidden/suppressed filtering, identifies the surfaces as `BodyKind::Sheet`.
+Bodies without faces are not counted. Names fall back to stable body identities when the
+source supplies none. Generic bodies whose kind is undecided keep today's reporting;
+Dutchman does not infer a sheet from its size, appearance, or lack of volume, or claim that
+it was intentional.
+
+A source `Solid` that is written or opens as an open surface is a separate fault. It keeps
+`geometry/solid-written-open` and/or `missing_geometry.parts[].open_solids`; it is never
+counted here. SolidCraft's opened-body measurements still decide whether solids survived
+intact, as described below. The new field is additive within `dutchman.convert/1` and each
+successful `dutchman.convert-all/1` result.
 
 ### Missing geometry
 

@@ -310,6 +310,8 @@ pub struct Report {
     completeness: Option<Completeness>,
     /// Parts whose written geometry lacks something the source has, one entry per part.
     missing_geometry: Vec<MissingGeometry>,
+    /// Source sheet bodies written beside solids, once per part.
+    open_surfaces: Vec<OpenSurfaces>,
     /// The check the writer gave, before anything missing made it partial.
     written_check: Option<Check>,
     joints: std::collections::BTreeMap<String, u64>,
@@ -342,6 +344,8 @@ pub struct Completeness {
 pub struct LeftOutGroup {
     /// The file they place, by name, when they name one.
     pub file: Option<String>,
+    /// The part's name when no separate file can be supplied for these placements.
+    pub part_without_file: Option<String>,
     /// Why they are left out.
     pub reason: String,
     /// The stage they were lost at.
@@ -351,6 +355,66 @@ pub struct LeftOutGroup {
 }
 
 impl Completeness {
+    /// Parts whose placements name no separate file, grouped across repeated placements.
+    pub fn parts_without_files(&self) -> std::collections::BTreeMap<String, u64> {
+        let mut parts = std::collections::BTreeMap::<String, u64>::new();
+        for group in &self.left_out {
+            if let Some(name) = &group.part_without_file {
+                let count = parts.entry(name.clone()).or_default();
+                *count = count.saturating_add(group.count);
+            }
+        }
+        parts
+    }
+
+    /// Shared explanation for placements that cannot be recovered by supplying a file.
+    pub fn parts_without_files_message(&self) -> Option<String> {
+        const NAMED: usize = 3;
+        let parts = self.parts_without_files();
+        if parts.is_empty() {
+            return None;
+        }
+        let mut shown: Vec<String> = parts
+            .iter()
+            .take(NAMED)
+            .map(|(name, count)| {
+                format!(
+                    "{name} ({count} placement{})",
+                    if *count == 1 { "" } else { "s" }
+                )
+            })
+            .collect();
+        if parts.len() > shown.len() {
+            shown.push(format!("{} more", parts.len().saturating_sub(shown.len())));
+        }
+        let mut message = format!(
+            "The assembly is missing {} part{} without a separate file: {}. Reading parts saved inside an assembly is not supported yet.",
+            parts.len(),
+            if parts.len() == 1 { "" } else { "s" },
+            crate::join_list(&shown, crate::Conjunction::And),
+        );
+        let files: std::collections::BTreeSet<&str> = self
+            .left_out
+            .iter()
+            .filter(|group| group.stage == Stage::Input && group.part_without_file.is_none())
+            .filter_map(|group| group.file.as_deref())
+            .collect();
+        if !files.is_empty() {
+            let mut shown: Vec<String> =
+                files.iter().take(NAMED).map(|s| (*s).to_owned()).collect();
+            if files.len() > shown.len() {
+                shown.push(format!("{} more", files.len().saturating_sub(shown.len())));
+            }
+            message.push_str(&format!(
+                " The assembly also needs {} part file{}: {}. Supply the referenced files beside the assembly or in the project folder.",
+                files.len(),
+                if files.len() == 1 { "" } else { "s" },
+                crate::join_list(&shown, crate::Conjunction::And),
+            ));
+        }
+        Some(message)
+    }
+
     /// Shared text headline using the report's disjoint placement counts.
     pub fn summary_headline(placed: u64, placements: u64, empty: u64) -> String {
         if placed == placements && empty == 0 {
@@ -407,6 +471,38 @@ impl Completeness {
     /// Whether every placement has geometry or holds child placements.
     pub fn is_complete(&self) -> bool {
         self.placed_empty == 0 && self.left_out.is_empty() && self.unplaced.is_empty()
+    }
+}
+
+/// Source sheet bodies written beside at least one source solid. This is an observation,
+/// not a geometry loss, and says nothing about whether the surfaces were intentional.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenSurfaces {
+    /// The part's name, independent of how often an assembly places it.
+    pub part: String,
+    /// Source body names, or their stable body identities when unnamed.
+    pub names: Vec<String>,
+}
+
+impl OpenSurfaces {
+    /// Stable informational code, distinct from `geometry/solid-written-open`.
+    pub const CODE: &'static str = "geometry/source-open-surfaces";
+
+    /// What the person opening the design needs to know.
+    pub fn message(&self) -> String {
+        let n = self.names.len();
+        let names: Vec<String> = self
+            .names
+            .iter()
+            .map(|name| format!("\"{name}\""))
+            .collect();
+        format!(
+            "{n} open surface{} {} written beside the solid geometry of part \"{}\": {} (marked as sheets in the source).",
+            if n == 1 { "" } else { "s" },
+            if n == 1 { "is" } else { "are" },
+            self.part,
+            crate::join_list(&names, crate::Conjunction::And),
+        )
     }
 }
 
@@ -1225,8 +1321,36 @@ impl Report {
         self.refused_commands.last()
     }
 
+    /// Records the source sheets written beside a solid, once per part, without changing
+    /// completeness, verification, or the exit status. Repeated placements share this note.
+    pub fn record_open_surfaces(&mut self, surfaces: OpenSurfaces) {
+        if surfaces.names.is_empty() || self.open_surfaces.contains(&surfaces) {
+            return;
+        }
+        self.saw(&surfaces.part);
+        for name in &surfaces.names {
+            self.saw(name);
+        }
+        self.push_coded_at(
+            Stage::Write,
+            Severity::Info,
+            format!("part \"{}\"", surfaces.part),
+            OpenSurfaces::CODE,
+            surfaces.message(),
+        );
+        self.open_surfaces.push(surfaces);
+    }
+
+    /// The source sheets written beside solids, grouped by part rather than placement.
+    pub fn open_surfaces(&self) -> &[OpenSurfaces] {
+        &self.open_surfaces
+    }
+
     /// Records every loss of `other`, after this report's own.
     pub fn append(&mut self, other: Report) {
+        for surfaces in other.open_surfaces {
+            self.record_open_surfaces(surfaces);
+        }
         self.missing_geometry
             .extend(other.missing_geometry.iter().cloned());
         self.refused_commands
@@ -1277,12 +1401,25 @@ impl Report {
         }
         self.source_error_total += other.source_error_total;
         self.source_errors.extend(other.source_errors);
-        self.losses.extend(other.losses);
+        self.losses.extend(
+            other
+                .losses
+                .into_iter()
+                .filter(|loss| loss.code.as_deref() != Some(OpenSurfaces::CODE)),
+        );
         self.names.extend(other.names);
     }
 
     /// Records every loss of `other` under `prefix` (`part.ipt: …`), after this report's own.
     pub fn append_prefixed(&mut self, other: Report, prefix: &str) {
+        for mut surfaces in other.open_surfaces {
+            if surfaces.part != prefix && !surfaces.part.is_empty() {
+                surfaces.part = format!("{prefix}: {}", surfaces.part);
+            } else {
+                surfaces.part = prefix.to_owned();
+            }
+            self.record_open_surfaces(surfaces);
+        }
         for missing in &other.missing_geometry {
             let name = if missing.name == prefix || missing.name.is_empty() {
                 prefix.to_owned()
@@ -1343,11 +1480,16 @@ impl Report {
                 label: format!("{prefix}: {}", error.label),
                 ..error
             }));
-        self.losses
-            .extend(other.losses.into_iter().map(|loss| Loss {
-                subject: format!("{prefix}: {}", loss.subject),
-                ..loss
-            }));
+        self.losses.extend(
+            other
+                .losses
+                .into_iter()
+                .filter(|loss| loss.code.as_deref() != Some(OpenSurfaces::CODE))
+                .map(|loss| Loss {
+                    subject: format!("{prefix}: {}", loss.subject),
+                    ..loss
+                }),
+        );
         self.names.extend(other.names);
     }
 
@@ -1402,12 +1544,19 @@ impl Report {
             .as_ref()
             .and_then(Completeness::unplaced_message);
         let geometry = self.missing_geometry_message();
-        if unplaced.is_none() && geometry.is_none() {
+        let without_files = self
+            .completeness
+            .as_ref()
+            .and_then(Completeness::parts_without_files_message);
+        if unplaced.is_none() && geometry.is_none() && without_files.is_none() {
             return None;
         }
         // The missing designs are the larger cause: say so first.
         let links = self.missing_links.as_ref().map(|(_, why)| why.clone());
-        let said: Vec<String> = [links, unplaced, geometry].into_iter().flatten().collect();
+        let said: Vec<String> = [links, without_files, unplaced, geometry]
+            .into_iter()
+            .flatten()
+            .collect();
         Some(said.join(" "))
     }
 
@@ -1612,6 +1761,7 @@ impl Report {
                 .any(|group| &group.reason == why)
             {
                 completeness.left_out.push(LeftOutGroup {
+                    part_without_file: None,
                     file: None,
                     reason: why.clone(),
                     stage: Stage::Decode,
@@ -1653,6 +1803,76 @@ impl Report {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn source_surfaces_are_named_counted_and_do_not_make_a_verified_part_partial() {
+        let mut report = Report::default();
+        report.record_open_surfaces(OpenSurfaces {
+            part: "Box".into(),
+            names: Vec::new(),
+        });
+        assert!(report.open_surfaces().is_empty());
+        assert!(report.losses().is_empty());
+        report.set_outcome(Outcome {
+            mode: Mode::Import,
+            check: Check::Verified,
+            features: Vec::new(),
+        });
+        report.record_open_surfaces(OpenSurfaces {
+            part: "Box and sheets".into(),
+            names: vec!["Layout sheet".into(), "Cutting sheet".into()],
+        });
+        assert!(report.incomplete_message().is_none());
+        assert_eq!(report.outcome().unwrap().check, Check::Verified);
+        let note = &report.losses()[0];
+        assert_eq!(note.severity, Severity::Info);
+        assert_eq!(note.code.as_deref(), Some(OpenSurfaces::CODE));
+        assert!(note.detail.contains("2 open surfaces are written beside"));
+        assert!(note.detail.contains("Box and sheets"));
+        assert!(note.detail.contains("Layout sheet"));
+        assert!(note.detail.contains("Cutting sheet"));
+        assert_eq!(report.open_surfaces()[0].names.len(), 2);
+        assert!(plain_surface_note_is_shown(note));
+    }
+
+    fn plain_surface_note_is_shown(note: &Loss) -> bool {
+        crate::plain_view(
+            note.severity,
+            note.code.as_deref(),
+            &note.subject,
+            &note.detail,
+        )
+        .shown
+    }
+
+    #[test]
+    fn source_surface_notes_survive_both_merges_and_group_seven_placements() {
+        for prefix in [None, Some("part.step")] {
+            let mut report = Report::default();
+            for _ in 0..7 {
+                let mut part = Report::default();
+                part.record_open_surfaces(OpenSurfaces {
+                    part: "Box and sheets".into(),
+                    names: vec!["Layout sheet".into()],
+                });
+                match prefix {
+                    Some(prefix) => report.append_prefixed(part, prefix),
+                    None => report.append(part),
+                }
+            }
+            assert_eq!(report.open_surfaces().len(), 1);
+            assert_eq!(report.losses().len(), 1);
+            assert!(report.losses()[0]
+                .detail
+                .contains("1 open surface is written beside"));
+            let part = &report.open_surfaces()[0].part;
+            let expected = prefix.map_or_else(
+                || "Box and sheets".to_owned(),
+                |prefix| format!("{prefix}: Box and sheets"),
+            );
+            assert_eq!(part, &expected);
+        }
+    }
 
     #[test]
     fn missing_inserted_designs_are_named_one_each_with_one_summary() {

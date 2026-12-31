@@ -4,9 +4,12 @@ Thank you for helping. Dutchman converts native CAD files into SolidCraft design
 native files is done by [cadmpeg](https://github.com/cadmpeg/cadmpeg). Bug reports, small
 synthetic test files and pull requests are all welcome.
 
+[@raykholo](https://github.com/raykholo) maintains Dutchman and decides what is merged; see [MAINTAINERS.md](MAINTAINERS.md).
+
 ## Where to start
 
-Open a pull request when you're ready. For a bigger change, a short comment on the issue first
+Issues aren't assigned or claimed here, so there's no need to ask for one: open a pull request
+when you're ready. For a bigger change, a short comment on the issue first
 helps avoid two people building the same thing; it isn't a reservation.
 
 Pick a CAD program below, then an unchecked item on its parent issue, and open a pull
@@ -144,6 +147,7 @@ Before you open a pull request, run the checks CI runs (`.github/workflows/ci.ym
 scripts/solidcraft-window.sh --print
 python3 scripts/check-version-gates.py --base HEAD
 python3 scripts/check-test-accept.py
+python3 scripts/check-release-blockers.py
 python3 scripts/check-doc-anchors.py
 python3 -m unittest discover -s scripts/tests -v
 cargo fmt --all --check
@@ -178,8 +182,8 @@ error line, with a link.
 All of these except `wasm` run on the pull request itself, under similar conditions, when its
 base is a release branch (`release-*`), when it changes `.github/`, a script CI uses, `Cargo.lock`,
 or any `Cargo.toml`, or when it has the `ci-full` label. Adding that label starts CI again on
-the same commit, and later pushes keep running them while it stays. Use it when you expect trouble in
-one of them. Other labels start no CI run and leave the results you have.
+the same commit, and later pushes keep running them while it stays. On a pull request from a fork, a
+maintainer starts it (the `CI full` workflow). Use it when you expect trouble in one of them. Other labels start no CI run and leave the results you have.
 
 Platform code means added or removed lines that touch platform conditions, process
 spawning, or Windows-relevant path or file handling, the listed platform modules, and Windows
@@ -317,12 +321,12 @@ When the run finishes, download its `screenshots-<number or ref>` artifact from 
 (or `gh run download <run id>`), then attach the images to the pull request yourself. The
 workflow posts nothing.
 
-`solidcraft_target_default_screenshots` captures the 0.60 target choices and installation
+`solidcraft_target_default_screenshots` captures the 0.69 target choices and installation
 warning at 1280×800 in both themes and English/German locale settings. Its
 `solidcraft-target.md` artifact compares the locales side by side; the SolidCraft controls
 currently use English text in both locales. The target selector exposes its full displayed
-label to accessibility queries. The general preview uses SolidCraft 0.60 for the current
-release case; the 0.50 window capture checks the warning about losing feature history.
+label to accessibility queries. The general preview uses SolidCraft 0.60 for the case
+without a notice; the 0.50 window capture checks the warning about losing feature history.
 
 ### Testing interrupted conversions
 
@@ -357,6 +361,26 @@ passed only on the retry does not fail the run, but it is listed in the job summ
 week. `scripts/known-failing.txt` lists tests that are red on main (one `crate::module::tests::name`
 per line, with the reason in a comment); they do not eject a pull request from the merge queue,
 though pull request runs still fail on them. Remove the line when the test is fixed.
+
+Mark a known release-blocking test with
+`#[ignore = "0.7-blocker #1234: One plain sentence explaining the failure."]`.
+The issue number and reason are required. Markers are checked even under platform
+conditions. Run the ignored test explicitly with
+`cargo test -p <crate> <test_filter> -- --ignored`; keep normal CI from using
+`--include-ignored`.
+
+`python3 scripts/check-release-blockers.py --tag v0.7.0` refuses blockers for that
+version or any earlier version (a minor version means patch zero). Without `--tag`,
+it checks marker syntax only. `--list --json` prints the inventory for a PR body.
+Release promotion also stops on every open issue labeled `0.7-blocker` (the label of the
+version being released). It checks the tagged sources before selecting artifacts, including
+on dry runs, which use the workspace version and never publish. An approved known
+issue can ship using `--allow-file scripts/release-blockers-allowed.txt`; each line
+must be `#1234: Reason to ship`, with `//` for comments. An entry that matches no
+blocker is only pointed out. To allow an issue after the tag exists, merge its line to main and
+start the release again from there: `gh workflow run release.yml -f tag=vX.Y.Z`. A rerun of the
+old run still uses the old list; a closed issue counts in a rerun too.
+Malformed markers always fail, including allowed issues.
 
 ### Use CI-built binaries instead of building locally
 

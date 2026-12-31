@@ -304,7 +304,7 @@ fn cut_history(model: &mut Model, number: usize) -> Result<(), PastTheEnd> {
         };
         doomed.push(Member::Feature(feature.id.clone()));
     }
-    release_finished_shape(&mut ir, &definition).map_err(&refuse)?;
+    release_finished_shape(&mut ir, &definition).map_err(refuse)?;
     let mut editor = ir
         .edit(&Strictness::default())
         .map_err(|why| refuse(why.to_string()))?;

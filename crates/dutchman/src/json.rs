@@ -323,6 +323,9 @@ pub fn developer_detail(loss: &Value) -> bool {
 
 /// Stable priority for missing and open bodies; reasons remain attached to each note.
 pub fn body_priority(loss: &Value) -> u8 {
+    if loss.get("code").and_then(Value::as_str) == Some(dutchman_core::OpenSurfaces::CODE) {
+        return 0;
+    }
     let subject = loss
         .get("subject")
         .and_then(Value::as_str)
@@ -381,7 +384,7 @@ pub fn loss_line(loss: &Value, verbose: bool) -> (String, bool) {
             return (format!("{}: {}", field("level"), view.summary), true);
         }
     }
-    let (message, cut) = if verbose {
+    let (message, cut) = if verbose || field("code") == dutchman_core::OpenSurfaces::CODE {
         (field("message").to_owned(), false)
     } else {
         first_sentence(field("message"))
@@ -698,6 +701,8 @@ pub fn error(schema: &str, input: Value, error: &Error) -> Value {
             fields.insert("curve_kinds".into(), json!(facts.curve_kinds));
         }
     }
+    // The advice depends on the kind, which is only known now.
+    crate::fusion_advice::annotate(&mut report);
     report
 }
 
@@ -717,6 +722,7 @@ pub fn failure_at(
         "error": {"message": message, "stage": stage.id(), "upstream": upstream},
     });
     crate::identity::add(&mut report);
+    crate::fusion_advice::annotate(&mut report);
     report
 }
 
@@ -731,6 +737,7 @@ pub fn ensure_reason(report: &mut Value) {
     let unplaced = unplaced_message(report);
     let missing = missing_links_message(report);
     let geometry = missing_geometry_message(report);
+    let without_files = parts_without_files_message(report);
     let Some(fields) = report.as_object_mut() else {
         return;
     };
@@ -743,7 +750,7 @@ pub fn ensure_reason(report: &mut Value) {
         if let Some(why) = missing {
             // Linked components absent from the file are the cause; its sentence already
             // carries the count and what to do.
-            let message = [Some(why), unplaced, geometry]
+            let message = [Some(why), without_files, unplaced, geometry]
                 .into_iter()
                 .flatten()
                 .collect::<Vec<_>>()
@@ -765,12 +772,28 @@ pub fn ensure_reason(report: &mut Value) {
             if let (Some(placed), Some(placements)) = (count("placed"), count("placements")) {
                 message = format!("{placed} of {placements} parts placed: {message}");
             }
+            if let Some(without_files) = without_files {
+                message = format!("{message} {without_files}");
+            }
             if let Some(geometry) = geometry {
                 message = format!("{message} {geometry}");
             }
             fields.insert(
                 "reason".into(),
                 json!({"stage": "project", "kind": "incomplete", "code": "unplaced_parts",
+                       "message": message}),
+            );
+            return;
+        }
+        if let Some(why) = without_files {
+            let message = [Some(why), geometry]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
+            fields.insert(
+                "reason".into(),
+                json!({"stage": "input", "kind": "incomplete", "code": "parts_without_files",
                        "message": message}),
             );
             return;
@@ -934,11 +957,39 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
     }
     if let Some(completeness) = report.completeness() {
         out.insert("completeness".to_owned(), completeness_json(completeness));
+        if let Some(message) = completeness.parts_without_files_message() {
+            let parts: Vec<Value> = completeness
+                .parts_without_files()
+                .into_iter()
+                .map(|(name, placements)| json!({"name": name, "placements": placements}))
+                .collect();
+            out.insert(
+                "parts_without_files".to_owned(),
+                json!({"message": message, "parts": parts}),
+            );
+        }
     }
     if let Some((count, message)) = report.missing_links() {
         out.insert(
             "missing_linked_components".to_owned(),
             json!({"count": count, "message": message, "names": report.missing_link_names(), "designs": report.missing_link_designs().iter().map(|(name, copies)| json!({"name": name, "copies": copies})).collect::<Vec<_>>(), "design_count": report.missing_link_design_count()}),
+        );
+    }
+    if !report.open_surfaces().is_empty() {
+        out.insert(
+            "open_surfaces".to_owned(),
+            json!(report
+                .open_surfaces()
+                .iter()
+                .map(|part| json!({
+                    "code": dutchman_core::OpenSurfaces::CODE,
+                    "part": part.part,
+                    "count": part.names.len(),
+                    "names": part.names,
+                    "classification": "source_body_kind",
+                    "message": part.message(),
+                }))
+                .collect::<Vec<_>>()),
         );
     }
     if let Some(message) = report.missing_geometry_message() {
@@ -995,12 +1046,16 @@ pub fn completeness_json(completeness: &Completeness) -> Value {
         .left_out
         .iter()
         .map(|group| {
-            json!({
-                "file": group.file,
-                "reason": group.reason,
-                "stage": group.stage.id(),
-                "count": group.count,
-            })
+            let mut fields = Map::from_iter([
+                ("file".to_owned(), json!(group.file)),
+                ("reason".to_owned(), json!(group.reason)),
+                ("stage".to_owned(), json!(group.stage.id())),
+                ("count".to_owned(), json!(group.count)),
+            ]);
+            if let Some(name) = &group.part_without_file {
+                fields.insert("part_without_file".to_owned(), json!(name));
+            }
+            Value::Object(fields)
         })
         .collect();
     json!({
@@ -1036,6 +1091,11 @@ pub fn missing_links_message(report: &Value) -> Option<String> {
         .or_else(|| inserted_designs_message(report))
 }
 
+/// Whether a written design lacks linked parts; shared by single and batch conversion.
+pub fn has_missing_linked_parts(report: &Value) -> bool {
+    missing_links_message(report).is_some() || missing_parts_message(report).is_some()
+}
+
 /// Plain explanation shared by CLI and app results.
 pub fn unplaced_message(report: &Value) -> Option<String> {
     let unplaced = report.pointer("/completeness/unplaced")?.as_object()?;
@@ -1062,17 +1122,29 @@ pub fn missing_geometry_message(report: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Why a written design is incomplete: parts without a place, or missing geometry.
+/// Parts saved without a separate file that Dutchman could read.
+pub fn parts_without_files_message(report: &Value) -> Option<String> {
+    report
+        .pointer("/parts_without_files/message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// Why a written design is incomplete: unreadable parts, positions, or geometry.
 pub fn incomplete_message(report: &Value) -> Option<String> {
-    let said: Vec<String> = [unplaced_message(report), missing_geometry_message(report)]
-        .into_iter()
-        .flatten()
-        .collect();
+    let said: Vec<String> = [
+        parts_without_files_message(report),
+        unplaced_message(report),
+        missing_geometry_message(report),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     (!said.is_empty()).then(|| said.join(" "))
 }
 
 /// Names the parts an assembly was written without, when nothing else makes it incomplete: a
-/// part file that was not supplied. The exit code stays 0, so the text has to say it.
+/// part file that was not supplied. The CLI returns exit code 3 and preserves the JSON fields.
 pub fn missing_parts_message(report: &Value) -> Option<String> {
     const NAMED: usize = 5;
     if incomplete_message(report).is_some() || missing_links_message(report).is_some() {
@@ -1187,7 +1259,9 @@ pub fn completeness_lines(report: &Value) -> Vec<String> {
     for cause in causes.iter().take(CAUSES_SHOWN) {
         let field = |key: &str| cause.get(key).and_then(Value::as_str);
         let times = cause.get("count").and_then(Value::as_u64).unwrap_or(1);
-        let file = field("file").unwrap_or("(no file)");
+        let file = field("file")
+            .or_else(|| field("part_without_file"))
+            .unwrap_or("(no file)");
         let reason = field("reason").unwrap_or("");
         // The reason usually starts with the file's name; say it once.
         let reason = reason
@@ -1897,8 +1971,81 @@ pub fn solidcraft_line(report: &Value) -> Option<String> {
 /// SolidCraft's release download page, shared by desktop and CLI notices.
 pub const SOLIDCRAFT_DOWNLOAD: &str = "https://github.com/tangency-labs/solidcraft/releases";
 
+/// Where a person reads a report, which decides how they pick an older SolidCraft.
+#[derive(Clone, Copy)]
+pub enum Reader {
+    CommandLine,
+    Desktop,
+    Web,
+}
+
+/// Which SolidCraft the written file takes, in one line: the default target's release when no
+/// SolidCraft was found and none was picked; or, for a target older than 0.69, the first step
+/// that 0.69 would keep editable, when a step's reason says so.
+pub fn release_notice(report: &Value, reader: Reader) -> Option<String> {
+    solidcraft_line(report)?;
+    let target = report.pointer("/solidcraft/target")?.as_str()?;
+    if report
+        .pointer("/solidcraft/target_reason")
+        .and_then(Value::as_str)
+        == Some("no_cli")
+    {
+        let choose = match reader {
+            Reader::CommandLine => {
+                "For an older SolidCraft, add --solidcraft-version x.y.z (0.18.2 or newer)."
+            }
+            // One line in the desktop's results column.
+            Reader::Desktop => "For an older one, change Target SolidCraft.",
+            Reader::Web => {
+                "For an older SolidCraft, enter it as Target SolidCraft version on the upload page."
+            }
+        };
+        return Some(format!(
+            "This file needs SolidCraft {target} or newer. {choose}"
+        ));
+    }
+    let named = dutchman_solidcraft::SolidCraftVersion::V0_69_0;
+    if report_target_version(target)? >= named {
+        return None;
+    }
+    let needs = format!("SolidCraft {} or newer", named.minor());
+    let step = report
+        .pointer("/history/features")?
+        .as_array()?
+        .iter()
+        .find(|step| {
+            step.get("reason")
+                .and_then(Value::as_str)
+                .is_some_and(|reason| reason.contains(&needs))
+        })?
+        .get("name")?
+        .as_str()?;
+    Some(format!("{needs} would keep the step \"{step}\" editable."))
+}
+
 /// A non-blocking notice using the same report values in the CLI and desktop.
 pub fn solidcraft_notice(report: &Value) -> Option<String> {
+    solidcraft_notice_for(report, Reader::CommandLine)
+}
+
+/// [`solidcraft_notice`], worded for where it is read.
+pub fn solidcraft_notice_for(report: &Value, reader: Reader) -> Option<String> {
+    let release = release_notice(report, reader);
+    match (version_notice(report), release) {
+        // The step says which history a newer SolidCraft keeps; the general line adds nothing.
+        (Some(_), Some(release))
+            if report.pointer("/solidcraft/status").and_then(Value::as_str)
+                == Some("older_loses_history") =>
+        {
+            Some(release)
+        }
+        (Some(general), Some(release)) => Some(format!("{general} {release}")),
+        (general, release) => general.or(release),
+    }
+}
+
+/// What is wrong, or could be better, about the installed SolidCraft.
+fn version_notice(report: &Value) -> Option<String> {
     solidcraft_line(report)?;
     if report
         .pointer("/solidcraft/target_reason")
@@ -1975,6 +2122,7 @@ pub fn conversion_choices(report: &mut Value, input: &Path, options: &crate::Con
         // Beside `choices`, not in it: `choices` is the key a journal entry is reused by.
         fields.insert("verify".to_owned(), json!(!options.no_verify));
     }
+    crate::fusion_advice::annotate(report);
 }
 
 /// The shared estimate representation; null means it could not be pre-read.
@@ -2067,6 +2215,23 @@ pub fn onshape_fetch(result: &crate::onshape::Result<crate::onshape::FetchReport
 #[allow(clippy::indexing_slicing)]
 mod tests {
     #[test]
+    fn source_surface_names_stay_visible_in_compact_reports_even_with_periods() {
+        let mut report = Report::default();
+        report.record_open_surfaces(dutchman_core::OpenSurfaces {
+            part: "Box and sheets".into(),
+            names: vec!["Sheet A. B".into(), "Sheet C".into()],
+        });
+        let report = Value::Object(success(CONVERT, input(Path::new("part.step")), &report));
+        let lines = loss_lines(&listed_losses(&report, false), false);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].0.contains("Sheet A. B"));
+        assert!(lines[0].0.contains("Sheet C"));
+        assert!(grouped_lines(&report)
+            .iter()
+            .any(|line| line.contains("Sheet C")));
+    }
+
+    #[test]
     fn full_conversion_report_fields_match_documentation() {
         use dutchman_core::*;
         use std::collections::BTreeSet;
@@ -2075,6 +2240,10 @@ mod tests {
         // file, installed evaluator, network, or machine-dependent discovery.
         let mut report = Report::default();
         report.set_result_note("Synthetic conversion");
+        report.record_open_surfaces(OpenSurfaces {
+            part: "Test".into(),
+            names: vec!["Layout surface".into()],
+        });
         report.board_bodies = Some("file".into());
         report.board_summary = Some("One synthetic component".into());
         report.board_mask = Some("flat".into());
@@ -2117,7 +2286,8 @@ mod tests {
             placed_empty: 0,
             unplaced: BTreeMap::new(),
             left_out: vec![LeftOutGroup {
-                file: Some("linked.ipt".into()),
+                part_without_file: Some("Saved inside".into()),
+                file: None,
                 reason: "Not included".into(),
                 stage: Stage::Project,
                 count: 1,
@@ -2172,7 +2342,7 @@ mod tests {
         });
         let mut full = Value::Object(success(CONVERT, input(Path::new("test.ipt")), &report));
         full["output"] = json!({"path":"test.sc","format":"solidcraft/23"});
-        full["solidcraft"] = solidcraft_values(Some(Default::default()), Some("0.60.0".into()));
+        full["solidcraft"] = solidcraft_values(Some(Default::default()), Some("0.69.0".into()));
         full["choices"] = placement_choices(
             &crate::ConvertOptions::default(),
             crate::ConvertOptions::default().choices(),
@@ -2327,7 +2497,7 @@ mod tests {
         let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
         let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
         let newer = format!("{major}.{}.0", minor + 1);
-        let newer_notice = format!("Found SolidCraft {newer}, newer than the supported range {range}. Designs are written for 0.60 and open fine in {newer}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.");
+        let newer_notice = format!("Found SolidCraft {newer}, newer than the supported range {range}. Designs are written for 0.69 and open fine in {newer}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.");
         let old_notice = |found| {
             format!("Found SolidCraft {found}, older than the supported range {range}. Install SolidCraft in that range and choose its solidcraft-cli.")
         };
@@ -2346,6 +2516,15 @@ mod tests {
             (Some("0.67.0"), "current", None),
             (Some("0.68.0"), "current", None),
             (Some("0.69.0"), "current", None),
+            (Some("0.70.0"), "current", None),
+            (Some("0.71.0"), "current", None),
+            (Some("0.72.1"), "current", None),
+            (Some("0.73.0"), "current", None),
+            (Some("0.74.0"), "current", None),
+            (Some("0.75.0"), "current", None),
+            (Some("0.76.0"), "current", None),
+            (Some("0.77.0"), "current", None),
+            (Some("0.78.0"), "current", None),
             (Some("0.17.9"), "too_old", Some(old_17.as_str())),
             (Some("0.18.1"), "too_old", Some(old_18.as_str())),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
@@ -2375,7 +2554,7 @@ mod tests {
         assert_eq!(report["solidcraft"]["status"], "older_than_target");
         assert!(solidcraft_notice(&report)
             .unwrap()
-            .contains("older than 0.60"));
+            .contains("older than 0.69"));
     }
 
     #[test]
@@ -2449,9 +2628,67 @@ mod tests {
     }
 
     #[test]
+    fn a_file_for_no_solidcraft_says_which_release_it_needs_once() {
+        let report = |found: Option<&str>, reason: &str| {
+            let mut solidcraft = solidcraft_values(None, found.map(str::to_owned));
+            solidcraft["target_reason"] = json!(reason);
+            json!({"solidcraft": solidcraft})
+        };
+        let [major, minor] = dutchman_solidcraft::DEFAULT_SOLIDCRAFT;
+        let needs = format!("This file needs SolidCraft {major}.{minor} or newer.");
+        for (reader, choose) in [
+            (Reader::CommandLine, "--solidcraft-version"),
+            (Reader::Desktop, "change Target SolidCraft"),
+            (Reader::Web, "Target SolidCraft version"),
+        ] {
+            let notice = solidcraft_notice_for(&report(None, "no_cli"), reader).unwrap();
+            assert_eq!(notice.matches(&needs).count(), 1, "{notice}");
+            assert!(notice.contains(choose), "{notice}");
+            assert!(!notice.contains('\n'), "{notice}");
+        }
+        for (found, reason) in [
+            (Some("0.69.0"), "installed_or_cached"),
+            (None, "explicit"),
+            (Some("0.70.0"), "explicit"),
+        ] {
+            assert_eq!(
+                release_notice(&report(found, reason), Reader::CommandLine),
+                None
+            );
+        }
+        // A failed conversion wrote no file.
+        let mut failed = report(None, "no_cli");
+        failed["error"] = json!({"message": "cannot read"});
+        assert_eq!(solidcraft_notice(&failed), None);
+    }
+
+    #[test]
+    fn an_older_target_names_the_first_step_069_would_keep_editable() {
+        let older = |found: Option<&str>, reason: &str| {
+            json!({"solidcraft": solidcraft_values(Some("0.60.0".parse().unwrap()), found.map(str::to_owned)),
+                "history": {"features": [
+                    {"name": "Block", "status": "mapped", "reason": null},
+                    {"name": "Wall", "status": "blocked", "reason": reason},
+                    {"name": "Rim", "status": "blocked",
+                        "reason": "after the first blocking feature"}]}})
+        };
+        let reason = "no sheet; needs SolidCraft 0.69 or newer";
+        let named = "SolidCraft 0.69 or newer would keep the step \"Wall\" editable.";
+        assert_eq!(
+            solidcraft_notice(&older(None, reason)).as_deref(),
+            Some(named)
+        );
+        assert_eq!(
+            solidcraft_notice(&older(Some("0.60.0"), reason)).as_deref(),
+            Some(named)
+        );
+        assert_eq!(solidcraft_notice(&older(None, "not mapped yet")), None);
+    }
+
+    #[test]
     fn older_than_target_notice_reads_a_minor_target() {
         let report = json!({"solidcraft": {
-            "target": "0.60", "found": "0.52.0", "status": "older_than_target"
+            "target": "0.69", "found": "0.52.0", "status": "older_than_target"
         }});
         assert!(solidcraft_notice(&report).is_some(), "report={report}");
     }
@@ -2482,7 +2719,7 @@ mod tests {
             solidcraft_values(None, Some("0.26.0".into()))["target"],
             "0.26"
         );
-        assert_eq!(solidcraft_values(None, None)["target"], "0.60");
+        assert_eq!(solidcraft_values(None, None)["target"], "0.69");
         for to in [
             crate::OutputFormat::Freecad,
             crate::OutputFormat::Fcstd,
@@ -2828,6 +3065,7 @@ mod tests {
             placed_empty: 0,
             unplaced: Default::default(),
             left_out: vec![dutchman_core::LeftOutGroup {
+                part_without_file: None,
                 file: Some("pin.ipt".to_owned()),
                 reason: "pin.ipt: not found at its stored path".to_owned(),
                 stage: Stage::Input,
@@ -2890,6 +3128,7 @@ mod tests {
             placed_empty: 13,
             unplaced: Default::default(),
             left_out: vec![dutchman_core::LeftOutGroup {
+                part_without_file: None,
                 file: Some("pin.ipt".into()),
                 reason: "not found".into(),
                 stage: Stage::Input,

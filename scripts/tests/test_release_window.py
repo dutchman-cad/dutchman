@@ -7,6 +7,8 @@ import json
 
 ROOT = Path(__file__).resolve().parents[2]
 GATE = "github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'"
+# Restarts the release itself, so it has to run while a release window is open.
+RUNS_DURING_RELEASES = 'release-retry.yml'
 
 
 def evaluate(expression, context):
@@ -147,8 +149,18 @@ class ReleaseWindowTests(unittest.TestCase):
                 text = path.read_text()
                 if scheduled_jobs(text) is not None:
                     scheduled.append(path.name)
-                    self.assertEqual(unguarded_jobs(text), [])
+                    if path.name != RUNS_DURING_RELEASES:
+                        self.assertEqual(unguarded_jobs(text), [])
         self.assertTrue(scheduled, "must discover scheduled workflows")
+
+    def test_the_one_workflow_that_runs_during_releases_stays_small(self):
+        text = (ROOT / '.github/workflows' / RUNS_DURING_RELEASES).read_text()
+        jobs = scheduled_jobs(text)
+        self.assertEqual(list(jobs), ['retry'])
+        self.assertRegex(jobs['retry'], r'(?m)^    runs-on: ubuntu-latest$')
+        self.assertRegex(jobs['retry'], r'(?m)^    timeout-minutes: 10$')
+        self.assertNotIn('cargo', text)
+        self.assertEqual(jobs['retry'].count('run:'), 1)
 
     def test_entry_jobs_and_status_jobs_require_gates(self):
         text = """on:

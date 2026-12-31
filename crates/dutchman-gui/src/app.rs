@@ -220,6 +220,7 @@ struct PrivateAttachment {
 /// Dutchman Convert's window.
 pub struct App {
     activity_open: bool,
+    fusion_exporter_dismissed: Option<String>,
     sent_report_bundle: Option<tempfile::TempDir>,
     design_inbox: Option<std::sync::mpsc::Receiver<PathBuf>>,
     sent_design: Option<crate::send_to_app::Design>,
@@ -306,6 +307,9 @@ pub struct App {
     sender: Sender<Message>,
     /// A one-line notice, such as an app that could not be opened.
     notice: Option<String>,
+    /// Which SolidCraft the last run's files need, above their results: nothing is wrong, so it
+    /// is no [`Self::notice`].
+    release_note: Option<String>,
     /// A neutral one-line note, such as files dropped during a conversion; cleared on Convert.
     note: Option<String>,
     has_app: bool,
@@ -433,6 +437,27 @@ fn drop_is_supported(path: &Path) -> bool {
             || dutchman::batch::extension_of(path) == "zip";
     }
     true
+}
+
+/// What a finished file's report says about SolidCraft.
+#[derive(Debug, PartialEq, Eq)]
+enum SolidCraftNote {
+    /// Only which release the file needs, or which would keep more of it.
+    Release(String),
+    /// Something about the installed SolidCraft to act on.
+    Problem(String),
+}
+
+fn solidcraft_note(report: &Value) -> Option<SolidCraftNote> {
+    use dutchman::json::{release_notice, solidcraft_notice_for, Reader};
+    let whole = solidcraft_notice_for(report, Reader::Desktop)?;
+    Some(
+        if release_notice(report, Reader::Desktop).as_ref() == Some(&whole) {
+            SolidCraftNote::Release(whole)
+        } else {
+            SolidCraftNote::Problem(whole)
+        },
+    )
 }
 
 /// The line for dropped files and folders that were left out of the list.
@@ -859,6 +884,11 @@ impl App {
             doctor: None,
             onshape: crate::onshape::Panel::new(&cc.egui_ctx).restore_settings(stored.as_ref()),
             fusion_export: crate::fusion_export::Panel::new(),
+            fusion_exporter_dismissed: stored
+                .as_ref()
+                .and_then(|value| value.get("fusion_exporter_dismissed"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             intake: crate::paste::Inbox::new(),
             output_picker: Box::new(|sender, ctx| worker::pick(Pick::Output, sender, ctx)),
             files_picker: Box::new(|sender, ctx| worker::pick(Pick::Files, sender, ctx)),
@@ -898,6 +928,7 @@ impl App {
             messages,
             sender,
             notice: None,
+            release_note: None,
             note: None,
             has_app: platform::has_solidcraft_app(),
             checker: dutchman_solidcraft::usable_cli(&checking_with),
@@ -1754,6 +1785,22 @@ impl App {
         self.estimate_key = None;
     }
 
+    /// Frozen exporter guide/card states for headless UI checks and screenshots.
+    #[cfg(feature = "test-support")]
+    pub fn preview_fusion_exporter(&mut self, state: dutchman::addins::State, guide: bool) {
+        self.updater.addins = crate::addins_panel::Panel::preview(
+            vec![(dutchman::addins::Program::Fusion, state)],
+            None,
+            Vec::new(),
+        );
+        self.fusion_exporter_dismissed = None;
+        if guide {
+            self.updater
+                .addins
+                .preview_guide(self.found_version.clone());
+        }
+    }
+
     /// Shows `text` as the Designs summary and drops any plan still being made, for screenshots
     /// of files that do not exist on this machine.
     #[cfg(feature = "test-support")]
@@ -1870,7 +1917,7 @@ impl App {
         let job = job.clone();
         let job = self.retry_job(job);
         self.pending = Some(PendingRun {
-            options: self.options.clone(),
+            options: self.run_options(),
             kind: RunKind::Retry {
                 job: Box::new(job),
                 index: job_index,
@@ -2199,7 +2246,7 @@ impl App {
         let Some(out_dir) = self.out_dir.clone() else {
             return;
         };
-        let options = self.options.clone();
+        let options = self.run_options();
         if self.replace_choice.is_none() {
             let files = dutchman::batch::collisions(&self.inputs, &out_dir, &options);
             if !files.is_empty() {
@@ -2227,6 +2274,7 @@ impl App {
         self.refresh_blocked_checker();
         self.batch_report_saved = None;
         self.notice = None;
+        self.release_note = None;
         self.diagnostic_stopped = false;
         self.diagnostic_path = None;
         // A retry keeps its run's salt: the other rows' ids stay as they were given.
@@ -2526,7 +2574,7 @@ impl App {
         job.search.models_dir = Some(folder);
         let job = job.clone();
         Some(PendingRun {
-            options: self.options.clone(),
+            options: self.run_options(),
             kind: RunKind::Retry {
                 job: Box::new(self.retry_job(job)),
                 index: job_index,
@@ -2737,8 +2785,10 @@ impl App {
                         }
                         continue;
                     }
-                    if let Some(notice) = dutchman::json::solidcraft_notice(&report) {
-                        self.notice = Some(notice);
+                    match solidcraft_note(&report) {
+                        Some(SolidCraftNote::Release(note)) => self.release_note = Some(note),
+                        Some(SolidCraftNote::Problem(notice)) => self.notice = Some(notice),
+                        None => {}
                     }
                     self.ai_prompts.remove(&(self.offset + index));
                     // A file ended by Stop did not fail: it was not finished.
@@ -2756,8 +2806,8 @@ impl App {
                             row.report = None;
                         } else {
                             if let Some((path, stamp)) = report
-                                .get("ok")
-                                .filter(|ok| **ok == Value::Bool(true))
+                                .as_object()
+                                .filter(|_| dutchman::saved_report::output_written(&report))
                                 .and_then(|_| report.pointer("/output/path"))
                                 .and_then(Value::as_str)
                                 .map(PathBuf::from)
@@ -2765,7 +2815,7 @@ impl App {
                             {
                                 self.written.insert(path, stamp);
                             }
-                            row.status = if report.get("ok") == Some(&Value::Bool(true)) {
+                            row.status = if dutchman::saved_report::output_written(&report) {
                                 Status::Converted
                             } else {
                                 Status::Failed
@@ -2788,6 +2838,16 @@ impl App {
                     self.batch_report_finished = self.inputs.iter().any(|path| path.is_dir())
                         && self.rows.iter().any(|row| row.report.is_some());
                     if let Some(path) = self.diagnostic_path.clone() {
+                        let incomplete = self.row_logs.iter().any(|(index, log)| {
+                            log == &path
+                                && self
+                                    .rows
+                                    .get(*index)
+                                    .and_then(|row| row.report.as_ref())
+                                    .is_some_and(|report| {
+                                        dutchman::diagnostics::result_name(report) == "incomplete"
+                                    })
+                        });
                         let failed = self.row_logs.iter().any(|(index, log)| {
                             log == &path
                                 && self
@@ -2799,6 +2859,8 @@ impl App {
                             "stopped"
                         } else if failed {
                             "failed"
+                        } else if incomplete {
+                            "incomplete"
                         } else {
                             "converted"
                         };
@@ -3240,6 +3302,19 @@ impl App {
         if self.updater.windows(ctx, can_restart, self.header_bottom) {
             self.activity_open = true;
         }
+        if self.updater.addins.guide_window(
+            ctx,
+            self.onshape_locale,
+            checking_with(self.options.solidcraft.as_ref()),
+        ) {
+            self.updater.close_settings();
+            self.report_row = self.rows.iter().position(|row| {
+                row.report
+                    .as_ref()
+                    .is_some_and(dutchman::fusion_advice::needed)
+            });
+            self.reveal_report = true;
+        }
         // Usage statistics go out only while every kind of work is idle.
         let idle = !self.running()
             && self.diagnosis.is_none()
@@ -3576,6 +3651,19 @@ impl App {
         }
     }
 
+    /// The options a run converts with. With the target on Automatic and no SolidCraft found,
+    /// no release is passed on: nobody picked one, and the report says which one the file takes.
+    fn run_options(&self) -> ConvertOptions {
+        let mut options = self.options.clone();
+        if self.automatic_target
+            && self.found_version.is_none()
+            && !dutchman_solidcraft::version_timed_out(&checking_with(options.solidcraft.as_ref()))
+        {
+            options.solidcraft_version = None;
+        }
+        options
+    }
+
     fn solidcraft_report(&self) -> Value {
         serde_json::json!({"solidcraft": dutchman::json::solidcraft_values(
             self.options.solidcraft_version, self.found_version.clone())})
@@ -3605,7 +3693,8 @@ impl App {
             (None, true) => "not found".into(),
             (None, false) => "SolidCraft not found".into(),
         };
-        let notice = dutchman::json::solidcraft_notice(&report);
+        let notice =
+            dutchman::json::solidcraft_notice_for(&report, dutchman::json::Reader::Desktop);
         if theme::header_button_with(ui, egui::Button::new(RichText::new(label).color(color)))
             .on_hover_text(notice.unwrap_or_else(|| {
                 crate::i18n::current_text(crate::i18n::Text::SolidCraftTargetAndInstalledVersion)
@@ -3792,7 +3881,7 @@ impl App {
                 row.job = Some(job.clone());
             }
             self.pending = Some(PendingRun {
-                options: self.options.clone(),
+                options: self.run_options(),
                 kind: RunKind::Retry {
                     job: Box::new(job),
                     index,
@@ -3818,7 +3907,9 @@ impl App {
             .default_width(480.0)
             .show(ctx, |ui| {
                 let report = self.solidcraft_report();
-                if let Some(notice) = dutchman::json::solidcraft_notice(&report) {
+                if let Some(notice) =
+                    dutchman::json::solidcraft_notice_for(&report, dutchman::json::Reader::Desktop)
+                {
                     ui.add(egui::Label::new(notice).wrap());
                 } else if self.found_version.is_none() && self.solidcraft_cli_error.is_some() {
                     // The error below says what is missing and which downloads have it.
@@ -5250,6 +5341,7 @@ impl App {
         }
         self.refresh_blocked_checker();
         self.notice = None;
+        self.release_note = None;
         self.diagnostic_path = None;
         self.diagnostic_stopped = false;
         self.row_logs.clear();
@@ -5773,9 +5865,19 @@ impl App {
         if reveal == Some(Reveal::Results) {
             heading.scroll_to_me(Some(Align::Min));
         }
+        if let (false, Some(note)) = (self.rows.is_empty(), &self.release_note) {
+            ui.add(egui::Label::new(RichText::new(note).color(p.ink)).wrap());
+        }
         let log_ready = !self.running();
         if log_ready && self.rows.len() > 1 {
             self.batch_summary(ui);
+        }
+        if crate::addins_panel::offer_for_batch(
+            self.rows.iter().filter_map(|row| row.report.as_ref()),
+            self.fusion_exporter_dismissed.as_deref(),
+        ) && self.updater.addins.suggestion(ui, self.onshape_locale)
+        {
+            self.fusion_exporter_dismissed = Some(dutchman::BUILD_VERSION.to_owned());
         }
         let first = (reveal == Some(Reveal::FirstIssue)).then_some(view.first_to_show);
         let mut action = None;
@@ -5972,7 +6074,7 @@ impl App {
                     .ok_or("Add the board again to convert a variant.")?;
                 job.search.board_variant = Some(name.clone());
                 let job = self.retry_job(job);
-                let mut options = self.options.clone();
+                let mut options = self.run_options();
                 options.board_variant = Some(name);
                 self.pending = Some(PendingRun {
                     options,
@@ -6481,6 +6583,10 @@ impl eframe::App for App {
                 serde_json::json!(self.onshape.keys_marker()),
             );
             object.insert("report_ids".into(), serde_json::json!(self.consent.ids));
+            object.insert(
+                "fusion_exporter_dismissed".into(),
+                serde_json::json!(self.fusion_exporter_dismissed),
+            );
             object.insert("update".into(), self.updater.saved());
             object.insert("report_policy".into(), self.report_policy.saved());
             if let Some(log) = &self.dismissed_unfinished {
@@ -6523,7 +6629,10 @@ impl eframe::App for App {
         }
         self.fit_window(ctx);
         self.ui(ctx);
-        let action = self.sent_design.as_mut().and_then(|design| design.ui(ctx));
+        let action = self
+            .sent_design
+            .as_mut()
+            .and_then(|design| design.ui(ctx, &self.options));
         if let Some(action) = action {
             if let Some(design) = self.sent_design.take() {
                 match action {
@@ -6696,6 +6805,21 @@ fn row_ui(
         ui.add(egui::Label::new(RichText::new(&view.name).heading()).wrap())
             .on_hover_text(display(&row.input));
     });
+    if view.status == present::Status::Incomplete {
+        ui.label(crate::i18n::text(
+            locale,
+            crate::i18n::Text::ResultWrittenIncomplete,
+        ));
+        if let Some(report) = &row.report {
+            ui.label(crate::i18n::incomplete_cause(locale, report));
+        }
+        if view.outcome.contains(present::UNCHECKED_MISSING) {
+            ui.label(crate::i18n::text(
+                locale,
+                crate::i18n::Text::ResultUncheckedMissing,
+            ));
+        }
+    }
     if let Some(headline) = row
         .report
         .as_ref()
@@ -7060,7 +7184,10 @@ fn row_ui(
             .and_then(dutchman::json::missing_links_message)
             .map(|message| view.outcome.replace(&message, ""))
             .unwrap_or_else(|| view.outcome.clone());
-        let (outcome, history) = outcome_and_history(&outcome_text, row.report.as_ref());
+        let outcome_text = outcome_text
+            .replace(present::INCOMPLETE_WRITTEN, "")
+            .replace(present::UNCHECKED_MISSING, "");
+        let (outcome, history) = outcome_and_history(outcome_text.trim(), row.report.as_ref());
         if let Some(outcome) = row
             .report
             .as_ref()
@@ -7190,7 +7317,11 @@ fn ai_prompt(
 ) -> Result<String, String> {
     let input = std::path::absolute(input).map_err(|err| err.to_string())?;
     let output = std::path::absolute(output).map_err(|err| err.to_string())?;
-    let report = dutchman::saved_report::path(&output, converted);
+    let report = if converted {
+        dutchman::saved_report::existing_path(&output)
+    } else {
+        dutchman::saved_report::path(&output, false)
+    };
     let executable = std::env::current_exe().map_err(|err| {
         format!(
             "Could not locate dutchman beside the app: {err}. Check where Dutchman is installed."
@@ -7883,7 +8014,41 @@ mod tests {
         assert_eq!(report["solidcraft"]["status"], "older_than_target");
         assert!(dutchman::json::solidcraft_notice(&report)
             .unwrap()
-            .contains("older than 0.60"));
+            .contains("older than 0.69"));
+    }
+
+    #[test]
+    fn a_needed_release_is_a_note_and_a_wrong_solidcraft_a_problem() {
+        let note = |found: Option<&str>, reason: &str| {
+            let target = Some("0.69.0".parse().unwrap());
+            let mut solidcraft =
+                dutchman::json::solidcraft_values(target, found.map(str::to_owned));
+            solidcraft["target_reason"] = reason.into();
+            solidcraft_note(&serde_json::json!({ "solidcraft": solidcraft }))
+        };
+        assert!(matches!(
+            note(None, "no_cli"),
+            Some(SolidCraftNote::Release(note)) if note.starts_with("This file needs SolidCraft 0.69")
+        ));
+        assert!(matches!(
+            note(Some("0.17.0"), "picked"),
+            Some(SolidCraftNote::Problem(_))
+        ));
+        assert_eq!(note(Some("0.69.0"), "found"), None);
+    }
+
+    #[test]
+    fn an_automatic_target_without_solidcraft_is_not_passed_to_a_run_as_picked() {
+        let mut harness = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
+        let mut target = |found: Option<&str>, picked: bool| {
+            let app = harness.state_mut();
+            app.preview_solidcraft(found);
+            app.automatic_target = !picked;
+            app.run_options().solidcraft_version
+        };
+        assert_eq!(target(None, false), None);
+        assert!(target(None, true).is_some());
+        assert!(target(Some("0.69.0"), false).is_some());
     }
 
     #[test]
@@ -8855,6 +9020,80 @@ mod tests {
 
     #[test]
     #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn incomplete_result_screenshots() {
+        use egui_kittest::kittest::Queryable;
+        let Some(dir) = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").map(PathBuf::from) else {
+            return;
+        };
+        // One process per language, isolated from other tests.
+        let Some(name) = std::env::var_os("DUTCHMAN_INCOMPLETE_CHILD") else {
+            for (name, language) in [("en", "en-US"), ("de", "de-DE")] {
+                let status = dutchman_core::background_command(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "--ignored",
+                        "app::tests::incomplete_result_screenshots",
+                    ])
+                    .env("DUTCHMAN_INCOMPLETE_CHILD", name)
+                    .env("DUTCHMAN_LANGUAGE", language)
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+            }
+            return;
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        let locale = if name == "de" {
+            crate::i18n::Locale::De
+        } else {
+            crate::i18n::Locale::En
+        };
+        let input = PathBuf::from("/tmp/demo/assembly.f3z");
+        let output = PathBuf::from("/tmp/demo/Converted/assembly.sc");
+        let report = json!({
+            "ok": false, "mode": "import", "verify": false, "losses": [],
+            "input": {"path": input, "format": "fusion_archive"},
+            "output": {"path": output},
+            "reason": {"kind": "incomplete", "code": "missing_linked_components", "stage": "project"},
+            "missing_linked_components": {"count": 1, "message": "1 linked component is missing."}
+        });
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(move |cc| {
+                crate::set_diagnostics_folder(PathBuf::from("/tmp/demo/diagnostics"));
+                let mut app = App::new(cc);
+                app.sync_state_path = None;
+                app.preview_solidcraft(Some("0.74.0"));
+                app.checker = Ok(PathBuf::from("/tmp/demo/solidcraft-cli"));
+                app.inputs = vec![input.clone()];
+                app.size_inputs = Some(app.inputs.clone());
+                app.out_dir = Some(PathBuf::from("/tmp/demo/Converted"));
+                app.rows = vec![Row {
+                    input,
+                    output: Some(output),
+                    status: Status::Converted,
+                    progress: None,
+                    job: None,
+                    size: Some(100_000),
+                    report: Some(report),
+                }];
+                app.estimate_key = Some(app.current_estimate_key());
+                app
+            });
+        h.ctx.set_theme(egui::Theme::Light);
+        h.run_steps(16);
+        h.get_by_label(crate::i18n::text(
+            locale,
+            crate::i18n::Text::ResultWrittenIncomplete,
+        ));
+        h.render()
+            .unwrap()
+            .save(dir.join(format!("incomplete-{}.png", name.to_string_lossy())))
+            .unwrap();
+    }
+
+    #[test]
+    #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
     fn result_row_german_screenshots() {
         use egui_kittest::kittest::Queryable;
         let Some(dir) = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").map(PathBuf::from) else {
@@ -9427,6 +9666,102 @@ mod tests {
             legacy.effective_part_positions(),
             dutchman_core::PartPositions::FirstPlaced
         );
+    }
+
+    #[test]
+    fn written_incomplete_app_result_keeps_the_design_and_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = dir
+            .path()
+            .join("2026-11-02_163710_dutchman-0.2.6_running.jsonl");
+        std::fs::write(&running, "").unwrap();
+        let output = dir.path().join("result.sc");
+        std::fs::write(&output, b"synthetic output").unwrap();
+        let report = json!({"ok":false,"output":{"path":output},
+            "reason":{"kind":"incomplete","code":"missing_linked_components","stage":"project"},
+            "missing_linked_components":{"count":1,"message":"1 linked component is missing."}});
+        let mut harness = egui_kittest::Harness::builder().build_eframe(|cc| {
+            let mut app = App::new(cc);
+            app.sync_state_path = None;
+            app.diagnostic_path = Some(running.clone());
+            app.diagnostic_automatic = true;
+            app.row_logs.insert(0, running.clone());
+            app.rows = vec![Row {
+                input: PathBuf::from("synthetic.f3z"),
+                output: Some(output.clone()),
+                status: Status::Converting,
+                report: None,
+                progress: None,
+                job: None,
+                size: None,
+            }];
+            app.sender
+                .send(Message::Progress(Event::Finished(0, report.clone())))
+                .unwrap();
+            app.sender.send(Message::Done).unwrap();
+            app
+        });
+        harness.run_steps(2);
+        let app = harness.state();
+        let row = app.rows.first().unwrap();
+        assert_eq!(row.status, Status::Converted);
+        assert_eq!(row.view().status, present::Status::Incomplete);
+        assert_eq!(row.output.as_ref(), Some(&output));
+        assert!(app.written.contains_key(&output));
+        assert!(app
+            .row_logs
+            .get(&0)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .ends_with("_incomplete.jsonl"));
+    }
+
+    #[test]
+    fn written_incomplete_card_names_what_is_missing_in_both_languages() {
+        use crate::i18n::{self, Locale, Text};
+        use egui_kittest::kittest::Queryable;
+        for locale in [Locale::En, Locale::De] {
+            let row = Row {
+                input: PathBuf::from("synthetic.f3z"),
+                output: Some(PathBuf::from("result.sc")),
+                status: Status::Converted,
+                progress: None,
+                job: None,
+                size: None,
+                report: Some(
+                    json!({"ok":false,"output":{"path":"result.sc"},"mode":"import","verify":false,
+                "missing_linked_components":{"count":1,"message":"1 linked component is missing."},
+                "reason":{"code":"missing_linked_components"}}),
+                ),
+            };
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1200.0, 1600.0))
+                .build_state(
+                    move |ctx, row: &mut Row| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let palette = *theme::palette(ui);
+                            row_ui(
+                                ui,
+                                &palette,
+                                0,
+                                row,
+                                &row.view(),
+                                false,
+                                false,
+                                None,
+                                1,
+                                locale,
+                            );
+                        });
+                    },
+                    row,
+                );
+            harness.run_steps(3);
+            harness.get_by_label(i18n::text(locale, Text::ResultWrittenIncomplete));
+            harness.get_by_label(i18n::text(locale, Text::ResultMissingLinks));
+            harness.get_by_label(i18n::text(locale, Text::ResultUncheckedMissing));
+        }
     }
 
     #[test]

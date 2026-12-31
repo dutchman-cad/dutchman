@@ -95,11 +95,15 @@ pub struct LeftOut {
     pub name: Option<String>,
     /// The file it places, by name, when it names one.
     pub file: Option<String>,
+    /// The part's name when its placement states no separate file to supply.
+    pub part_without_file: Option<String>,
     /// Why it is left out.
     pub reason: String,
     /// The stage it was lost at.
     pub stage: Stage,
 }
+
+type LeftOutKey = (Option<String>, Option<String>, String, Stage);
 
 impl Assembly {
     fn remember_placements(&mut self) {
@@ -128,18 +132,21 @@ impl Assembly {
     /// How much of the assembly is placed: its own placements and, for each placed
     /// sub-assembly, the sub-assembly's, as often as it is placed.
     pub fn completeness(&self) -> Completeness {
-        let mut groups: BTreeMap<(Option<String>, String, Stage), u64> = BTreeMap::new();
+        let mut groups = BTreeMap::new();
         let mut placed_empty = 0;
         let mut unplaced = BTreeMap::new();
         let placed = self.count(1, &mut groups, &mut placed_empty, &mut unplaced, false, 0);
         let mut left_out: Vec<LeftOutGroup> = groups
             .into_iter()
-            .map(|((file, reason, stage), count)| LeftOutGroup {
-                file,
-                reason,
-                stage,
-                count,
-            })
+            .map(
+                |((file, part_without_file, reason, stage), count)| LeftOutGroup {
+                    file,
+                    part_without_file,
+                    reason,
+                    stage,
+                    count,
+                },
+            )
             .collect();
         left_out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.file.cmp(&b.file)));
         Completeness {
@@ -155,7 +162,7 @@ impl Assembly {
     fn count(
         &self,
         times: u64,
-        groups: &mut BTreeMap<(Option<String>, String, Stage), u64>,
+        groups: &mut BTreeMap<LeftOutKey, u64>,
         placed_empty: &mut u64,
         unplaced: &mut BTreeMap<String, u64>,
         parent_unproven: bool,
@@ -163,7 +170,12 @@ impl Assembly {
     ) -> u64 {
         for left in &self.left_out {
             let count = groups
-                .entry((left.file.clone(), left.reason.clone(), left.stage))
+                .entry((
+                    left.file.clone(),
+                    left.part_without_file.clone(),
+                    left.reason.clone(),
+                    left.stage,
+                ))
                 .or_default();
             *count = count.saturating_add(times);
         }
@@ -176,7 +188,21 @@ impl Assembly {
                     .get(placement.part)
                     .and_then(|p| p.source_file.clone());
                 let reason = format!("Occurrence index {index} is left out: {kind}");
-                let count = groups.entry((file, reason, Stage::Write)).or_default();
+                let count = groups
+                    .entry((file, None, reason, Stage::Write))
+                    .or_default();
+                *count = count.saturating_add(times);
+                continue;
+            }
+            if placement.part >= self.parts.len() {
+                // A writer takes out a component it can't write, and keeps the placement's index.
+                let name = placement.name.as_deref().unwrap_or("unnamed");
+                let reason = format!(
+                    "Occurrence index {index} ({name}) is left out: its component could not be written"
+                );
+                let count = groups
+                    .entry((None, None, reason, Stage::Write))
+                    .or_default();
                 *count = count.saturating_add(times);
                 continue;
             }
@@ -349,14 +375,20 @@ fn all_hidden(part: &Model) -> bool {
 /// suppressed instance with its placement; placing it hidden would put its part's volume and
 /// faces in the written design (SolidCraft counts hidden bodies), which the file does not have.
 /// Inventor and Solid Edge hold a suppressed component in the product, so those are placed hidden.
-fn leave_out_solidworks_suppressed(occurrences: &mut Vec<&Value>, report: &mut Report) {
+fn leave_out_solidworks_suppressed(
+    occurrences: &mut Vec<&Value>,
+    report: &mut Report,
+    solidworks_file: bool,
+) {
     let solidworks = |row: &Value| {
-        row.pointer("/prototype/document/path")
-            .and_then(Value::as_str)
-            .and_then(|path| Format::from_path(Path::new(path)))
-            .is_some_and(|format| {
-                matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly)
-            })
+        solidworks_file
+            || row
+                .pointer("/prototype/document/path")
+                .and_then(Value::as_str)
+                .and_then(|path| Format::from_path(Path::new(path)))
+                .is_some_and(|format| {
+                    matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly)
+                })
     };
     let mut dropped: BTreeSet<String> = occurrences
         .iter()
@@ -822,6 +854,7 @@ pub(crate) fn resolve(
                     format!("{file} could not be read"),
                 );
                 left_out.push(LeftOut {
+                    part_without_file: None,
                     name: name.clone(),
                     file: Some(file.to_owned()),
                     reason: format!("{file} could not be read: {why}"),
@@ -925,6 +958,7 @@ fn leave_out(
 ) {
     report.push_at(stage, Severity::Dropped, subject, reason.clone());
     left_out.push(LeftOut {
+        part_without_file: None,
         name: name.clone(),
         file: file.map(str::to_owned),
         reason,
@@ -1306,7 +1340,13 @@ fn local_components_in_document(
             }
         })
         .collect();
-    leave_out_solidworks_suppressed(&mut occurrences, report);
+    let solidworks_file = model.source_file.as_deref().is_some_and(|file| {
+        matches!(
+            Format::from_path(Path::new(file)),
+            Some(Format::SolidWorksPart | Format::SolidWorksAssembly)
+        )
+    });
+    leave_out_solidworks_suppressed(&mut occurrences, report, solidworks_file);
     if occurrences.is_empty() {
         if let Some(first) = unstated.first() {
             return Err(first.reason.clone());
@@ -1598,6 +1638,7 @@ fn local_components_in_document(
     if missing != 0 {
         let reason = "A decoded body belongs to a component with no written occurrence";
         assembly.left_out.extend((0..missing).map(|_| LeftOut {
+            part_without_file: None,
             name: None,
             file: None,
             reason: reason.to_owned(),
@@ -3245,6 +3286,37 @@ fn group_member(id: &str) -> Option<(&str, u64)> {
 /// The index and name of each written joint that the source gives no facing for.
 type AssumedFacings = Vec<(usize, Option<String>)>;
 
+/// Source names identify joints in the browser. Count all rows, including written joints,
+/// so a dropped joint never borrows an ambiguous name. Blank names keep the one-based number.
+fn joint_labels(rows: &[&Value]) -> Vec<String> {
+    let names: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            row.get("name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.trim().is_empty())
+                // Without a browser name a reader gives its own id (`f3d:model:joint#1`), which
+                // nobody can find in the source program.
+                .filter(|name| !(name.contains("joint#") && !name.contains(char::is_whitespace)))
+        })
+        .collect();
+    let mut counts = BTreeMap::new();
+    for name in names.iter().flatten() {
+        *counts.entry(*name).or_insert(0usize) += 1;
+    }
+    names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| match name {
+            Some(name) if counts.get(name).is_some_and(|count| *count > 1) => {
+                format!("joint {name:?} (joint {})", index + 1)
+            }
+            Some(name) => format!("joint {name:?}"),
+            None => format!("joint {}", index + 1),
+        })
+        .collect()
+}
+
 /// The joints that can be written between placed parts, the index and name of each that the
 /// source gives no facing for, and a note for each that cannot be written.
 /// `paths` gives where each occurrence is placed; `worlds`, its placement in the world as
@@ -3255,6 +3327,7 @@ fn joints(
     worlds: &BTreeMap<&str, Placement3x4>,
     inserted: &BTreeMap<&str, &str>,
 ) -> (Vec<Joint>, AssumedFacings, Vec<JointNote>) {
+    let labels = joint_labels(rows);
     let mut joints: Vec<Joint> = Vec::new();
     let mut facing_assumed = Vec::new();
     // Whether each joint is in a copy of a component placed more than once, other than the
@@ -3293,11 +3366,11 @@ fn joints(
             })
             .map(|(index, _)| *index)
     };
-    for (index, (row, result)) in rows.iter().zip(&resolved).enumerate() {
+    for ((row, result), label) in rows.iter().zip(&resolved).zip(&labels) {
         let family = family(row);
         let mut note = |text: String| {
             notes.push(JointNote {
-                text: format!("joint {}: {text}", index + 1),
+                text: format!("{label}: {text}"),
                 family: family.clone(),
             });
         };
@@ -3319,10 +3392,13 @@ fn joints(
                 if again {
                     continue;
                 }
-                let holder = joined_directly(joint).map_or(0, |other| other + 1);
+                let holder = joined_directly(joint)
+                    .and_then(|other| labels.get(other))
+                    .map(String::as_str)
+                    .unwrap_or("another joint");
                 note(format!(
                     "it is left out: the copy of the component placed more than once that its \
-                     part is in is held by joint {holder} itself"
+                     part is in is held by {holder} itself"
                 ));
             }
             Ok((joint, changed, copy)) => {
@@ -8156,6 +8232,32 @@ mod tests {
         }
     }
 
+    /// Give the synthetic joint features source browser names, including absent names.
+    fn with_joint_names(mut model: Model, names: &[Option<&str>]) -> Model {
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let features = wire["design"]["features"].as_array_mut().unwrap();
+        let features: Vec<_> = features
+            .iter_mut()
+            .filter(|feature| {
+                feature
+                    .pointer("/definition/operation/kind")
+                    .and_then(Value::as_str)
+                    == Some("joint")
+            })
+            .collect();
+        assert_eq!(features.len(), names.len());
+        for (feature, name) in features.into_iter().zip(names) {
+            match name {
+                Some(name) => feature["name"] = json!(name),
+                None => {
+                    feature.as_object_mut().unwrap().remove("name");
+                }
+            }
+        }
+        model.ir = crate::ir_wire::from_value(wire).unwrap();
+        model
+    }
+
     /// The model with a feature at each ordinal naming the joint with that key, as cadmpeg
     /// binds a joint to the timeline step that made it.
     fn with_joint_features(mut model: Model, bound: &[(u64, &str)]) -> Model {
@@ -10771,6 +10873,70 @@ mod tests {
         assert!(notes.iter().all(|note| note.text.starts_with("joint 1:")));
         assert!(unsupported_drives(&json!({"drives": []})).is_empty());
         assert!(unsupported_drives(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn joint_report_names_a_refused_joint_as_the_source_does() {
+        for (name, label) in [
+            (Some("Latch pivot"), "joint \"Latch pivot\""),
+            (None, "joint 1"),
+            (Some(""), "joint 1"),
+            (Some(" \t "), "joint 1"),
+            (Some("f3d:model:joint#7"), "joint 1"),
+            (
+                Some("Latch \"left\"\nlink"),
+                "joint \"Latch \\\"left\\\"\\nlink\"",
+            ),
+        ] {
+            let row = joint(
+                1,
+                json!({"kind": "fixed"}),
+                connector(Some((1, &[]))),
+                inserted_connector("missing"),
+            );
+            let model = with_joint_names(with_joints(nested(false, None), json!([row])), &[name]);
+            let (assembly, notes) = local_components(&model).unwrap().unwrap();
+            assert!(assembly.joints.is_empty());
+            let expected = format!("{label}: it joins a component of another design");
+            assert_eq!(notes, [expected.as_str()]);
+            assert_eq!(assembly.joint_notes[0].text, expected);
+        }
+    }
+
+    #[test]
+    fn joint_report_distinguishes_duplicate_names_even_when_one_joint_is_written() {
+        for first_written in [false, true] {
+            let first = joint(
+                1,
+                json!({"kind": "fixed"}),
+                connector(Some((1, &[]))),
+                if first_written {
+                    connector(Some((2, &[])))
+                } else {
+                    inserted_connector("missing-first")
+                },
+            );
+            let second = joint(
+                2,
+                json!({"kind": "fixed"}),
+                connector(Some((1, &[]))),
+                inserted_connector("missing-second"),
+            );
+            let model = with_joint_names(
+                with_joints(nested(false, None), json!([first, second])),
+                &[Some("Latch link"), Some("Latch link")],
+            );
+            let (assembly, notes) = local_components(&model).unwrap().unwrap();
+            assert_eq!(assembly.joints.len(), usize::from(first_written));
+            let mut expected = Vec::new();
+            if !first_written {
+                expected
+                    .push("joint \"Latch link\" (joint 1): it joins a component of another design");
+            }
+            expected.push("joint \"Latch link\" (joint 2): it joins a component of another design");
+            assert_eq!(notes, expected);
+            assert_eq!(assembly.joint_notes.len(), expected.len());
+        }
     }
 
     fn joint(key: u32, kind: Value, a: Value, b: Value) -> Value {

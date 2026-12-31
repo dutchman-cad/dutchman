@@ -593,7 +593,14 @@ fn an_unreadable_archive_suggests_recovery_in_text_and_json() {
     assert_eq!(report["error"]["stage"], "decode");
     assert_eq!(report["error"]["upstream"], "cadmpeg");
     let message = report["error"]["message"].as_str().unwrap();
-    assert_text_error_with_progress(&text, &input, &format!("dutchman: {message}"));
+    // A damaged archive also gets the way out for someone who still has the design in Fusion.
+    assert_eq!(
+        stderr.lines().collect::<Vec<_>>(),
+        [
+            format!("dutchman: {message}"),
+            format!("dutchman: {}", dutchman::fusion_advice::HINT),
+        ]
+    );
     assert!(!output.exists());
 }
 
@@ -1223,8 +1230,10 @@ fn formats_describes_the_included_board_module() {
             ".PrjPcb",
             ".kicad_pcb",
             "bundled with the app and command-line packages",
-            "KiCad 9 and 10",
-            "20241229",
+            "KiCad 4 to 10",
+            "Eagle `.brd` (also from Fusion Electronics)",
+            "IPC-2581",
+            "ODB++",
         ] {
             assert!(text.contains(expected), "missing {expected}: {text}");
         }
@@ -4117,6 +4126,7 @@ fn without_target_line(stdout: &str) -> Vec<&str> {
         .filter(|line| {
             !(line.starts_with("Found SolidCraft ")
                 && line.contains("newer than the supported range "))
+                && !line.starts_with("This file needs SolidCraft ")
         })
         .collect()
 }
@@ -4128,8 +4138,48 @@ fn target_line_filter_drops_the_whole_newer_version_notice() {
     let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
     let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
     let newer = format!("{major}.{}.0", minor + 1);
-    let stdout = format!("Target SolidCraft 0.60\nFound SolidCraft {newer}, newer than the supported range {range}. Designs are written for 0.60 and open fine in {newer}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.\nConverted design\n");
+    let stdout = format!("Target SolidCraft 0.69\nFound SolidCraft {newer}, newer than the supported range {range}. Designs are written for 0.69 and open fine in {newer}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.\nConverted design\n");
     assert_eq!(without_target_line(&stdout), vec!["Converted design"]);
+}
+
+#[test]
+fn a_conversion_without_solidcraft_says_once_which_release_the_file_needs() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        fixture("generated_unit_cube.f3d"),
+        dir.path().join("part.f3d"),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+            .current_dir(dir.path())
+            .args(["convert", "part.f3d", "--replace", "--no-verify"])
+            .args(args)
+            .env("PATH", "")
+            .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+            .env_remove("SOLIDCRAFT_CLI")
+            .test_output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let needs = |stdout: &str| {
+        stdout
+            .matches("This file needs SolidCraft 0.69 or newer")
+            .count()
+    };
+    let json: serde_json::Value = serde_json::from_str(&run(&["--json"])).unwrap();
+    assert_eq!(json["solidcraft"]["target_reason"], "no_cli");
+    assert_eq!(json["solidcraft"]["target"], "0.69");
+    let none = run(&[]);
+    assert_eq!(needs(&none), 1, "{none}");
+    let picked = run(&["--solidcraft-version", "0.60.0"]);
+    assert!(!picked.contains("This file needs"), "{picked}");
 }
 
 #[test]
@@ -5062,10 +5112,12 @@ fn a_conversion_the_machine_cannot_finish_stops_early_naming_the_largest_parts()
     assert!(stderr.contains("dutchman diagnose"), "{stderr}");
     assert!(stderr.contains("--part N"), "{stderr}");
     assert!(!output.exists());
-    // The override converts anyway; so does converting one part.
+    // The override converts anyway; so does converting one part. The whole design lacks a
+    // linked file, the part alone does not.
     let mut forced = args.to_vec();
     forced.push("--no-memory-check");
-    assert!(dutchman_with(&forced, &env).status.success());
+    assert_eq!(dutchman_with(&forced, &env).status.code(), Some(3));
+    assert!(output.is_file());
     let mut one = args.to_vec();
     one.extend(["--part", leaf.as_str()]);
     assert!(dutchman_with(&one, &env).status.success());
@@ -5410,8 +5462,10 @@ fn automatic_assembly_workers_use_the_synthetic_free_memory_budget() {
         ],
         &[("DUTCHMAN_TEST_MEMORY", "100000000,500000000")],
     );
-    assert!(
-        out.status.success(),
+    // The assembly links a file that isn't there.
+    assert_eq!(
+        out.status.code(),
+        Some(3),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
@@ -7059,6 +7113,38 @@ fn convert_all_preserves_colliding_outputs_and_reports_the_rename() {
                 requested.to_str().unwrap()
             );
             assert!(dutchman::batch::text(&report, false).contains("saved as"));
+        }
+    }
+}
+
+#[test]
+fn fusion_exporter_hint_is_text_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("unreadable.f3d");
+    std::fs::write(&input, b"synthetic unreadable archive").unwrap();
+    for flags in [
+        vec![],
+        vec!["--json"],
+        vec!["--quiet"],
+        vec!["--json", "--quiet"],
+    ] {
+        let mut args = vec!["convert", input.to_str().unwrap(), "--no-verify"];
+        args.extend(flags.iter().copied());
+        let out = dutchman(&args);
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            stderr.matches(dutchman::fusion_advice::HINT).count(),
+            usize::from(flags.is_empty()),
+            "{stderr}"
+        );
+        if flags.contains(&"--json") {
+            let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(report["ok"], false);
+            assert_eq!(
+                report["fusion_exporter"]["install_command"],
+                "dutchman addin install fusion"
+            );
         }
     }
 }

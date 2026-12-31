@@ -131,6 +131,18 @@ class RuleTests(Case):
         self.assert_regressed(row(peak_rss_kb=GB), row(peak_rss_kb=2 * GB + 1), "memory")
         self.assert_passes(row(peak_rss_kb=None), row(peak_rss_kb=9 * GB))
 
+    def test_a_design_that_needs_all_of_the_memory_is_a_note(self):
+        refused = {"status": "needs_memory", "error": {"message": "stopped before this computer ran out"}}
+        before, after = row(peak_rss_kb=13726212), row(**refused)
+        lines = self.assert_passes(before, after)
+        self.assertRegex(lines[0], r"^note .*needs all of the runner's memory: gave a file with 13.1 GB")
+        self.assert_passes(after, before)
+        # One that had room before, or whose earlier need isn't known, still counts.
+        for peak in (12 * GB, None):
+            self.assert_regressed(row(peak_rss_kb=peak), after, "gave a file, now gives no file")
+        # So does one that fails for another reason.
+        self.assert_regressed(before, row(status="failed"), "gave a file, now gives no file")
+
     def test_time(self):
         self.assert_regressed(row(wall_s=40.0), row(wall_s=81.0), "time 40 s -> 81 s")
         self.assert_passes(row(wall_s=40.0), row(wall_s=80.0))

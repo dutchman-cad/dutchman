@@ -119,6 +119,20 @@ fn converter_program() -> Option<std::path::PathBuf> {
     }
 }
 
+/// Use the desktop's conversion program and limits for every manual update.
+pub(crate) fn update_context(options: &ConvertOptions) -> dutchman::sync::Context {
+    dutchman::sync::Context {
+        program: converter_program(),
+        limits: dutchman::worker::Limits {
+            timeout: std::time::Duration::from_secs(u64::MAX / 4),
+            max_memory: None,
+            design: Some(dutchman::worker::DEFAULT_DESIGN_LIMIT),
+        },
+        no_verify: options.no_verify,
+        solidcraft: options.solidcraft.clone(),
+    }
+}
+
 impl Run {
     /// Converts `inputs` into `out_dir` in the background.
     pub fn start(
@@ -330,16 +344,7 @@ impl Run {
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
-        let context = dutchman::sync::Context {
-            program: converter_program(),
-            limits: dutchman::worker::Limits {
-                timeout: std::time::Duration::from_secs(u64::MAX / 4),
-                max_memory: None,
-                design: Some(dutchman::worker::DEFAULT_DESIGN_LIMIT),
-            },
-            no_verify: options.no_verify,
-            solidcraft: options.solidcraft.clone(),
-        };
+        let context = update_context(options);
         std::thread::spawn(move || {
             let send = |message: Message| {
                 let _ = messages.send(message);
@@ -652,6 +657,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn desktop_update_context_keeps_limits_and_settings() {
+        for (no_verify, solidcraft) in [
+            (false, None),
+            (false, Some(PathBuf::from("chosen/solidcraft-cli"))),
+            (true, None),
+            (true, Some(PathBuf::from("chosen/solidcraft-cli"))),
+        ] {
+            let options = ConvertOptions {
+                no_verify,
+                solidcraft: solidcraft.clone(),
+                ..ConvertOptions::default()
+            };
+            let context = update_context(&options);
+            assert_eq!(context.program, converter_program());
+            assert_eq!(
+                context.limits.timeout,
+                std::time::Duration::from_secs(u64::MAX / 4)
+            );
+            assert_eq!(context.limits.max_memory, None);
+            assert_eq!(
+                context.limits.design,
+                Some(dutchman::worker::DEFAULT_DESIGN_LIMIT)
+            );
+            assert_eq!(context.no_verify, no_verify);
+            assert_eq!(context.solidcraft, solidcraft);
+        }
+    }
+
+    #[test]
     fn share_links_read_bounded_synthetic_shortcuts_without_network() {
         let folder = tempfile::tempdir().unwrap();
         for (name, contents) in [
@@ -914,6 +948,21 @@ mod tests {
             b"MY OWN REPORT"
         );
         assert_eq!(dutchman::saved_report::read(&numbered).unwrap()["ok"], true);
+    }
+
+    #[test]
+    fn written_incomplete_worker_saves_a_report_beside_the_design() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("result.sc");
+        let report = serde_json::json!({"schema":"dutchman.convert/1", "ok":false,
+            "output":{"path":output}, "reason":{"kind":"incomplete","code":"missing_geometry"}});
+        let (send, receive) = std::sync::mpsc::channel();
+        save_report(&output, &report, &|message| {
+            send.send(message).unwrap();
+        });
+        assert!(receive.try_recv().is_err());
+        assert!(output.with_extension("report.json").is_file());
+        assert!(!output.with_extension("failed.json").exists());
     }
 
     #[test]

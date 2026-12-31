@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use serde::Deserialize;
+use serde_json::Value;
 
 macro_rules! texts {
     ($($(#[$doc:meta])* $variant:ident => $id:literal $([$($arg:ident),+])?,)*) => {
@@ -47,6 +48,33 @@ macro_rules! texts {
 }
 
 texts! {
+    FusionSuggestTitle => "fusion_exporter.suggest_title",
+    FusionSuggestBody => "fusion_exporter.suggest_body",
+    FusionSuggestUse => "fusion_exporter.use",
+    FusionSuggestNotNow => "fusion_exporter.not_now",
+    FusionSuggestElsewhere => "fusion_exporter.elsewhere",
+    FusionGuideTitle => "fusion_exporter.title",
+    FusionGuideHow => "fusion_exporter.how",
+    FusionGuideInstall => "fusion_exporter.install",
+    FusionGuideUpdate => "fusion_exporter.update",
+    FusionGuideCheckUpdates => "fusion_exporter.check_updates",
+    FusionGuideLatest => "fusion_exporter.latest" [version],
+    FusionGuideVersion => "fusion_exporter.version" [version],
+    FusionGuideReleases => "fusion_exporter.releases",
+    FusionGuideSolidCraft => "fusion_exporter.solidcraft",
+    FusionGuideDone => "fusion_exporter.done",
+    FusionGuideTodo => "fusion_exporter.todo",
+    FusionGuideUnknown => "fusion_exporter.unknown",
+    FusionGuideUnchecked => "fusion_exporter.unchecked",
+    FusionGuideTellUs => "fusion_exporter.tell_us",
+    FusionGuideReportNote => "fusion_exporter.report_note",
+    FusionGuideStep1 => "fusion_exporter.step1",
+    FusionGuideStep2 => "fusion_exporter.step2",
+    FusionGuideStep3 => "fusion_exporter.step3",
+    FusionGuideStep4 => "fusion_exporter.step4",
+    FusionGuideStep5 => "fusion_exporter.step5",
+    FusionGuideStep6 => "fusion_exporter.step6",
+    FusionGuideStep7 => "fusion_exporter.step7",
     PlainNote0 => "result.note_0",
     PlainNote1 => "result.note_1",
     PlainNote2 => "result.note_2",
@@ -88,6 +116,12 @@ texts! {
     ResultHistoryPartialReapplied => "result.history_partial_reapplied" [rebuilt, total, count],
     ResultHistoryPartialBare => "result.history_partial_bare",
     ResultConvertedIntro => "result.converted_intro",
+    ResultWrittenIncomplete => "result.written_incomplete",
+    ResultUncheckedMissing => "result.unchecked_missing",
+    ResultMissingLinks => "result.missing_links",
+    ResultMissingGeometry => "result.missing_geometry",
+    ResultMissingPositions => "result.missing_positions",
+    ResultMissingParts => "result.missing_parts",
     ResultStatusFailed => "result.status_failed",
     ResultStatusNotSupported => "result.status_not_supported",
     ResultStatusNoHistory => "result.status_no_history",
@@ -1599,6 +1633,20 @@ fn check_text_in(locale: Locale, source: &str) -> String {
     source.to_owned()
 }
 
+/// The short cause in the window's language; the converter's details follow unchanged.
+pub(crate) fn incomplete_cause(locale: Locale, report: &Value) -> &'static str {
+    let id = match report.pointer("/reason/code").and_then(Value::as_str) {
+        Some("missing_linked_components") => Text::ResultMissingLinks,
+        Some("missing_geometry") => Text::ResultMissingGeometry,
+        Some("unplaced_parts") => Text::ResultMissingPositions,
+        Some("parts_without_files") => Text::ResultMissingParts,
+        _ if report.get("missing_linked_components").is_some() => Text::ResultMissingLinks,
+        _ if report.get("missing_geometry").is_some() => Text::ResultMissingGeometry,
+        _ => Text::ResultMissingParts,
+    };
+    text(locale, id)
+}
+
 pub(crate) fn result_text(source: &str) -> String {
     result_text_in(current_locale(), source)
 }
@@ -2344,6 +2392,15 @@ mod tests {
     fn button_and_column_header_strings_stay_within_length_budget() {
         const MAX_CHARS: usize = 43;
         let controls = [
+            Text::FusionSuggestUse,
+            Text::FusionSuggestNotNow,
+            Text::FusionGuideHow,
+            Text::FusionGuideInstall,
+            Text::FusionGuideUpdate,
+            Text::FusionGuideCheckUpdates,
+            Text::FusionGuideTellUs,
+            Text::FusionGuideReleases,
+            Text::FusionGuideSolidCraft,
             Text::BatchCancel,
             Text::BatchConfirm,
             Text::BatchOpen,
