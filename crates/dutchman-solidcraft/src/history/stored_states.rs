@@ -340,6 +340,7 @@ pub(super) mod tests {
             faces: Some((6, 7)),
             volume: Some((1000.0, 1e-3)),
             centroid: Some(([5.0; 3], 1e-6)),
+            area: None,
             pieces: 1,
             as_it_ends: false,
         };

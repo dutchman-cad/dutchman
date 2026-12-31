@@ -73,6 +73,21 @@ pub struct StoredBox {
     pub inner: Option<Corners>,
 }
 
+/// The area of a stored body. cadmpeg gives one also where it can't confirm which side of a
+/// face's edges the face lies on, and then gives the body no volume.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StoredArea {
+    /// In square millimeters.
+    pub value: f64,
+    /// The error stated for it, in square millimeters.
+    pub error: f64,
+    /// It rests on a face as the file states it, which nothing confirms. Such an area can show
+    /// that a body is the same, never that it is another.
+    pub declared: bool,
+    /// The number of its faces as in [`MeasuredBody::faces`], known also for a body with tori.
+    pub faces: Option<(u64, u64)>,
+}
+
 /// A solid or sheet body of a stored state. A measure that isn't known is `None`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeasuredBody {
@@ -86,6 +101,7 @@ pub struct MeasuredBody {
     pub volume: Option<(f64, f64)>,
     /// The center of mass of a solid and the error stated for it, in millimeters.
     pub centroid: Option<([f64; 3], f64)>,
+    pub area: Option<StoredArea>,
     /// The number of separate pieces the body has.
     pub pieces: usize,
     /// The design ends with this body exactly as it is here: no later step changes it.
@@ -1256,6 +1272,7 @@ fn state_document(ir: &CadIr, records: Topology) -> CadIr {
 /// The measures of every body of `records`; each is unknown when cadmpeg can't make the pass.
 fn measure(ir: &CadIr, records: Topology) -> Vec<MeasuredBody> {
     let faces = face_counts(&records);
+    let tori = with_tori(&records);
     let whole = fully_stated(&records);
     let mut pieces: BTreeMap<String, usize> = BTreeMap::new();
     for region in &records.regions {
@@ -1273,12 +1290,15 @@ fn measure(ir: &CadIr, records: Topology) -> Vec<MeasuredBody> {
             let known = body.kind != BodyKind::General && whole.contains(id);
             let row = found.remove(id).filter(|_| known).unwrap_or_default();
             let solid = body.kind == BodyKind::Solid;
+            let faces = faces.get(id).copied().filter(|_| known);
             MeasuredBody {
                 id: id.to_owned(),
                 bounds: row.bounds,
-                faces: faces.get(id).copied().filter(|_| known),
+                // SolidCraft counts a torus among the free-form faces.
+                faces: faces.filter(|_| !tori.contains(id)),
                 volume: row.volume.filter(|_| solid),
                 centroid: row.centroid.filter(|_| solid),
+                area: row.area.map(|area| StoredArea { faces, ..area }),
                 pieces: pieces.get(id).copied().unwrap_or(0),
                 as_it_ends: false,
             }
@@ -1300,12 +1320,14 @@ pub(super) fn shapes(ir: &CadIr, records: Topology) -> super::Shapes {
         .collect()
 }
 
-/// A body's box, and its volume and center of mass with the errors stated for them.
+/// A body's box, and its volume, center of mass and area with the errors stated for them.
 #[derive(Default)]
 struct Row {
     bounds: Option<StoredBox>,
     volume: Option<(f64, f64)>,
     centroid: Option<([f64; 3], f64)>,
+    /// Without its faces, which cadmpeg doesn't count as SolidCraft does.
+    area: Option<StoredArea>,
 }
 
 fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
@@ -1351,6 +1373,17 @@ fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
                             at.numeric_error().get() + at.model_uncertainty().get(),
                         )
                     });
+                // The sum over the faces, and unavailable when one of them has none.
+                let area = row
+                    .area()
+                    .as_ref()
+                    .and_then(Quantity::measured)
+                    .map(|area| StoredArea {
+                        value: area.value().value.get(),
+                        error: area.numeric_error().get() + area.model_uncertainty().get(),
+                        declared: area.reading() == Some(Reading::Declared),
+                        faces: None,
+                    });
                 let bounds = stored_box(row.bbox());
                 (
                     row.body().clone(),
@@ -1358,6 +1391,7 @@ fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
                         bounds,
                         volume,
                         centroid,
+                        area,
                     },
                 )
             })
@@ -1420,6 +1454,8 @@ enum Carrier {
     Cone([f64; 3], [f64; 3], f64),
     /// A center and a radius.
     Sphere([f64; 3], f64),
+    /// An axis direction, the center, and the radii of the ring and of the tube.
+    Torus([f64; 3], [f64; 3], f64, f64),
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -1445,6 +1481,7 @@ impl Carrier {
                 | SolvedSurfaceGeometry::Cylinder(_)
                 | SolvedSurfaceGeometry::Cone(_)
                 | SolvedSurfaceGeometry::Sphere(_)
+                | SolvedSurfaceGeometry::Torus(_)
         ) {
             return None;
         }
@@ -1484,6 +1521,12 @@ impl Carrier {
             SolvedSurfaceGeometry::Sphere(_) => {
                 Self::Sphere(triple("center")?, number("radius")?.abs())
             }
+            SolvedSurfaceGeometry::Torus(_) => Self::Torus(
+                triple("axis")?,
+                triple("center")?,
+                number("major_radius")?,
+                number("minor_radius")?.abs(),
+            ),
             _ => return None,
         })
     }
@@ -1501,9 +1544,48 @@ impl Carrier {
                 near(*a, *b) && near(*at, *to) && close(*angle, *other)
             }
             (Self::Sphere(at, r), Self::Sphere(to, s)) => near(*at, *to) && close(*r, *s),
+            (Self::Torus(a, at, ring, tube), Self::Torus(b, to, other, second)) => {
+                (near(*a, *b) || near(*a, b.map(|v| -v)))
+                    && near(*at, *to)
+                    && close(*ring, *other)
+                    && close(*tube, *second)
+            }
             _ => false,
         }
     }
+}
+
+/// The bodies with a face on a torus.
+fn with_tori(records: &Topology) -> BTreeSet<String> {
+    let surfaces: BTreeSet<&str> = records
+        .surfaces
+        .iter()
+        .filter(|surface| {
+            matches!(
+                surface.geometry.solved(),
+                Some(SolvedSurfaceGeometry::Torus(_))
+            )
+        })
+        .map(|surface| surface.id.as_str())
+        .collect();
+    let shells: BTreeSet<&str> = records
+        .faces
+        .iter()
+        .filter(|face| surfaces.contains(face.surface.as_str()))
+        .map(|face| face.shell.as_str())
+        .collect();
+    let regions: BTreeSet<&str> = records
+        .shells
+        .iter()
+        .filter(|shell| shells.contains(shell.id.as_str()))
+        .map(|shell| shell.region.as_str())
+        .collect();
+    records
+        .regions
+        .iter()
+        .filter(|region| regions.contains(region.id.as_str()))
+        .map(|region| region.body.as_str().to_owned())
+        .collect()
 }
 
 /// Each body's face count, with adjacent faces of one surface counted once, and as stored. A

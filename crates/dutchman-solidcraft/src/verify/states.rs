@@ -1,5 +1,6 @@
 //! Compares the bodies of a replay with the bodies the source stores after the same feature:
 //! both corners of every box, the face count, and the volume where the source's was measured.
+//! Where a stored body has neither box nor volume, its area can still show that it is the same.
 //! What either side doesn't say is unknown. It never counts as a match, nor as a difference.
 use super::*;
 use dutchman_core::design_history::states::measures::{
@@ -16,6 +17,10 @@ pub(crate) struct Replayed {
     /// The faces, with pieces of one surface counted once. `None` for a body with free-form or
     /// mesh faces, whose pieces SolidCraft and the source cut in their own ways.
     pub(crate) faces: Option<u64>,
+    /// The faces of a body without mesh faces, counted the same way. SolidCraft gives a torus
+    /// the same name as a free-form surface, so this is compared only with a stored count that
+    /// knows tori ([`same_area`]).
+    pub(crate) all_faces: Option<u64>,
     pub(crate) volume: f64,
     pub(crate) area: Option<f64>,
     pub(crate) centroid: Option<[f64; 3]>,
@@ -155,15 +160,16 @@ pub(super) fn read(eval: &Eval) -> Option<Vec<Replayed>> {
             {
                 return None;
             }
-            let own_way = ["other", "mesh"].into_iter().any(|kind| {
+            let holds = |kind: &str| {
                 row.get("face_types")
                     .and_then(|kinds| kinds.get(kind))
                     .and_then(Value::as_u64)
                     .is_some_and(|count| count > 0)
-            });
+            };
             Some(Replayed {
                 bounds: body.bounds?,
-                faces: body.faces.filter(|_| !own_way),
+                faces: body.faces.filter(|_| !holds("other") && !holds("mesh")),
+                all_faces: body.faces.filter(|_| !holds("mesh")),
                 volume: body.volume,
                 area: body.area,
                 centroid: super::evidence::vector(row.get("center_of_mass")),
@@ -343,6 +349,47 @@ fn same_shape(want: &MeasuredBody, got: &Replayed) -> bool {
     faces && volume && center
 }
 
+/// Whether a stored body without a volume agrees in its area and its face count. An area that
+/// doesn't agree says nothing: it can rest on a face whose direction nothing confirms.
+fn same_area(want: &MeasuredBody, got: &Replayed) -> bool {
+    let (Some(area), Some(replayed)) = (want.area, got.area) else {
+        return false;
+    };
+    let faces = match (area.faces, got.all_faces) {
+        (Some((joined, stored)), Some(faces)) => (joined..=stored).contains(&faces),
+        _ => false,
+    };
+    let error = area.error.max(0.0);
+    let share = crate::tolerances::STORED_AREA_RELATIVE * area.value.max(replayed);
+    faces
+        && area.value > 0.0
+        && within(error, crate::tolerances::STORED_AREA_ERROR * area.value)
+        && within((area.value - replayed).abs(), share + error)
+}
+
+/// Whether every stored body has a replayed body of its own that nothing tells apart from it,
+/// and those without a volume agree in area, at least one of them.
+fn areas_agree(bodies: &[MeasuredBody], replayed: &[Replayed]) -> bool {
+    if bodies.iter().all(|want| want.volume.is_some()) {
+        return false;
+    }
+    let fits: Vec<Vec<usize>> = bodies
+        .iter()
+        .map(|want| {
+            replayed
+                .iter()
+                .enumerate()
+                .filter(|(_, got)| {
+                    conflict(want, got).is_none() && (want.volume.is_some() || same_area(want, got))
+                })
+                .map(|(slot, _)| slot)
+                .collect()
+        })
+        .collect();
+    let mut taken: Vec<Option<usize>> = vec![None; replayed.len()];
+    (0..bodies.len()).all(|index| place(index, &fits, &mut taken, &mut vec![false; replayed.len()]))
+}
+
 fn diagonal((low, high): Corners) -> f64 {
     low.iter()
         .zip(high)
@@ -457,7 +504,12 @@ fn compare_whole(stored: &StoredStep, replayed: &[Replayed]) -> Agreement {
     }
     let mut boxes = bodies.iter().map(|body| body.bounds.as_ref());
     if !boxes.clone().any(|bounds| bounds.is_some()) {
-        return Agreement::Unknown;
+        // Never a match: the step stays, but nothing says that its shape was checked.
+        return if areas_agree(bodies, replayed) {
+            Agreement::Compatible
+        } else {
+            Agreement::Unknown
+        };
     }
     if !boxes.all(|bounds| bounds.is_some_and(|bounds| exact_box(bounds).is_some())) {
         return Agreement::Compatible;
@@ -572,6 +624,7 @@ fn place(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
     use super::*;
+    use dutchman_core::design_history::states::measures::StoredArea;
 
     const PLACE: Agreement = Agreement::Matches { shape: false };
     const SHAPE: Agreement = Agreement::Matches { shape: true };
@@ -663,12 +716,19 @@ mod tests {
                 faces: Some((6, 6)),
                 volume: Some((1000.0, 0.001)),
                 centroid: Some(([x + 5.0, 5.0, 5.0], 1e-6)),
+                area: Some(StoredArea {
+                    value: 600.0,
+                    error: 1e-6,
+                    declared: false,
+                    faces: Some((6, 6)),
+                }),
                 pieces: 1,
                 as_it_ends: false,
             },
             Replayed {
                 bounds,
                 faces: Some(6),
+                all_faces: Some(6),
                 volume: 1000.0,
                 area: Some(600.0),
                 centroid: Some([x + 5.0, 5.0, 5.0]),
@@ -730,6 +790,7 @@ mod tests {
             faces: None,
             volume: None,
             centroid: None,
+            area: None,
             pieces: 1,
             as_it_ends: false,
         };
@@ -928,19 +989,134 @@ mod tests {
             let value = serde_json::json!({"bodies": rows, "timeline": []});
             parse(&value).ok().and_then(|eval| read(&eval))
         };
-        assert_eq!(bodies(serde_json::json!([cube])).unwrap()[0].faces, Some(6));
+        let counted = |rows: Value| {
+            let body = bodies(rows).unwrap()[0];
+            (body.faces, body.all_faces)
+        };
+        assert_eq!(counted(serde_json::json!([cube])), (Some(6), Some(6)));
         let mut free_form = cube.clone();
         free_form["face_types"] = serde_json::json!({"plane": 5, "other": 1});
-        assert_eq!(
-            bodies(serde_json::json!([free_form])).unwrap()[0].faces,
-            None
-        );
+        // SolidCraft names a torus so as well, and still counts its pieces once.
+        assert_eq!(counted(serde_json::json!([free_form])), (None, Some(6)));
+        let mut mesh = cube.clone();
+        mesh["face_types"] = serde_json::json!({"mesh": 6});
+        assert_eq!(counted(serde_json::json!([mesh])), (None, None));
         let mut boxless = cube.clone();
         boxless.as_object_mut().unwrap().remove("bbox");
         assert!(bodies(serde_json::json!([cube, boxless])).is_none());
         let mut failed = cube.clone();
         failed["error"] = serde_json::json!("nonpositive mass or volume");
         assert!(bodies(serde_json::json!([cube, failed])).is_none());
+    }
+
+    /// A stored body with a face whose direction nothing confirms, and the replayed body it is:
+    /// a torus among its six faces, and an area of `area` mm².
+    fn unconfirmed(area: f64) -> (MeasuredBody, Replayed) {
+        let (want, got) = cube_at(0.0);
+        (
+            MeasuredBody {
+                id: format!("synthetic:body#{area}"),
+                bounds: None,
+                faces: None,
+                volume: None,
+                centroid: None,
+                area: Some(StoredArea {
+                    value: area,
+                    error: 1e-6,
+                    declared: true,
+                    faces: Some((5, 6)),
+                }),
+                ..want
+            },
+            Replayed {
+                faces: None,
+                area: Some(area),
+                ..got
+            },
+        )
+    }
+
+    #[test]
+    fn an_area_that_agrees_keeps_a_step_and_never_confirms_it() {
+        let (want, got) = unconfirmed(600.0);
+        let stored = [want];
+        assert_eq!(against(&stored, &[got]), Agreement::Compatible);
+        // Compared without conflict, so the steps up to there stay.
+        let steps = [
+            against(&stored, &[got]),
+            against(&stored, &[got]),
+            differs(),
+            SHAPE,
+        ];
+        assert_eq!(cut_of(&steps, &[]), Some((2, 2)));
+        let step = StoredStep {
+            bodies: stored.to_vec(),
+            counted: true,
+            complete: true,
+            may_be_short: false,
+        };
+        assert!(!shows_the_same(&step, &[got]) && !proves_holes(&step, &[got]));
+    }
+
+    #[test]
+    fn an_area_that_does_not_agree_says_nothing() {
+        let (want, got) = unconfirmed(600.0);
+        let with = |change: &dyn Fn(&mut Replayed)| {
+            let mut got = got;
+            change(&mut got);
+            against(std::slice::from_ref(&want), &[got])
+        };
+        // Within a millionth, and a ten-thousandth off.
+        assert_eq!(
+            with(&|got| got.area = Some(600.0005)),
+            Agreement::Compatible
+        );
+        assert_eq!(with(&|got| got.area = Some(600.06)), Agreement::Unknown);
+        assert_eq!(with(&|got| got.area = Some(f64::NAN)), Agreement::Unknown);
+        assert_eq!(with(&|got| got.area = None), Agreement::Unknown);
+        // As many faces as the source has with or without the pieces of one surface joined.
+        assert_eq!(with(&|got| got.all_faces = Some(5)), Agreement::Compatible);
+        assert_eq!(with(&|got| got.all_faces = Some(4)), Agreement::Unknown);
+        assert_eq!(with(&|got| got.all_faces = Some(7)), Agreement::Unknown);
+        assert_eq!(with(&|got| got.all_faces = None), Agreement::Unknown);
+        // An area known this loosely agrees with another shape as well.
+        let mut loose = want.clone();
+        loose.area.as_mut().unwrap().error = 300.0;
+        assert_eq!(against(&[loose], &[got]), Agreement::Unknown);
+        let mut unread = want;
+        unread.area.as_mut().unwrap().faces = None;
+        assert_eq!(against(&[unread], &[got]), Agreement::Unknown);
+    }
+
+    #[test]
+    fn each_body_agrees_in_area_with_a_replayed_body_of_its_own() {
+        let (small, one) = unconfirmed(600.0);
+        let (large, two) = unconfirmed(700.0);
+        let stored = [small.clone(), large];
+        assert_eq!(against(&stored, &[two, one]), Agreement::Compatible);
+        // One replayed body doesn't stand for two stored ones.
+        assert_eq!(
+            against(&[small.clone(), small], &[one, two]),
+            Agreement::Unknown
+        );
+    }
+
+    #[test]
+    fn a_stored_volume_decides_without_the_area() {
+        let (mut want, mut got) = unconfirmed(600.0);
+        want.volume = Some((900.0, 0.001));
+        assert!(why(against(std::slice::from_ref(&want), &[got])).contains("volume is 1000"));
+        // A volume that agrees without a box or a center has never been enough.
+        want.volume = Some((1000.0, 0.001));
+        assert_eq!(
+            against(std::slice::from_ref(&want), &[got]),
+            Agreement::Unknown
+        );
+        // With the box, an area that is off changes nothing.
+        let (whole, _) = cube_at(0.0);
+        got.area = Some(700.0);
+        got.faces = Some(6);
+        assert_eq!(against(&[whole], &[got]), SHAPE);
     }
 
     /// [`idle`] for a step that takes `stored` and `replayed` from their first to their second.
@@ -1138,5 +1314,31 @@ mod tests {
         let short = search(8, 2, |at| at == 7, |_| differs());
         let order: Vec<usize> = short.into_iter().map(|(at, _)| at).collect();
         assert_eq!(order, [7, 6]);
+    }
+
+    #[test]
+    fn a_search_keeps_the_steps_that_agree_only_in_area() {
+        let (want, got) = unconfirmed(600.0);
+        let stored = [want];
+        // The first step that differs is found by halving, over steps no volume is known for.
+        for wrong in 0..40 {
+            let found = search(
+                40,
+                16,
+                |_| false,
+                |at| {
+                    if at >= wrong {
+                        differs()
+                    } else {
+                        against(&stored, &[got])
+                    }
+                },
+            );
+            let mut steps = vec![Agreement::Unknown; 40];
+            for (at, agreement) in found {
+                steps[at] = agreement;
+            }
+            assert_eq!(cut_of(&steps, &[]), Some((wrong, wrong)));
+        }
     }
 }

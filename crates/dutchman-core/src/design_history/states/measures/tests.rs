@@ -879,6 +879,146 @@ fn adjacent_faces_of_one_surface_count_once() {
     assert!(super::face_counts(&unread).is_empty());
 }
 
+/// A ring with the radii 9 and 3 mm, cut along the circles on its top and its bottom: two faces
+/// of one torus, neither of which shows the direction of the other.
+fn split_ring() -> cadmpeg_ir::document::Topology {
+    use cadmpeg_ir::geometry::analytic::{CircleCurve, TorusSurface};
+    use cadmpeg_ir::geometry::{
+        Curve, CurveGeometry, SolvedCurveGeometry, SolvedSurfaceGeometry, Surface, SurfaceGeometry,
+    };
+    use cadmpeg_ir::ids::{
+        BodyId, CoedgeId, CurveId, EdgeId, FaceId, LoopId, PointId, RegionId, ShellId, SurfaceId,
+        VertexId,
+    };
+    use cadmpeg_ir::math::{Point3, Vector3};
+    use cadmpeg_ir::topology::{
+        Body, BodyKind, Coedge, Edge, EdgeCarrier, EdgeEnds, Face, FaceLoops, Loop, LoopBoundary,
+        LoopRing, Point, Region, Sense, Shell, Vertex,
+    };
+    let id = |kind: &str, name: &str| format!("synthetic:ring:{kind}#{name}");
+    let (up, across) = (Vector3::new(0.0, 0.0, 1.0), Vector3::new(1.0, 0.0, 0.0));
+    let mut ir = CadIr::empty();
+    let records = &mut ir.geometry;
+    let shell = ShellId::mint(id("shell", "0")).unwrap();
+    let region = RegionId::mint(id("region", "0")).unwrap();
+    let body = BodyId::mint(id("body", "0")).unwrap();
+    let surface = SurfaceId::mint(id("surface", "0")).unwrap();
+    let torus = TorusSurface::try_new(Point3::new(0.0, 0.0, 0.0), up, across, 9.0, 3.0).unwrap();
+    records.surfaces.push(Surface {
+        id: surface.clone(),
+        geometry: SurfaceGeometry::Solved(SolvedSurfaceGeometry::Torus(torus)),
+        source_object: None,
+    });
+    for (name, z) in [("low", -3.0), ("high", 3.0)] {
+        let point = PointId::mint(id("point", name)).unwrap();
+        let vertex = VertexId::mint(id("vertex", name)).unwrap();
+        let curve = CurveId::mint(id("curve", name)).unwrap();
+        let at = cadmpeg_ir::units::FinitePoint3::new(Point3::new(9.0, 0.0, z)).unwrap();
+        records.points.push(Point::new(point.clone(), at, None));
+        records.vertices.push(Vertex {
+            id: vertex.clone(),
+            point,
+            tolerance: None,
+        });
+        let circle = CircleCurve::try_new(Point3::new(0.0, 0.0, z), up, across, 9.0).unwrap();
+        records.curves.push(Curve {
+            id: curve.clone(),
+            geometry: CurveGeometry::Solved(SolvedCurveGeometry::Circle(circle)),
+            parameter_range: None,
+            source_object: None,
+        });
+        records.edges.push(Edge {
+            id: EdgeId::mint(id("edge", name)).unwrap(),
+            carrier: EdgeCarrier::unbounded(Some(curve)),
+            ends: Some(EdgeEnds::new(vertex.clone(), vertex)),
+            tolerance: None,
+        });
+    }
+    for (side, other, senses) in [
+        ("outer", "inner", [Sense::Forward, Sense::Reversed]),
+        ("inner", "outer", [Sense::Reversed, Sense::Forward]),
+    ] {
+        let face = FaceId::mint(id("face", side)).unwrap();
+        let mut loops = Vec::new();
+        for (name, sense) in ["low", "high"].into_iter().zip(senses) {
+            let boundary = LoopId::mint(id("loop", &format!("{side}-{name}"))).unwrap();
+            let coedge = CoedgeId::mint(id("coedge", &format!("{side}-{name}"))).unwrap();
+            records.coedges.push(Coedge {
+                id: coedge.clone(),
+                owner_loop: boundary.clone(),
+                edge: EdgeId::mint(id("edge", name)).unwrap(),
+                radial_next: CoedgeId::mint(id("coedge", &format!("{other}-{name}"))).unwrap(),
+                sense,
+                pcurves: Vec::new(),
+                use_curve: None,
+            });
+            records.loops.push(Loop {
+                id: boundary.clone(),
+                face: face.clone(),
+                boundary: LoopBoundary::Ring(LoopRing::new(vec![coedge], Vec::new()).unwrap()),
+            });
+            loops.push(boundary);
+        }
+        records.faces.push(Face {
+            id: face,
+            shell: shell.clone(),
+            surface: surface.clone(),
+            sense: Sense::Forward,
+            loops: FaceLoops::unspecified(loops),
+            name: None,
+            color: None,
+            tolerance: None,
+        });
+    }
+    records
+        .shells
+        .push(Shell::new(shell.clone(), region.clone()));
+    records
+        .regions
+        .push(Region::new(region, body.clone(), vec![shell]));
+    records.bodies.push(Body {
+        id: body,
+        kind: BodyKind::Solid,
+        transform: None,
+        name: None,
+        color: None,
+        visible: None,
+        unstated: None,
+    });
+    ir.finalize();
+    ir.geometry
+}
+
+#[test]
+fn a_body_whose_direction_nothing_confirms_keeps_its_area() {
+    let ir = design(|_, _| Vec::new());
+    let found = super::measure(&ir, split_ring());
+    let [ring] = found.as_slice() else {
+        panic!("{found:?}");
+    };
+    assert_eq!(
+        (ring.volume, ring.centroid, ring.bounds),
+        (None, None, None)
+    );
+    let area = ring.area.unwrap();
+    // 4 pi^2 times both radii, whichever side each of the two faces lies on.
+    let whole = 4.0 * std::f64::consts::PI.powi(2) * 9.0 * 3.0;
+    assert!(
+        (area.value - whole).abs() <= area.error + 1e-9 * whole,
+        "{area:?}"
+    );
+    assert!(area.declared);
+    // Two faces as stored, on one torus. SolidCraft gives a body with a torus no count to
+    // compare, so only the area carries it.
+    assert_eq!((area.faces, ring.faces), (Some((1, 2)), None));
+    // A body with a volume has its area as well, and nothing in it is in doubt.
+    let found = super::measure(&ir, ir.geometry.clone());
+    let area = found[0].area.unwrap();
+    assert!((area.value - 600.0).abs() <= area.error + 1e-6);
+    assert!(!area.declared && found[0].volume.is_some());
+    assert_eq!((area.faces, found[0].faces), (Some((6, 6)), Some((6, 6))));
+}
+
 /// Fails when a new pin words a loss about the states in a way that isn't understood here, or has
 /// a new code for one: the states would then quietly stop being used.
 #[test]
