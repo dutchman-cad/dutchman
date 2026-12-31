@@ -296,3 +296,30 @@ fn check_face_owners(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stated_plane_gives_its_point_and_its_normal_as_the_outward_direction() {
+        let model = json!({});
+        let ctx = Context::testing(&model);
+        let point = |v: V3| json!({"x": v[0], "y": v[1], "z": v[2]});
+        let plane = |normal: V3| {
+            json!({"kind": "stated", "value": {"origin": point([1.0, 3.0, 2.0]),
+                "normal": point(normal)}})
+        };
+        let read = |normal: V3| neutral_plane(&Value::Null, &plane(normal), &ctx);
+        for (normal, outward) in [
+            ([0.0, 2.0, 0.0], [0.0, 1.0, 0.0]),
+            ([0.0, -1.0, 0.0], [0.0, -1.0, 0.0]),
+        ] {
+            assert_eq!(read(normal), Ok(([1.0, 3.0, 2.0], outward)));
+        }
+        assert_eq!(
+            read([0.0; 3]),
+            Err("its neutral plane is not given".to_owned())
+        );
+    }
+}

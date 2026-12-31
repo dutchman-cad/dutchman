@@ -38934,20 +38934,16 @@ fn stated_draft(pull: [f64; 3]) -> Model {
 }
 
 #[test]
-fn a_draft_pulls_along_the_normal_of_a_plane_stated_without_a_face() {
+fn a_draft_from_a_stated_plane_is_not_kept_without_a_check() {
     let _integration_test = crate::parallel_test();
-    for pull in [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]] {
-        let (document, report) = convert(&stated_draft(pull), &draft_writer());
-        let features = document["features"].as_array().unwrap();
-        let draft = features
-            .iter()
-            .find(|f| f["type"] == "draft")
-            .unwrap_or_else(|| panic!("{}", history_line(&report)));
-        for (written, stated) in draft["pull"].as_array().unwrap().iter().zip(pull) {
-            assert_eq!(written.as_f64().unwrap(), stated);
-        }
-        assert_eq!(draft["neutral"]["plane"]["origin"], json!([0.0, 3.0, 0.0]));
-    }
+    let (document, report) = convert(&stated_draft([0.0, 1.0, 0.0]), &draft_writer());
+    let line = history_line(&report);
+    assert!(
+        line.contains("the file doesn't say for certain which way its faces tilt"),
+        "{line}"
+    );
+    let features = document["features"].as_array().unwrap();
+    assert!(!features.iter().any(|f| f["type"] == "draft"), "{line}");
 }
 
 /// The saved body is the whole cube, so it speaks against the draft. Nothing in the file says that
