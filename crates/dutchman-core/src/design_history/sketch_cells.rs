@@ -262,9 +262,11 @@ impl Cells {
         })
     }
 
-    /// How many pieces of curves bound the regions, each counted once for every region.
+    /// How many curves the sketch has, and pieces of them that bound the regions, each counted
+    /// once for every region: what telling where one point lies can take.
     pub(in crate::design_history) fn pieces(&self) -> usize {
-        self.cells.iter().map(|cell| cell.pieces().count()).sum()
+        let bounding: usize = self.cells.iter().map(|cell| cell.pieces().count()).sum();
+        self.curves.len().saturating_add(bounding)
     }
 
     /// Whether `p` lies on a curve of the sketch.

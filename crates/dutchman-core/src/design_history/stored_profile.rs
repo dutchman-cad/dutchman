@@ -34,15 +34,80 @@ const FULL: f64 = 1e-7;
 /// Where between the profile and the end of an extrude the bodies are compared for a region they
 /// say nothing about next to the profile plane.
 const DEEPER: [f64; 5] = [0.1, 0.3, 0.5, 0.7, 0.9];
-/// Tests of one point against one face or curve that a single step may take.
+/// Tests of one point against one face that comparing an extrude next to its profile plane may
+/// take.
 const MAX_TESTS: usize = 40_000_000;
+/// What any other comparison of a single step may take, where every face counts with each edge
+/// around it: as many tests, for faces with up to seven edges.
+const MAX_WORK: usize = 8 * MAX_TESTS;
 /// The same for all steps of a design together, without what it takes to compare an extrude next
 /// to its profile plane.
-const DESIGN_TESTS: usize = 25 * MAX_TESTS;
+const DESIGN_WORK: usize = 13 * MAX_WORK;
 
 const NONE_FITS: &str = "it picks a part of a sketch without saying which region, and no combination of the sketch's closed regions matches the body stored right after this step; this is not supported yet";
 
 const MIRRORED: &str = "it picks a part of a sketch without saying which region, and regions on both sides of its axis can make the same shape; this is not supported yet";
+
+const TOO_MUCH: &str = "it picks a part of a sketch without saying which region, and comparing the sketch with the stored bodies would take too much work; this is not supported yet";
+
+/// Why the bodies farther along an extrude settle nothing about a region.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stop {
+    /// They say nothing there either, or the extrude can't be compared there.
+    Silent,
+    /// The file doesn't say for certain which states stand around the step.
+    Unproven,
+    /// What the step changed there is not the region's shape.
+    Shape,
+    /// A body there is not read.
+    Unread,
+    Work,
+}
+
+impl Stop {
+    fn why(self) -> Option<&'static str> {
+        match self {
+            Self::Silent => None,
+            Self::Unproven => Some(
+                "the file doesn't show for certain which bodies stood farther from the sketch right before and after this step",
+            ),
+            Self::Shape => Some(
+                "what this step changed farther from the sketch doesn't follow the outline of a region",
+            ),
+            Self::Unread => Some("a body farther from the sketch could not be read"),
+            Self::Work => Some("comparing the bodies farther from the sketch would take too much work"),
+        }
+    }
+}
+
+/// What all comparisons of a design may take together.
+#[cfg(not(test))]
+fn design_work() -> usize {
+    DESIGN_WORK
+}
+
+/// The same, or less where a test asks for it.
+#[cfg(test)]
+fn design_work() -> usize {
+    tests::DESIGN_LIMIT
+        .with(std::cell::Cell::get)
+        .unwrap_or(DESIGN_WORK)
+}
+
+/// How many choices of regions `open` ones leave, where at least one region was used and `none`
+/// says that no other one is known to be.
+fn choices(open: usize, none: bool) -> String {
+    let count = u32::try_from(open)
+        .ok()
+        .filter(|open| *open < 20)
+        .and_then(|open| 1_u64.checked_shl(open))
+        .map(|count| count.saturating_sub(u64::from(none)));
+    match count {
+        None => "more than a million choices".to_owned(),
+        Some(1) => "1 choice".to_owned(),
+        Some(count) => format!("{count} choices"),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Change {
@@ -223,7 +288,7 @@ pub(super) fn collect(
     }
     // In the order the states build on each other, so that each is composed once.
     found.sort_by_cached_key(|(id, _)| states.step_visit(id));
-    let mut left = DESIGN_TESTS;
+    let mut left = design_work();
     for (id, step) in found {
         if let Some(regions) = prove(id, &step, sketches, states, &mut left).transpose() {
             out.insert(id.clone(), regions);
@@ -455,8 +520,8 @@ fn held(bodies: &[Solid], p: V, way: V) -> Option<bool> {
     (!unread).then_some(false)
 }
 
-/// `Ok(None)` where the stored bodies give no answer at all, or getting one for a revolve takes
-/// more than the tests `left`. Reading an extrude farther along takes from those too.
+/// `Ok(None)` where the stored bodies give no answer at all. Comparing a revolve, and reading an
+/// extrude farther along, takes from what the design has `left`.
 fn prove(
     feature: &str,
     step: &Step<'_>,
@@ -464,9 +529,16 @@ fn prove(
     states: &StateIndex<'_>,
     left: &mut usize,
 ) -> Result<Option<Vec<Value>>, String> {
-    let Some(ground) = Ground::read(feature, step, sketches, states, left) else {
+    let Some(ground) = Ground::read(feature, step, sketches, states) else {
         return Ok(None);
     };
+    let spent = ground.work(step);
+    if step.through() {
+        if spent > MAX_WORK || spent > *left {
+            return Err(TOO_MUCH.to_owned());
+        }
+        *left = left.saturating_sub(spent);
+    }
     let Some(fits) = ground.edges_fit(step.turn()) else {
         return Ok(None);
     };
@@ -532,33 +604,39 @@ fn prove(
         return Err(MIRRORED.to_owned());
     }
     // One step gets no more room for this than it has left after the profile plane.
-    let given = MAX_TESTS.saturating_sub(ground.spent).min(*left);
+    let given = MAX_WORK.saturating_sub(spent).min(*left);
     let mut room = given;
+    let mut stopped = None;
     open.retain(|cell| match ground.deeper(step, cell, &mut room) {
-        Some(used) => {
+        Ok(used) => {
             if used {
                 picked.push(*cell);
             }
             false
         }
-        None => true,
+        Err(stop) => {
+            stopped = stopped.or(stop.why());
+            true
+        }
     });
     *left = left.saturating_sub(given.saturating_sub(room));
     // Bodies that say nothing about any region a turn could have used prove nothing.
     if !open.is_empty() && picked.is_empty() && step.through() {
         return Ok(None);
     }
+    if let Some(why) = stopped {
+        let choices = choices(open.len(), picked.is_empty());
+        return Err(format!(
+            "it picks a part of a sketch without saying which region; {choices} of the sketch's closed regions fit what could be compared of the body stored right after this step, and {why}; this is not supported yet"
+        ));
+    }
     if picked.is_empty() {
         return Err(NONE_FITS.to_owned());
     }
     if !open.is_empty() {
-        let choices = u32::try_from(open.len())
-            .ok()
-            .filter(|open| *open < 20)
-            .and_then(|open| 1_u64.checked_shl(open))
-            .map_or_else(|| "more than a million".to_owned(), |n| n.to_string());
+        let choices = choices(open.len(), false);
         return Err(format!(
-            "it picks a part of a sketch without saying which region, and {choices} choices of the sketch's closed regions fit the body stored right after this step; this is not supported yet"
+            "it picks a part of a sketch without saying which region, and {choices} of the sketch's closed regions fit the body stored right after this step; this is not supported yet"
         ));
     }
     if step.through() {
@@ -588,27 +666,9 @@ fn prove(
     Ok(Some(picked.into_iter().map(|cell| cell.region()).collect()))
 }
 
-/// The most tests that comparing a step can take, for bodies with this many faces.
-fn cost(step: &Step<'_>, cells: &Cells, faces: usize) -> Option<usize> {
-    // Six points of each region, and about 25 tries for each on each side.
-    let inside = cells.cells.len().checked_mul(6)?;
-    let tries = faces.checked_mul(25)?;
-    if !step.through() {
-        return inside.checked_mul(tries);
-    }
-    // Every point can also be compared with every curve twice, to tell whether its mirror image
-    // is clear of the regions. The points beyond the regions are three for each curve.
-    let curves = cells.pieces();
-    let points = curves.checked_mul(3)?.checked_add(inside)?;
-    let each = tries.checked_add(curves.checked_mul(4)?)?;
-    points.checked_mul(each)?.checked_mul(2)
-}
-
 /// The bodies a step changed, and the plane its profile lies in.
 struct Ground {
     cells: Cells,
-    /// The tests that comparing the step at its profile plane can take.
-    spent: usize,
     /// Whether the file itself says which states stand around the step.
     proven: bool,
     before: Vec<Solid>,
@@ -626,7 +686,6 @@ impl Ground {
         step: &Step<'_>,
         sketches: &Sketches<'_>,
         states: &StateIndex<'_>,
-        left: &mut usize,
     ) -> Option<Self> {
         // A body the reader only assumed beside the step proves no region.
         if states.rests_on_assumed(feature) {
@@ -679,21 +738,19 @@ impl Ground {
         {
             return None;
         }
-        let faces: usize = before
-            .values()
-            .chain(after.values())
-            .map(|body| body.faces().count())
-            .sum();
-        let cost = cost(step, &cells, faces)?;
-        if cost > MAX_TESTS {
-            return None;
-        }
-        if step.through() {
-            *left = left.checked_sub(cost)?;
+        if !step.through() {
+            let faces: usize = before
+                .values()
+                .chain(after.values())
+                .map(|body| body.faces().count())
+                .sum();
+            // Six points of a region, and about 25 tries for each.
+            if faces.checked_mul(cells.cells.len())?.checked_mul(6 * 25)? > MAX_TESTS {
+                return None;
+            }
         }
         Some(Self {
             cells,
-            spent: cost,
             proven,
             before: before.into_values().collect(),
             after: after.into_values().collect(),
@@ -701,6 +758,54 @@ impl Ground {
             axes: (u, cross(normal, u)),
             normal,
         })
+    }
+
+    /// What testing a point against every body in `bodies` takes: each face, and each edge
+    /// around it.
+    fn weight<'b>(bodies: impl Iterator<Item = &'b Solid>) -> usize {
+        bodies.fold(0, |sum, body| {
+            sum.saturating_add(body.faces().count())
+                .saturating_add(body.edges().count())
+        })
+    }
+
+    /// The most that comparing the step at its profile plane can take.
+    fn work(&self, step: &Step<'_>) -> usize {
+        let curves = self.cells.pieces();
+        // Six points of each region, and about 25 tries for each on each side.
+        let inside = self.cells.cells.len().saturating_mul(6);
+        let tries = Self::weight(self.before.iter().chain(&self.after)).saturating_mul(25);
+        let compared = if step.through() {
+            // Every point can also be compared with every curve twice, to tell whether its mirror
+            // image is clear of the regions. The points beyond the regions are three for each
+            // curve.
+            curves
+                .saturating_mul(3)
+                .saturating_add(inside)
+                .saturating_mul(tries.saturating_add(curves.saturating_mul(4)))
+                .saturating_mul(2)
+        } else {
+            inside.saturating_mul(tries)
+        };
+        // Each new edge in the profile plane is looked for among the old ones. Three points of it
+        // are compared with the curves, once more across an axis, and with the bodies before.
+        let old = self.before.iter().flat_map(Solid::edges).count();
+        let mut new = 0_usize;
+        let mut flat = 0_usize;
+        for edge in self.after.iter().flat_map(Solid::edges) {
+            new = new.saturating_add(1);
+            if edge.in_plane(self.origin, self.normal) != Some(false) {
+                flat = flat.saturating_add(1);
+            }
+        }
+        let each = curves
+            .saturating_mul(2)
+            .saturating_add(Self::weight(self.before.iter()))
+            .saturating_mul(3)
+            .saturating_add(old);
+        compared
+            .saturating_add(new)
+            .saturating_add(flat.saturating_mul(each))
     }
 
     /// A point of the sketch in the model.
@@ -726,33 +831,34 @@ impl Ground {
     }
 
     /// Whether the step swept a region that the bodies say nothing about next to the profile
-    /// plane, read farther along an extrude that keeps its section. `None` when the bodies don't
-    /// tell there either, when what they show isn't the region's shape or isn't read right beside
-    /// it, or when telling takes more than the `room` this step has left.
-    fn deeper(&self, step: &Step<'_>, cell: &Cell, room: &mut usize) -> Option<bool> {
+    /// plane, read farther along an extrude that keeps its section, or what stops that. It takes
+    /// from the `room` this step has left.
+    fn deeper(&self, step: &Step<'_>, cell: &Cell, room: &mut usize) -> Result<bool, Stop> {
         let Sweep::Straight(reach) = &step.sweep else {
-            return None;
+            return Err(Stop::Silent);
         };
-        if reach.length <= 10. * PAST || !self.proven {
-            return None;
+        if reach.length <= 10. * PAST {
+            return Err(Stop::Silent);
+        }
+        if !self.proven {
+            return Err(Stop::Unproven);
         }
         let inside = cell.samples(CLEAR);
         let beyond = cell.beyond(2. * CLEAR);
-        let faces: usize = self
-            .before
-            .iter()
-            .chain(&self.after)
-            .map(|body| body.faces().count())
-            .sum();
         // About 25 tries for each point, and twice every curve to tell whether it is clear.
-        let clear = self.cells.pieces().checked_mul(2 * beyond.len())?;
+        let clear = self
+            .cells
+            .pieces()
+            .saturating_mul(2)
+            .saturating_mul(beyond.len());
         let cost = inside
             .len()
-            .checked_add(beyond.len())?
-            .checked_mul(DEEPER.len())?
-            .checked_mul(faces.checked_mul(25)?)?
-            .checked_add(clear)?;
-        *room = room.checked_sub(cost)?;
+            .saturating_add(beyond.len())
+            .saturating_mul(DEEPER.len())
+            .saturating_mul(Self::weight(self.before.iter().chain(&self.after)))
+            .saturating_mul(25)
+            .saturating_add(clear);
+        *room = room.checked_sub(cost).ok_or(Stop::Work)?;
         // Whether the step swept a point, and whether both states were read there.
         let swept = |p: V| {
             step.ways(self.normal, p).into_iter().flat_map(move |way| {
@@ -765,23 +871,33 @@ impl Ground {
                 })
             })
         };
-        let mut found = None;
-        let answers = inside.into_iter().flat_map(|p| swept(self.place(p)));
-        for answer in answers.filter_map(|(answer, _)| answer) {
+        let mut found: Option<bool> = None;
+        let mut unread = false;
+        for (answer, read) in inside.into_iter().flat_map(|p| swept(self.place(p))) {
+            unread |= !read;
+            let Some(answer) = answer else { continue };
             if found.is_some_and(|known| known != answer) {
-                return None;
+                return Err(Stop::Shape);
             }
             found = Some(answer);
         }
-        // Material the step changed right outside the region as well is another shape, and a body
-        // not read there can hide it.
-        let spills = found == Some(true)
-            && beyond
+        let used = found.ok_or(if unread { Stop::Unread } else { Stop::Silent })?;
+        if used {
+            // Material the step changed right outside the region as well is another shape, and a
+            // body not read there can hide it.
+            let outside = beyond
                 .into_iter()
                 .map(|p| self.place(p))
-                .filter(|p| self.clear_of_regions(*p))
-                .any(|p| swept(p).any(|(answer, read)| answer.unwrap_or(!read)));
-        found.filter(|_| !spills)
+                .filter(|p| self.clear_of_regions(*p));
+            for (answer, read) in outside.flat_map(swept) {
+                match answer {
+                    Some(true) => return Err(Stop::Shape),
+                    None if !read => return Err(Stop::Unread),
+                    _ => {}
+                }
+            }
+        }
+        Ok(used)
     }
 
     /// Whether what the step swept ends at the outline of the `picked` regions, wherever no region

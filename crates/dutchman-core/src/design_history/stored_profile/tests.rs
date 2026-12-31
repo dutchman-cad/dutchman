@@ -8,7 +8,7 @@ use std::f64::consts::TAU;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
-use super::{untapered, Cells, Change, Ground, Reach, Solid, Step, Sweep};
+use super::{untapered, Cells, Change, Ground, Reach, Solid, Step, Stop, Sweep};
 use crate::design_history::parameters::Binder;
 use crate::design_history::tests::{
     blind, cut, design_only, extrude, feature, feature_id, new_body, output, revolve, sketch_id,
@@ -20,6 +20,20 @@ use crate::Report;
 const TODAY: &str = "it picks a part of a sketch without saying which region, and the sketch does not hold exactly one closed region";
 
 type Corner = [f64; 3];
+
+thread_local! {
+    /// What all comparisons of a design may take together, in place of the real limit.
+    pub(super) static DESIGN_LIMIT: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// What `read` gives while the comparisons of a design may take only `limit`.
+fn within<T>(limit: usize, read: impl FnOnce() -> T) -> T {
+    DESIGN_LIMIT.with(|held| held.set(Some(limit)));
+    let found = read();
+    DESIGN_LIMIT.with(|held| held.set(None));
+    found
+}
 
 /// The example cube with its corners moved to `low` and `high`, as the body `name`.
 pub(in crate::design_history) fn block(name: &str, low: Corner, high: Corner) -> Value {
@@ -745,7 +759,11 @@ fn material_farther_along_has_to_end_with_the_region() {
     assert_eq!(thicker(0.).unwrap().len(), 2);
     // The plate grew beyond both regions too.
     let said = thicker(1.).unwrap_err();
-    assert!(!said.contains(CODE_STORED_REGION), "{said}");
+    assert!(
+        said.contains("3 choices of the sketch's closed regions fit what could be compared")
+            && said.contains("doesn't follow the outline of a region"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -789,7 +807,6 @@ fn ground(before: &Value, after: &Value) -> Ground {
         .collect();
     Ground {
         cells: Cells::read(&curves).unwrap(),
-        spent: 0,
         proven: true,
         before: solids(before),
         after: solids(after),
@@ -816,12 +833,12 @@ fn the_regions_of_one_step_share_its_room_for_comparing() {
     };
     let cells = &ground.cells.cells;
     let mut room = usize::MAX;
-    assert_eq!(ground.deeper(&step, &cells[0], &mut room), Some(true));
+    assert_eq!(ground.deeper(&step, &cells[0], &mut room), Ok(true));
     let one = usize::MAX - room;
     // Enough for the first region and not for the second.
     let mut room = one + one / 2;
-    assert_eq!(ground.deeper(&step, &cells[0], &mut room), Some(true));
-    assert_eq!(ground.deeper(&step, &cells[1], &mut room), None);
+    assert_eq!(ground.deeper(&step, &cells[0], &mut room), Ok(true));
+    assert_eq!(ground.deeper(&step, &cells[1], &mut room), Err(Stop::Work));
     assert_eq!(room, one / 2);
 }
 
@@ -890,7 +907,8 @@ fn material_farther_along_needs_states_the_file_itself_places() {
     let ir = second_step(&HALVES, step, &plate(2.), &[plate(5.)]);
     assert_eq!(regions(&ir).unwrap().len(), 2);
     for (text, found) in all_unproven(&ir) {
-        assert!(found.is_err(), "{text}");
+        let said = found.unwrap_err();
+        assert!(said.contains("doesn't show for certain"), "{text}: {said}");
     }
 }
 
@@ -909,4 +927,142 @@ fn a_step_beside_placed_bodies_needs_states_the_file_itself_places() {
         let said = found.unwrap_err();
         assert!(said.contains(TODAY), "{text}: {said}");
     }
+}
+
+#[test]
+fn a_body_not_read_beside_the_region_farther_along_is_named() {
+    let plate = |height| block("part", [0.; 3], [10., 10., height]);
+    let mut unread = block("other", [20., 0., 0.], [21., 1., 5.]);
+    for surface in unread["surfaces"].as_array_mut().unwrap() {
+        surface["geometry"] = json!({"kind": "solved", "value": {"kind": "unknown"}});
+    }
+    let step = Step {
+        sketch: "",
+        picks: Vec::new(),
+        change: Change::Adds,
+        new_body: false,
+        offset: 0.,
+        sweep: Sweep::Straight(Reach {
+            forward: true,
+            length: 5.,
+        }),
+    };
+    let read = |after: &Value| {
+        let ground = ground(&plate(2.), after);
+        let mut room = usize::MAX;
+        ground.deeper(&step, &ground.cells.cells[0], &mut room)
+    };
+    assert_eq!(read(&plate(5.)), Ok(true));
+    assert_eq!(read(&together(&[plate(5.), unread])), Err(Stop::Unread));
+}
+
+#[test]
+fn the_steps_of_a_design_share_one_limit() {
+    let first = tube("first", [2., 6.], [0., 10.]);
+    let second = tube("second", [8., 12.], [0., 4.]);
+    let step = || spun(blind(TAU), new_body());
+    let one = first_step(&BESIDE, step(), std::slice::from_ref(&first));
+    // The least power of two that is enough for one step is less than two such steps take.
+    let enough = (0..40)
+        .map(|k| 1_usize.checked_shl(k).unwrap_or(usize::MAX))
+        .find(|limit| within(*limit, || regions(&one)).is_ok())
+        .unwrap();
+    let two = design_only(
+        vec![
+            feature(1, "First", unnamed(step())),
+            feature(2, "Second", unnamed(step())),
+        ],
+        vec![rectangles(1, &BESIDE)],
+        None,
+    );
+    let states = [
+        state(1, 1, std::slice::from_ref(&first)),
+        state(2, 2, &[first, second]),
+    ];
+    let two = stored(&two, states.into_iter());
+    assert_eq!(regions(&two).unwrap(), [SECOND]);
+    let said = within(enough, || regions(&two)).unwrap_err();
+    assert!(said.contains("would take too much work"), "{said}");
+}
+
+#[test]
+fn an_extrude_that_the_limit_stops_farther_along_says_so() {
+    let plate = |height| block("part", [0.; 3], [10., 10., height]);
+    let step = extrude(1, Some(blind(5.)), join());
+    let ir = second_step(&HALVES, step, &plate(2.), &[plate(5.)]);
+    assert_eq!(regions(&ir).unwrap().len(), 2);
+    let said = within(0, || regions(&ir)).unwrap_err();
+    assert!(said.contains("would take too much work"), "{said}");
+    // Next to its profile plane an extrude doesn't depend on that limit.
+    let first = made(&APART, Some(&[plate(5.)]));
+    assert_eq!(within(0, || regions(&first)).unwrap(), [FIRST]);
+}
+
+#[test]
+fn an_axis_that_was_changed_afterwards_proves_nothing() {
+    let after = [tube("part", [2., 6.], [0., 10.])];
+    let mut step = spun(blind(TAU), new_body());
+    let whole = first_step(&BESIDE, step.clone(), &after);
+    assert_eq!(regions(&whole).unwrap(), [FIRST]);
+    step["value"]["axis"]["after"] =
+        json!([{"kind": "flip", "value": {"kind": "literal", "value": true}}]);
+    let said = regions(&first_step(&BESIDE, step, &after)).unwrap_err();
+    assert!(said.contains(TODAY), "{said}");
+}
+
+#[test]
+fn material_farther_along_is_found_from_the_profile_on_and_the_way_the_extrude_runs() {
+    // The plate over the first region grew from 2 to 5 away from the profile.
+    for (reversed, offset, low, high) in [
+        (true, 0., [-2., 0.], [-5., 0.]),
+        (false, 10., [10., 12.], [10., 15.]),
+        // The offset runs along the direction too.
+        (true, 10., [-12., -10.], [-15., -10.]),
+    ] {
+        let plate = |[low, high]: [f64; 2]| block("part", [0., 0., low], [4., 10., high]);
+        let mut step = extrude(1, Some(blind(5.)), join());
+        step["value"]["direction"] = json!({"kind": "profile_normal",
+            "reversed": {"kind": "literal", "value": reversed}});
+        step["value"]["origin"] =
+            json!({"kind": "offset", "value": {"kind": "literal", "value": offset}});
+        let found = regions(&second_step(&HALVES, step, &plate(low), &[plate(high)])).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains(&103), "{found:?}");
+    }
+}
+
+#[test]
+fn an_intersection_farther_along_tells_what_it_left() {
+    // The body starts in a gap above the sketch, and the step left the part over the second region.
+    let before = block("part", [0., 0., 2.], [10., 10., 5.]);
+    let after = [block("part", [4., 0., 2.], [10., 10., 5.])];
+    let intersect = json!({"kind": "apply", "op": {"kind": "intersect"}});
+    let step = extrude(1, Some(blind(5.)), intersect);
+    let found = regions(&second_step(&HALVES, step, &before, &after)).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].contains(&111) && !found[0].contains(&103),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_changed_body_that_is_placed_mirrored_proves_nothing() {
+    let mirrored = |mut body: Value| {
+        body["bodies"][0]["transform"] =
+            json!([[-1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
+        body
+    };
+    let used = || block("part", [20., 0., 0.], [26., 8., 5.]);
+    let said = regions(&made(&APART, Some(&[mirrored(used())]))).unwrap_err();
+    assert!(said.contains(TODAY), "{said}");
+    // One that the step leaves alone doesn't matter.
+    let other = mirrored(block("other", [0.; 3], [10., 10., 5.]));
+    let ir = step_between(
+        &APART,
+        extrude(1, Some(blind(5.)), new_body()),
+        std::slice::from_ref(&other),
+        &[other.clone(), used()],
+    );
+    assert_eq!(regions(&ir).unwrap(), [SECOND]);
 }
