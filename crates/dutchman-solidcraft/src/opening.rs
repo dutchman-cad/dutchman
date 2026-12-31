@@ -58,13 +58,10 @@ impl SolidCraftWriter {
             return Ok(bytes);
         };
         let budget = self.opening_budget();
-        let unfinished = || {
-            let minutes = budget.as_secs().div_ceil(60);
-            format!("SolidCraft didn't finish checking the written design in {minutes} min")
-        };
         let work = crate::work::Budget::new(64, "final opening verification");
         let mut reported_warnings = BTreeSet::new();
         let mut filled_empty = false;
+        let mut dropped_refused = false;
         for _ in 0..64 {
             work.charge().map_err(failure)?;
             let remaining = budget;
@@ -72,23 +69,24 @@ impl SolidCraftWriter {
                 unavailable(report, "the final opening check stopped for memory");
                 return Ok(bytes);
             }
-            let result = match cli.measure(&bytes, remaining, "opening") {
+            let started = dutchman_core::time::Instant::now();
+            let measured = cli.measure(&bytes, remaining, "opening");
+            self.last_opening.took(started.elapsed());
+            let result = match measured {
                 Ok(result) => result,
-                Err(why) if why.contains("timed out") => {
-                    unavailable(report, &unfinished());
-                    return Ok(bytes);
-                }
                 Err(why) => {
+                    let why = crate::evaluator::in_own_words(why, started.elapsed());
                     unavailable(report, &why);
                     return Ok(bytes);
                 }
             };
             if let Some(why) = result.get("evaluation_failed").and_then(Value::as_str) {
-                unavailable(report, why);
+                let why = crate::evaluator::in_own_words(why.to_owned(), started.elapsed());
+                unavailable(report, &why);
                 return Ok(bytes);
             }
             let mut unnamed = None;
-            let failures: Vec<_> = result
+            let mut failures: Vec<_> = result
                 .get("timeline")
                 .and_then(Value::as_array)
                 .into_iter()
@@ -106,6 +104,42 @@ impl SolidCraftWriter {
                     Some((row.clone(), why.to_owned()))
                 })
                 .collect();
+            let mut unread = None;
+            if failures.is_empty() {
+                match crate::body_owners::check(cli.as_ref(), budget, &bytes, &result) {
+                    crate::body_owners::Owners::Own => {}
+                    crate::body_owners::Owners::Foreign(rows) => failures = rows,
+                    crate::body_owners::Owners::Unread(why) => unread = Some(why),
+                }
+            }
+            // One refused body fails its whole import, and only a first opening says so.
+            let mut without_refused = |report: &mut Report| {
+                if std::mem::replace(&mut dropped_refused, true) {
+                    return None;
+                }
+                let rest = crate::empty_bodies::drop_refused(cli.as_ref(), budget, &bytes)?;
+                rest.report(report);
+                if record {
+                    rest.record_missing(report);
+                }
+                if rest.leaves_out() {
+                    let why = "SolidCraft refuses a body, so it is left out; the report names it";
+                    report.revise_check(|check| match check {
+                        Check::Verified => Check::Partial(why.to_owned()),
+                        other => other.clone(),
+                    });
+                }
+                rest.bytes
+            };
+            let import_failed = failures
+                .iter()
+                .any(|(row, _)| row.get("type").and_then(Value::as_str) == Some("BaseFeature"));
+            if !import_failed && cli.saw_refusal() {
+                if let Some(rewritten) = without_refused(report) {
+                    bytes = rewritten;
+                    continue;
+                }
+            }
             if failures.is_empty() {
                 if !filled_empty && crate::empty_bodies::any_suspect(&result) {
                     filled_empty = true;
@@ -147,11 +181,23 @@ impl SolidCraftWriter {
                         );
                     }
                 }
+                let unnamed_failure = unnamed.is_some();
                 if let Some(why) = unnamed {
                     unavailable(
                         report,
                         &format!("SolidCraft did not name a failed feature: {why}"),
                     );
+                }
+                if let Some(why) = unread {
+                    report.push_at(Stage::SolidCraft, Severity::Info, crate::HISTORY, &why);
+                    report.revise_check(|check| match check {
+                        Check::Verified => Check::Unverified(why.clone()),
+                        other => other.clone(),
+                    });
+                }
+                crate::edge_gaps::record(&result, &bytes, cli.as_ref(), budget, report);
+                if !unnamed_failure {
+                    self.last_opening.keep(&bytes, result);
                 }
                 return Ok(bytes);
             }
@@ -204,6 +250,13 @@ impl SolidCraftWriter {
                 // the repaired source before acting on that stale list of errors.
                 bytes = replace_document(archive, &doc, &blobs)?;
                 continue;
+            }
+            if import_failed {
+                if let Some(rewritten) = without_refused(report) {
+                    drop(archive);
+                    bytes = rewritten;
+                    continue;
+                }
             }
             let mut removed = BTreeSet::new();
             let mut unlocated = Vec::new();
@@ -350,6 +403,7 @@ impl SolidCraftWriter {
                     },
                     &reason,
                 );
+                let mut flattened = false;
                 if let Some(outcome) = report.outcome_mut() {
                     for feature in &mut outcome.features {
                         if feature.output.ids.iter().any(|id| removed.contains(id)) {
@@ -359,16 +413,22 @@ impl SolidCraftWriter {
                             feature.output.method = dutchman_core::OutputMatch::NoOutput;
                         }
                     }
-                    if outcome.mode == Mode::Import && original.is_none() {
-                        outcome.check = Check::Flattened(reason);
-                    } else {
+                    flattened = outcome.mode == Mode::Import && original.is_none();
+                    if !flattened {
                         outcome.mode = Mode::PartialHistory;
-                        outcome.check = Check::Partial(reason);
                     }
                 }
+                report.revise_check(|_| {
+                    if flattened {
+                        Check::Flattened(reason.clone())
+                    } else {
+                        Check::Partial(reason.clone())
+                    }
+                });
             }
             if removed.is_empty() {
                 not_located(report, &unlocated);
+                crate::edge_gaps::record(&result, &bytes, cli.as_ref(), budget, report);
                 return Ok(bytes);
             }
             features.retain(|feature| {
@@ -489,29 +549,26 @@ fn not_located(report: &mut Report, failures: &[String]) {
         failures.join("; ")
     );
     report.push_at(Stage::SolidCraft, Severity::Degraded, crate::HISTORY, &why);
-    if let Some(outcome) = report.outcome_mut() {
-        if matches!(outcome.check, Check::Verified) {
-            outcome.check = Check::Differs(why);
-        }
-    }
+    report.revise_check(|check| match check {
+        Check::Verified => Check::Differs(why.clone()),
+        other => other.clone(),
+    });
 }
 
 fn unavailable(report: &mut Report, why: &str) {
     let why = format!("Not verified: {why}");
     report.push_at(Stage::SolidCraft, Severity::Info, crate::HISTORY, &why);
-    if let Some(outcome) = report.outcome_mut() {
-        outcome.check = match &outcome.check {
-            // Nothing of the history was written, or there was none: the final check not
-            // running changes neither, so the stop or its absence stays what it was.
-            Check::Flattened(previous) => Check::Flattened(format!("{previous}; {why}")),
-            Check::NotApplicable(previous) if !previous.is_empty() => {
-                Check::NotApplicable(format!("{previous}; {why}"))
-            }
-            Check::NotApplicable(_) => Check::NotApplicable(why),
-            Check::Partial(previous) => Check::Unverified(format!("{previous}; {why}")),
-            _ => Check::Unverified(why),
-        };
-    }
+    report.revise_check(|check| match check {
+        // Nothing of the history was written, or there was none: the final check not
+        // running changes neither, so the stop or its absence stays what it was.
+        Check::Flattened(previous) => Check::Flattened(format!("{previous}; {why}")),
+        Check::NotApplicable(previous) if !previous.is_empty() => {
+            Check::NotApplicable(format!("{previous}; {why}"))
+        }
+        Check::NotApplicable(_) => Check::NotApplicable(why.clone()),
+        Check::Partial(previous) => Check::Unverified(format!("{previous}; {why}")),
+        _ => Check::Unverified(why.clone()),
+    });
 }
 
 fn failure(why: impl std::fmt::Display) -> Error {
@@ -637,6 +694,40 @@ mod tests {
             bytes
         );
         assert!(report.losses().is_empty());
+    }
+
+    #[test]
+    fn an_opening_check_out_of_time_does_not_repeat_the_host_s_words() {
+        let said = "cannot read /made-up/folder/a.sc: timed out";
+        for answer in [Err(said.to_owned()), Ok(json!({"evaluation_failed": said}))] {
+            let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(Said(answer)));
+            let bytes = crate::container::Container::empty()
+                .finish(&json!({"features": []}))
+                .unwrap();
+            let mut report = Report::default();
+            writer.check_opening(bytes, &mut report, None).unwrap();
+            let details: Vec<_> = report.losses().iter().map(|loss| &loss.detail).collect();
+            assert!(
+                details
+                    .iter()
+                    .any(|detail| detail.contains("ran out of time"))
+                    && !details.iter().any(|detail| detail.contains("made-up")),
+                "{details:?}"
+            );
+        }
+    }
+
+    /// Gives every design the same answer.
+    #[derive(Debug)]
+    struct Said(Result<Value, String>);
+
+    impl crate::SolidCraftEvaluator for Said {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            self.0.clone()
+        }
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            Err("not used".to_owned())
+        }
     }
 
     #[derive(Debug)]
@@ -795,6 +886,54 @@ mod tests {
             && loss.detail.contains("Dependent fillet")
             && loss.detail.contains("Synthetic STEP refusal")
             && loss.detail.contains("earlier editable history")));
+    }
+
+    fn verified() -> Report {
+        let mut report = Report::default();
+        report.set_outcome(dutchman_core::Outcome {
+            mode: Mode::History,
+            check: Check::Verified,
+            features: Vec::new(),
+        });
+        report
+    }
+
+    #[test]
+    fn a_step_removed_at_the_last_opening_leaves_a_matched_history_partial() {
+        let bytes = crate::container::Container::empty()
+            .finish(&json!({"features": [
+                {"id":0,"name":"Base sketch","type":"sketch"},
+                {"id":1,"name":"Hole","type":"hole"}
+            ]}))
+            .unwrap();
+        // The step fails once; the design without it opens clean.
+        let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(RefusedImport));
+        let mut report = verified();
+        writer.check_opening(bytes, &mut report, None).unwrap();
+        let outcome = report.outcome().unwrap();
+        assert_eq!(outcome.mode, Mode::PartialHistory);
+        let Check::Partial(why) = &outcome.check else {
+            panic!("{:?}", outcome.check);
+        };
+        assert!(why.contains("\"Hole\"") && why.contains("Synthetic STEP refusal"));
+    }
+
+    #[test]
+    fn a_failure_that_names_no_written_step_does_not_stay_verified() {
+        for name in ["Not in the design", ""] {
+            let bytes = crate::container::Container::empty()
+                .finish(&json!({"features": [{"id":0,"name":"Base sketch","type":"sketch"}]}))
+                .unwrap();
+            let answer = json!({"bodies": [], "timeline": [{"name": name, "error": "Refused"}]});
+            let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(Said(Ok(answer))));
+            let mut report = verified();
+            writer.check_opening(bytes, &mut report, None).unwrap();
+            let check = &report.outcome().unwrap().check;
+            assert!(
+                matches!(check, Check::Differs(why) | Check::Unverified(why) if why.contains("Refused")),
+                "{check:?}"
+            );
+        }
     }
 
     #[test]

@@ -9,6 +9,7 @@ release-build.yml *: shipped programs need GitHub's older glibc; moving them nee
 release-image.yml *: builds and publishes container images; our runners give jobs no Docker
 release.yml *: publishes releases with write access, kept off shared machines
 release-branch.yml *: moves a release branch with write access, kept off shared machines
+release-retry.yml *: reruns release builds with write access, kept off shared machines
 candidates.yml *: publishes candidate downloads with write access, kept off shared machines
 site-version.yml *: runs only when a release is published
 first-run.yml *: tests a download on a clean machine, which a reused runner is not

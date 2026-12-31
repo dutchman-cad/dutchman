@@ -84,4 +84,7 @@ fn macos_installation_has_complete_archive_steps_and_current_dmg_links() {
     assert!(dmg.contains("docs/command-line.md"));
     assert!(!dmg.contains("docs/guide.md"));
     assert!(dmg.contains("2>/dev/null || true"));
+    assert!(dmg.contains("Contents/Library/LoginItems/Dutchman Sync.app"));
+    assert!(dmg.contains("Keep this folder up to date"));
+    assert!(dmg.contains("An old Dutchman Sync.app in Applications can be deleted."));
 }

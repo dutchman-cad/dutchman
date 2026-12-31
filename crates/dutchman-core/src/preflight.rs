@@ -524,8 +524,7 @@ pub fn prepare(path: &Path, budget: Budget, started: Instant) -> Prepared {
                             error
                         }
                     })?;
-                    let model =
-                        crate::source::finish_decoded(format, decoded, false, report, None)?;
+                    let model = crate::source::finish_decoded(format, decoded, false, report)?;
                     Ok(model)
                 },
                 &finder,

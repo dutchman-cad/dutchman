@@ -24,6 +24,10 @@ const PART: &str = "variable fillets that take only part of a tangent chain are 
 const OUTSIDE: &str =
     "variable fillets with a radius station outside their edge chain are not supported yet";
 
+/// Onshape rounds each cross-section with the radius it has there. SolidCraft rolls a ball whose
+/// radius changes, which leaves more material.
+pub(super) const OTHER_SECTION: &str = "variable fillets from Onshape are not supported yet: SolidCraft gives a radius that changes along the edge another cross-section";
+
 /// Whether `group` states a variable radius.
 pub(super) fn is(group: &Value) -> bool {
     group.pointer("/radius/kind").and_then(Value::as_str) == Some("variable")
@@ -175,6 +179,8 @@ impl RadiusLaw {
             .iter()
             .find(|state| state.get("id").and_then(Value::as_str) == Some(state_id))
             .ok_or(UNRESOLVED_START)?;
+        let state = ctx.whole(state);
+        let state: &Value = &state;
         let samples = state
             .get("edge_geometry")
             .and_then(Value::as_array)
@@ -335,6 +341,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::super::{Context, Pending};
+    use super::OTHER_SECTION;
     use crate::verify::ReplayedEdge;
     use crate::SolidCraftVersion;
 
@@ -397,12 +404,22 @@ mod tests {
         stations: Value,
         target: SolidCraftVersion,
     ) -> Result<(Value, Pending), String> {
+        fillet_of("f", samples, picked, stations, target)
+    }
+
+    fn fillet_of(
+        id: &str,
+        samples: &[Value],
+        picked: &[&str],
+        stations: Value,
+        target: SolidCraftVersion,
+    ) -> Result<(Value, Pending), String> {
         let ids: Vec<_> = samples.iter().map(|s| s["edge"].clone()).collect();
-        let model = json!({"feature_input_topologies": [{"id": "st", "input_of": "f",
+        let model = json!({"feature_input_topologies": [{"id": "st", "input_of": id,
             "edges": ids, "edge_geometry": samples, "bodies": [], "faces": [], "vertices": []}]});
         let mut ctx = Context::testing(&model);
         ctx.target_version = target;
-        let feature = json!({"id": "f", "name": "Round", "definition": {"kind": "operation",
+        let feature = json!({"id": id, "name": "Round", "definition": {"kind": "operation",
             "value": {"kind": "fillet", "value": {"groups": [{
                 "edges": {"kind": "historical", "value": {"state": "st", "edges": picked, "native": "n"}},
                 "radius": {"kind": "variable", "stations": stations}}]}}},
@@ -416,6 +433,24 @@ mod tests {
         )?;
         let pending = ctx.blends.pop().ok_or("no pending blend")?;
         Ok((out, pending))
+    }
+
+    /// A 10 mm edge between square faces, rounded from 3 mm to 1 mm: Onshape takes away
+    /// `(1 - pi / 4) * 130 / 3`, 9.299 cubic millimeters, and SolidCraft 9.179.
+    #[test]
+    fn an_onshape_fillet_with_a_changing_radius_is_refused_by_name() {
+        let edge = [straight("a", [0.0; 3], [10.0, 0.0, 0.0])];
+        for law in ["linear", "smooth"] {
+            let reason = fillet_of(
+                "onshape:model:feature#f",
+                &edge,
+                &["a"],
+                stations([0.0; 3], &[(0.0, 3.0), (1.0, 1.0)], law),
+                SolidCraftVersion::V0_60_0,
+            )
+            .unwrap_err();
+            assert_eq!(reason, OTHER_SECTION);
+        }
     }
 
     fn refusal(samples: &[Value], picked: &[&str], stations: Value) -> String {

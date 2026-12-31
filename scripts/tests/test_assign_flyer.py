@@ -29,6 +29,11 @@ class AssignFlyer(unittest.TestCase):
         self.assertEqual(self.assign(EVENT="push", REF="refs/heads/main", FREE="5", **ALL),
                          ["test", "clippy", "plugin-host", "plugin-size", "msrv"])
 
+    def test_a_release_tag_takes_places_like_main(self):
+        for ref in ("refs/tags/v1.2.3", "refs/tags/v1.2.3-rc.1"):
+            self.assertEqual(self.assign(EVENT="push", REF=ref, FREE="5", **ALL),
+                             ["test", "clippy", "plugin-host", "plugin-size", "msrv"], ref)
+
     def test_jobs_that_will_not_run_take_no_slot(self):
         self.assertEqual(self.assign(CODE="true", FREE="9", **OWN), ["test", "clippy", "fmt"])
         # A pull request that leaves the slow checks to the queue holds no place for them.
@@ -69,7 +74,7 @@ class AssignFlyer(unittest.TestCase):
 
     def test_other_events_switched_off_or_unreadable_counts_get_nothing(self):
         self.assertEqual(self.assign(EVENT="schedule", FREE="9", **ALL), [])
-        self.assertEqual(self.assign(EVENT="push", REF="refs/tags/v1", FREE="9", **ALL), [])
+        self.assertEqual(self.assign(EVENT="push", REF="refs/heads/other", FREE="9", **ALL), [])
         self.assertEqual(self.assign(EVENT="merge_group", FLYER="off", FREE="9", **ALL), [])
         for free in ("", "x", "-1"):
             self.assertEqual(self.assign(EVENT="merge_group", FREE=free, **ALL), [])

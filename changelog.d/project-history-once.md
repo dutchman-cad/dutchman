@@ -1,3 +1,4 @@
-### History
+### Formats
 
-- Convert Fusion files with long histories faster and with less memory, with the same output.
+- Read the names in a large design in one pass, so that it converts faster, with the same output.
+  Contributed by @zorbathut.

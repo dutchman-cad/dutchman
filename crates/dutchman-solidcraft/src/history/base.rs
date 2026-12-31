@@ -10,13 +10,15 @@
 //! holding the final body. Any other later change (a move, a blend, a deleted face) would apply
 //! twice, so such a base feature is refused, naming the feature that changes its body.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use cadmpeg_ir::tessellation::Meshed;
+use cadmpeg_ir::topology::ShellMember;
 use serde_json::{json, Value};
 
-use dutchman_core::{Model, Report, Severity};
+use dutchman_core::{LinkedBody, LinkedCopy, Model, Report, Severity};
 
-use super::{describe, name, Context, History};
+use super::{describe, name, Context, History, Linked};
 use crate::container::Container;
 use crate::step;
 
@@ -28,7 +30,7 @@ pub(crate) const STORED_SOLID: &str =
     "This part holds an imported solid; there is no feature history to bring over";
 
 /// Where a mapped base feature keeps the source bodies it imports, until they are restated.
-const BODIES: &str = "_bodies";
+pub(super) const BODIES: &str = "_bodies";
 /// Where it keeps their STEP text, until the text is stored in the container.
 const STEP: &str = "_step";
 
@@ -43,6 +45,111 @@ pub(super) fn holds_none(definition: &Value) -> bool {
             .is_some_and(Vec::is_empty)
 }
 
+/// For stored geometry none of whose bodies has a face: the identities a later step would use
+/// it by. There is no solid or surface in it for SolidCraft to import. `None` as well when a
+/// body is a subdivision cage or a mesh, or when the document does not state all of it: those
+/// have a shape, so their step still stops the history.
+pub(super) fn unheld(feature: &Value, ctx: &Context) -> Option<BTreeSet<String>> {
+    if super::operation_kind(feature) != Some("stored_geometry")
+        || feature
+            .pointer("/source_properties/design_reference")
+            .is_some()
+    {
+        return None;
+    }
+    let bodies: BTreeSet<&str> = feature
+        .get("outputs")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    if bodies.is_empty() {
+        return None;
+    }
+    let geometry = &ctx.source?.ir.geometry;
+    // A body that is not in the final geometry may have faces in an earlier state.
+    let known: HashSet<&str> = geometry
+        .bodies
+        .iter()
+        .map(|body| body.id.as_str())
+        .collect();
+    if !bodies.iter().all(|body| known.contains(body)) {
+        return None;
+    }
+    let owned: Vec<_> = geometry
+        .regions
+        .iter()
+        .filter(|region| bodies.contains(region.body.as_str()))
+        .collect();
+    let regions: HashSet<&str> = owned.iter().map(|region| region.id.as_str()).collect();
+    let shells: Vec<_> = geometry
+        .shells
+        .iter()
+        .filter(|shell| regions.contains(shell.region.as_str()))
+        .collect();
+    // Faces the source has and the document does not state are no proof of an empty body.
+    if geometry
+        .bodies
+        .iter()
+        .any(|body| bodies.contains(body.id.as_str()) && body.unstated.is_some())
+        || owned.iter().any(|region| region.unstated.is_some())
+        || shells.iter().any(|shell| shell.unstated.is_some())
+    {
+        return None;
+    }
+    // A subdivision cage and a mesh are shapes without a face.
+    let caged = shells.iter().any(|shell| {
+        shell
+            .members
+            .iter()
+            .any(|member| matches!(member, ShellMember::Subd { .. }))
+    });
+    let meshed = ctx.source?.ir.model.tessellations.iter().any(
+        |mesh| matches!(&mesh.of, Meshed::Body { body, .. } if bodies.contains(body.as_str())),
+    );
+    if caged || meshed {
+        return None;
+    }
+    let owners: HashSet<&str> = shells.iter().map(|shell| shell.id.as_str()).collect();
+    if geometry
+        .faces
+        .iter()
+        .any(|face| owners.contains(face.shell.as_str()))
+    {
+        return None;
+    }
+    let mut ids: BTreeSet<String> = bodies.iter().map(|id| (*id).to_owned()).collect();
+    ids.extend(feature.get("id").and_then(Value::as_str).map(str::to_owned));
+    for shell in shells {
+        if let Ok(members) = serde_json::to_value(&shell.members) {
+            identities(&members, &mut ids);
+        }
+    }
+    Some(ids)
+}
+
+/// The strings in `value` that are record identities.
+fn identities(value: &Value, out: &mut BTreeSet<String>) {
+    match value {
+        Value::String(id) if id.contains('#') => {
+            out.insert(id.clone());
+        }
+        Value::Array(values) => values.iter().for_each(|value| identities(value, out)),
+        Value::Object(fields) => fields.values().for_each(|value| identities(value, out)),
+        _ => {}
+    }
+}
+
+/// Whether `value` names one of the identities `ids` anywhere in it.
+pub(super) fn names_any<T>(value: &Value, ids: &BTreeMap<String, T>) -> Option<String> {
+    match value {
+        Value::String(id) => ids.contains_key(id).then(|| id.clone()),
+        Value::Array(values) => values.iter().find_map(|value| names_any(value, ids)),
+        Value::Object(fields) => fields.values().find_map(|value| names_any(value, ids)),
+        _ => None,
+    }
+}
+
 /// Maps a base feature whose operation is `definition`.
 pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
     let bodies = definition.get("bodies").unwrap_or(&Value::Null);
@@ -53,6 +160,9 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         if let Some(nest) = produced(feature, ctx) {
             return import_produced(feature, &nest, ctx);
         }
+        if let Some(copy) = linked(feature, ctx) {
+            return copy.and_then(|(id, body)| import_linked(feature, id, body, ctx));
+        }
         return Err(super::unsupported_selection("body", found));
     }
     let ids: Vec<&str> = bodies
@@ -60,10 +170,46 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         .and_then(Value::as_array)
         .map(|ids| ids.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    if let (Some(nest), [body]) = (history_body(feature, &ids, ctx), ids.as_slice()) {
-        return import_history_body(feature, body, &nest, ctx);
+    if ids.len() > 1 {
+        let found = stored_bodies(feature, &ids, ctx);
+        // No state of any of them is missing evidence: the final bodies are imported, with
+        // the same checks as one body. States of only some are never mixed with the others.
+        if found.iter().all(|body| matches!(body, Stored::Missing)) {
+            return place(feature, &ids, ctx);
+        }
+        let nests = found
+            .into_iter()
+            .map(|body| match body {
+                Stored::Proven(nest) => Some(nest),
+                Stored::Missing | Stored::Conflicting => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| format!("its {} bodies do not all have a unique stored state; importing part of a base feature is not supported yet", ids.len()))?;
+        return import_history_bodies(feature, &nests, ctx);
+    }
+    if let [body] = ids.as_slice() {
+        match stored_bodies(feature, &ids, ctx).pop() {
+            Some(Stored::Proven(nest)) => return import_history_body(feature, body, &nest, ctx),
+            Some(Stored::Conflicting) if may_have_made(feature, ctx) => {
+                return Err(NOT_SHOWN.to_owned())
+            }
+            _ => {}
+        }
     }
     place(feature, &ids, ctx)
+}
+
+/// Why a base feature whose body no state shows is not imported as the design ends.
+const NOT_SHOWN: &str = "the state stored after it does not show its body, and what stood before \
+    it is unknown";
+
+/// Whether the state right after `feature` holds bodies it may have made or found.
+fn may_have_made(feature: &Value, ctx: &Context) -> bool {
+    feature
+        .get("id")
+        .and_then(Value::as_str)
+        .zip(ctx.states())
+        .is_some_and(|(id, states)| states.may_have_made(id))
 }
 
 /// Maps a paste that inserts copies of bodies (`definition` is its operation): its outputs,
@@ -82,20 +228,30 @@ pub(super) fn insert(
         .and_then(Value::as_array)
         .map(|ids| ids.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
+    if let Some(stood) = stood_elsewhere(feature, &ids, ctx) {
+        return import_history_bodies(feature, &stood, ctx);
+    }
     place(feature, &ids, ctx)
+}
+
+/// The bodies `ids` as they stood right after `feature`, when a later step moved them or their
+/// faces and left every identity.
+fn stood_elsewhere(feature: &Value, ids: &[&str], ctx: &Context) -> Option<Vec<StoredBody>> {
+    let id = feature.get("id").and_then(Value::as_str)?;
+    ctx.states()?.stood_elsewhere(id, ids)
 }
 
 /// Imports the stored bodies `ids` at `feature`'s place in the timeline, unless a later
 /// feature changes them in a way that would apply twice.
 fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, String> {
-    let later = later_changes(feature, ids, ctx);
-    if let Some(twice) = later.iter().find(|row| !reapplies(row)) {
-        return Err(format!(
-            "its body is stored only as the design ends, and the later feature \"{}\" \
-             changes it; we need a unique stored body from the end of this base feature \
-             to replay it, which is not supported yet for this file",
-            name(twice).unwrap_or("?")
-        ));
+    let mut later = later_changes(feature, ids, ctx);
+    // A step can list a body it left as it was, such as a split of another body. The stored
+    // states can show that: then the final bodies are the ones this feature made.
+    if !later.is_empty() && stands_as_final(feature, ids, ctx) {
+        later.clear();
+    }
+    if let Some(twice) = later.iter().find(|row| !reapplies_to(row, ctx)) {
+        return Err(only_as_the_design_ends(twice));
     }
     let mapped = import(feature, ids, ctx)?;
     if !later.is_empty() {
@@ -108,6 +264,25 @@ fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Stri
         );
     }
     Ok(mapped)
+}
+
+/// The refusal of a body that the later feature `twice` would change a second time.
+fn only_as_the_design_ends(twice: &Value) -> String {
+    format!(
+        "its body is stored only as the design ends, and the later feature \"{}\" \
+         changes it; we need a unique stored body from the end of this base feature \
+         to replay it, which is not supported yet for this file",
+        name(twice).unwrap_or("?")
+    )
+}
+
+/// Whether the stored states show the bodies `ids` right after `feature` as the design ends.
+fn stands_as_final(feature: &Value, ids: &[&str], ctx: &Context) -> bool {
+    feature
+        .get("id")
+        .and_then(Value::as_str)
+        .zip(ctx.states())
+        .is_some_and(|(id, states)| states.stands_as_final(id, ids))
 }
 
 /// The reason an extrude cannot be written when the source keeps its wall thickness outside
@@ -139,6 +314,307 @@ pub(super) fn ambiguous_fillet_edge(
 
 /// The refusal [`ambiguous_fillet_edge`] gives.
 pub(super) const FILLET_EDGE_AMBIGUOUS: &str = "its edges include one the decoder picked as the likeliest of several possible edges, so it may not be the rounded one; choosing among them is not supported yet";
+
+/// Losses that say the decoder assumed a face pick. They name an operand, not a feature.
+///
+/// The decoder's loss names are not public, so no test can compare these lists with them.
+/// `history.face-slot-identity-assumed` is left out: it is about extent and start picks,
+/// which are matched by their geometry and are not read here. A face-recipe loss can still
+/// concern a starting face; [`assumed_start`] requires a result check for that case.
+/// `feature.replace-face-identity-assumed` is about a trailing word, not about which faces.
+const ASSUMED_FACE_PICKS: [&str; 5] = [
+    "/feature.face-recipe-prior-feature-assumed",
+    "/feature.face-recipe-design-reference-stale-assumed",
+    "/feature.surface-delete-face-first-operand-assumed",
+    "/feature.extrude-face-recipe-every-name-assumed",
+    "/feature.extrude-profile-face-order-assumed",
+];
+
+/// Why a step bound by the source's name for a pick is refused when the decoder assumed such a
+/// pick. No check is sure to compare the step with the source, so it cannot be kept on trust.
+pub(super) fn assumed_pick(
+    feature: &Value,
+    design: &Value,
+    losses: &[dutchman_core::Loss],
+) -> Option<String> {
+    let id = feature.get("id").and_then(Value::as_str)?;
+    let features = design.get("features")?.as_array()?;
+    let operation = features
+        .iter()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(id))?
+        .pointer("/definition/operation")?;
+    let step = operation.get("kind").and_then(Value::as_str);
+    // A body loss names its feature.
+    let body = step == Some("pattern")
+        && named_operands(operation, "body")
+        && [
+            "/feature.body-tail-slot-assumed",
+            "/feature.body-design-link-assumed",
+        ]
+        .iter()
+        .any(|suffix| named_loss(feature, losses, suffix));
+    // A face loss names no feature. It covers the design, unless the face it names is known to be
+    // the pick of other steps alone.
+    let lost = |suffix: &str| {
+        losses.iter().any(|loss| {
+            loss.code
+                .as_deref()
+                .is_some_and(|code| code.ends_with(suffix))
+                && !assumed_face(&loss.detail)
+                    .is_some_and(|face| picked_elsewhere(&face, id, operation, features))
+        })
+    };
+    // The replaced and replacement faces can be exchanged. A split's face operand can be
+    // framed wrongly; its loss names the source's record of the split, not the feature.
+    let face = named_operands(operation, "face")
+        && (ASSUMED_FACE_PICKS.iter().any(|suffix| lost(suffix))
+            || (step == Some("replace_faces")
+                && named_loss(feature, losses, "/feature.replace-face-frame-assumed"))
+            || (step == Some("split") && lost("/feature.split-face-indexed-operand-assumed")));
+    (body || face).then(|| {
+        "the decoder assumed which face or body it picks, which is not supported yet".to_owned()
+    })
+}
+
+/// A face the decoder assumed. Its number says which one within its stream only.
+#[derive(Debug, PartialEq)]
+struct AssumedFace {
+    /// How the id of every step of the operand's stream starts.
+    steps: String,
+    /// How the id of every face of the operand's file starts, up to the number.
+    faces: String,
+    number: u64,
+}
+
+/// The face that a decoder loss says it assumed, where it names one and its operand.
+fn assumed_face(detail: &str) -> Option<AssumedFace> {
+    let (before, named) = detail.split_once(" selects preceding face ")?;
+    let (operand, _) = before
+        .split_whitespace()
+        .find_map(|word| word.split_once(":design-face-operand#"))?;
+    let end = named
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(named.len());
+    let number = named.get(..end)?.parse().ok()?;
+    // An operand is `f3d:STREAM:…`, or `f3d:FILE@STREAM:…` in a file with several designs. Steps
+    // and faces hold the file in front, a step also `f3d:STREAM` escaped, behind its length.
+    let local = operand.strip_prefix("f3d:")?;
+    let (file, stream) = match local.split_once('@') {
+        Some((file, stream)) => (format!("{file}@"), stream),
+        None => (String::new(), local),
+    };
+    let stream = format!("f3d:{stream}")
+        .replace('%', "%25")
+        .replace(':', "%3A");
+    let steps = format!("f3d:{file}model:feature#{}:{stream}", stream.len());
+    let faces = format!("f3d:{file}brep:entity#");
+    Some(AssumedFace {
+        steps,
+        faces,
+        number,
+    })
+}
+
+/// Whether the step `id` picks only faces known to be others than `face`, and another step of
+/// the same stream picks it.
+fn picked_elsewhere(face: &AssumedFace, id: &str, operation: &Value, features: &[Value]) -> bool {
+    let mut own = Vec::new();
+    picked_faces(operation, &face.faces, &mut own);
+    if !id.starts_with(&face.steps)
+        || own.is_empty()
+        || own
+            .iter()
+            .any(|&pick| pick.is_none_or(|pick| pick == face.number))
+    {
+        return false;
+    }
+    let mut picks = Vec::new();
+    for feature in features {
+        let id = feature.get("id").and_then(Value::as_str);
+        if id.is_some_and(|id| id.starts_with(&face.steps)) {
+            if let Some(operation) = feature.pointer("/definition/operation") {
+                picked_faces(operation, &face.faces, &mut picks);
+            }
+        }
+    }
+    picks.contains(&Some(face.number))
+}
+
+/// The number of every face `value` picks, behind `prefix`. `None` stands for a pick that can be
+/// any face: it has no resolved entity, its face has another id, or the selection is not a list
+/// of picks.
+fn picked_faces(value: &Value, prefix: &str, faces: &mut Vec<Option<u64>>) {
+    match value {
+        Value::Object(fields) => {
+            if let Some(picks) = fields.get("picks") {
+                if picks.get("kind").and_then(Value::as_str) != Some("named") {
+                    faces.push(None);
+                }
+            }
+            let target = fields.get("target").and_then(|target| target.get("kind"));
+            let resolved = fields
+                .get("resolved")
+                .and_then(Value::as_array)
+                .filter(|rows| !rows.is_empty());
+            if let Some(rows) = resolved {
+                for row in rows {
+                    if row.get("kind").and_then(Value::as_str) == Some("face") {
+                        let id = row.get("value").and_then(Value::as_str);
+                        faces.push(
+                            id.and_then(|id| id.strip_prefix(prefix))
+                                .and_then(|number| number.parse().ok()),
+                        );
+                    }
+                }
+            } else if target
+                .and_then(Value::as_str)
+                .is_some_and(|kind| !names_no_face(kind))
+            {
+                faces.push(None);
+            }
+            for field in fields.values() {
+                picked_faces(field, prefix, faces);
+            }
+        }
+        Value::Array(rows) => {
+            for row in rows {
+                picked_faces(row, prefix, faces);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether the target of a pick says that it is something else than a face.
+fn names_no_face(kind: &str) -> bool {
+    matches!(
+        kind,
+        "sketch"
+            | "sketch_entity"
+            | "spatial_sketch_entity"
+            | "sketch_region"
+            | "sketch_loop_region"
+            | "sketch_frame"
+            | "principal"
+    )
+}
+
+/// Whether an operand that binds by the source's name holds such a pick of `entity`: a
+/// profile, a section, the faces of a face edit, the parts of a split, or pattern seeds.
+/// Other operands, such as the targets of a Boolean, were bound by identity before. Extent
+/// limits and origins are matched by their geometry.
+fn named_operands(operation: &Value, entity: &str) -> bool {
+    const OPERANDS: [&str; 6] = [
+        "profile",
+        "section",
+        "sections",
+        "faces",
+        "replacement",
+        "seeds",
+    ];
+    let split = operation.get("kind").and_then(Value::as_str) == Some("split");
+    match operation {
+        Value::Object(fields) => fields.iter().any(|(key, field)| {
+            if OPERANDS.contains(&key.as_str()) || (split && key == "value") {
+                named_picks(field, entity)
+            } else {
+                !matches!(key.as_str(), "span" | "origin") && named_operands(field, entity)
+            }
+        }),
+        Value::Array(rows) => rows.iter().any(|row| named_operands(row, entity)),
+        _ => false,
+    }
+}
+
+/// Whether `value` holds a pick of `entity` that is bound beside the source's own name for it.
+fn named_picks(value: &Value, entity: &str) -> bool {
+    match value {
+        Value::Object(fields) => {
+            let named = value.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+                && fields.contains_key("native")
+                && value.pointer("/resolved/0/kind").and_then(Value::as_str) == Some(entity);
+            named || fields.values().any(|field| named_picks(field, entity))
+        }
+        Value::Array(rows) => rows.iter().any(|row| named_picks(row, entity)),
+        _ => false,
+    }
+}
+
+/// Why a step can't stay unless the finished shape confirms it, when the decoder assumed which
+/// loops of its profile are holes.
+pub(super) fn assumed_loop_holes(
+    feature: &Value,
+    losses: &[dutchman_core::Loss],
+) -> Option<&'static str> {
+    named_loss(feature, losses, "/feature.profile-loop-holes-assumed")
+        .then_some("the source doesn't say which loops of its profile are holes; not confirmed")
+}
+
+/// The losses of [`ASSUMED_FACE_PICKS`] that can concern the face an extrude starts from. The
+/// other two are about the operand of a Delete Face step and the order of an extrude's own
+/// profile faces, so they say nothing of its start.
+const ASSUMED_STARTS: [&str; 3] = [
+    "/feature.face-recipe-prior-feature-assumed",
+    "/feature.face-recipe-design-reference-stale-assumed",
+    "/feature.extrude-face-recipe-every-name-assumed",
+];
+
+/// Why an extrude's start needs the same result confirmation as an assumed profile. Match
+/// losses against the origin alone: a profile's known face cannot establish which face the
+/// start picked, especially after that pick was restated through named edges or a witness.
+pub(super) fn assumed_start(
+    feature: &Value,
+    design: &Value,
+    losses: &[dutchman_core::Loss],
+) -> Option<&'static str> {
+    let id = feature.get("id").and_then(Value::as_str)?;
+    let features = design.get("features")?.as_array()?;
+    let operation = features
+        .iter()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(id))?
+        .pointer("/definition/operation")?;
+    if operation.get("kind").and_then(Value::as_str) != Some("extrude") {
+        return None;
+    }
+    let origin = operation.pointer("/value/origin")?;
+    let face_start = match origin.get("kind").and_then(Value::as_str) {
+        Some("faces") => true,
+        // A constructed start can keep only named edges and its resolved plane. The
+        // geometry still cannot establish whose face-recipe loss this was. A plane stated
+        // independently, with no inputs, needs no face choice.
+        Some("plane") => origin
+            .pointer("/value/inputs")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| {
+                rows.iter().any(|input| {
+                    input
+                        .pointer("/reference/value/picks/value")
+                        .and_then(Value::as_array)
+                        .is_none_or(|picks| {
+                            picks.iter().any(|pick| {
+                                pick.pointer("/target/kind")
+                                    .and_then(Value::as_str)
+                                    .is_none_or(|kind| !names_no_face(kind) && kind != "datum")
+                            })
+                        })
+                })
+            }),
+        _ => false,
+    };
+    if !face_start {
+        return None;
+    }
+    losses
+        .iter()
+        .any(|loss| {
+            loss.code
+                .as_deref()
+                .is_some_and(|code| ASSUMED_STARTS.iter().any(|&suffix| code.ends_with(suffix)))
+                && !assumed_face(&loss.detail)
+                    .is_some_and(|face| picked_elsewhere(&face, id, origin, features))
+        })
+        .then_some("the decoder may have assumed its starting face; not confirmed")
+}
 
 /// Whether a decoder loss whose code ends with `suffix` names this exact feature, as its
 /// subject or as a word of its detail.
@@ -312,7 +788,7 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
         return Err("its output already has body history".to_owned());
     }
     let later = later_changes(feature, &ids, ctx);
-    let later_reason = later.iter().find(|row| !reapplies(row)).or(later.first()).map(|change| {
+    let later_reason = later.iter().find(|row| !reapplies_to(row, ctx)).or(later.first()).map(|change| {
         format!(
             "the body it makes is changed by the later feature \"{}\", and the source stores that body only as the design ends, so neither a stored result nor a profile read from its faces can be proven",
             name(change).unwrap_or("?")
@@ -327,8 +803,9 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
     }
     // Ambiguous history bodies cannot establish which result belongs here.
     if feature.get("id").and_then(Value::as_str).is_some_and(|id| {
-        ctx.states()
-            .is_some_and(|states| !states.made_by(id).is_empty())
+        ctx.states().is_some_and(|states| {
+            states.omits_bodies(id) || !states.made_by(id).is_empty() || states.may_have_made(id)
+        })
     }) || feature.get("ordinal").and_then(Value::as_u64).is_none()
     {
         return Err("its unchanged result body is not available".to_owned());
@@ -341,29 +818,219 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
     import(feature, &ids, ctx)
 }
 
-/// The history bodies of the source that `feature` made, from the stored states of its design
-/// layer.
+/// What the source's stored states say about one body of a base feature.
+enum Stored {
+    Proven(StoredBody),
+    /// No state shows this body as the base feature made it.
+    Missing,
+    /// Several states could be it, or the one after the base feature holds other bodies.
+    Conflicting,
+}
+
 /// The body a base feature of one body made, as it stood when the base feature ended: the
-/// history body the source keeps for it, from the stored state after the feature. The design
-/// layer keeps one only when a later feature changes the body. None for a base feature of
-/// several bodies, or when the source keeps none or more than one.
+/// stored state after the feature, or the input of the first later feature that changes the
+/// body. None for a base feature of several bodies, or when the source keeps none or more
+/// than one.
 fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<StoredBody> {
-    let [_] = ids else {
+    if ids.len() != 1 {
         return None;
+    }
+    match stored_bodies(feature, ids, ctx).pop() {
+        Some(Stored::Proven(nest)) => Some(nest),
+        _ => None,
+    }
+}
+
+/// Each body of `ids` as it stood when the base feature ended: the stored state after the
+/// feature, or the input of the first later feature that changes the body.
+fn stored_bodies(feature: &Value, ids: &[&str], ctx: &Context) -> Vec<Stored> {
+    let id = feature.get("id").and_then(Value::as_str);
+    let Some((id, states)) = id.zip(ctx.states()) else {
+        return ids.iter().map(|_| Stored::Missing).collect();
     };
-    produced(feature, ctx)
+    // Producer evidence, including ambiguity, takes precedence over any fallback.
+    let made = states.made_by(id);
+    if made.is_empty() {
+        if let Some(stood) = stood_elsewhere(feature, ids, ctx) {
+            return stood.into_iter().map(Stored::Proven).collect();
+        }
+        // The base names its own bodies, so the state after it shows them whatever stood before.
+        // The shape as the design ends is no evidence where that state holds another one.
+        let unknown = states.may_have_made(id);
+        return ids
+            .iter()
+            .map(|body| {
+                // Until the first change to any of the bodies, each is as the base made it.
+                captured_input(feature, id, body, &[*body], ctx)
+                    .or_else(|| captured_input(feature, id, body, ids, ctx))
+                    .or_else(|| unknown.then(|| states.stood_after(id, body)).flatten())
+                    .map_or(
+                        if unknown {
+                            Stored::Conflicting
+                        } else {
+                            Stored::Missing
+                        },
+                        Stored::Proven,
+                    )
+            })
+            .collect();
+    }
+    let tool = states.made_by_tool(id);
+    let alone = ids.len() == 1;
+    let found: Vec<Stored> = ids
+        .iter()
+        .map(|body| {
+            // A state that belongs to another final body is no evidence for this one. Among
+            // several bodies, neither is a state of no final body under another id: it could
+            // be any of theirs.
+            let own = |nests: &[StoredBody]| {
+                let mut own = nests.iter().filter(|nest| {
+                    if alone {
+                        nest.state_of.as_deref().is_none_or(|of| of == *body)
+                    } else {
+                        nest.id == *body
+                    }
+                });
+                match (own.next(), own.next()) {
+                    (Some(nest), None) => Stored::Proven(nest.clone()),
+                    (None, _) => Stored::Missing,
+                    _ => Stored::Conflicting,
+                }
+            };
+            match own(&tool) {
+                Stored::Proven(nest) => Stored::Proven(nest),
+                Stored::Missing | Stored::Conflicting => own(&made),
+            }
+        })
+        .collect();
+    // The states can show only another body as new here, and these where they stood.
+    if found.iter().all(|body| matches!(body, Stored::Missing)) {
+        if let Some(stood) = stood_elsewhere(feature, ids, ctx) {
+            return stood.into_iter().map(Stored::Proven).collect();
+        }
+    }
+    found
+}
+
+/// `body` as the first later feature that changes one of the bodies `ids` took it, when every
+/// feature between the base feature `id` and that one only reads them.
+fn captured_input(
+    feature: &Value,
+    id: &str,
+    body: &str,
+    ids: &[&str],
+    ctx: &Context,
+) -> Option<StoredBody> {
+    let states = ctx.states()?;
+    let base_at = feature.get("ordinal")?.as_u64()?;
+    let changes = later_rows(feature, ids, ctx, |row, ids| {
+        outputs_any(row, ids) || moves_any(row, ids) || displaces(row, ids, ctx)
+    });
+    let first = changes.first()?;
+    let consumer = first.get("id")?.as_str()?;
+    let consumer_at = first.get("ordinal")?.as_u64()?;
+    if ctx.arena("features").iter().any(|row| {
+        row.get("suppressed").and_then(Value::as_bool) != Some(true)
+            && row.get("id").and_then(Value::as_str) != Some(id)
+            && row
+                .get("ordinal")
+                .and_then(Value::as_u64)
+                .is_none_or(|at| at > base_at && at < consumer_at)
+            && !reads_only(row, ids)
+            && !matches!(
+                super::operation_kind(row),
+                Some("sketch" | "datum_plane" | "datum_axis" | "datum_point")
+            )
+    }) {
+        return None;
+    }
+    states.captured_input_body(consumer, body)
+}
+
+/// The one body of `nests`; none when there are several.
+fn unique(nests: impl IntoIterator<Item = StoredBody>) -> Option<StoredBody> {
+    let mut nests = nests.into_iter();
+    match (nests.next(), nests.next()) {
+        (Some(nest), None) => Some(nest),
+        _ => None,
+    }
 }
 
 fn produced(feature: &Value, ctx: &Context) -> Option<StoredBody> {
     let id = feature.get("id").and_then(Value::as_str)?;
     let states = ctx.states()?;
-    let unique = |mut nests: std::vec::IntoIter<StoredBody>| match (nests.next(), nests.next()) {
-        (Some(nest), None) => Some(nest),
-        _ => None,
-    };
     // A later feature's sampled input can state the body as it stood too. The producer's own
     // captured result is the one complete body the source keeps for it.
-    unique(states.made_by_tool(id).into_iter()).or_else(|| unique(states.made_by(id).into_iter()))
+    unique(states.made_by_tool(id)).or_else(|| unique(states.made_by(id)))
+}
+
+/// The body a part copy starts from in its linked file, by the copy's id, or why it is not
+/// used. `None` for a feature that copies no body from another file.
+fn linked<'a>(
+    feature: &Value,
+    ctx: &Context<'a>,
+) -> Option<Result<(&'a str, &'a LinkedBody), String>> {
+    let (copies, using) = ctx.linked?;
+    let (id, copy) = copies.get_key_value(feature.get("id").and_then(Value::as_str)?)?;
+    Some(match (copy, using) {
+        (LinkedCopy::Unavailable(why), _) => Err(why.clone()),
+        (LinkedCopy::Found(body), Linked::Trial) => Ok((id.as_str(), body)),
+        (LinkedCopy::Found(_), Linked::Refused(why)) => Err(why.to_owned()),
+        (LinkedCopy::Found(_), Linked::Planned) => Err(
+            "its body is in a linked file; it is used only once SolidCraft confirms that the rebuilt part matches the stored one"
+                .to_owned(),
+        ),
+    })
+}
+
+/// Imports the body of a linked file as the body part copy `id` starts from. A mirrored copy
+/// is the imported body, its mirror about the stated plane, and the removal of the first.
+fn import_linked(
+    feature: &Value,
+    id: &str,
+    linked: &LinkedBody,
+    ctx: &mut Context,
+) -> Result<Value, String> {
+    require_history_version(ctx)?;
+    let number = ctx.id();
+    let name = name(feature)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("Part Copy{number}"));
+    let unusable = |why: String| format!("the body in its linked file cannot be used: {why}");
+    let part = linked.placed(name.clone()).map_err(unusable)?;
+    let text =
+        step::restate(&part, &mut Report::default()).map_err(|err| unusable(err.to_string()))?;
+    if super::faces::shape_count(&text) != 1 {
+        return Err(unusable(
+            "it does not restate as exactly one solid".to_owned(),
+        ));
+    }
+    let body = unique_name(None, ctx);
+    let import = |body: &str| {
+        json!({
+            "id": number,
+            "name": name,
+            "type": "import",
+            "suppressed": false,
+            "file": format!("{name}.step"),
+            "step": "",
+            STEP: text,
+            "body_names": [body],
+        })
+    };
+    let mapped = if let Some(plane) = &linked.mirror {
+        let unmirrored = unique_name(Some(&format!("Linked body {number}")), ctx);
+        let [mirror, remove] =
+            super::modify::replace_with_mirror(&name, ctx, &unmirrored, &body, plane)?;
+        ctx.extra.extend([import(&unmirrored), mirror]);
+        remove
+    } else {
+        import(&body)
+    };
+    // Body ids of two files can be the same, so this one never passes for a body of the part.
+    ctx.named_bodies.push((format!("linked-copy:{id}"), body));
+    ctx.builds = true;
+    Ok(mapped)
 }
 
 /// Imports a base feature's own body, `nest`, in place of the design's final body `body`.
@@ -388,6 +1055,7 @@ fn import_history_body(
     let text = step::restate(&part, &mut Report::default())
         .map_err(|err| format!("base feature \"{name}\": {err}"))?;
     let names = super::faces::import_names(ctx, &[body], Some(&text));
+    hold(ctx, &names, &part);
     if let [name] = names.as_slice() {
         // The nest's id is a second id for the body `import_names` just named, unless the
         // stored state names the body by the id the final model does.
@@ -412,6 +1080,166 @@ fn import_history_body(
     Ok(mapped)
 }
 
+/// Keeps the records the bodies `names` are written from, so that a later pick on one of them
+/// can be checked against what the design will hold.
+fn hold(ctx: &mut Context, names: &[String], part: &Model) {
+    let records = std::rc::Rc::new(part.ir.geometry.clone());
+    for name in names {
+        ctx.imported
+            .insert(name.clone(), std::rc::Rc::clone(&records));
+    }
+}
+
+/// Merge each arena by record identity. Anonymous rows have no identity to share:
+/// retain each occurrence rather than treating absent ids as equal.
+fn merge_records(
+    target: &mut serde_json::Map<String, Value>,
+    indexes: &mut HashMap<String, HashMap<String, usize>>,
+    records: Value,
+) -> Result<(), String> {
+    let arenas = records
+        .as_object()
+        .ok_or("its stored topology is not available")?;
+    for (arena, rows) in arenas {
+        let rows = rows
+            .as_array()
+            .ok_or("its stored topology cannot be combined")?;
+        let output = target
+            .entry(arena.clone())
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or("its stored topology cannot be combined")?;
+        let index = indexes.entry(arena.clone()).or_default();
+        for row in rows {
+            if let Some(id) = row.get("id").and_then(Value::as_str) {
+                if let Some(position) = index.get(id) {
+                    if output.get(*position) != Some(row) {
+                        return Err(format!("its stored bodies have different {arena} rows with one id; combining them is not supported yet"));
+                    }
+                    continue;
+                }
+                index.insert(id.to_owned(), output.len());
+            }
+            output.push(row.clone());
+        }
+    }
+    Ok(())
+}
+
+/// Import all proven outputs together, naming them in the actual STEP region order. Each
+/// nest's id is the id of the body it is a state of.
+fn import_history_bodies(
+    feature: &Value,
+    nests: &[StoredBody],
+    ctx: &mut Context,
+) -> Result<Value, String> {
+    let positions: HashMap<_, _> = nests
+        .iter()
+        .enumerate()
+        .map(|(i, nest)| (nest.id.as_str(), i))
+        .collect();
+    if positions.len() != nests.len() {
+        return Err(format!("its {} bodies do not have distinct stored states; a partial import is not supported yet", nests.len()));
+    }
+    let source = ctx.source.ok_or("its source geometry is not available")?;
+    // The bodies of one stored state are cut from it together, so it is read once.
+    let mut checkpoints: Vec<Vec<&StoredBody>> = Vec::new();
+    let mut checkpoint_of = HashMap::new();
+    for nest in nests {
+        let at = *checkpoint_of
+            .entry(nest.evaluation.as_str())
+            .or_insert_with(|| {
+                checkpoints.push(Vec::new());
+                checkpoints.len() - 1
+            });
+        if let Some(held) = checkpoints.get_mut(at) {
+            held.push(nest);
+        }
+    }
+    let mut records = serde_json::Map::new();
+    let mut indexes = HashMap::new();
+    for held in &checkpoints {
+        let Some(first) = held.first() else {
+            continue;
+        };
+        let part = nested_model(source, first, "Base Feature", ctx)?;
+        let held: Vec<&str> = held.iter().map(|nest| nest.id.as_str()).collect();
+        let part = dutchman_core::with_bodies(&part, &held, "Base Feature".to_owned())
+            .map_err(|why| why.to_string())?;
+        merge_records(
+            &mut records,
+            &mut indexes,
+            serde_json::to_value(&part.ir.geometry).map_err(|why| why.to_string())?,
+        )
+        .map_err(|why| format!("its {} bodies cannot be combined: {why}", nests.len()))?;
+    }
+    let mut part = source.clone();
+    part.ir.geometry =
+        serde_json::from_value(Value::Object(records)).map_err(|why| why.to_string())?;
+    // The order the base feature selects them in, whichever state held each.
+    part.ir
+        .geometry
+        .bodies
+        .sort_by_key(|body| positions.get(body.id.as_str()).copied());
+    part.ir
+        .geometry
+        .regions
+        .sort_by_key(|region| positions.get(region.body.as_str()).copied());
+    let mut losses = Report::default();
+    let text = step::restate(&part, &mut losses).map_err(|why| why.to_string())?;
+    if step::opened_or_left_out(&text, &losses) {
+        return Err(format!("its {} stored bodies do not all write as STEP whole: a solid would open as a surface or faces would be left out; importing them is not supported yet", nests.len()));
+    }
+    // STEP emits solid/sheet regions in arena order. Require one emitted region per
+    // stored body so names never silently select a fragment or a different output.
+    let mut order = Vec::new();
+    for region in &part.ir.geometry.regions {
+        let row = serde_json::to_value(region).map_err(|why| why.to_string())?;
+        if row
+            .get("shells")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+        {
+            continue;
+        }
+        let body = row
+            .get("body")
+            .and_then(Value::as_str)
+            .ok_or("its stored region has no body identity")?;
+        let position = positions
+            .get(body)
+            .copied()
+            .ok_or("its stored region belongs to an unselected body")?;
+        order.push(position);
+    }
+    if order.len() != nests.len()
+        || order.iter().copied().collect::<BTreeSet<_>>().len() != nests.len()
+        || super::faces::shape_count(&text) != nests.len()
+    {
+        return Err(format!("its {} stored bodies cannot each be matched to one imported shape; naming them is not supported yet", nests.len()));
+    }
+    let mut taken = Names::of(ctx);
+    let mut names = Vec::new();
+    for position in order {
+        let nest = nests
+            .get(position)
+            .ok_or("its stored body order is unavailable")?;
+        let name = taken.claim(base_name(nest.name.as_deref()));
+        ctx.named_bodies.push((nest.id.clone(), name.clone()));
+        names.push(name);
+    }
+    hold(ctx, &names, &part);
+    let id = ctx.id();
+    ctx.builds = true;
+    let name = name(feature)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("Base Feature{id}"));
+    Ok(
+        json!({"id": id, "name": name, "type": "import", "suppressed": false,
+        "file": format!("{name}.step"), "step": "", STEP: text, "body_names": names}),
+    )
+}
+
 /// A model holding only the records of the stored state that holds `nest`, with `model`'s source
 /// and tolerances. The state's references resolve among its own records.
 fn nested_model(
@@ -424,39 +1252,85 @@ fn nested_model(
         .states()
         .and_then(|states| states.topology(nest))
         .ok_or("its stored state does not resolve")?;
+    let mut part = records_model(model, records, name);
+    // A reader marks the shape of an inner step hidden. Imported to be built on, it is shown.
+    for body in &mut part.ir.geometry.bodies {
+        body.visible = None;
+    }
+    Ok(part)
+}
+
+/// A model holding only `records`, with `model`'s source and tolerances.
+pub(crate) fn records_model(
+    model: &Model,
+    records: cadmpeg_ir::document::Topology,
+    name: &str,
+) -> Model {
     let mut ir = cadmpeg_ir::CadIr::empty();
     ir.source.clone_from(&model.ir.source);
     ir.tolerances.clone_from(&model.ir.tolerances);
     ir.geometry = records;
-    Ok(Model {
-        ir,
+    Model {
+        ir: ir.into(),
         fidelity: None,
         name: name.to_owned(),
         source_file: None,
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
-    })
+    }
 }
 
-/// The name a history body is imported under: its own, or `Body`, made unique among the bodies
-/// already named.
-fn unique_name(nest: &StoredBody, ctx: &Context) -> String {
-    let base = nest
-        .name
-        .as_deref()
-        .filter(|body| !body.trim().is_empty())
-        .unwrap_or("Body")
-        .to_owned();
-    let mut body = base.clone();
-    let mut n = 2;
-    while ctx.named_bodies.iter().any(|(_, known)| *known == body) {
-        body = format!("{base} ({n})");
-        n += 1;
+/// The body names taken, and the next suffix to try for each name claimed.
+#[derive(Default)]
+struct Names {
+    taken: HashSet<String>,
+    next: HashMap<String, usize>,
+}
+
+impl Names {
+    fn of(ctx: &Context) -> Self {
+        Self {
+            taken: ctx
+                .named_bodies
+                .iter()
+                .map(|(_, name)| name.clone())
+                .collect(),
+            next: HashMap::new(),
+        }
     }
-    body
+
+    /// `base`, or the first free `base (n)`; it is taken from now on.
+    fn claim(&mut self, base: &str) -> String {
+        let n = self.next.entry(base.to_owned()).or_insert(1);
+        loop {
+            let name = if *n == 1 {
+                base.to_owned()
+            } else {
+                format!("{base} ({n})")
+            };
+            *n += 1;
+            if self.taken.insert(name.clone()) {
+                return name;
+            }
+        }
+    }
+}
+
+/// A history body's own name as SolidCraft's Import keeps it, or `Body`.
+fn base_name(own: Option<&str>) -> &str {
+    own.map(str::trim)
+        .filter(|body| !body.is_empty())
+        .unwrap_or("Body")
+}
+
+/// The name a history body is imported under, made unique among the bodies already named.
+fn unique_name(own: Option<&str>, ctx: &Context) -> String {
+    Names::of(ctx).claim(base_name(own))
 }
 
 fn import_produced(feature: &Value, nest: &StoredBody, ctx: &mut Context) -> Result<Value, String> {
@@ -465,7 +1339,7 @@ fn import_produced(feature: &Value, nest: &StoredBody, ctx: &mut Context) -> Res
         .map(str::to_owned)
         .unwrap_or_else(|| format!("Base Feature{id}"));
     let text = nest_step("base feature", &name, nest, ctx)?;
-    let body = unique_name(nest, ctx);
+    let body = unique_name(nest.name.as_deref(), ctx);
     ctx.named_bodies.push((nest.id.clone(), body.clone()));
     ctx.builds = true;
     Ok(json!({
@@ -507,6 +1381,198 @@ fn nest_step(label: &str, name: &str, nest: &StoredBody, ctx: &Context) -> Resul
     Ok(text)
 }
 
+/// The body the source stores right after `feature`, as an Import in the step's own place and
+/// under its name, replacing the body the history holds so far. `None` when that state is not
+/// the complete and only result of this step, or when the body it replaces is not known to be
+/// the only one.
+pub(super) fn freeze(feature: &Value, ctx: &mut Context) -> Option<Value> {
+    let source = ctx.source?;
+    let [held] = source.ir.geometry.bodies.as_slice() else {
+        return None;
+    };
+    let held = held.id.as_str().to_owned();
+    let body = ctx.states()?.sole_result(feature.get("id")?.as_str()?)?;
+    if ctx.unnamed() || !ctx.generated_bodies.is_empty() {
+        return None;
+    }
+    let names: BTreeSet<&str> = ctx
+        .named_bodies
+        .iter()
+        .map(|(_, name)| name.as_str())
+        .collect();
+    let replaced = match (ctx.builds, names.len()) {
+        (false, 0) => None,
+        (true, 1) => names.first().map(|name| (*name).to_owned()),
+        _ => return None,
+    };
+    let title = name(feature).unwrap_or("Frozen shape").to_owned();
+    // Also refuses a target without history bodies, which came with body removal.
+    let text = nest_step("frozen step", &title, &body, ctx).ok()?;
+    let kept = replaced
+        .clone()
+        .unwrap_or_else(|| unique_name(body.name.as_deref(), ctx));
+    if replaced.is_some() {
+        let id = ctx.id();
+        ctx.extra.push(json!({
+            "id": id,
+            "name": format!("{title} (replaced body)"),
+            "type": "remove",
+            "suppressed": false,
+            "bodies": [kept],
+        }));
+    }
+    // Later features select the body by the id of the stored state or of the final geometry.
+    for id in [body.id, held] {
+        if ctx.named_bodies.iter().any(|(known, _)| *known == id) {
+            continue;
+        }
+        if ctx.named_bodies.iter().any(|(_, known)| *known == kept) {
+            ctx.body_aliases.insert(id.clone());
+        }
+        ctx.named_bodies.push((id, kept.clone()));
+    }
+    ctx.builds = true;
+    Some(json!({
+        "id": ctx.id(),
+        "name": title,
+        "type": "import",
+        "suppressed": false,
+        "file": format!("{title}.step"),
+        "step": "",
+        STEP: text,
+        "body_names": [kept],
+    }))
+}
+
+/// The result of a custom feature, as the source stores it right after the step.
+pub(super) struct CustomResult {
+    body: StoredBody,
+    text: String,
+    /// The step added this body beside the ones before it, which it left alone.
+    added: bool,
+}
+
+/// The body the source stores right after the custom feature `feature`, as the STEP text of one
+/// closed solid. `Err` says why that state can't stand in for the step. The finished part is
+/// never used in its place.
+pub(super) fn custom_result(feature: &Value, ctx: &Context) -> Result<CustomResult, String> {
+    let id = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("the step has no identity to look its result up by")?;
+    let states = ctx.states().ok_or("its source geometry is not available")?;
+    let (body, added) = match states.stored_result(id) {
+        Ok(body) => (body, false),
+        Err(gap) => (states.sole_addition(id).ok_or_else(|| gap.reason())?, true),
+    };
+    if !added && (ctx.unnamed() || !ctx.generated_bodies.is_empty()) {
+        return Err("a body built before it has no name to replace it by".to_owned());
+    }
+    require_history_version(ctx)?;
+    let model = ctx.source.ok_or("its source geometry is not available")?;
+    let incomplete =
+        |why: String| format!("the body state stored right after it is incomplete: {why}");
+    let title = name(feature).unwrap_or(CUSTOM);
+    let part = nested_model(model, &body, title, ctx)?;
+    let mut part = dutchman_core::with_bodies(&part, &[body.id.as_str()], title.to_owned())
+        .map_err(incomplete)?;
+    dutchman_core::design_history::states::solid::prove(&mut part.ir.geometry, &body.id)
+        .map_err(incomplete)?;
+    let mut losses = Report::default();
+    let text = step::restate(&part, &mut losses).map_err(|why| incomplete(why.to_string()))?;
+    if step::opened_or_left_out(&text, &losses) || super::faces::shape_count(&text) != 1 {
+        return Err(incomplete(
+            "it does not write as one whole solid".to_owned(),
+        ));
+    }
+    Ok(CustomResult { body, text, added })
+}
+
+/// The name of a custom feature the source leaves unnamed.
+const CUSTOM: &str = "Custom feature";
+
+/// [`freeze`] for a custom feature, whose construction the source does not give: the body stored
+/// right after it as an Import in its own place. Unlike [`freeze`] it does not need the finished
+/// part to be one body, and it takes the place of every body built before it, unless the step
+/// left them all alone. The flag says whether it replaced any.
+pub(super) fn freeze_custom(feature: &Value, ctx: &mut Context) -> Result<(Value, bool), String> {
+    let CustomResult { body, text, added } = custom_result(feature, ctx)?;
+    let names: BTreeSet<String> = ctx
+        .named_bodies
+        .iter()
+        .map(|(_, name)| name.clone())
+        .collect();
+    let replaces = !added && !names.is_empty();
+    if !added && ctx.builds && names.is_empty() {
+        return Err("a body built before it has no name to replace it by".to_owned());
+    }
+    let title = name(feature).unwrap_or(CUSTOM).to_owned();
+    // The body keeps the name later steps know it by.
+    let known = ctx
+        .named_bodies
+        .iter()
+        .find(|(known, _)| *known == body.id)
+        .map(|(_, name)| name.clone());
+    let kept = if added {
+        unique_name(body.name.as_deref(), ctx)
+    } else {
+        known
+            .or_else(|| names.first().cloned())
+            .unwrap_or_else(|| unique_name(body.name.as_deref(), ctx))
+    };
+    if replaces {
+        let id = ctx.id();
+        ctx.extra.push(json!({
+            "id": id,
+            "name": format!("{title} (replaced body)"),
+            "type": "remove",
+            "suppressed": false,
+            "bodies": names,
+        }));
+    }
+    let mut ids = vec![body.id.clone()];
+    // The finished part's only body is this one, as later steps left it, unless another step
+    // makes that body anew.
+    if let Some([only]) = ctx
+        .source
+        .map(|model| model.ir.geometry.bodies.as_slice())
+        .filter(|_| !added)
+    {
+        let only = only.id.as_str();
+        let anew = ctx.arena("features").iter().any(|row| {
+            super::operation(row).get("op").and_then(Value::as_str) == Some("new_body")
+                && row
+                    .get("outputs")
+                    .and_then(Value::as_array)
+                    .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(only)))
+        });
+        if !anew {
+            ids.push(only.to_owned());
+        }
+    }
+    for id in ids {
+        if ctx.named_bodies.iter().any(|(known, _)| *known == id) {
+            continue;
+        }
+        if ctx.named_bodies.iter().any(|(_, known)| *known == kept) {
+            ctx.body_aliases.insert(id.clone());
+        }
+        ctx.named_bodies.push((id, kept.clone()));
+    }
+    ctx.builds = true;
+    let import = json!({
+        "id": ctx.id(),
+        "name": title,
+        "type": "import",
+        "suppressed": false,
+        "file": format!("{title}.step"),
+        "step": "",
+        STEP: text,
+        "body_names": [kept],
+    });
+    Ok((import, replaces))
+}
+
 /// Imports the body a split feature works on, when it exists only earlier in the timeline:
 /// the body the source's stored state before `feature` holds and the one after it does not, as
 /// it stood before the split. The import goes in just before the split, and `target`, the body
@@ -534,13 +1600,20 @@ pub(super) fn import_consumed(
     require_history_version(ctx)?;
     // A body an earlier feature (a Base Feature) made and this split consumes was imported when
     // that feature mapped: the split works on that body, which is not imported a second time.
-    let made = ctx
-        .named_bodies
-        .iter()
-        .find(|(known, _)| *known == nest.id)
-        .map(|(_, body)| body.clone());
+    let made = match ctx.body_at(&nest.id, feature) {
+        Some(named) => Some(named.map_err(super::Unsure::selected)?.to_owned()),
+        None => None,
+    };
     if let Some(body) = made {
         if !target.is_empty() {
+            // A second split finds the body under this id too: it is not another body.
+            if ctx
+                .named_bodies
+                .iter()
+                .any(|(id, name)| id != target && *name == body)
+            {
+                ctx.body_aliases.insert(target.to_owned());
+            }
             ctx.named_bodies.push((target.to_owned(), body.clone()));
         }
         return Ok(Some(body));
@@ -548,7 +1621,7 @@ pub(super) fn import_consumed(
     let feature_id = ctx.id();
     let label = format!("{} import", name(feature).unwrap_or("Split"));
     let text = nest_step("split", &label, &nest, ctx)?;
-    let body = unique_name(&nest, ctx);
+    let body = unique_name(nest.name.as_deref(), ctx);
     ctx.builds = true;
     ctx.extra.push(json!({
         "id": feature_id,
@@ -567,6 +1640,143 @@ pub(super) fn import_consumed(
     Ok(Some(body))
 }
 
+/// Marks the import of a Combine tool until [`report_tool_import`] has noted it.
+const TOOL_IMPORT: &str = "_tool_import";
+
+/// Says in `report` that the feature `fields`, written for the step `subject`, is the stored
+/// shape of a Combine tool, when it is one, and gives back its id.
+pub(super) fn report_tool_import(
+    fields: &mut serde_json::Map<String, Value>,
+    subject: &str,
+    report: &mut Report,
+) -> Option<u64> {
+    fields.remove(TOOL_IMPORT)?;
+    report.push_coded(
+        Severity::Degraded,
+        subject,
+        "history/combine-tool-imported",
+        "A tool body of this Combine was not built by the history: its stored shape was imported just before the Combine, and that shape can't be edited",
+    );
+    fields.get("id").and_then(Value::as_u64)
+}
+
+/// The names of the tools a Combine uses up, when a step outside this part made some of them:
+/// each of those is imported just before the Combine, as the source stores it there. `None`
+/// when that is not proven: the stored states around the Combine have to show each picked body
+/// used up by it, and no step of this part may have made a body it could be.
+pub(super) fn import_tools(
+    feature: &Value,
+    selection: &Value,
+    ctx: &mut Context,
+) -> Result<Option<Vec<String>>, String> {
+    // A tool could be a body this part made and could not name, and would then be there twice.
+    if selection.get("kind").and_then(Value::as_str) != Some("historical")
+        || ctx.unnamed()
+        || !ctx.unnamed_mirror_copies.is_empty()
+    {
+        return Ok(None);
+    }
+    let Some(picked) = selection
+        .pointer("/value/bodies")
+        .and_then(Value::as_array)
+        .filter(|picked| !picked.is_empty() && picked.len() <= 256)
+    else {
+        return Ok(None);
+    };
+    let id = feature.get("id").and_then(Value::as_str);
+    let consumed = id
+        .and_then(|id| ctx.states().map(|states| states.consumed_by(id)))
+        .unwrap_or_default();
+    let mut tools: Vec<Result<String, StoredBody>> = Vec::new();
+    for body in picked {
+        let Some(body) = body.as_str() else {
+            return Ok(None);
+        };
+        let one = json!({"kind":"historical", "value":{
+            "state":selection.pointer("/value/state"), "bodies":[body]}});
+        if let Ok([name]) = super::modify::body_names(feature, &one, ctx).as_deref() {
+            tools.push(Ok(name.clone()));
+            continue;
+        }
+        let known = ctx.named_bodies.iter().any(|(id, _)| id == body)
+            || ctx.generated_bodies.iter().any(|((_, id), _)| id == body);
+        if known || made_here(body, ctx) {
+            return Ok(None);
+        }
+        let mut stored = consumed.iter().filter(|nest| nest.id == body);
+        let (Some(nest), None) = (stored.next(), stored.next()) else {
+            return Ok(None);
+        };
+        tools.push(Err(nest.clone()));
+    }
+    let title = name(feature).unwrap_or("Combine").to_owned();
+    // Every body is restated before the first one is named.
+    let mut texts = Vec::new();
+    for nest in tools.iter().filter_map(|tool| tool.as_ref().err()) {
+        texts.push(nest_step("combine", &title, nest, ctx)?);
+    }
+    let mut texts = texts.into_iter();
+    let mut names = Vec::new();
+    for tool in tools {
+        let nest = match tool {
+            Ok(name) => {
+                names.push(name);
+                continue;
+            }
+            Err(nest) => nest,
+        };
+        let text = texts.next().ok_or("its stored tool body is missing")?;
+        let base = base_name(nest.name.as_deref());
+        let mut body = base.to_owned();
+        let mut n = 2;
+        while ctx.body_name_taken(&body) {
+            body = format!("{base} ({n})");
+            n += 1;
+        }
+        let label = format!("{title} tool");
+        let import = json!({
+            "id": ctx.id(),
+            "name": label,
+            "type": "import",
+            "suppressed": false,
+            "file": format!("{label}.step"),
+            "step": "",
+            STEP: text,
+            "body_names": [body],
+            TOOL_IMPORT: true,
+        });
+        ctx.extra.push(import);
+        ctx.named_bodies.push((nest.id, body.clone()));
+        names.push(body);
+    }
+    ctx.builds = true;
+    // The tool comes from another component: only a replay shows that it stands in place.
+    ctx.topological_replay_required = true;
+    Ok(Some(names))
+}
+
+/// Whether a step of this part states `body` as a body it made or changed.
+fn made_here(body: &str, ctx: &Context) -> bool {
+    ctx.arena("features")
+        .iter()
+        .any(|row| outputs_any(row, &[body]))
+        || ctx.arena("feature_result_topologies").iter().any(|state| {
+            state
+                .get("output_of")
+                .and_then(Value::as_str)
+                .is_some_and(|step| ctx.row("features", step).is_some())
+                && state
+                    .get("members")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .any(|member| {
+                        member.get("kind").and_then(Value::as_str) == Some("body")
+                            && member.get("id").and_then(Value::as_str) == Some(body)
+                    })
+        })
+}
+
 /// Whether a later feature re-applies to a body that already holds its result without
 /// changing it: a join, cut or intersection by an extrude, revolve, sweep, loft or hole.
 fn reapplies(row: &Value) -> bool {
@@ -580,16 +1790,180 @@ fn reapplies(row: &Value) -> bool {
             && matches!(op, "join" | "cut" | "intersect"))
 }
 
+/// Output lists can retain an input body even when the operation only reads it.
+/// Only explicit operation semantics establish that it is unchanged; dependencies and
+/// face membership alone do not prove that a modifying operation leaves a body intact.
+fn reads_only(row: &Value, ids: &[&str]) -> bool {
+    let definition = super::operation(row);
+    match super::operation_kind(row) {
+        Some("extrude" | "revolve" | "sweep" | "loft") => {
+            definition.get("op").and_then(Value::as_str) == Some("new_body")
+        }
+        Some("move_body") => {
+            // An id picked from a stored state can be that state's own id for the body, so only
+            // its presence among `ids` says anything, never its absence.
+            let own_ids =
+                definition.pointer("/bodies/kind").and_then(Value::as_str) != Some("historical");
+            moved_bodies(definition).is_some_and(|bodies| {
+                !bodies.is_empty()
+                    && bodies.iter().all(|body| body.as_str().is_some())
+                    && (definition.get("copies").and_then(Value::as_u64) == Some(1)
+                        || (own_ids
+                            && bodies.iter().all(|body| {
+                                body.as_str().is_some_and(|body| !ids.contains(&body))
+                            })))
+            })
+        }
+        _ => false,
+    }
+}
+
+/// The body ids a move selects, however the selection states them.
+fn moved_bodies(definition: &Value) -> Option<&Vec<Value>> {
+    match definition.pointer("/bodies/kind").and_then(Value::as_str)? {
+        "resolved" | "historical" => definition.pointer("/bodies/value/bodies"),
+        "bodies" => definition.pointer("/bodies/value"),
+        _ => None,
+    }?
+    .as_array()
+}
+
+/// Whether a feature states one of the bodies `ids` as its output.
+fn outputs_any(row: &Value, ids: &[&str]) -> bool {
+    row.get("outputs")
+        .and_then(Value::as_array)
+        .is_some_and(|outputs| {
+            outputs
+                .iter()
+                .any(|out| out.as_str().is_some_and(|out| ids.contains(&out)))
+        })
+}
+
+/// Whether a feature moves one of the bodies `ids` itself, by selecting it. A source that
+/// names no bodies states no outputs for a move, so its selection is the only evidence.
+fn moves_any(row: &Value, ids: &[&str]) -> bool {
+    super::operation_kind(row) == Some("move_body")
+        && moved_bodies(super::operation(row)).is_some_and(|bodies| {
+            bodies
+                .iter()
+                .any(|body| body.as_str().is_some_and(|body| ids.contains(&body)))
+        })
+}
+
+/// [`reapplies`], for a refused feature too when its stated kind alone settles it: a hole does,
+/// whichever of its picks was not read. A refused extrude or sweep may make a body of its own.
+fn reapplies_to(row: &Value, ctx: &Context) -> bool {
+    reapplies(row) || ctx.refused_kind(row) == Some("hole")
+}
+
 /// The active features after `feature` on the timeline that output one of the bodies `ids`,
 /// which they then change, in timeline order.
 fn later_changes<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Vec<&'a Value> {
+    later_rows(feature, ids, ctx, |row, ids| {
+        outputs_any(row, ids) || displaces(row, ids, ctx)
+    })
+}
+
+/// Whether a feature moves faces of one of the bodies `ids`, or the body itself, which on the
+/// finished body would apply twice. A source can state no outputs for such a step, so its picks
+/// are asked. A pick whose body can't be told counts for every body.
+fn displaces(row: &Value, ids: &[&str], ctx: &Context) -> bool {
+    // A refused step keeps no picks in its row; its outputs, where it lists any, still count.
+    if let Some("transform_bodies" | "move_faces" | "offset" | "draft") = ctx.refused_kind(row) {
+        return row
+            .get("outputs")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty);
+    }
+    let definition = super::operation(row);
+    let picked: Vec<Option<String>> = match super::operation_kind(row) {
+        Some("move_body") => {
+            let Some(bodies) = moved_bodies(definition).filter(|bodies| !bodies.is_empty()) else {
+                return true;
+            };
+            bodies
+                .iter()
+                .map(|body| body.as_str().map(str::to_owned))
+                .collect()
+        }
+        Some("move_face" | "draft") => picked_face_bodies(definition, ctx),
+        _ => return false,
+    };
+    let finals: HashSet<&str> = ctx
+        .source
+        .iter()
+        .flat_map(|model| &model.ir.geometry.bodies)
+        .map(|body| body.id.as_str())
+        .collect();
+    picked.iter().any(|body| match body.as_deref() {
+        // An id of a stored state only can be this body under its earlier id.
+        Some(body) => ids.contains(&body) || !finals.contains(body),
+        None => true,
+    })
+}
+
+/// The body of each face a step picks, by its input state or else by the finished design.
+fn picked_face_bodies(definition: &Value, ctx: &Context) -> Vec<Option<String>> {
+    let faces = definition
+        .pointer("/faces/value/faces")
+        .and_then(Value::as_array)
+        .filter(|faces| !faces.is_empty());
+    let Some(faces) = faces else {
+        return vec![None];
+    };
+    let state = definition
+        .pointer("/faces/value/state")
+        .and_then(Value::as_str)
+        .and_then(|state| ctx.row("feature_input_topologies", state))
+        .map(|state| ctx.whole(state));
+    let geometry = ctx.source.map(|model| &model.ir.geometry);
+    faces
+        .iter()
+        .map(|face| {
+            let owned = state.as_ref().and_then(|state| {
+                if let Some([body]) = state.get("bodies")?.as_array().map(Vec::as_slice) {
+                    return body.as_str();
+                }
+                let mut owners = state
+                    .get("face_owners")?
+                    .as_array()?
+                    .iter()
+                    .filter(|row| row.get("face") == Some(face));
+                match (owners.next(), owners.next()) {
+                    (Some(row), None) => row.get("body")?.as_str(),
+                    _ => None,
+                }
+            });
+            if let Some(body) = owned {
+                return Some(body.to_owned());
+            }
+            let geometry = geometry?;
+            let face = geometry
+                .faces
+                .iter()
+                .find(|row| Some(row.id.as_str()) == face.as_str())?;
+            let shell = geometry.shells.iter().find(|row| row.id == face.shell)?;
+            let region = geometry.regions.iter().find(|row| row.id == shell.region)?;
+            Some(region.body.as_str().to_owned())
+        })
+        .collect()
+}
+
+/// The active features after `feature` on the timeline that do more than read the bodies
+/// `ids` and of which `touches` holds, in timeline order.
+fn later_rows<'a>(
+    feature: &Value,
+    ids: &[&str],
+    ctx: &Context<'a>,
+    touches: impl Fn(&Value, &[&str]) -> bool,
+) -> Vec<&'a Value> {
     let Some(ordinal) = feature.get("ordinal").and_then(Value::as_u64) else {
         return Vec::new();
     };
     let mut rows: Vec<&'a Value> = ctx
         .arena("features")
         .iter()
-        .filter(|row| !matches!(super::growth_of(row), super::Growth::Inert))
+        .filter(|row| !matches!(ctx.growth_of(row), super::Growth::Inert))
         .filter(|row| row.get("suppressed").and_then(Value::as_bool) != Some(true))
         // An explicitly empty base may share a retained state's body identities,
         // but it cannot change any of those bodies.
@@ -601,21 +1975,44 @@ fn later_changes<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Vec<&'
                 .and_then(Value::as_u64)
                 .is_some_and(|at| at > ordinal)
         })
-        .filter(|row| {
-            row.get("outputs")
-                .and_then(Value::as_array)
-                .is_some_and(|outputs| {
-                    outputs
-                        .iter()
-                        .any(|out| out.as_str().is_some_and(|out| ids.contains(&out)))
-                })
-        })
+        .filter(|row| !reads_only(row, ids))
+        .filter(|row| touches(row, ids))
         .collect();
     rows.sort_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
     rows
 }
 
-/// Stored geometry names its retained bodies in the feature's outputs, not its operation.
+/// Whether the later feature `row` may have changed the bodies of the stored geometry `feature`
+/// without saying so. A SolidWorks feature names the bodies its surviving faces lie on, so one
+/// that names none may have changed any of them. Other formats leave the bodies out for other
+/// reasons.
+fn may_change(feature: &Value, row: &Value) -> bool {
+    feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("sldprt:"))
+        && super::operation(row).get("op").and_then(Value::as_str) != Some("new_body")
+        && row
+            .get("outputs")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+}
+
+/// The refusal of stored geometry whose finished body holds the later feature `change` already,
+/// or may hold it: replayed on that body, the feature would change nothing.
+fn already_holds(change: &Value, stated: bool) -> String {
+    format!(
+        "its body is stored only as the design ends, and {} the later feature \"{}\" already; \
+         replaying that feature needs the body as it was imported, which this file does not \
+         give yet",
+        if stated { "it holds" } else { "it may hold" },
+        name(change).unwrap_or("?")
+    )
+}
+
+/// Stored geometry names its retained bodies in the feature's outputs, not its operation. When a
+/// later feature changes one of them, the finished body has that change in it: the body is taken
+/// from a stored state that shows it as it was imported, or refused.
 pub(super) fn stored(
     feature: &Value,
     ctx: &mut Context,
@@ -626,10 +2023,38 @@ pub(super) fn stored(
         .and_then(Value::as_array)
         .map(|ids| ids.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    let mapped = import(feature, &ids, ctx)?;
+    let changes = later_rows(feature, &ids, ctx, |row, ids| {
+        outputs_any(row, ids) || displaces(row, ids, ctx) || may_change(feature, row)
+    });
+    let mapped = match changes
+        .first()
+        .filter(|_| !ids.is_empty())
+        .filter(|_| !stands_as_final(feature, &ids, ctx))
+    {
+        None => import(feature, &ids, ctx)?,
+        Some(later) => {
+            let stood: Option<Vec<StoredBody>> = stored_bodies(feature, &ids, ctx)
+                .into_iter()
+                .map(|body| match body {
+                    Stored::Proven(nest) => Some(nest),
+                    Stored::Missing | Stored::Conflicting => None,
+                })
+                .collect();
+            match (stood.as_deref(), ids.as_slice()) {
+                (Some([nest]), [body]) => import_history_body(feature, body, nest, ctx)?,
+                (Some(nests), [_, _, ..]) => import_history_bodies(feature, nests, ctx)?,
+                _ if displaces(later, &ids, ctx) => return Err(only_as_the_design_ends(later)),
+                _ => return Err(already_holds(later, outputs_any(later, &ids))),
+            }
+        }
+    };
     report.push(Severity::Info, describe(feature), STORED_SOLID);
     Ok(mapped)
 }
+
+/// Why stored geometry none of whose bodies is in the finished design is not imported.
+const ONLY_IN_HISTORY: &str = "none of its bodies is a body of the finished design under the same \
+    identity, and importing its shape from a state inside the history is not supported yet";
 
 fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, String> {
     if ids.is_empty() {
@@ -645,9 +2070,16 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
     let model = ctx.source.ok_or("its source geometry is not available")?;
     let part = dutchman_core::with_bodies(model, ids, name.clone())
         .map_err(|why| format!("base feature \"{name}\": {why}"))?;
-    let text = step::restate(&part, &mut Report::default())
-        .map_err(|err| format!("base feature \"{name}\": {err}"))?;
+    let text = step::restate(&part, &mut Report::default()).map_err(|err| {
+        let mut finished = model.ir.geometry.bodies.iter();
+        if finished.any(|body| ids.contains(&body.id.as_str())) {
+            format!("base feature \"{name}\": {err}")
+        } else {
+            format!("base feature \"{name}\": {ONLY_IN_HISTORY}")
+        }
+    })?;
     let names = super::faces::import_names(ctx, ids, Some(&text));
+    hold(ctx, &names, &part);
     let mut mapped = json!({
         "id": id,
         "name": name,
@@ -664,6 +2096,57 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
     Ok(mapped)
 }
 
+/// Replace an exactly resolved input inventory with the retained Adjust result.
+pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Value, String> {
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return Err("Pattern result imports need SolidCraft 0.69 or newer; keep the original geometry for this target".into());
+    }
+    require_history_version(ctx)?;
+    let feature_id = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("its feature identity is missing")?;
+    let states = ctx.states().ok_or("its stored states are missing")?;
+    let input = states
+        .input_topology(feature_id)
+        .ok_or("its stored input is missing")?;
+    let results = states
+        .result_bodies(feature_id)
+        .ok_or("its complete stored pattern result is missing")?;
+    let selection = json!({"kind":"historical", "value":{"state":input.get("id"), "bodies":input.get("bodies")}});
+    let names = super::modify::body_names(feature, &selection, ctx)?;
+    // Restate everything before changing the mapping context.
+    let mut imports = Vec::new();
+    for nest in &results {
+        imports.push(nest_step(
+            "adjusting pattern",
+            name(feature).unwrap_or("Pattern"),
+            nest,
+            ctx,
+        )?);
+    }
+    let remove_id = ctx.id();
+    ctx.extra.push(
+        json!({"id":remove_id,"name":format!("{} input", name(feature).unwrap_or("Pattern")),
+        "type":"remove","suppressed":false,"bodies":names}),
+    );
+    ctx.named_bodies.retain(|(_, name)| !names.contains(name));
+    ctx.generated_bodies
+        .retain(|(_, name)| !names.contains(name));
+    let mut mapped = Vec::new();
+    for (nest, text) in results.iter().zip(imports) {
+        let id = ctx.id();
+        let body = unique_name(nest.name.as_deref(), ctx);
+        ctx.named_bodies.push((nest.id.clone(), body.clone()));
+        mapped.push(json!({"id":id,"name":name(feature).unwrap_or("Pattern"),"type":"import",
+            "suppressed":false,"file":format!("Pattern{id}.step"),"step":"",STEP:text,"body_names":[body]}));
+    }
+    let last = mapped.pop().ok_or("its stored pattern result is empty")?;
+    ctx.extra.extend(mapped);
+    ctx.builds = true;
+    Ok(last)
+}
+
 /// The source bodies an emitted feature imports as the design ends with them.
 pub(super) fn finished_bodies(feature: &Value) -> impl Iterator<Item = &str> {
     feature
@@ -674,9 +2157,146 @@ pub(super) fn finished_bodies(feature: &Value) -> impl Iterator<Item = &str> {
         .filter_map(Value::as_str)
 }
 
+/// `history` with the construction bodies of `model` that no base feature holds added as one
+/// Import of their own, and what to say of them. SolidCraft shows an imported body whatever its
+/// STEP text says of it, so the design hides each by its name. `None` when there are none, when
+/// the timeline is rolled back (an Import after the bar would not be built), and when they
+/// cannot be written.
+pub(crate) fn with_construction(history: &History, model: &Model) -> Option<(History, Report)> {
+    if history.marker.is_some() {
+        return None;
+    }
+    let marked = model.ir.construction_bodies();
+    let mut held: BTreeSet<&str> = history.features.iter().flat_map(finished_bodies).collect();
+    // A surface a step builds is in the history already.
+    held.extend(
+        history
+            .surface_bodies
+            .iter()
+            .filter(|(id, _)| {
+                history
+                    .features
+                    .iter()
+                    .any(|feature| feature.get("id").and_then(Value::as_u64) == Some(*id))
+            })
+            .map(|(_, body)| body.as_str()),
+    );
+    let ids: Vec<&str> = model
+        .ir
+        .geometry
+        .bodies
+        .iter()
+        .filter(|body| body.visible == Some(false))
+        .map(|body| body.id.as_str())
+        .filter(|id| marked.contains(*id) && !held.contains(id))
+        .collect();
+    if ids.is_empty() {
+        return None;
+    }
+    let name = "Construction bodies";
+    let part = dutchman_core::with_bodies(model, &ids, name.to_owned()).ok()?;
+    let text = step::restate(&part, &mut Report::default()).ok()?;
+    let mut kept = history.clone();
+    let id = kept.next_id;
+    kept.next_id = id.checked_add(1)?;
+    let names = construction_names(&kept, &part, &text);
+    let mut feature = json!({
+        "id": id,
+        "name": name,
+        "type": "import",
+        "suppressed": false,
+        "file": format!("{name}.step"),
+        "step": "",
+        BODIES: ids,
+        STEP: text,
+    });
+    if let (false, Some(fields)) = (names.is_empty(), feature.as_object_mut()) {
+        fields.insert("body_names".to_owned(), json!(names));
+    }
+    kept.features.push(feature);
+    let (bodies, them) = if ids.len() == 1 {
+        ("construction body", "it")
+    } else {
+        ("construction bodies", "them")
+    };
+    let count = ids.len();
+    let mut note = Report::default();
+    if names.is_empty() {
+        note.push_coded(
+            Severity::Degraded,
+            crate::HISTORY,
+            crate::CODE_BODY_SHOWN,
+            format!(
+                "no step builds {count} {bodies}; the history holds {them} as imported shape, \
+                 shown, though the original hides {them}"
+            ),
+        );
+    } else {
+        note.push(
+            Severity::Info,
+            crate::HISTORY,
+            format!(
+                "no step builds {count} {bodies}; the history holds {them} as hidden imported shape"
+            ),
+        );
+    }
+    kept.hidden_bodies.extend(names);
+    Some((kept, note))
+}
+
+/// A name for each body that the STEP `text` of `part` holds, in its order: the source's own
+/// where it states one, and none that `history` or SolidCraft gives another body, which would
+/// then be hidden too. Empty when the order of the bodies cannot be proven.
+fn construction_names(history: &History, part: &Model, text: &str) -> Vec<String> {
+    let Ok(imported) = super::imported_restated(part, text, &mut Report::default(), true) else {
+        return Vec::new();
+    };
+    let mut taken = history.known_bodies();
+    imported
+        .features
+        .first()
+        .and_then(|feature| feature.get("body_names"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|stated| {
+            // SolidCraft calls a body that no step names "Body N".
+            let numbered = stated
+                .strip_prefix("Body")
+                .is_some_and(|rest| rest.trim().is_empty() || rest.trim().parse::<u64>().is_ok());
+            let base = if numbered || imported.default_bodies.contains_key(stated) {
+                "Construction body"
+            } else {
+                stated
+            };
+            let mut name = base.to_owned();
+            let mut n = 2;
+            while !taken.insert(name.clone()) {
+                name = format!("{base} ({n})");
+                n += 1;
+            }
+            name
+        })
+        .collect()
+}
+
 /// Restates the bodies of each base feature in `history` as STEP, from `model`, the design
 /// the history was mapped from; why one cannot be, else.
 pub(crate) fn restate(history: &mut History, model: &Model) -> Result<(), String> {
+    let missing = |feature: &&Value| {
+        feature.get(STEP).and_then(Value::as_str).is_none() && feature.get(BODIES).is_some()
+    };
+    if history.features.iter().filter(missing).count() > 1 {
+        return dutchman_core::with_body_parts(model, |take| restate_from(history, take))?;
+    }
+    restate_from(history, &|ids, title| {
+        dutchman_core::with_bodies(model, ids, title)
+    })
+}
+
+/// [`restate`] with `take`, which gives the part holding only the bodies it is handed.
+fn restate_from(history: &mut History, take: &dutchman_core::TakePart<'_>) -> Result<(), String> {
     for feature in &mut history.features {
         let Some(fields) = feature.as_object_mut() else {
             continue;
@@ -696,8 +2316,8 @@ pub(crate) fn restate(history: &mut History, model: &Model) -> Result<(), String
             .and_then(Value::as_str)
             .unwrap_or("Base Feature")
             .to_owned();
-        let part = dutchman_core::with_bodies(model, &ids, title.clone())
-            .map_err(|why| format!("base feature \"{title}\": {why}"))?;
+        let part =
+            take(&ids, title.clone()).map_err(|why| format!("base feature \"{title}\": {why}"))?;
         let text = step::restate(&part, &mut Report::default())
             .map_err(|err| format!("base feature \"{title}\": {err}"))?;
         if fields
@@ -745,6 +2365,31 @@ pub(crate) fn whole(history: &History, model: &Model) -> bool {
             .all(|body| held.contains(body.id.as_str()))
 }
 
+/// Names the one product in the STEP text of each stored body of `features`, and the text itself,
+/// as the part `part` is named in its own text, where the feature names all its bodies itself. SolidCraft keeps an
+/// imported body with its measures by the exact text, so a body the history holds as the part
+/// ends is then computed once for both. A feature without names takes them from its text, which
+/// stays.
+pub(crate) fn share_text(features: &mut [Value], part: &str) {
+    for fields in features.iter_mut().filter_map(Value::as_object_mut) {
+        let named = fields
+            .get("body_names")
+            .and_then(Value::as_array)
+            .filter(|names| {
+                names
+                    .iter()
+                    .all(|name| name.as_str().is_some_and(|name| !name.trim().is_empty()))
+            })
+            .map(Vec::len);
+        let Some(Value::String(text)) = fields.get_mut(STEP) else {
+            continue;
+        };
+        if named == Some(super::faces::shape_count(text)) {
+            *text = step::renamed_component(std::mem::take(text), part);
+        }
+    }
+}
+
 /// Stores the STEP text of each base feature in `features` in `container`, pointing the
 /// feature at it.
 pub(crate) fn store(
@@ -766,10 +2411,462 @@ pub(crate) fn store(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
+
+    #[test]
+    fn a_text_takes_the_parts_name_only_where_the_step_names_every_body() {
+        let text = "FILE_NAME('Base 1','',(''),(''),'','','');\n\
+                    #1 = PRODUCT('Base 1','Base 1','',());\n\
+                    #2 = MANIFOLD_SOLID_BREP('Base 1',#3);\n";
+        let step = |names: Value| json!({"type": "import", STEP: text, "body_names": names});
+        let mut features = [
+            step(json!(["Lid"])),
+            step(Value::Null),
+            step(json!([" "])),
+            step(json!(["Lid", "Case"])),
+        ];
+        share_text(&mut features, "Part");
+        let texts = features.each_ref().map(|feature| feature[STEP].as_str());
+        // The shape keeps its own name.
+        let shared = text.replacen("Base 1", "Part", 3);
+        assert_eq!(
+            texts,
+            [Some(shared.as_str()), Some(text), Some(text), Some(text)]
+        );
+        assert_eq!(features[0]["body_names"], json!(["Lid"]));
+    }
+
+    #[test]
+    fn a_step_uses_left_out_geometry_wherever_it_names_it() {
+        let ids = BTreeMap::from([("model:body#wire".to_owned(), ())]);
+        let user = json!({"definition": {"operation": {"bodies": ["model:body#wire"]}}});
+        assert_eq!(names_any(&user, &ids), Some("model:body#wire".to_owned()));
+        let other = json!({"definition": {"operation": {"bodies": ["model:body#solid"]}}});
+        assert_eq!(names_any(&other, &ids), None);
+    }
+
+    #[test]
+    fn claimed_names_take_the_first_free_suffix() {
+        let mut names = Names::default();
+        names.taken.insert("Body (2)".to_owned());
+        let claimed: Vec<_> = ["Body", "Body", "Body (3)", "Body", "Lid"]
+            .map(|base| names.claim(base))
+            .into();
+        assert_eq!(
+            claimed,
+            ["Body", "Body (3)", "Body (3) (2)", "Body (4)", "Lid"]
+        );
+    }
+
+    #[test]
+    fn stored_record_merge_is_indexed_and_keeps_anonymous_rows() {
+        let mut records = serde_json::Map::new();
+        let mut indexes = HashMap::new();
+        let rows: Vec<_> = (0..8000)
+            .map(|i| json!({"id": format!("synthetic:point#{i}"), "x": i}))
+            .collect();
+        let batch = json!({"points": rows});
+        let started = dutchman_core::time::Instant::now();
+        merge_records(&mut records, &mut indexes, batch.clone()).unwrap();
+        merge_records(&mut records, &mut indexes, batch).unwrap();
+        assert_eq!(records["points"].as_array().unwrap().len(), 8000);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        merge_records(
+            &mut records,
+            &mut indexes,
+            json!({"points":[{"x":1}, {"x":2}]}),
+        )
+        .unwrap();
+        assert_eq!(records["points"].as_array().unwrap().len(), 8002);
+        let error = merge_records(
+            &mut records,
+            &mut indexes,
+            json!({"points":[{"id":"synthetic:point#0", "x":99}]}),
+        )
+        .unwrap_err();
+        assert!(error.contains("different points rows with one id"));
+    }
+
+    #[test]
+    fn a_later_move_counts_without_outputs_unless_it_picks_another_body() {
+        let source = crate::testing::cube();
+        let geometry = &source.ir.geometry;
+        let body = geometry.bodies[0].id.to_string();
+        let face = geometry.faces[0].id.to_string();
+        let faces = |faces: Value| json!({"kind": "historical", "value": {"state": "before", "faces": faces}});
+        let owners = |body: &str| {
+            json!({"id": "before", "bodies": [body, "third"],
+                "face_owners": [{"face": "picked", "body": body}]})
+        };
+        let offset = |faces: Value| {
+            json!({"kind": "move_face", "value": {"faces": faces,
+                "motion": {"kind": "offset", "distance": 1.0}}})
+        };
+        let moves = |bodies: Value| {
+            json!({"kind": "move_body", "value": {"bodies":
+                {"kind": "historical", "value": {"bodies": bodies}}}})
+        };
+        let whose = |step: Value, state: Value, ids: &[&str]| {
+            let model = json!({"features": [
+                {"id": "base", "ordinal": 0},
+                {"id": "later", "ordinal": 1, "outputs": [],
+                    "definition": {"kind": "operation", "value": step}},
+            ], "feature_input_topologies": [state]});
+            let mut ctx = Context::testing(&model);
+            ctx.set_source(&source);
+            !later_changes(&model["features"][0], ids, &ctx).is_empty()
+        };
+        let own = [body.as_str()];
+        // The input state says whose face it is, else the finished design does.
+        assert!(whose(offset(faces(json!(["picked"]))), owners(&body), &own));
+        assert!(whose(offset(faces(json!([face]))), json!({}), &own));
+        assert!(!whose(offset(faces(json!([face]))), json!({}), &["other"]));
+        // Nothing says whose face or body it is.
+        assert!(whose(offset(faces(json!(["picked"]))), json!({}), &own));
+        assert!(whose(offset(json!({"kind": "native"})), json!({}), &own));
+        assert!(whose(moves(json!(["earlier"])), json!({}), &own));
+        assert!(whose(moves(json!([body])), json!({}), &own));
+        assert!(!whose(moves(json!([body])), json!({}), &["other"]));
+        // A step that doesn't move anything needs to list the body.
+        assert!(!whose(
+            json!({"kind": "fillet", "value": {}}),
+            json!({}),
+            &own
+        ));
+    }
+
+    #[test]
+    fn adjust_pattern_without_retained_geometry_does_not_guess_a_result() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        let result = adjusted_pattern(&json!({"id":"grid","name":"Grid"}), &mut ctx);
+        assert!(result.is_err());
+        assert!(ctx.extra.is_empty());
+        assert!(ctx.named_bodies.is_empty());
+        ctx.target_version = "0.68.0".parse().unwrap();
+        let older = adjusted_pattern(&json!({"id":"grid","name":"Grid"}), &mut ctx).unwrap_err();
+        assert!(older.contains("need SolidCraft 0.69 or newer"), "{older}");
+    }
+
+    #[test]
+    fn adjust_pattern_import_replaces_the_input_before_continuing() {
+        use crate::testing::{cube, design_feature, designed, native_operation};
+        let mut source = designed(
+            cube(),
+            vec![
+                design_feature(1, "Seed", native_operation()),
+                design_feature(2, "Grid", native_operation()),
+            ],
+            vec![],
+            vec![],
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let records = wire["geometry"].clone();
+        wire["design"]["evaluations"] = json!([1,2].map(|n| json!({
+            "id":format!("test:design:evaluation#{n}"), "scope":scope, "status":"current",
+            "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+        })));
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
+        let input = states.input_topology("test:design:feature#2").unwrap();
+        let model = json!({"feature_input_topologies":[input]});
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&source);
+        ctx.named_bodies
+            .push(("synthetic:cube:body#0".into(), "Seed body".into()));
+        let mapped = adjusted_pattern(
+            &json!({"id":"test:design:feature#2","name":"Grid"}),
+            &mut ctx,
+        )
+        .unwrap();
+        assert_eq!(ctx.extra.len(), 1);
+        assert_eq!(ctx.extra[0]["type"], "remove");
+        assert_eq!(ctx.extra[0]["bodies"], json!(["Seed body"]));
+        assert_eq!(mapped["type"], "import");
+        assert!(mapped["_step"].as_str().unwrap().contains("ISO-10303-21"));
+        assert_eq!(ctx.named_bodies.len(), 1);
+    }
+
+    #[test]
+    fn stored_geometry_that_the_finished_design_does_not_hold_says_so() {
+        let source = crate::testing::cube();
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&source);
+        let why = import(
+            &json!({"id":"insert","name":"Insert"}),
+            &["test:body#absent"],
+            &mut ctx,
+        )
+        .unwrap_err();
+        assert_eq!(why, format!("base feature \"Insert\": {ONLY_IN_HISTORY}"));
+        assert!(ctx.named_bodies.is_empty());
+    }
 
     fn base(ordinal: u64) -> Value {
         json!({"id": "b", "name": "Base Feature 1", "ordinal": ordinal, "outputs": ["body#1"]})
+    }
+
+    #[test]
+    fn a_named_pick_the_decoder_assumed_is_refused() {
+        let pick = |entity: &str| {
+            json!({"picks": {"kind": "named", "value": [{
+                "target": {"kind": "native", "value": {}},
+                "native": {"codec": "f3d", "value": {"kind": "integers", "value": [3]}},
+                "resolved": [{"kind": entity, "value": "synthetic:entity#1"}]}]}})
+        };
+        let design = json!({"features": [
+            {"id": "synthetic:feature#1", "definition": {"operation": {
+                "kind": "pattern", "value": {"seeds": {"kind": "bodies", "bodies": pick("body")}}}}},
+            {"id": "synthetic:feature#2", "definition": {"operation": {
+                "kind": "delete_faces", "value": {"faces": pick("face")}}}},
+            {"id": "synthetic:feature#3", "definition": {"operation": {
+                "kind": "extrude", "value": {"span": {"faces": pick("face")}}}}},
+            {"id": "synthetic:feature#4", "definition": {"operation": {
+                "kind": "extrude", "value": {"output": {"boolean": {
+                    "kind": "join", "value": {"targets": pick("face")}}}}}}},
+            {"id": "synthetic:feature#5", "definition": {"operation": {
+                "kind": "replace_faces", "value": {"replacement": pick("face")}}}},
+            {"id": "synthetic:feature#6", "definition": {"operation": {
+                "kind": "split", "value": {"mode": {"kind": "by_tools",
+                    "value": {"targets": pick("face")}}}}}},
+        ]});
+        let row = |n: u32| json!({"id": format!("synthetic:feature#{n}")});
+        let losses = |code: &str, detail: &str| {
+            let mut report = Report::default();
+            report.push_coded(Severity::Degraded, "source", code, detail);
+            report
+        };
+        let body = losses(
+            "f3d/feature.body-tail-slot-assumed",
+            "feature synthetic:feature#1: a body node is assumed to name the body.",
+        );
+        assert!(assumed_pick(&row(1), &design, body.losses()).is_some());
+        assert!(assumed_pick(&row(2), &design, body.losses()).is_none());
+        let face = losses(
+            "f3d/feature.extrude-face-recipe-every-name-assumed",
+            "Face operand synthetic:operand#9 selects preceding face 4.",
+        );
+        assert!(assumed_pick(&row(2), &design, face.losses()).is_some());
+        assert!(assumed_pick(&row(1), &design, face.losses()).is_none());
+        assert!(assumed_pick(&row(3), &design, face.losses()).is_none());
+        assert!(assumed_pick(&row(2), &design, Report::default().losses()).is_none());
+        assert!(assumed_pick(&row(2), &design, face.losses())
+            .is_some_and(|reason| reason.contains("assumed which face or body")));
+        // The targets of a Boolean bound by identity before, so a face loss leaves them.
+        assert!(assumed_pick(&row(4), &design, face.losses()).is_none());
+        let frame = losses(
+            "f3d/feature.replace-face-frame-assumed",
+            "feature synthetic:feature#5: the replaced faces are assumed.",
+        );
+        assert!(assumed_pick(&row(5), &design, frame.losses()).is_some());
+        assert!(assumed_pick(&row(2), &design, frame.losses()).is_none());
+        let split = losses(
+            "f3d/feature.split-face-indexed-operand-assumed",
+            "SplitFace scope synthetic:scope#1 assumes a face operand.",
+        );
+        assert!(assumed_pick(&row(6), &design, split.losses()).is_some());
+        assert!(assumed_pick(&row(2), &design, split.losses()).is_none());
+    }
+
+    /// A step of `stream` in the design file `file`, with one pick for each of `faces`.
+    fn picking_step(file: &str, stream: &str, kind: &str, faces: &[Value]) -> Value {
+        let picks: Vec<Value> = faces
+            .iter()
+            .map(|resolved| {
+                let mut pick = json!({"target": {"kind": "native", "value": {}},
+                    "native": {"codec": "f3d", "value": {"kind": "integers", "value": [3]}}});
+                if !resolved.is_null() {
+                    pick["resolved"] = resolved.clone();
+                }
+                pick
+            })
+            .collect();
+        let stream = format!("f3d%3A{stream}");
+        json!({
+            "id": format!("f3d:{file}model:feature#{}:{stream}5:Step1:{kind}", stream.len()),
+            "definition": {"operation": {
+                "kind": kind,
+                "value": {"faces": {"picks": {"kind": "named", "value": picks}}}}}})
+    }
+
+    fn face(number: u32) -> Value {
+        face_of("", number)
+    }
+
+    fn face_of(file: &str, number: u32) -> Value {
+        json!([{"kind": "face", "value": format!("f3d:{file}brep:entity#{number}")}])
+    }
+
+    /// Whether the first of `features` is refused for a loss with this detail.
+    fn refused_for(features: &[Value], detail: &str) -> bool {
+        let mut report = Report::default();
+        let code = "f3d/feature.face-recipe-prior-feature-assumed";
+        report.push_coded(Severity::Degraded, "source", code, detail);
+        assumed_pick(
+            &features[0],
+            &json!({ "features": features }),
+            report.losses(),
+        )
+        .is_some()
+    }
+
+    const ASSUMED: &str =
+        "Face operand f3d:A/B.dat:design-face-operand#9 selects preceding face 40 by a boundary.";
+
+    #[test]
+    fn an_assumed_start_cannot_be_excused_by_another_steps_pick() {
+        let mut extrude = picking_step("", "A/B.dat", "extrude", &[face(7)]);
+        let profile = extrude["definition"]["operation"]["value"]["faces"].take();
+        extrude["definition"]["operation"]["value"] = json!({"profile": profile});
+        let other = picking_step("", "A/B.dat", "split", &[face(40)]);
+        let mut report = Report::default();
+        report.push_coded(
+            Severity::Degraded,
+            "source",
+            "f3d/feature.face-recipe-prior-feature-assumed",
+            ASSUMED,
+        );
+        let origin = |resolved| {
+            json!({"kind":"faces", "value":{"faces":{
+            "at":{"kind":"input"}, "picks":{"kind":"named", "value":[{
+                "target":{"kind":"native", "value":{}},
+                "native":{"codec":"f3d", "value":{"kind":"integers", "value":[9]}},
+                "resolved":resolved}]}}}})
+        };
+        // A named edge resolution no longer records the assumed face number. Neither does
+        // a starting plane restated through those edges. The profile still names face 7.
+        for start in [
+            origin(json!([{"kind":"edge", "value":"synthetic:edge#1"}])),
+            json!({"kind":"plane", "value":{"inputs":[{
+                "role":{"subject":"whole", "relation":{"kind":"coincident"}},
+                "reference":{"kind":"picks", "value":{"at":{"kind":"input"},
+                    "picks":{"kind":"named", "value":[{
+                        "target":{"kind":"native", "value":{}},
+                        "resolved":[{"kind":"edge", "value":"synthetic:edge#1"}]}]}}}
+            }], "resolved":{"origin":{"x":0.0,"y":0.0,"z":7.0},
+                "normal":{"x":0.0,"y":0.0,"z":1.0},
+                "x_axis":{"x":1.0,"y":0.0,"z":0.0}}}}),
+        ] {
+            extrude["definition"]["operation"]["value"]["origin"] = start;
+            let design = json!({"features":[extrude, other]});
+            // This was the gap: the other step appears to own the loss.
+            assert!(assumed_pick(&extrude, &design, report.losses()).is_none());
+            assert!(assumed_start(&extrude, &design, report.losses()).is_some());
+            assert!(assumed_start(&extrude, &design, &[]).is_none());
+        }
+        // A numbered start is judged on its own, independent of the profile's face.
+        for (number, assumed) in [(7, false), (40, true)] {
+            extrude["definition"]["operation"]["value"]["origin"] = origin(face(number));
+            let design = json!({"features":[extrude, other]});
+            assert_eq!(
+                assumed_start(&extrude, &design, report.losses()).is_some(),
+                assumed
+            );
+        }
+        // Losses about a Delete Face operand or the order of the profile's faces are not its start.
+        for code in [
+            "f3d/feature.surface-delete-face-first-operand-assumed",
+            "f3d/feature.extrude-profile-face-order-assumed",
+        ] {
+            extrude["definition"]["operation"]["value"]["origin"] = origin(face(40));
+            let design = json!({"features":[extrude, other]});
+            let mut unrelated = Report::default();
+            unrelated.push_coded(Severity::Degraded, "source", code, ASSUMED);
+            assert!(assumed_start(&extrude, &design, unrelated.losses()).is_none());
+        }
+        // Independent starts need no face; an assumption elsewhere cannot change them.
+        for start in [
+            json!({"kind":"profile_plane"}),
+            json!({"kind":"offset", "value":{"kind":"literal", "value":3.0}}),
+            json!({"kind":"plane", "value":{"inputs":[], "after":[],
+                "resolved":{"origin":{"x":0.0,"y":0.0,"z":7.0},
+                    "normal":{"x":0.0,"y":0.0,"z":1.0},
+                    "x_axis":{"x":1.0,"y":0.0,"z":0.0}}}}),
+        ] {
+            extrude["definition"]["operation"]["value"]["origin"] = start;
+            let design = json!({"features":[extrude, other]});
+            assert!(assumed_start(&extrude, &design, report.losses()).is_none());
+        }
+        // A constructed plane tied explicitly to a datum or an origin plane is no face pick.
+        for target in [
+            json!({"kind":"datum", "value":{"feature":"synthetic:datum#1"}}),
+            json!({"kind":"principal", "value":{"entity":"xy_plane"}}),
+        ] {
+            extrude["definition"]["operation"]["value"]["origin"] = json!({
+            "kind":"plane", "value":{"inputs":[{
+                "reference":{"kind":"picks", "value":{"at":{"kind":"input"},
+                    "picks":{"kind":"named", "value":[{"target":target}]}}}
+            }]}});
+            let design = json!({"features":[extrude, other]});
+            assert!(assumed_start(&extrude, &design, report.losses()).is_none());
+        }
+    }
+
+    #[test]
+    fn an_assumed_face_that_only_another_step_picks_leaves_a_split() {
+        let split = picking_step("", "A/B.dat", "split", &[face(7)]);
+        let extrude = picking_step("", "A/B.dat", "extrude", &[face(40), face(41)]);
+        assert!(!refused_for(&[split.clone(), extrude.clone()], ASSUMED));
+        // The body a split cuts is no face, and a region of a sketch is none either.
+        let body = json!([{"kind": "body", "value": "f3d:brep:entity#1"}]);
+        let mut cut = picking_step("", "A/B.dat", "split", &[body, face(7)]);
+        assert!(!refused_for(&[cut.clone(), extrude.clone()], ASSUMED));
+        cut["definition"]["operation"]["value"]["profile"] = json!({"picks": {"kind": "named",
+            "value": [{"target": {"kind": "sketch_region", "value": {}}}]}});
+        assert!(!refused_for(&[cut, extrude.clone()], ASSUMED));
+        // The step that picks the assumed face, alone or beside others, is still refused.
+        assert!(refused_for(&[extrude.clone(), split.clone()], ASSUMED));
+        let both = picking_step("", "A/B.dat", "split", &[face(7), face(40)]);
+        assert!(refused_for(&[both, extrude.clone()], ASSUMED));
+        // Nothing shows whose the assumed face is: no step picks it, or the loss names none.
+        assert!(refused_for(std::slice::from_ref(&split), ASSUMED));
+        assert!(refused_for(
+            &[split, extrude],
+            "Face operand f3d:A/B.dat:design-face-operand#9 selects a face."
+        ));
+    }
+
+    #[test]
+    fn a_split_with_a_pick_of_no_known_face_stays_refused_for_an_assumed_one() {
+        let extrude = picking_step("", "A/B.dat", "extrude", &[face(40)]);
+        let unnumbered = json!([{"kind": "face", "value": "f3d:brep:face"}]);
+        for unknown in [Value::Null, json!([]), unnumbered] {
+            let split = picking_step("", "A/B.dat", "split", &[face(7), unknown.clone()]);
+            assert!(refused_for(&[split, extrude.clone()], ASSUMED), "{unknown}");
+        }
+        let mut split = picking_step("", "A/B.dat", "split", &[face(7)]);
+        split["definition"]["operation"]["value"]["tools"] = json!({"picks": {"kind": "unread"}});
+        assert!(refused_for(&[split, extrude], ASSUMED));
+    }
+
+    #[test]
+    fn a_face_number_of_another_stream_is_not_the_assumed_face() {
+        let split = picking_step("", "A/B.dat", "split", &[face(7)]);
+        let far_split = picking_step("", "A/C.dat", "split", &[face(7)]);
+        let extrude = picking_step("", "A/B.dat", "extrude", &[face(40)]);
+        // The only step with this number is of another stream or another file.
+        for (file, stream) in [("", "A/C.dat"), ("part@", "A/B.dat")] {
+            let far = picking_step(file, stream, "extrude", &[face(40)]);
+            assert!(refused_for(&[split.clone(), far], ASSUMED));
+        }
+        assert!(refused_for(&[far_split, extrude.clone()], ASSUMED));
+        // In a file with several designs, the loss names the file as the steps do.
+        let named = "xref Part: Face operand f3d:part@A/B.dat:design-face-operand#9 selects \
+                     preceding face 40 by a boundary.";
+        let near = [
+            picking_step("part@", "A/B.dat", "split", &[face_of("part@", 7)]),
+            picking_step("part@", "A/B.dat", "extrude", &[face_of("part@", 40)]),
+        ];
+        assert!(!refused_for(&near, named));
+        assert!(refused_for(&near, ASSUMED));
+        // A face of another file has a number of its own.
+        let mixed = picking_step("part@", "A/B.dat", "split", &[face(7)]);
+        assert!(refused_for(&[mixed, near[1].clone()], named));
+        assert!(refused_for(&[split, extrude], named));
     }
 
     #[test]
@@ -1036,6 +3133,89 @@ mod tests {
     }
 
     #[test]
+    fn readers_do_not_make_an_unchanged_base_look_modified() {
+        let reader = |kind: &str, definition: Value| {
+            json!({
+                "id": "reader", "name": "Consumer", "ordinal": 2,
+                "outputs": ["body#1"], "definition": {"kind": "operation",
+                    "value": {"kind": kind, "value": definition}}
+            })
+        };
+        for row in [
+            reader("extrude", json!({"op": "new_body"})),
+            reader("revolve", json!({"op": "new_body"})),
+            reader("sweep", json!({"op": "new_body"})),
+            reader("loft", json!({"op": "new_body"})),
+            reader(
+                "move_body",
+                json!({"copies": 1, "bodies": {
+                "kind": "resolved", "value": {"bodies": ["body#1"]}}}),
+            ),
+            reader(
+                "move_body",
+                json!({"bodies": {
+                "kind": "resolved", "value": {"bodies": ["body#2"]}}}),
+            ),
+        ] {
+            let model = json!({"features": [base(1), row]});
+            let ctx = Context::testing(&model);
+            assert!(later_changes(&base(1), &["body#1"], &ctx).is_empty());
+        }
+        // A read before a real change does not hide that later change.
+        let model = json!({"features": [base(1),
+            reader("extrude", json!({"op": "new_body"})),
+            {"id": "move", "name": "Later move", "ordinal": 3,
+                "outputs": ["body#1"], "definition": {"kind": "operation",
+                    "value": {"kind": "move_body", "value": {}}}}
+        ]});
+        let ctx = Context::testing(&model);
+        let changes = later_changes(&base(1), &["body#1"], &ctx);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(name(changes[0]), Some("Later move"));
+        for definition in [json!({"op": "join"}), json!({"op": "cut"}), json!({})] {
+            assert!(!reads_only(&reader("extrude", definition), &["body#1"]));
+        }
+        for bodies in [
+            json!({"kind": "native"}),
+            json!({"kind": "resolved", "value": {"bodies": [null]}}),
+            json!({"kind": "resolved", "value": {"bodies": []}}),
+        ] {
+            assert!(!reads_only(
+                &reader("move_body", json!({"bodies": bodies})),
+                &["body#1"]
+            ));
+        }
+    }
+
+    #[test]
+    fn a_move_is_read_from_its_selection_however_it_is_stated() {
+        let row = |bodies: Value, copies: u64| {
+            json!({"definition": {"kind": "operation", "value": {"kind": "move_body",
+                "value": {"copies": copies, "bodies": bodies}}}, "outputs": []})
+        };
+        let ids = ["body#1"];
+        let named = json!({"kind": "bodies", "value": ["body#1"]});
+        let other = json!({"kind": "bodies", "value": ["body#2"]});
+        let held =
+            |id: &str| json!({"kind": "historical", "value": {"state": "s", "bodies": [id]}});
+        for (bodies, moves, reads) in [
+            (named.clone(), true, false),
+            (other, false, true),
+            (held("body#1"), true, false),
+            // The state may know the body by another id, so this proves nothing.
+            (held("state#1"), false, false),
+            (json!({"kind": "native"}), false, false),
+        ] {
+            let row = row(bodies, 0);
+            assert_eq!(moves_any(&row, &ids), moves, "{row}");
+            assert_eq!(reads_only(&row, &ids), reads, "{row}");
+        }
+        // A copy leaves the body it reads where it is.
+        assert!(reads_only(&row(named, 1), &ids));
+        assert!(reads_only(&row(held("state#1"), 1), &ids));
+    }
+
+    #[test]
     fn later_joins_and_cuts_re_apply_and_others_do_not() {
         let row = |kind: &str, op: &str| json!({"kind": kind, "definition": {"kind":"operation", "value": {"kind": kind, "value": {"op": op}}}});
         assert!(reapplies(&row("extrude", "join")));
@@ -1048,6 +3228,27 @@ mod tests {
         assert!(!reapplies(&row("fillet", "")));
         assert!(!reapplies(&row("move_body", "")));
         assert!(!reapplies(&row("delete_face", "")));
+        // A refused later hole re-applies whichever pick was not read; a refused extrude may
+        // make a body of its own, so it stays a change nothing is known about.
+        for (kind, again) in [("hole", true), ("extrude", false), ("fillet", false)] {
+            let later = json!({"id": "l", "name": "Later", "ordinal": 2, "outputs": ["body#1"],
+                "definition": {"kind": "operation", "value": {"kind": "native", "value": {
+                    "kind": kind, "parameters": {}, "projection_reason": "a pick is unread"}}}});
+            let model = json!({"features": [base(1), later]});
+            let mut ctx = Context::testing(&model);
+            let changes = later_changes(&base(1), &["body#1"], &ctx);
+            assert_eq!(changes.len(), 1);
+            assert!(!reapplies_to(changes[0], &ctx));
+            ctx.stated.insert(
+                "l".to_owned(),
+                dutchman_core::design_history::StatedFeature {
+                    kind: kind.to_owned(),
+                    reason: Some("a pick is unread".to_owned()),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(reapplies_to(changes[0], &ctx), again, "{kind}");
+        }
         // A suppressed later feature, or one making another body, is not a later change.
         let model = json!({"features": [
             base(1),
@@ -1056,5 +3257,55 @@ mod tests {
         ]});
         let ctx = Context::testing(&model);
         assert!(later_changes(&base(1), &["body#1"], &ctx).is_empty());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod second_id_tests {
+    use serde_json::json;
+
+    use super::super::Context;
+    use super::import_consumed;
+    use crate::testing::{cube, design_feature, designed, native_operation};
+
+    #[test]
+    fn a_split_target_naming_a_consumed_body_is_a_second_id_of_it() {
+        let mut source = designed(
+            cube(),
+            vec![
+                design_feature(1, "Block", native_operation()),
+                design_feature(2, "Split", native_operation()),
+            ],
+            vec![],
+            vec![],
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let held = wire["geometry"].clone();
+        let mut nothing = held.clone();
+        for arena in nothing.as_object_mut().unwrap().values_mut() {
+            *arena = json!([]);
+        }
+        // The state before the split holds the body, and the one after it does not.
+        wire["design"]["evaluations"] = json!([(1, held), (2, nothing)].map(|(n, records)| json!({
+            "id":format!("test:design:evaluation#{n}"), "scope":scope, "status":"current",
+            "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+        })));
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let held = source.ir.geometry.bodies[0].id.to_string();
+        let split = json!({"id": "test:design:feature#2", "ordinal": 2});
+        let rows = json!({});
+        let mut ctx = Context::testing(&rows);
+        ctx.set_source(&source);
+        ctx.named_bodies.push((held.clone(), "Block".to_owned()));
+        assert_eq!(
+            import_consumed(&split, "target", &mut ctx),
+            Ok(Some("Block".to_owned()))
+        );
+        for id in ["target", held.as_str()] {
+            assert!(matches!(ctx.body_at(id, &split), Some(Ok("Block"))), "{id}");
+        }
     }
 }

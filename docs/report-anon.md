@@ -40,6 +40,10 @@ private names and paths. The CLI and MCP summary paths are described in
 
 ## What it never holds
 
+**Read the report before you share it.** It is plain JSON. If you find a name in it, leave that
+line out and say so in your issue; it is a bug in Dutchman. Leave out any measurement that you
+don't want to share.
+
 - **No file or folder names, no paths.** Each file appears only as an id, `f` and 16 hex
   digits: a SHA-256 hash of the file's full path and a secret salt. Nobody can turn an id back
   into a path without the salt and the path.
@@ -54,12 +58,10 @@ private names and paths. The CLI and MCP summary paths are described in
   left, as messages are made of them.
 - **No names in codes.** A loss code is cadmpeg's own fixed code, or `dutchman/` and one of a
   fixed set of words (`history`, `feature`, `sketch`, `joints`, `parts`, …, `other`) or an exact [appearance cause](#appearance-loss-causes).
-- **No geometry**: no coordinates, sizes, volumes, or models.
+- **No models.** A message can still quote single measurements from your design, such as a volume
+  or the position of one surface.
 - **No salt.** The salt is printed on your screen when the run ends, and written to the key
   file if you ask for one. It is never in the report.
-
-Read the report before you share it. It is plain JSON. If you find a name in it, leave that
-line out and say so in your issue; it is a bug in Dutchman.
 
 ## Matching an id to your file
 
@@ -79,7 +81,7 @@ When a maintainer asks about `f3a9c0e1d2b4f5a6`, look it up in your key.
   "schema": "dutchman.report-anon/1",
   "versions": {"dutchman": "0.1.5", "cadmpeg": "0.6.5+63ebadd", "solidcraft": "0.18.2",
                "solidcraft_search": null, "os": "linux", "arch": "x86_64"},
-  "run": {"verify": true, "import_only": false, "jobs": 8, "timeout_s": 900,
+  "run": {"verify": true, "import_only": false, "jobs": 8, "timeout_s": 1800,
           "max_memory_mb": null, "resumed": 0},
   "totals": {"files": 105, "converted": 77, "history_verified": 3, "history_unverified": 0,
              "geometry_only": 74, "degraded": 77, "incomplete": 3, "failed": 28,

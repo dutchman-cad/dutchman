@@ -23,6 +23,11 @@ fn coil(shape: &Value, boolean: &Value) -> Value {
 }
 
 fn projected(inner: Option<f64>, boolean: &Value) -> Result<Value, String> {
+    projected_on(Vec::new(), inner, boolean)
+}
+
+/// The coil on the stored input states `inputs`.
+fn projected_on(inputs: Vec<Value>, inner: Option<f64>, boolean: &Value) -> Result<Value, String> {
     let mut circle = json!({"diameter": literal(2.0)});
     if let Some(inner) = inner {
         circle["inner_diameter"] = literal(inner);
@@ -33,8 +38,27 @@ fn projected(inner: Option<f64>, boolean: &Value) -> Result<Value, String> {
         "containers": [{"kind": "ordered", "value": {"id": "root", "kind": "timeline",
             "members": [{"kind": "feature", "value": "coil"}]}}],
         "features": [{"id": "coil"}]});
-    let plan = Plan::new(&design).unwrap();
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies = inputs;
+    plan.input_index.take();
     project(&operation, "coil", &plan, &Binder::new(&design)).map(|(row, _)| row)
+}
+
+#[test]
+fn an_unread_target_stays_as_the_one_body_the_stored_state_holds() {
+    for op in ["join", "cut", "intersect"] {
+        let mut boolean = json!({"kind": "apply", "op": {"kind": op}, "targets": {
+            "kind": "selected", "at": {"kind": "input"}, "picks": {"kind": "unread"}}});
+        let state = json!({"input_of": "coil", "bodies": ["body"]});
+        let row = projected_on(vec![state.clone()], None, &boolean).unwrap();
+        assert_eq!(row["value"]["result"]["operation"], op);
+        assert_eq!(row["value"]["proven_target"], "body");
+        assert!(row["value"].get("targets").is_none());
+        // Every body is another decision, so the row doesn't change.
+        boolean["targets"] = json!({"kind": "all"});
+        let row = projected_on(vec![state], None, &boolean).unwrap();
+        assert!(row["value"].get("proven_target").is_none());
+    }
 }
 
 #[test]
