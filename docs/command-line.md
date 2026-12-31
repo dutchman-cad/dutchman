@@ -820,7 +820,7 @@ the new file as `name.replaced-<time>.sc`.
 
 ## Community modules: list, install, remove
 
-```sh
+```text
 dutchman module list [--json]
 dutchman module install NAME [--yes] [--force]
 dutchman module remove NAME [--force]
