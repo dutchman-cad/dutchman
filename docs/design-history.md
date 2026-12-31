@@ -5,6 +5,11 @@ body transforms, splits, lofts, and helical sweeps through the current projectio
 modules. Evaluated input states supply topology rather than final-body guesses.
 Unsupported operands retain their existing refusal and final-geometry fallback.
 
+The geometry in stored states is resolved only when a feature reads it; the
+design's JSON rows carry only what each state evaluates. An input
+inventory past 10,000 states is refused by the features that search it, with
+their own reasons. Features that do not search it still convert.
+
 The core's `design_history::hidden::snapshot` and
 `design_history::retention::snapshot` helpers read visibility and dependency
 closure for one scope from an already decoded document. These helpers are not
@@ -59,6 +64,12 @@ by transforming the line into the ellipse's unit-circle coordinates. It retains
 rotated axes, bounded-arc intervals, and intervals crossing the ellipse seam.
 Disjoint concentric nested ellipses and circles do not add cuts; other ellipse
 and conic pairs remain unsupported until their intersections can be proved.
+
+A spline is cut into Bézier spans, and the other curve is written as such spans too. Spans whose
+control polygons are apart can't meet. The others are halved down to 0.00001 mm, and each place
+that is left must be an end of one curve on the other, or one clean crossing, which is then
+solved on both parameters. Everything else is refused as not decided, and the work is limited.
+A piece across the seam of a closed spline becomes two boundary parts.
 
 A stated boundary can hold several separate closed loops. When every curve end meets exactly
 one other end, the exact lines, arcs, and ellipses decide what the loops mean. One loop around
@@ -121,6 +132,22 @@ exactly every body in a unique input state for that feature. Subsets, repeated
 identities and missing, ambiguous, or unrelated input states remain refused.
 Empty/default hole target operands retain their previous behavior.
 
+When a file does not state a hole's target body, Dutchman settles it from these facts, in
+this order:
+
+1. A complete stored state before the hole that holds one body. Bodies of saved free edges
+   don't count, because a hole cannot drill them.
+2. The stored states before and after the hole. With complete states, exactly one body has to
+   change. When a state leaves bodies out, the new faces of that body also have to be cylinders
+   and cones of the hole's size on its axis, or flat floors square to it, and the final shape of
+   every body left out must not have such a wall.
+3. The timeline, when the states can't be compared and the steps before the hole prove that
+   exactly one body exists.
+
+Otherwise the history stops at the hole, and the message names the missing fact. A tapered
+hole, a hole placed by a whole sketch, and a body moved from where its faces are stated are not
+compared with a state that leaves bodies out.
+
 Variable-warning regressions use typed parameters and literal fillet dimensions
 with an evaluated input state. They retain source suppression-adapter checks and
 exercise the active-consumer warning adapter directly, requiring one named loss
@@ -161,6 +188,14 @@ so adjacent regions can traverse a shared edge in opposite directions. A whole
 circle or ellipse used as a hole runs opposite to its outer-boundary direction.
 These remain whole sketch loops; recovering direction does not trim their curves
 or include unselected sketch geometry.
+
+A text whose outline the reader states as sketch curves is kept as those curves, and the
+text itself gets no second row. A step that takes the whole sketch takes the letters'
+loops with the sketch's other closed curves: a loop inside an odd number of others is a
+hole, so the inside of an "o" is not part of the profile. The loops must close, and they
+must not touch or cross; this is proved from the exact lines, arcs, and splines. When a
+loop does not close, a segment is missing, or two loops cross, the step is refused and the
+reason names the text. A step that picks regions takes only those.
 
 Assembly completeness counts a component refused for missing placement once.
 Bodies covered by that refusal do not add duplicate missing-occurrence entries;
@@ -241,20 +276,60 @@ names do not prove geometry: every resolved edge must belong to exactly one
 captured input state for the consuming feature. Missing or ambiguous states and
 foreign edges retain their named refusals.
 
+The projection reads the timeline and the operations without the geometry of the stored
+states. A step's stored input and result are read from the decoded document instead.
+
 Attached sheet-metal bends read the design schema's separate `transition_form`
 and `transition_radius` fields and retain both in the projected transition.
 Repeated resolved body picks keep a plain-language refusal even when typed
 selection validation rejects the repeated identities first.
+
+A sheet-metal bend along a line (a fold) is written as a SolidCraft sheet fold (0.69 or newer) when
+the source states one sketch line, the angle, the radius (or a governing rule's) and the side it is
+measured on, where the bend lies against the line, which face holds the line, and which side stays.
+The base sheet must be otherwise unchanged and the line must lie on one of its two faces. A fold
+along an edge or stated by its flat length is not supported yet. A refusal of an incomplete fold
+names what the source leaves out.
 
 Some sources keep only the final body and store no evaluation for a design. Their picked edge
 ids belong to that final body, so a fillet or chamfer finds each edge on the body SolidCraft
 rebuilds just before the blend, by the line or circle the pick's witness states. Exactly one
 rebuilt edge must lie on it, and a stated producing feature must be written earlier in the
 history. Otherwise the blend is refused with the reason: no rebuilt edge or more than one lies on
-the carrier, or the carrier is another kind of curve. A pick with no witness carrier, and a design
+the carrier, or the carrier is another kind of curve. A straight edge stated by its two ends and
+their direction is found by those ends; a witness point stated beside them must lie between them.
+A rule that lists its edges and states no result is read as that list, with the same limits on
+tangent propagation as elsewhere. A pick with no witness carrier, and a design
 scope that has evaluations but none holding the pick, still report that the historical input
-topology is missing. Curvature-continuous fillets, distance-and-angle chamfers, and unequal
-chamfers are not supported with these picks yet.
+topology is missing. A distance-and-angle or two-distance chamfer works with these picks, and with
+edges named by their two generated faces: a 45-degree one needs faces that meet square, and an
+unequal one needs a straight edge and takes the face for its first distance from the source's final
+body. A chamfer whose distances offset the faces needs them to meet square on the rebuilt body,
+on these picks and on every edge a tangent chain carries. Curvature-continuous and two-offset fillets are not supported with either kind of pick yet.
+
+## Assigned variables
+
+An Onshape assigned variable is a parameter, not a shape, so its row in the tree builds nothing.
+Its parameter is found by the feature that owns it, by the feature's own id for a variable of the
+whole Part Studio, or else by its history position.
+
+## Full turns
+
+A revolve end stated as through all is a full turn, however the source states the angle
+otherwise. CADIR states a full turn from the profile plane this way.
+
+## Steps with an unread pick
+
+A step can state its type and sizes while one of its edges, faces, bodies, or profiles is not
+resolved. The history stops at that step with the reason, and nothing is built from it. Its kind
+and stated values are kept beside the feature rows (`Projected::stated`), never on a row, so a
+reader that looks for the sketches or faces a row uses does not find those of an incomplete step.
+The report shows them as `history.features[].stated`.
+
+The kept kind also answers what the step does to the bodies before it, only where the kind alone
+settles it: a sketch or a datum builds nothing, a fillet or a chamfer only rounds edges, and a hole
+re-applies to a body that already holds it. An extrude, revolve, sweep, or loft can add or remove
+material, so its effect stays unknown.
 
 ## Imported solids
 
@@ -276,11 +351,35 @@ loops follow the outer loop is refused by name.
 ## Bodies named without geometry
 
 A feature result can name a body without its shape. Later features can still target that body.
+Profile picks naming one feature result retain that producer identity when they also carry
+native names or geometry witnesses. Picks with context, domain restrictions, or resolved
+targets still require their own proof.
 
 Source STEP pcurve warnings remain visible when a finite endpoint/locus witness
 cannot establish global model-space curve equivalence and direction. Core maps
 cadmpeg warnings to Degraded; it does not upgrade such a witness to a global proof
 or silently discard the warning when STEP geometry accompanies native history.
+
+Onshape's reader doesn't replay the stored geometry of a sheet-metal step and says so. That
+diagnostic refuses no step here: the step's controls are read, and its rebuilt body is checked.
+
+An Onshape sheet-metal rule that states only the shape of its bend relief keeps the sheet; the
+report names the shape as not read. A relief width or depth stops the step. An Onshape edge pick
+that names no input edge is matched by its ends, midpoint, and direction, and must match exactly
+one. A flange whose source states no height datum, or that turns away from the side of its picked
+edge, stays a named unsupported step. An Onshape flange that states no width spans its whole edge:
+its reader states a width for a partial one. A width set back from the two ends of one edge of the
+base sheet is written as `start_setback` and `end_setback` of SolidCraft's edge flange (0.69.0 or
+newer). SolidCraft's start is the end met first walking along the edge with the sheet on the left,
+seen from the side the sheet grows to from its sketch face; the first setback goes to the start or
+the end by the point it is measured from. The reliefs beside those ends are SolidCraft's, which the
+report names as assumed.
+
+A corner break is projected as a fillet, or as a chamfer with equal legs, of the edge across the
+sheet's thickness. Each corner must name one input edge, by its stored name or its geometry, and
+that edge must be straight and as long as the thickness of a sheet made before it. A pick that names
+a face, a vertex, an edge along the sheet, nothing, or more than one entity stops the step with that
+reason.
 
 Flange selection first checks whether every selected edge belongs to the historical
 input body, then checks whether that input carries edge geometry. A foreign edge
@@ -322,6 +421,15 @@ span, and a half amount as the distance on each side. The retained total/per_sid
 spellings keep the same interpretation. Missing or unknown measures, nonpositive
 amounts and totals that overflow still decline; projection never guesses a measure.
 
+An extrude that ends at a point is written as a fixed distance when the source states where
+the point is: on a single picked vertex, or as the position it resolved to, with or without
+that pick. The distance runs along the sketch normal from the start (the sketch plane or a
+stated offset from it) to the point, and a symmetric extrude from the sketch plane gets that
+distance on each side. The report says that the end no longer follows the point
+(`history/point-end-fixed`). A point with no stated position, a point on or behind the start,
+a taper, a start from a face or plane, and a symmetric extrude from an offset start remain
+unsupported.
+
 Stored input edges can be sampled from trimmed ellipses and polynomial or rational
 B-splines, as well as lines and circles. Curved samples require a rigid body
 placement (none stated means not moved), a finite trim range, a defined unit tangent
@@ -334,3 +442,42 @@ shell, draft, pattern, or blend replay checks.
 SolidCraft conversion keeps design-layer loft source-option diagnostics in its report,
 including when verification is turned off and the rebuilt history stays hidden beside
 its original geometry.
+
+A hole start pick may retain its native name beside a typed face target. Dutchman
+uses that target only when it belongs to the hole's unique stored input topology;
+it does not interpret the native name. Native-only targets, trimmed, or split
+picks, witnesses, and missing or ambiguous input topology still stop the history
+and preserve the original geometry.
+
+Datum history accepts a driving feature as provenance only when the datum's own
+construction has a complete resolved value. A feature's resolved result placement
+is applied once after its operation; the placement construction's stored steps are
+already included in its resolved frame. Unread operands, assembly participants,
+configured placements, and placements without a complete finite rigid frame are
+not supported yet. Existing datum construction steps remain part of the datum's
+resolved value and are not replayed on that value.
+
+Input profile picks with a surface witness use the stored topology immediately before
+that step. A witness must identify exactly one face; the writer still proves its
+complete boundary and matches it against the replayed input body. Mixed face and
+sketch picks are refused as a complete selection. A feature reference used as a
+sketch must carry exactly one sketch. Existing feature-result sweep operands retain
+their producer identity and the writer's existing proof.
+
+## The first body
+
+A join with no body before it has nothing to join, so it makes the first body. This holds for
+extrudes, revolves, lofts, and sweeps. Where the design does not state which bodies a join
+takes, we read it this way only when no earlier feature can have made a body and the design
+states that the result is a solid.
+
+## Sketches a loft owns
+
+A loft section or guide may be a sketch that belongs to the loft itself and that no timeline
+feature carries. We write it just before the loft. A sketch owned by a later feature, or
+carried by a feature that does not come before the loft, is refused.
+
+Linked design source scopes stay in their companion document. Their features do
+not replay in the host before the insert, where their body names would collide
+with the inserted bodies. This does not establish captured Boolean results:
+those still require evidence from the decoded history.

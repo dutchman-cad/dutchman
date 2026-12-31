@@ -76,7 +76,9 @@ fn placed(scale: f64) -> Instance {
 fn model(document: &Document) -> Model {
     let document = with_rigid_placements(document, &Limits::default()).unwrap();
     Model {
-        ir: build(&document, &mut Report::default()).unwrap(),
+        ir: build(&document, &mut Report::default()).unwrap().into(),
+        preview: None,
+        linked_copies: Default::default(),
         fidelity: None,
         name: "Blocks".to_owned(),
         source_file: Some("blocks.skp".to_owned()),

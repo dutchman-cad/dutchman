@@ -72,19 +72,32 @@ class PluginPackage(unittest.TestCase):
                 "args = sys.argv[1:]\n"
                 "if args[0] == 'print': print('(module)')\n"
                 "elif args[:2] == ['component', 'new']:\n"
+                "    assert Path(args[2]).read_bytes() == b'shrunk core'\n"
                 "    Path(args[args.index('-o') + 1]).write_bytes(b'component fixture')\n"
                 "elif args[:2] == ['component', 'wit']:\n"
                 "    print('  import craft:plugin/source@0.1.0;')\n"
                 "else: sys.exit(2)\n"
             )
             tool.chmod(0o700)
+            # The packaged module is the one wasm-opt made, not rustc's.
+            shrink = folder / "wasm-opt"
+            shrink.write_text(
+                "#!/usr/bin/env python3\n"
+                "from pathlib import Path\n"
+                "import sys\n"
+                "args = sys.argv[1:]\n"
+                "assert '-Oz' in args and '-all' not in args\n"
+                "Path(args[args.index('-o') + 1]).write_bytes(b'shrunk core')\n"
+            )
+            shrink.chmod(0o700)
+            tools = {"WASM_TOOLS": str(tool), "WASM_OPT": str(shrink)}
             for version in (None, "0.3.1"):
                 with self.subTest(version=version):
                     out = folder / (version or "unversioned")
                     args = ["bash", str(ROOT / "scripts/package-plugin.sh"), str(core), str(out)]
                     if version:
                         args.append(version)
-                    subprocess.run(args, env={**os.environ, "WASM_TOOLS": str(tool)},
+                    subprocess.run(args, env={**os.environ, **tools},
                                    check=True, capture_output=True, text=True, timeout=10)
                     name = f"dutchman-plugin-{version}.zip" if version else "dutchman-plugin.zip"
                     archive = out / name

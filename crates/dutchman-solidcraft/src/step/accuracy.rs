@@ -83,7 +83,7 @@ mod tests {
         let mut model = crate::testing::cube();
         let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let wire = wire.to_string().replace("\"f3d:", &format!("\"{format}:"));
-        model.ir = dutchman_core::ir_wire::from_str(&wire).unwrap();
+        model.ir = dutchman_core::ir_wire::from_str(&wire).unwrap().into();
         // It names the records by their old ids.
         model.fidelity = None;
         let point = &mut model.ir.geometry.points[0];

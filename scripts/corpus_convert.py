@@ -24,7 +24,8 @@ import sys
 import time
 import zipfile
 
-MEMORY_REFUSAL = "this conversion needs about "
+# How Dutchman refuses a design before it starts, and stops one that turns out too large.
+MEMORY_REFUSALS = ("this conversion needs about ", "stopped before this computer ran out of memory")
 OOM_MARKERS = ("memory allocation of", "out of memory", "cannot allocate memory")
 
 
@@ -78,7 +79,7 @@ def classify(code, report, err):
     if code == 124:
         return "timeout"
     message = ((report or {}).get("error") or {}).get("message") or ""
-    if message.startswith(MEMORY_REFUSAL):
+    if message.startswith(MEMORY_REFUSALS):
         return "needs_memory"
     low = err.lower()
     if code in (137, -9) or any(m in low for m in OOM_MARKERS):

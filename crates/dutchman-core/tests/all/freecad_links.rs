@@ -264,20 +264,118 @@ fn repeated_external_targets_share_a_component_and_keep_both_occurrences() {
 }
 
 #[test]
-fn an_assembly_with_all_linked_files_missing_still_reports_each_omission() {
+fn an_assembly_with_all_linked_files_missing_is_refused_and_reports_each_omission() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::copy(fixtures().join("A01a.FCStd"), dir.path().join("A01a.FCStd")).unwrap();
-    let model = read_in(
+    let mut report = Report::default();
+    let why = read_in(
         Format::FreeCadDocument,
         &dir.path().join("A01a.FCStd"),
         &PartSearch::project(dir.path()),
-        &mut Report::default(),
+        &mut report,
     )
-    .unwrap();
+    .unwrap_err()
+    .to_string();
+    assert!(why.contains("(P01a.FCStd, P02a.FCStd)"), "{why}");
+    for file in ["P01a.FCStd", "P02a.FCStd"] {
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains(file)),
+            "{file}"
+        );
+    }
+}
+
+/// Where each part of a file in `freecad-own-links` is along X, and how long it is, and whether
+/// the report says that a Body is placed once.
+fn own_links(file: &str) -> (Vec<(f64, f64)>, bool) {
+    own_links_at(&fixtures().with_file_name("freecad-own-links").join(file))
+}
+
+fn own_links_at(file: &Path) -> (Vec<(f64, f64)>, bool) {
+    let mut report = Report::default();
+    let model = read(Format::FreeCadDocument, file, &mut report).unwrap();
     let mut parts = Vec::new();
     leaves(&model, 0.0, &mut parts);
-    assert!(parts.is_empty());
-    let completeness = model.assembly.unwrap().completeness();
-    assert_eq!(completeness.left_out.len(), 2);
-    assert!(completeness.left_out.iter().all(|left| left.count == 1));
+    let mut placed: Vec<(f64, f64)> = parts
+        .iter()
+        .map(|(part, x)| {
+            let along: Vec<f64> = part
+                .ir
+                .geometry
+                .points
+                .iter()
+                .map(|point| point.position().get().x)
+                .collect();
+            let low = along.iter().copied().fold(f64::INFINITY, f64::min);
+            let high = along.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            (*x, high - low)
+        })
+        .collect();
+    placed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let said = report.losses().iter().any(|loss| {
+        loss.to_string()
+            .contains("placed once, through their links")
+    });
+    (placed, said)
+}
+
+#[test]
+fn a_body_an_assembly_links_from_its_own_file_is_placed_once() {
+    // The 20 mm block only where its link is; the 5 mm body nothing links stays.
+    assert_eq!(
+        own_links("linked_body_own_file.FCStd"),
+        (vec![(0.0, 5.0), (60.0, 20.0)], true)
+    );
+    // Two links are two placements, without a third at the original.
+    assert_eq!(
+        own_links("linked_body_twice.FCStd"),
+        (vec![(60.0, 20.0), (120.0, 20.0)], true)
+    );
+}
+
+#[test]
+fn a_link_to_another_file_takes_no_body_of_this_file_away() {
+    assert_eq!(
+        own_links("linked_body_other_file.FCStd"),
+        (vec![(0.0, 5.0), (60.0, 20.0)], false)
+    );
+}
+
+/// A visible Body stays where it is when the link to it can't be seen, because the link itself
+/// or the Assembly around it is hidden.
+#[test]
+fn a_hidden_link_or_assembly_leaves_the_original_body() {
+    use std::io::Write;
+    for hidden in ["BlockLink", "Assembly"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hidden.FCStd");
+        std::fs::copy(
+            fixtures()
+                .with_file_name("freecad-own-links")
+                .join("linked_body_own_file.FCStd"),
+            &path,
+        )
+        .unwrap();
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let mut writer = zip::ZipWriter::new_append(file).unwrap();
+        writer
+            .start_file("GuiDocument.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        write!(
+            writer,
+            r#"<Document SchemaVersion="1"><ViewProviderData Count="1"><ViewProvider name="{hidden}"><Properties Count="1"><Property name="Visibility" type="App::PropertyBool"><Bool value="false"/></Property></Properties></ViewProvider></ViewProviderData><Camera settings=""/></Document>"#
+        )
+        .unwrap();
+        writer.finish().unwrap();
+        let (placed, said) = own_links_at(&path);
+        assert!(placed.contains(&(0.0, 20.0)), "{hidden}: {placed:?}");
+        assert!(!said, "{hidden}");
+    }
 }

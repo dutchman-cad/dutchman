@@ -1,4 +1,4 @@
-{"count":1683,"unit":"mm","placements":{
+{"count":1685,"unit":"mm","placements":{
 "Voron_2.4r2_Assembly component 1:1":[0.0, 0.0, 0.0],
 "Voron_2.4r2_Assembly component 1:1/Bed Components:1":[0.0, 0.0, 0.0],
 "Voron_2.4r2_Assembly component 1:1/Bed Components:1/10in Bed:1":[0.0, 254.0, -11.276],
@@ -770,9 +770,11 @@
 "Voron_2.4r2_Assembly component 1:1/Gantry:1/X Axis:1/XY Joint - Right:1/D2F Microswitch Pod (1):1/D2F_Endstop_Pod:1":[290.623, 376.529, -37.087],
 "Voron_2.4r2_Assembly component 1:1/Gantry:1/X Axis:1/XY Joint - Right:1/D2F Microswitch Pod (1):1/D2F_XY_Endstop_PCB:1":[278.311, 128.705, 38.016],
 "Voron_2.4r2_Assembly component 1:1/Gantry:1/X Axis:1/XY Joint - Right:1/D2F Microswitch Pod (1):1/D2F_XY_Endstop_PCB:1/1X4_CONN_L_RA (1):1":[302.251, 167.105, 37.966],
+"Voron_2.4r2_Assembly component 1:1/Gantry:1/X Axis:1/XY Joint - Right:1/D2F Microswitch Pod (1):1/D2F_XY_Endstop_PCB:1/1X4_CONN_L_RA (1):1/SOLID (1) (2):1":[302.251, 167.105, 37.966],
 "Voron_2.4r2_Assembly component 1:1/Gantry:1/X Axis:1/XY Joint - Right:1/D2F Microswitch Pod (1):1/D2F_XY_Endstop_PCB:1/1X4_CONN_L_RA:1":[302.251, 167.105, 37.966],
 "Voron_2.4r2_Assembly component 1:1/Gantry:1/X Axis:1/XY Joint - Right:1/D2F Microswitch Pod (1):1/D2F_XY_Endstop_PCB:1/1X4_CONN_L_RA:1/SOLID (1):1":[302.251, 167.105, 37.966],
 "Voron_2.4r2_Assembly component 1:1/Gantry:1/X Axis:1/XY Joint - Right:1/D2F Microswitch Pod (1):1/D2F_XY_Endstop_PCB:1/D2F_L (1):1":[314.411, 182.005, 39.816],
+"Voron_2.4r2_Assembly component 1:1/Gantry:1/X Axis:1/XY Joint - Right:1/D2F Microswitch Pod (1):1/D2F_XY_Endstop_PCB:1/D2F_L (1):1/SOLID (2):1":[314.411, 182.005, 39.816],
 "Voron_2.4r2_Assembly component 1:1/Gantry:1/X Axis:1/XY Joint - Right:1/D2F Microswitch Pod (1):1/D2F_XY_Endstop_PCB:1/D2F_L:1":[277.941, 162.475, 39.816],
 "Voron_2.4r2_Assembly component 1:1/Gantry:1/X Axis:1/XY Joint - Right:1/D2F Microswitch Pod (1):1/D2F_XY_Endstop_PCB:1/D2F_L:1/SOLID:1":[277.941, 162.475, 39.816],
 "Voron_2.4r2_Assembly component 1:1/Gantry:1/X Axis:1/XY Joint - Right:1/D2F Microswitch Pod (1):1/D2F_XY_Endstop_PCB:1/M3x8 SHCS (164):1":[287.941, 172.005, -0.084],

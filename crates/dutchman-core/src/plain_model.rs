@@ -647,12 +647,7 @@ mod tests {
     #[test]
     fn a_part_can_be_split_again_body_by_body() {
         let design = design(groups());
-        let mut parts = Vec::new();
-        crate::each_body(&design, |part| {
-            parts.push(part?);
-            Ok::<_, String>(())
-        })
-        .unwrap();
+        let parts = body_by_body(&design);
         assert_eq!(parts.len(), design.ir.geometry.bodies.len());
         for (part, body) in parts.iter().zip(&design.ir.geometry.bodies) {
             let id = [body.id.as_str()];
@@ -674,15 +669,28 @@ mod tests {
     use crate::sketchup::tests::groups;
     use crate::Model as Design;
 
+    /// Each body of `design` as a design of its own.
+    fn body_by_body(design: &Design) -> Vec<Design> {
+        crate::with_body_parts(design, |take| {
+            let bodies = design.ir.geometry.bodies.iter();
+            bodies
+                .map(|body| take(&[body.id.as_str()], design.name.clone()).unwrap())
+                .collect()
+        })
+        .unwrap()
+    }
+
     fn design(ir: CadIr) -> Design {
         Design {
-            ir,
+            ir: ir.into(),
             fidelity: None,
             name: "House".to_owned(),
             source_file: Some("House.skp".to_owned()),
             assembly: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         }
@@ -712,7 +720,7 @@ mod tests {
             let mut part = CadIr::empty();
             part.fragment = true;
             (part.geometry, part.model) = split.part(&design.ir, &bodies);
-            let [part, wanted] = [&part, &wanted.ir].map(crate::ir_wire::to_value);
+            let [part, wanted] = [&part, &*wanted.ir].map(crate::ir_wire::to_value);
             let (part, wanted) = (part.unwrap(), wanted.unwrap());
             for home in ["geometry", "model"] {
                 assert_eq!(part[home], wanted[home], "{bodies:?}");
@@ -770,12 +778,11 @@ mod tests {
             let model = design(ir);
             let read = || {
                 let assembly = local_assembly(&model).unwrap().unwrap();
-                let mut parts = Vec::new();
-                crate::each_body(&model, |part| {
-                    parts.push(crate::ir_wire::to_string(&part.unwrap().ir).unwrap());
-                    Ok::<_, String>(())
-                })
-                .unwrap();
+                let parts = body_by_body(&model);
+                let parts = parts
+                    .iter()
+                    .map(|part| crate::ir_wire::to_string(&part.ir).unwrap());
+                let parts: Vec<_> = parts.collect();
                 let mut report = crate::Report::default();
                 crate::names::saw_model(&model, &mut report);
                 (format!("{assembly:?}"), parts, report.names().clone())
@@ -784,7 +791,7 @@ mod tests {
             if number >= 2 {
                 assert_eq!(
                     crate::ir_wire::colors_to_value(&model.ir).unwrap(),
-                    crate::ir_wire::to_value(&model.ir).unwrap()
+                    crate::ir_wire::shapes_to_value(&model.ir).unwrap()
                 );
             }
         }
@@ -798,12 +805,11 @@ mod tests {
         let model = design(ir);
         let read = || {
             let assembly = local_assembly(&model).unwrap().unwrap();
-            let mut parts = Vec::new();
-            crate::each_body(&model, |part| {
-                parts.push(crate::ir_wire::to_string(&part.unwrap().ir).unwrap());
-                Ok::<_, String>(())
-            })
-            .unwrap();
+            let parts = body_by_body(&model);
+            let parts = parts
+                .iter()
+                .map(|part| crate::ir_wire::to_string(&part.ir).unwrap());
+            let parts: Vec<_> = parts.collect();
             (format!("{assembly:?}"), parts)
         };
         assert_eq!(read(), ordinary(read));

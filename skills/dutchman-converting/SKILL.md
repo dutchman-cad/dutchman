@@ -16,10 +16,18 @@ Unreadable or oversized members use `onshape/member.not-supported`; malformed fe
 remain Native with `onshape/history.not-supported`. Container admission and exhausted
 caller resource budgets can still stop conversion. Inspect the reported losses before
 relying on editable history.
-Open, one-sided thin walls retain directed left/right data in the reader; writing
-those sides is not supported yet, so the final STEP geometry remains.
+Thin walls from Onshape are not supported yet; the original shape is kept.
 
 # Converting CAD files with Dutchman
+
+After a failed or incomplete Fusion `.f3d`/`.f3z` conversion, or lost timeline steps,
+text-mode commands suggest `dutchman addin install fusion` once per batch. JSON and
+quiet mode omit this hint. If the person has Fusion, the separate DutchmanExport
+add-in often keeps more timeline steps. The desktop result card opens **Export
+from inside Fusion**, also available through Settings' **How to use it**. This is
+separate from CAD Lifeboat's bulk exporter. Follow [the seven steps](https://github.com/dutchman-cad/dutchman/blob/main/docs/fusion.md#export-from-inside-fusion).
+The `.steps-to-report.json` file describes steps without names; ask the person to
+review it before sharing, and never send it automatically.
 
 Component catalogs follow assembly nesting, including repeated insertions.
 Assembly files claim their referenced parts, so a project converts its roots
@@ -52,6 +60,7 @@ Origin coincidences and midpoint carriers preserve editable sketch relations.
 
 Features whose source records that they changed no geometry are reported as `left_out`
 with reason "changes no geometry in the source"; later features can keep editable history.
+When Dutchman can't rebuild such a feature, the reason also says why.
 
 If a reader supplies only CADIR v11 design history, the final geometry is kept and
 the report says its ordered selections and evaluation states are not mapped yet.
@@ -67,15 +76,12 @@ kept. Compressed REST queries can resolve built-in plane frames and explicit ske
 region boundaries. Do not treat a deterministic region ID as a whole-sketch pick;
 explain a refused boundary using its specific loss. The ordinary history/verification
 report still applies. See [docs/onshape.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/onshape.md).
-An active custom FeatureScript feature names why a frozen step cannot be proved:
-bundle format 1 has no complete per-feature body geometry. Explain that rollback
-bodydetails supply selections and STEP supplies only the final shape. Use the retained
-final shape; do not promise that fetching v1 again will make custom features editable
-or let later body-building features continue. Suppressed custom features are left out.
+Custom FeatureScript features are not supported yet. The row is `blocked`: give its reason and
+use the retained original shape; do not promise that fetching again will change that.
+Suppressed custom features are left out.
 Ellipses and elliptical arcs retain editable curves. Variables keep units and
 expressions, and remain design parameters alongside the STEP fallback even when no
-sketch maps. Thin extrudes map stored thicknesses, sides and directions after proving
-the selected input-body scope. Missing controls retain final STEP geometry with
+sketch maps. Thin walls from Onshape are not supported yet: the original shape is kept, with
 `onshape/extrude.thin-not-supported`. Repeated ellipse trims use solved chord endpoints
 and intersection records; outside-face witnesses recover complete closed loops.
 Tied intersections remain named losses. Asymmetric chamfers need input reference-face
@@ -210,10 +216,16 @@ sketches remain available; a successfully replayed body cannot stay merely becau
 its features run without errors. SolidCraft's numerical eval includes hidden bodies
 as well as the visible final shape.
 
-Face extrusions on imported bases require a matching final source result after the
-input face is proved. An intermediate result, an unavailable check, or a measured
-mismatch keeps the final imported shape and reports
-`a face extrude on an imported base is not supported yet without a matching source result check`.
+Face extrusions on imported bases require a matching source result after the input
+face is proved. Earlier extrusions are checked against the stored result after that
+feature, with the same body measurements and surface tolerance as the final check.
+Without a stored result, a run of face extrusions on one imported base is judged by the
+last one's result, when that is the last feature that builds; otherwise Dutchman keeps the
+final imported shape and reports `the source states no result after this feature`. Where
+the source records the face at the opposite end of an identical profile, the extrusion
+starts from the end that the next feature's face or the final shape confirms. Unavailable
+checks and measured mismatches also keep the final imported shape. Surface checks cover up
+to eight bodies; larger states remain refused.
 
 Assembly visibility reports count source-hidden placements separately from retained
 editable history. An Info `visibility` note, `N editable-history component placements
@@ -227,13 +239,26 @@ source-confirmed inference in that case; otherwise it preserves the final shape
 and reference sketches instead of rebuilding extra regions. A later fillet may
 therefore be reported behind the earlier unresolved profile.
 
+An extrude or cut that names only its sketch, when that sketch has several separate profiles, is
+first written with all of them. When SolidCraft's check rejects that, Dutchman rebuilds the step
+with each profile alone (with its holes) and with all but one, in at most 32 trials. It compares
+each with the exact bodies the source stores right after the step, or with the final shape when no
+later step changes the geometry. Exactly one matching solid keeps the step editable, and the note
+`history/sketch-profiles-measured` names the sketch and how many profiles were taken. No match,
+several, an unmeasured trial, or nothing to compare with keeps the refusal.
+
 A trimmed profile region, including a revolve's, is selected by a point inside its boundary. A
 region whose boundary is pinched where a hole touches it from inside, such as a circle tangent to a
 side of the square it lies in, is selected the same way when the target is SolidCraft 0.54 or
 newer; older targets pick the hole too, so they keep the refusal. When a
 native profile selection can't be resolved, Dutchman tries the selected curves and then the whole
-sketch, and keeps the feature only when SolidCraft's body check confirms it; the loss
-`history/profile-region-inferred` says so. Otherwise the feature stays blocked with its reason.
+sketch, and keeps the feature when SolidCraft's body check confirms it. For a solid,
+blind, undrafted new-body extrude, a unique straight boundary matching its own stored outward
+end cap can also confirm the region without replay. This requires a sole body builder or a
+final body that every later operation provably leaves untouched; identity or equal area alone
+cannot confirm it. The loss
+`history/profile-region-inferred` records either confirmation. Otherwise the feature stays
+blocked with its reason.
 When neither confirms, Dutchman measures every region of the sketch the selection can name (up to
 24) in SolidCraft against the source, and keeps the feature only when exactly one region matches;
 the loss `history/profile-region-measured` says so. A last fillet or chamfer whose edges can't be
@@ -433,8 +458,7 @@ send the file and its STEP export to Dutchy in Discord.
 
 Every Dutchman download since 0.4.0 includes `dutchman-electronics` beside the program.
 It reads Altium `.PcbDoc` / `.PrjPcb`, KiCad 4 to 10 `.kicad_pcb`, Eagle and Fusion
-Electronics `.brd`, and IPC-2581 revision C `.xml` and ODB++ ZIPs in
-millimeters; files in inches are refused.
+Electronics `.brd`, IPC-2581 `.xml` (revisions B to C), and ODB++ ZIPs.
 Settings can update the module into the per-user modules folder.
 
 What the installed build converts is what its `formats` says; check it rather than this
@@ -447,7 +471,9 @@ For anything else, don't try workarounds such as renaming the file. Tell the use
   and refused before decoding: "Dutchman doesn't convert IGES yet: open it in SolidCraft
   directly (File > Import)." Use SolidCraft's own importer. Batch results retain the same
   refusal; do not invite the user to make IGES test files.
-- **SolidWorks assemblies (`.sldasm`)** convert placed parts and sub-assemblies. Keep part
+- **SolidWorks assemblies (`.sldasm`)** convert placed parts and sub-assemblies, and mates that
+  together fix a rigid, revolute, or slider joint. The report names every other mate with its
+  reason; don't guess a joint for it. Keep part
   files beside the assembly, or use `project` / `search` (`--project` / `--search`). Missing
   and unreadable occurrences are left out and reported. If none can be read, the stop message
   names up to three distinct part files to find, with `...` when more are missing.
@@ -562,8 +588,10 @@ with records already present in child parts counted once.
 
 Like `inspect`, its reply holds the file's private names: keep it local.
 
-Sheet-metal histories map base flanges and full-edge flanges on unchanged rectangular base
-sheets when their own input-edge midpoint, tangent, and vertices prove the pick. Fixed
+Sheet-metal histories map base flanges and full-edge flanges on a straight edge of an unchanged
+base sheet (one closed outline of lines and arcs) when their own input-edge midpoint, tangent,
+and vertices prove the pick. Edges at inward corners, holes, and bends that would cut back a
+corner that is not square remain unsupported. Fixed
 outer-face heights, inside/outside placement, angles, and bend radii map. An attached rectangular
 plate with its paired bend can map on an unchanged L-shaped or notched base: its entire straight
 profile edge must be proven, with a square plate of matching thickness. Curved, open, crossing,
@@ -600,7 +628,7 @@ A bend without its mapped attached plate remains blocked.
   0.18.2. The default is the found CLI's version capped at the default, else the default
   (currently 0.69), even with CLI `--no-verify` or MCP `verify: false`.
   Dutchman targets the current SolidCraft with a rolling 14-day window (currently
-  0.62–0.72); older targets get simplified features with a named reason.
+  0.67–0.78); older targets get simplified features with a named reason.
 - `preset: "fast"` when the user wants only the shape. `history: false` (also
   `import_only: true`) removes history while keeping the preset's reference sketches and
   joints. Leave `verify` at its default.
@@ -844,7 +872,7 @@ endpoint tangency, curvature, point symmetry, regular polygon, and repeated dime
 now carry across. Static patterns keep point and radius associations, but driving count
 or span parameters still need a loss. Bounded parabolas and hyperbolas, elliptical arcs
 up to one turn, rational quadratic Béziers, equal-weight rational splines, and clamped
-polynomial splines map. Periodic splines are clamped exactly by endpoint knot insertion.
+polynomial splines map. Periodic and unclamped splines are clamped exactly by endpoint knot insertion.
 Nonuniform spacing and repeated interior knots become chains of exact spline pieces with
 shared endpoints, up to 200 pieces; already uniform splines stay one spline. Constraints
 that cannot apply to a chain are left out with an Info message. Unequal spline weights
@@ -904,10 +932,20 @@ resolved placement or binder source geometry remains a blocker, with its reason 
 These Info notes remain when another feature or a replay mismatch flattens the history.
 A body inside a hidden container is hidden even when its own flag says it is shown.
 
-Fusion Split Body keeps editable history when its tool is a resolved datum plane or
-input faces whose boundaries prove they lie on one plane. The faces' plane extends through
-the target body. Curved or noncoplanar tools, incomplete input selections, and final-body
-face selections receive specific refusal reasons; conversion keeps the original geometry.
+Fusion Split Body keeps editable history when its tool is one whole construction or origin
+plane, of the same component as the Split. "Extend Splitting Tool" is ignored there: a plane has
+no end, so Fusion splits alike with it on and off. The piece that keeps the body's name in the
+source keeps it in SolidCraft too. Input faces whose boundaries prove they lie on one plane split
+too: their plane extends through the target body. With "Extend Splitting Tool"
+off, SolidCraft has to confirm the history unless two stored pieces with flat sides show that
+the faces reach across the body. With the setting on, a Split Body by flat
+faces on one plane splits by that whole plane, as Fusion's extended faces do, however many pieces
+it leaves. With the setting on, a curved face, faces on several planes, a surface body, or a sketch
+as the tool stops the Split with a named reason, and the final shape is kept. A split by a surface
+body or a sketch, a trim, or a split whose kept pieces the source doesn't state is not supported
+yet. Curved or noncoplanar tools, incomplete input selections, and
+final-body face selections receive specific refusal reasons; conversion keeps the original
+geometry.
 A body kept only earlier in the timeline is imported from the source's history body before
 the Split. When a Base Feature already imported that same body, the Split reuses it.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
@@ -951,8 +989,9 @@ operation as sketch-profile coils only for targets SolidCraft 0.25 patch 1 or ne
 targets block the feature with `needs SolidCraft 0.25 patch 1 or newer` and the target version,
 preserving the original geometry. Feature parameter
 bindings drive dimensions when available; otherwise their resolved values are kept.
-Conical helices and spirals remain blocked because SolidCraft's coil has no cone-angle
-or radial-growth option. Check replay verification as for other mapped history.
+Conical helices remain blocked because SolidCraft's coil has no cone-angle or
+radial-growth option. Flat spirals map to equation-curve sweeps for targets 0.69 or newer;
+one that needs more than a spline's 500 points stays blocked. Check replay verification as for other mapped history.
 
 When cadmpeg's model fails its checks, Dutchman retries after removing history, sketches,
 parameters and associated design records, including parameter links on joints. A successful
@@ -1233,8 +1272,12 @@ that exceed the fragment byte limit. Offer summary or the private Discord steps.
 ### Finding a run's diagnostic log
 
 Automatic diagnostic filenames include UTC date and time, Dutchman version and result.
-They start as `running` and become `converted`, `failed` or `stopped` once writers close;
-a crash or rename failure leaves `running`. Retention keeps 50 logs, including legacy
+They start as `running` and become `converted`, `incomplete`, `failed`, or `stopped` once writers close.
+A written but incomplete design uses `_incomplete.jsonl`; its final anonymous record takes
+allowlisted kind, code, and stage from the report's `reason`, never its message or file names.
+A run with any failure without output uses `_failed.jsonl`. Older `_failed.jsonl` logs remain
+available in the app's log review and copy controls.
+A crash or rename failure leaves `running`. Retention keeps 50 logs, including legacy
 time-only names. Explicit `--diagnostics PATH` files keep their exact path. A version notice
 when reusing an older log is advisory; conversion proceeds. Desktop result cards offer
 **Show this run's log** and **Copy log to…** for the shared batch log, while retries keep
@@ -1253,7 +1296,7 @@ The rest of this section is for when they agree.
 
 The desktop **Ask your AI about this file** button copies a short prompt naming the original
 file, the converted design, the saved `<stem>.report.json` (`<stem>.failed.json` when the
-file did not convert, with no design) and the log of that run, plus this app's `AGENTS.md`.
+file did not convert, with no design; an incomplete written design keeps `.report.json`) and the log of that run, plus this app's `AGENTS.md`.
 Open the report directly from disk: it is plain `dutchman.convert/1` JSON. Explain the saved
 losses grouped by code and stage, feature outcomes (including history parts), placements and
 verification, and say what the report proves and what stays unverified. The log is JSON
@@ -1277,8 +1320,8 @@ do not upload files or file an issue without the person's permission, and ask be
 sending anything anywhere.
 
 If a local MCP client is already connected, optional `read_report(input)` reads the same
-saved report without decoding; `.sc` resolves to the adjacent `.report.json` and explicit
-`.failed.json` works too. It returns every original field plus `loss_groups` entries with
+saved report without decoding; `.sc` resolves to the adjacent `.report.json`, falling back
+to an older `.failed.json` when absent. Explicit `.failed.json` works too. It returns every original field plus `loss_groups` entries with
 `code`, `stage`, `count`, and original `losses`. Unlike anonymous diagnostic tools, this
 local tool returns private paths, names and messages, like `convert` and `inspect`.
 Keep the report and reply local; do not put them in an issue or remote assistant.
@@ -1303,8 +1346,8 @@ first-placed.
 Missing assembly holder poses are inferred bottom-up from displayed children only when
 their world-pose estimates agree within 0.001 mm and 1e-6 rotation entries and reproduce
 every displayed child. A conflicted holder keeps its first placement, even inside a holder
-that moves, and is reported. Smart also keeps the first placement of a displayed holder (and
-everything inside it) when a part below it would leave the bounds grown by 10%. JSON `part_positions` adds `derived_holders`
+that moves, and is reported. Smart uses displayed positions however far they are from the first
+placement; its checks are for the other current poses. JSON `part_positions` adds `derived_holders`
 and `holder_conflicts`; `bound_displayed` and `derived_holders` partition `displayed`, preserving the displayed/current/first-placement total.
 
 CLI and desktop progress includes the running part or stage and its elapsed time, and while
@@ -1393,9 +1436,8 @@ To share a document with us, send the .onshape-bundle; never send your keys.
 For offline Onshape bundles, review `onshape/history.not-supported` for unresolved
 variable rebinding, quantities without explicit units, malformed Booleans, face/cap
 attachments without stored frames, up-to-next extents without exact stored-target
-coverage, ambiguous directed regions and incomplete hole facts. Thin walls map stored
-controls after proving the input-body scope; missing or contradictory controls retain
-`onshape/extrude.thin-not-supported`. The final STEP shape remains available. Do not infer an omitted drill angle,
+coverage, ambiguous directed regions and incomplete hole facts. Thin walls from Onshape are not
+supported yet and report `onshape/extrude.thin-not-supported`. The original shape is kept. Do not infer an omitted drill angle,
 depth reference, thread hand or presentation; see [docs/onshape-open-items.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/onshape-open-items.md).
 
 Meeting 3D curve endpoints do not create relations without a decoded source relation.
@@ -1627,9 +1669,21 @@ Onshape API-key JSON config diagnostics name the file, line, and key and describ
 what value is expected, without printing credential values. Unknown keys produce a
 warning and are ignored; existing API-key settings continue to work.
 
-When running the CLI as a process, exit code `3` means **converted with unplaced
-parts**. Keep the output and report the part names and counts in
-`completeness.unplaced`. Codes `0` and `3` both produce a design; see the
+When running the CLI as a process, exit code `3` means **converted with missing linked
+parts, unplaced parts, or missing geometry**. Keep the output and report the names,
+counts, and reasons in `missing_linked_components`, `completeness.left_out`,
+`completeness.unplaced`, and `missing_geometry`. Missing linked parts alone keep
+the existing JSON values, including `ok: true`, despite exit code `3`.
+For CLI `convert-all`, these written designs count under `incomplete`, separately from
+`converted` and `failed`, including archive and project ZIP members. Their lines name the
+missing parts and their count. Exit `3` means at least one incomplete file and no failed
+files; a failed file keeps the usual failure exit code. Per-file JSON stays unchanged.
+With `--journal`, an unchanged incomplete result is reused and stays incomplete. A missing
+part appearing in the search folders, a changed or removed linked file, or changed search
+options converts only the affected assemblies again. Unrelated files do not affect reuse.
+If we cannot check a dependency, we convert the assembly again. Unchanged ZIP members
+are reused too.
+Codes `0` and `3` both produce a design; see the
 [exit-code table](https://github.com/dutchman-cad/dutchman/blob/main/docs/command-line.md#calling-dutchman-from-another-application).
 
 Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed

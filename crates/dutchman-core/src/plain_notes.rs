@@ -80,6 +80,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "history/combine-tool-imported",
+        "A body that a Combine uses up couldn't be rebuilt here, so its stored shape was imported as a solid; that body can't be edited.",
+        Shown::Yes,
+    ),
+    coded(
         "history/body-mismatch",
         "Rebuilding this history did not reproduce the original shape, so the original shape was kept; compare the result with your source before relying on it.",
         Shown::Yes,
@@ -102,6 +107,51 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
     coded(
         "history/profile-region-measured",
         "Dutchman worked out which part of a sketch a feature uses by trying the candidates in SolidCraft; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "history/flange-edge-inferred",
+        "Dutchman worked out which edge a flange is on, and its bend position or width where those weren't read, and the result matched the source; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "history/flange-datum-inferred",
+        "Dutchman worked out which faces a flange's height is measured from, because the file doesn't state it, and the result matched the source; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "history/sheet-side-from-body",
+        "Dutchman read on which side of its sketch a flat sheet lies from the faces of the saved body, because the file doesn't state it; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "history/sheet-cut-solid",
+        "A cut reaches a bend where SolidCraft can't keep the sheet, so the part is a plain solid from that step on, with no flat pattern.",
+        Shown::Yes,
+    ),
+    coded(
+        "history/sheet-cut-flat",
+        "A cut was made with the sheet unfolded and folded back; there is nothing to do.",
+        Shown::No,
+    ),
+    coded(
+        "history/sketch-profiles-measured",
+        "Dutchman worked out which part of a sketch a feature uses by trying the candidates in SolidCraft; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "history/foreign-plane-unsure",
+        "A feature uses a plane or a sketch of another component, and the file doesn't show for certain where it was; check that the feature is at the right place.",
+        Shown::Yes,
+    ),
+    coded(
+        "history/body-shown",
+        "A body that the original hides is shown in the converted design; hide it in SolidCraft if you don't want to see it.",
+        Shown::Yes,
+    ),
+    coded(
+        "history/body-hidden",
+        "A body that the original shows is hidden in the converted design; show it in SolidCraft if you need it.",
         Shown::Yes,
     ),
     coded(
@@ -185,6 +235,12 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
     coded(
         "step/topology.metadata-not-represented",
         "Some edge tolerances have no STEP equivalent and were not written to the STEP copy; the shape is not affected.",
+        Shown::No,
+    ),
+    // Most files hold no second statement of their shape. That is no finding about the result.
+    coded(
+        "geometry/shape-not-compared",
+        "The source file has nothing reliable to compare the volume of the converted shape with, so it was not compared.",
         Shown::No,
     ),
     // Folders in the timeline: a way the converted design is laid out, not something lost.
@@ -347,6 +403,38 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
     coded(
         "sketchup/tags-not-written",
         "SketchUp's tags weren't carried over, because SolidCraft designs have none; name the groups and components in SketchUp if you need to tell them apart.",
+        Shown::Yes,
+    ),
+    coded(
+        "design-history/body-form-unstated",
+        "The file doesn't say whether a feature makes a solid or a surface, so Dutchman made a solid, as every saved body is one; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "design-history/target-body-inferred",
+        "The file doesn't say which body a feature changes, so Dutchman used the only body there was at that point; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "design-history/face-from-producer",
+        "Dutchman worked out which face a shell removes from the feature that made the face, because the file doesn't store the model before that step; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    coded(
+        "design-history/native-options-unread",
+        "Some of a feature's settings weren't read; check it if the shape looks wrong.",
+        Shown::Yes,
+    ),
+    uncoded(
+        "parameters",
+        "left out, because their kind of value",
+        "Some of the file's parameters weren't carried over, because their kind of value couldn't be read or can't be written; check the formulas that used them.",
+        Shown::Yes,
+    ),
+    uncoded(
+        "history",
+        "kept as numbers",
+        "A value that a parameter drives in the source was written as a plain number, because Dutchman couldn't confirm that the parameter rebuilds the same shape; editing the parameter won't change it.",
         Shown::Yes,
     ),
 ];
@@ -541,6 +629,14 @@ mod tests {
             "1 record",
         );
         assert!(note.shown);
+    }
+
+    #[test]
+    fn a_value_kept_as_a_number_gets_a_sentence() {
+        let message = "2 feature value(s) kept as numbers: not confirmed to rebuild the same \
+                       with the parameter's name";
+        let row = row_for(None, "history", message).map(|row| row.sentence);
+        assert!(row.is_some_and(|sentence| sentence.starts_with("A value that a parameter")));
     }
 
     #[test]

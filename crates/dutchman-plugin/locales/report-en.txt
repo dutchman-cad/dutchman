@@ -24,6 +24,7 @@ Some of the file's internal attributes have no STEP equivalent and were not writ
 Some parts sit at their design's origin because their placement couldn't be read, so they may not be where the source ha
 The design's materials and appearances weren't carried over, so set them again in SolidCraft if you need them.
 Some edge tolerances have no STEP equivalent and were not written to the STEP copy; the shape is not affected.
+The source file has nothing reliable to compare the volume of the converted shape with, so it was not compared.
 Some of the file's internal records were kept but not interpreted; the shape and features are not affected.
 Some of the file's internal records were kept but not interpreted; the shape and features are not affected.
 The saved configuration couldn't be read, so bodies from other configurations may be included; check them.
