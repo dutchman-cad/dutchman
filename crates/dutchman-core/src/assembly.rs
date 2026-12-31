@@ -10619,6 +10619,82 @@ mod tests {
         assert!(unsure_of_a_plane(&model));
     }
 
+    /// The profile input and the operation of Block's step, which sweeps the face of the cube that
+    /// looks along x. The step names it in the occurrence `key` of Layout, and states that Layout
+    /// stood in Block as [`TURNED`] says if `stated`.
+    fn swept_face(key: u32, stated: bool) -> (Option<Value>, Value) {
+        use crate::design_history::tests::{self as design, xyz};
+        let cube = serde_json::to_value(&cadmpeg_ir::examples::unit_cube().unwrap().geometry);
+        let cube = cube.unwrap();
+        let face = cube["faces"].as_array().unwrap().iter().find(|face| {
+            let surface = row_of(&cube["surfaces"], face["surface"].as_str().unwrap()).unwrap();
+            let side = if face["sense"] == "forward" {
+                1.0
+            } else {
+                -1.0
+            };
+            near_mm(&surface["geometry"]["value"]["normal"]["x"], side)
+        });
+        let mut profile = face_in(key, &flat());
+        profile["picks"]["value"][0]["resolved"] =
+            json!([{"kind": "face", "value": face.unwrap()["id"]}]);
+        let mut step = design::extrude(1, Some(design::blind(2.0)), design::new_body());
+        step["value"]["profile"] = profile;
+        if stated {
+            step["value"]["native_options"]["f3d:ProfilePlacement"] = json!({"kind": "frame",
+                "value": {"origin": xyz([8.0, 0.0, 0.0]), "x_axis": xyz([0.0, 1.0, 0.0]),
+                    "y_axis": xyz([-1.0, 0.0, 0.0]), "z_axis": xyz([0.0, 0.0, 1.0])}});
+        }
+        let mut model = at_a_face(step, &[json!(IDENTITY)], &[]);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        wire["design"]["evaluations"] = json!([{"id": "test:design:evaluation#start",
+            "scope": wire["design"]["scopes"][0]["definition"], "status": "current",
+            "of": {"kind": "state",
+                "value": {"kind": "start", "value": design::FIRST_TIMELINE}},
+            "content": {"base": {"kind": "empty"}, "delta": {"records": cube, "removed": [],
+                "names": [], "owners": {}, "members": {}, "instance_bodies": [],
+                "poses": []}}}]);
+        model.ir = crate::ir_wire::from_str(&wire.to_string()).unwrap().into();
+        let (wire, _) = block_of(&model);
+        let id = design::feature_id(1);
+        let step = row_of(&wire["model"]["features"], &id).unwrap().clone();
+        let inputs = &wire["model"]["feature_input_topologies"];
+        let input = row_of(inputs, &format!("{id}:foreign-profile")).cloned();
+        (input, step)
+    }
+
+    #[test]
+    fn a_profile_face_of_another_component_goes_into_the_part_at_its_place_at_the_pick() {
+        let (input, step) = swept_face(1, true);
+        let input = input.unwrap();
+        assert!(step.to_string().contains(":foreign-profile"), "{step}");
+        // The face looked along x, and Layout stood a quarter turn around z.
+        for (axis, expected) in [("x", 0.0), ("y", 1.0), ("z", 0.0)] {
+            assert!(near_mm(&input["outward"][axis], expected), "{input}");
+        }
+        let edges = input["edge_geometry"].as_array().unwrap();
+        assert_eq!(edges.len(), 4, "{input}");
+        for edge in edges {
+            for at in ["start", "end"] {
+                // The unit cube reaches from 0 to 1 along every axis.
+                assert!(near_mm(&edge[at]["y"], 1.0), "{edge}");
+                let x = &edge[at]["x"];
+                assert!(near_mm(x, 8.0) || near_mm(x, 7.0), "{edge}");
+            }
+        }
+        // None of the other component's bodies is an input of the part.
+        assert_eq!(input["bodies"], json!([]));
+    }
+
+    #[test]
+    fn a_profile_face_without_a_stated_place_or_of_the_own_component_is_not_moved() {
+        for (key, stated) in [(1, false), (0, true)] {
+            let (input, step) = swept_face(key, stated);
+            assert!(input.is_none(), "{input:?}");
+            assert!(!step.to_string().contains(":foreign-profile"), "{step}");
+        }
+    }
+
     #[test]
     fn a_step_from_above_ends_at_a_face_only_where_the_file_states_its_place() {
         use crate::design_history::tests::{self as design, xyz};

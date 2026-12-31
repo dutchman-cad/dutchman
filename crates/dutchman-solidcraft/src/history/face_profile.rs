@@ -5357,6 +5357,35 @@ mod tests {
     }
 
     #[test]
+    fn a_face_with_a_stated_side_is_drawn_on_that_side_without_a_proof_on_a_body() {
+        let corners = [(0.0, 0.0), (4.0, 0.0), (4.0, 3.0), (0.0, 3.0)];
+        let edges: Vec<Value> = (0..4)
+            .map(|n| {
+                let (a, b) = (corners[n], corners[(n + 1) % 4]);
+                let mid = point((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+                json!({"edge": format!("e{n}"), "faces": ["face"], "start": point(a.0, a.1),
+                    "interior": mid, "end": point(b.0, b.1),
+                    "tangent": point((b.0 - a.0) / 4.0, (b.1 - a.1) / 4.0)})
+            })
+            .collect();
+        let model = json!({"feature_input_topologies": [{"id": "state", "input_of": "feature",
+            "faces": ["face"], "edge_geometry": edges}]});
+        let feature = json!({"id": "feature"});
+        for side in [1.0, -1.0] {
+            let mut ctx = Context::testing(&model);
+            let value = json!({"state": "state", "faces": ["face"],
+                "outward": {"x": 0.0, "y": 0.0, "z": side}});
+            let (key, _) = map(&feature, &value, &mut ctx, None).unwrap();
+            assert!((ctx.sketches[&key].normal[2] - side).abs() < 1e-9);
+            assert!(ctx.blends.is_empty());
+        }
+        let mut ctx = Context::testing(&model);
+        let along = json!({"state": "state", "faces": ["face"],
+            "outward": {"x": 1.0, "y": 0.0, "z": 0.0}});
+        assert!(map(&feature, &along, &mut ctx, None).is_err());
+    }
+
+    #[test]
     fn two_half_rings_of_two_bodies_are_refused() {
         // Each half has one loop, and each body names the ends the two share by its own ids.
         let half = |face: &str, side: f64| {

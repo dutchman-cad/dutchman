@@ -714,14 +714,14 @@ impl Index {
             .collect();
         for feature in &features {
             let id = feature.id.as_str();
-            let Some(changed) = self.feature_bodies.get(id) else {
-                continue;
-            };
             if !stored.rests_on_assumed(id) {
                 if let Some(profile) = super::foreign_profile::Profile::of(feature, &stored) {
                     self.profiles.insert(id.to_owned(), profile);
                 }
             }
+            let Some(changed) = self.feature_bodies.get(id) else {
+                continue;
+            };
             let away = serde_json::to_value(&feature.definition).is_ok_and(|definition| {
                 super::solved_plane::uses(&definition, &ir.design)
                     .iter()
