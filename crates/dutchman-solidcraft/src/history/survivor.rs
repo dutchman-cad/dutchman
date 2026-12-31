@@ -24,9 +24,9 @@ use super::{infer, Context, History};
 const MAX_BODIES: usize = 256;
 
 /// Puts the body the source keeps first among the targets of the join `feature`, which was just
-/// written as the features of `history` from `first` on, and `waits` for a proof or not. The step is left as it is when it is no
-/// single join, when SolidCraft keeps that body anyway, when no later step picks it, or when a
-/// body has no proven name.
+/// written as the features of `history` from `first` on, and `waits` for a proof or not. The step
+/// is left as it is when it is no single join, when SolidCraft keeps that body anyway, when no
+/// later step picks it, or when a body has no proven name.
 pub(super) fn keep(
     feature: &Value,
     first: usize,
