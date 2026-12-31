@@ -2892,7 +2892,24 @@ mod tests {
                 };
                 for job in &planned.jobs {
                     let result = convert_options_job_with_progress(job, &options, &|_| {});
-                    assert_eq!(result["ok"], true, "{result}");
+                    // `nested_cubes` only names the sub-assembly's file and its configuration, and
+                    // that file does not say which configurations it has. `local_cubes` holds the
+                    // sub-assembly's parts itself.
+                    let unknown =
+                        root_fixture == "nested_cubes.sldasm" && job.input.ends_with("root.SLDASM");
+                    assert_eq!(result["ok"], !unknown, "{result}");
+                    let missing: Vec<_> = result["missing_geometry"]["parts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|part| (&part["name"], &part["configuration_not_found"]))
+                        .collect();
+                    let expected = (json!("placed_cubes"), json!("Default"));
+                    let expected: Vec<_> = unknown
+                        .then_some((&expected.0, &expected.1))
+                        .into_iter()
+                        .collect();
+                    assert_eq!(missing, expected, "{result}");
                     assert!(job.output.is_file());
                     if job.input.extension().unwrap() == "SLDASM" {
                         assert!(
