@@ -1535,41 +1535,82 @@ fn a_rewrite_needs_states_the_file_itself_places() {
     }
 }
 
-/// A part whose history has none of the step that leaves the states short.
+/// A part whose history has none of the step that a loss names. As in a part cut out of a design,
+/// a state keeps its id when it is given to an earlier step.
 #[test]
-fn a_part_without_the_step_that_leaves_states_short_asks_the_whole_design_where_it_stood() {
-    let whole = three_steps(extrude(2, Some(blind(1.0)), cut()));
-    let without = |step: u32| {
-        let mut wire = crate::ir_wire::to_value(&whole).unwrap();
-        let members = wire["design"]["containers"][0]["value"]["members"]
-            .as_array_mut()
-            .unwrap();
-        let all = members.len();
-        members.retain(|member| member["value"] != feature_id(step));
-        assert_eq!(members.len() + 1, all);
-        wire["design"]["features"]
-            .as_array_mut()
-            .unwrap()
-            .retain(|feature| feature["id"] != feature_id(step));
+fn a_part_without_the_step_a_loss_names_asks_the_whole_design_where_it_stood() {
+    let steps = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Other", extrude(2, Some(blind(1.0)), cut())),
+            feature(3, "Pattern", extrude(2, Some(blind(2.0)), cut())),
+            feature(4, "Another", extrude(2, Some(blind(3.0)), cut())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let base = elsewhere(&steps);
+    let mut changed = base.clone();
+    change(&mut changed, "Grid");
+    let stated = |states: Value, without: Option<u32>| {
+        let mut wire = crate::ir_wire::to_value(&steps).unwrap();
+        wire["design"]["evaluations"] = states;
+        if let Some(step) = without {
+            for (rows, key) in [
+                ("/design/containers/0/value/members", "value"),
+                ("/design/features", "id"),
+            ] {
+                let rows = wire.pointer_mut(rows).unwrap().as_array_mut().unwrap();
+                rows.retain(|row| row[key] != feature_id(step));
+                assert_eq!(rows.len(), 3);
+            }
+        }
         crate::ir_wire::from_value(wire).unwrap()
     };
-    let short = |step: u32| {
-        format!("scope {SCOPE}: no timeline position joins the states 8, 9 of Asset[Active]/Breps.BlobParts/BREP.1.smbh, which it stores after state 7 of feature {}. They are the states of scopes that the timeline does not list.", feature_id(step))
+    let named = |code: &str, step: u32| {
+        let step = feature_id(step);
+        match code {
+            "f3d/history.state-tail-assumed" => format!("scope {SCOPE}: no timeline position joins the states 8, 9 of Asset[Active]/Breps.BlobParts/BREP.1.smbh, which it stores after state 7 of feature {step}. They are the states of scopes that the timeline does not list."),
+            _ => format!("scope {SCOPE}: the state after feature {step} is taken to be state 7 of Asset[Active]/Breps.BlobParts/BREP.1.smbh: its parameter scope binds none of them."),
+        }
     };
-    let code = "f3d/history.state-tail-assumed";
-    // The step comes after the pattern in the design, or before it.
-    for (step, usable) in [(3, true), (1, false)] {
-        let part = without(step);
+    let (short, inferred) = (
+        "f3d/history.state-tail-assumed",
+        "f3d/history.state-inferred",
+    );
+    // The number of a state and the step it is stored after, in the design and in the part.
+    let own = [(2, 2), (3, 3)];
+    let borrowed = [(2, 2), (4, 3)];
+    for (code, step, states, usable) in [
+        (short, 4, own, true),
+        // The states the design stores right around the pattern come after the step.
+        (short, 2, [(1, 1), (3, 3)], false),
+        // The one after the pattern is that of the step itself.
+        (short, 4, borrowed, false),
+        (inferred, 4, own, true),
+        (inferred, 4, borrowed, false),
+    ] {
+        let rows = |place: fn((u32, u32)) -> u32| {
+            let [first, second] = states;
+            json!([
+                state(first.0, place(first), &base),
+                state(second.0, place(second), &changed)
+            ])
+        };
+        let whole = stated(rows(|(at, _)| at), None);
+        let part = stated(rows(|(_, given)| given), Some(step));
         let mut index = super::StateIndex::new(&part);
-        index.doubt(doubts(&whole, code, &short(step)));
-        let read = index.rewritten(&feature_id(2));
-        assert_eq!(read.is_ok(), usable, "{step}: {:?}", read.err());
+        assert!(index.rewritten(&feature_id(3)).is_ok());
+        index.doubt(doubts(&whole, code, &named(code, step)));
+        let read = index.rewritten(&feature_id(3));
+        assert_eq!(read.is_ok(), usable, "{code} {step}: {:?}", read.err());
     }
     // The part alone doesn't say where the step stood.
-    let part = without(3);
+    let states = json!([state(2, 2, &base), state(3, 3, &changed)]);
+    let part = stated(states, Some(4));
     let mut index = super::StateIndex::new(&part);
-    index.doubt(doubts(&part, code, &short(3)));
-    assert!(index.rewritten(&feature_id(2)).is_err());
+    index.doubt(doubts(&part, short, &named(short, 4)));
+    assert!(index.rewritten(&feature_id(3)).is_err());
 }
 
 #[test]
