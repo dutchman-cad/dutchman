@@ -59,6 +59,7 @@ mod placed_start;
 mod primitive;
 mod produced;
 mod profile;
+mod proven_target;
 mod reference;
 mod refusal;
 mod revolve;
@@ -7974,6 +7975,8 @@ fn map_feature(
     preceding: &mut Vec<Value>,
 ) -> Result<Mapped, String> {
     several_sketches::refuse_dependent(feature, ctx)?;
+    let settled = proven_target::settle(feature, ctx, preceding)?;
+    let feature = settled.as_ref().unwrap_or(feature);
     if operation(feature).get("additional_sweeps").is_some() {
         return several_sketches::map(feature, ctx, report, preceding).map(Mapped::Feature);
     }

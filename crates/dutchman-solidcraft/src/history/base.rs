@@ -30,7 +30,7 @@ pub(crate) const STORED_SOLID: &str =
     "This part holds an imported solid; there is no feature history to bring over";
 
 /// Where a mapped base feature keeps the source bodies it imports, until they are restated.
-const BODIES: &str = "_bodies";
+pub(super) const BODIES: &str = "_bodies";
 /// Where it keeps their STEP text, until the text is stored in the container.
 const STEP: &str = "_step";
 

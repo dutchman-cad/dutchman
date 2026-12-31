@@ -34591,6 +34591,60 @@ fn solidcraft_cuts_only_the_bodies_that_the_design_lists() {
     }
 }
 
+/// The two blocks and the cut, whose target list is unread. The states stored after the first two
+/// steps hold one body, which the first step made.
+fn two_blocks_and_a_cut_of_the_stored_one() -> Model {
+    let model = two_blocks_and_a_cut(&[1]);
+    let records = serde_json::to_value(&model.ir.geometry).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "se:design:feature#3")
+        .unwrap()["definition"]["operation"]["value"]["output"]["boolean"]["targets"] =
+        json!({"kind": "selected", "at": {"kind": "input"}, "picks": {"kind": "unread"}});
+    let after = |n: u32| {
+        json!({"id": format!("test:design:evaluation#after-{n}"),
+            "scope": "se:design:product-definition#1", "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after", "value":
+                {"kind": "feature", "value": format!("se:design:feature#{n}")}}},
+            "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
+                "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
+    };
+    wire["design"]["evaluations"] = json!([after(1), after(2)]);
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+        ..model
+    }
+}
+
+#[test]
+fn a_cut_with_an_unread_target_names_the_one_body_its_stored_state_holds() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = projected(two_blocks_and_a_cut_of_the_stored_one());
+    assert!(history_line(&report).starts_with("6 of 6"), "{report:?}");
+    let names = &step(&document, "Step 1")["body_names"];
+    assert_eq!(names.as_array().map(Vec::len), Some(1), "{document}");
+    assert_eq!(&step(&document, "Step 3")["targets"], names);
+}
+
+#[test]
+fn solidcraft_cuts_only_the_one_body_a_stored_state_proves() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft_from_0_69() else {
+        return;
+    };
+    // The cut's tool reaches both blocks. It takes 5 x 5 x 4 mm from the first, and the second
+    // keeps its 1000 mm3.
+    let mut found = volumes(&cli, &written(&two_blocks_and_a_cut_of_the_stored_one()).0);
+    found.sort_by(f64::total_cmp);
+    assert_eq!(found.len(), 2, "{found:?}");
+    for (found, expected) in found.iter().zip([900.0, 1000.0]) {
+        assert!((found - expected).abs() < 1e-6, "{found}");
+    }
+}
+
 #[test]
 fn solidcraft_follows_a_listed_body_into_the_body_that_a_later_step_joins() {
     let _integration_test = crate::parallel_test();

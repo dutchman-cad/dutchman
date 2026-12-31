@@ -38,8 +38,9 @@ fn operand_with_inputs(doc: &Value, inputs: Vec<Value>) -> Result<Value, String>
     plan.input_topologies = inputs;
     let mut proven = doc.clone();
     let operation = &mut proven["design"]["features"][0]["definition"]["operation"]["value"];
-    let (settled, scope, _) = settled(operation, "sw", &plan)?;
-    *operation = settled;
+    let settled = settled(operation, "sw", &plan)?;
+    let scope = settled.scope;
+    *operation = settled.operation;
     let mut row = operand(&proven)?;
     boolean_scope::insert(&mut row, scope);
     Ok(row)
@@ -407,6 +408,26 @@ fn a_sweep_stored_as_a_join_with_no_body_before_it_makes_the_first_one() {
     )
     .unwrap();
     assert_eq!(row["value"]["shape"]["op"], "new_body");
+    assert!(row["value"].get("proven_target").is_none());
+
+    // A stored state that holds one body proves the target, and the row says which body it is.
+    for op in ["join", "cut", "intersect"] {
+        let mut operation = design["features"][0]["definition"]["operation"]["value"].clone();
+        operation["output"]["boolean"]["op"]["kind"] = json!(op);
+        let mut plan = Plan::new(design).unwrap();
+        plan.input_topologies = vec![json!({"input_of":"sw","bodies":["test:geometry:body#1"]})];
+        let (row, _) = super::project(
+            &operation,
+            "sw",
+            &plan,
+            &Sketches::new(design),
+            &super::super::parameters::Binder::new(&Value::Null),
+        )
+        .unwrap();
+        assert_eq!(row["value"]["shape"]["op"], op);
+        assert_eq!(row["value"]["proven_target"], "test:geometry:body#1");
+        assert!(row["value"].get("targets").is_none());
+    }
 }
 
 #[test]

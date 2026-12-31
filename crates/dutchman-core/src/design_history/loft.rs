@@ -50,7 +50,7 @@ pub(super) fn project(
         input_after: plan.input_after(feature),
         own: plan.owned.get(feature).map_or(&[][..], Vec::as_slice),
     };
-    let (settled, unstated_body) = settled(operation, feature, plan)?;
+    let (settled, proven_target, unstated_body) = settled(operation, feature, plan)?;
     let mut row = normalize(&settled, &selections, binder)?;
     super::sweep::held_sections(
         operation,
@@ -64,23 +64,39 @@ pub(super) fn project(
         }
     }
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
+    if let (Some(body), Some(fields)) = (proven_target, row.as_object_mut()) {
+        fields.insert("proven_target".into(), json!(body));
+    }
     Ok((json!({"kind":"loft","value":row}), dependencies))
 }
 
-/// The loft with the target its history proves, and whether its body form was unstated.
-fn settled(operation: &Value, feature: &str, plan: &Plan) -> Result<(Value, bool), String> {
+/// The loft with the target its history proves, the one body of its stored input state where its
+/// target list was unread, and whether its body form was unstated.
+fn settled<'p>(
+    operation: &Value,
+    feature: &str,
+    plan: &'p Plan,
+) -> Result<(Value, Option<&'p str>, bool), String> {
     let mut settled = operation.clone();
     // The body form comes first: the proof of a first body needs a stated solid.
     let unstated_body = super::sweep::settle_unstated_body(&mut settled, plan);
+    let mut proven_target = None;
     if let Some(output) = settled.get_mut("output") {
         let first = super::ops::first_body_output(output, feature, plan);
+        // `settle_sole_body` reads a thin wall as a solid, so it carries its body too.
+        if matches!(
+            first.get("body").map(kind),
+            None | Some(Some("solid" | "thin"))
+        ) {
+            proven_target = super::ops::proven_target(&first, feature, plan);
+        }
         *output = settle_sole_body(&first, feature, plan);
     }
     if feature.starts_with("onshape:") {
         drop_default_conditions(&mut settled);
     }
     let settled = super::ops::every_body_operation(&settled, feature, plan)?;
-    Ok((settled, unstated_body))
+    Ok((settled, proven_target, unstated_body))
 }
 
 /// As [`super::ops::settle_stored_body`] and [`super::ops::settle_sole_body`], which read a

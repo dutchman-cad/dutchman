@@ -489,6 +489,16 @@ a match, because which body belongs to which feature stays unknown. A feature
 that only changed a body and made none does not name that body: the report says that it made no new
 body.
 
+A join, cut, or intersection can leave its target list unread. When the state stored before the step
+holds exactly one body, that body is the target. While the rebuilt design holds only that one body,
+the step is written without a target list, which changes the same body. When the design holds more
+bodies at that step, the step lists the one body instead, so the others keep their shape. That
+follows the rules of a named list: it needs SolidCraft 0.69 or newer, or 0.60 for a sweep. If
+nothing shows which of the rebuilt bodies is the stored one, the history stops at the step and the
+report says so. A step is never written to change every body in that case. Bodies that get no name,
+such as a contour flange or some imported solids, count too. This applies to
+extrusions, revolutions, sweeps, lofts, coils, and solid primitives, and to helical sweeps that join.
+
 An extrusion or revolution whose target names a feature that made several bodies takes the bodies that the
 source's stored states show it changed, when they are as many as its targets and each target names
 the feature of a different one. A body that appears or vanishes across the step, or a missing
@@ -2232,10 +2242,10 @@ estimated wall thickness error must fit the existing length tolerance.
 
 Inventor's flat start and end options must be off and its flat and transition angles zero;
 options of other namespaces stay unread. A join with unread input targets joins the one body
-that a stored input state holds. It can make a new body only when its scope has no earlier
-possible body-producing step and no stored input state holds a body. Earlier unread steps or
-imported bodies keep the refusal, as do cut and intersect with unread targets. Replay and
-geometry verification still apply.
+that a stored input state holds, and lists it when the design holds more bodies. It can make a
+new body only when its scope has no earlier possible body-producing step and no stored input
+state holds a body. Earlier unread steps or imported bodies keep the refusal, as do cut and
+intersect with unread targets. Replay and geometry verification still apply.
 
 An unread hole target in a multibody input can map when the hole's own stored input
 and output states prove exactly one changed body and preserve every body identity.

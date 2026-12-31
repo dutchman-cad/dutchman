@@ -53,7 +53,12 @@ pub(super) fn project(
     };
     // Use the same profile projection as extrude and revolve: a section can name
     // regions (including trimmed boundaries), not only a whole sketch.
-    let (mut normalized, scope, unstated_body) = settled(operation, feature, plan)?;
+    let Settled {
+        operation: mut normalized,
+        scope,
+        proven_target,
+        unstated_body,
+    } = settled(operation, feature, plan)?;
     let section = if operation.get("section").and_then(kind) == Some("profile")
         && operation
             .pointer("/section/picks/kind")
@@ -158,6 +163,9 @@ pub(super) fn project(
         if unstated_body {
             fields.insert("unstated_body".into(), json!(true));
         }
+        if let Some(body) = proven_target {
+            fields.insert("proven_target".into(), json!(body));
+        }
     }
     Ok((
         json!({"kind":"sweep","value":row.get("kind").map_or_else(|| row.clone(), |_| { let mut r = row.clone(); if let Some(o) = r.as_object_mut() { o.remove("kind"); } r })}),
@@ -165,22 +173,34 @@ pub(super) fn project(
     ))
 }
 
-/// The sweep with the target its history proves, the bodies it is limited to, and whether its
-/// body form was unstated.
-fn settled(
-    operation: &Value,
-    feature: &str,
-    plan: &Plan,
-) -> Result<(Value, Option<Value>, bool), String> {
+/// A sweep with the target its history proves.
+struct Settled<'p> {
+    operation: Value,
+    /// The bodies it is limited to.
+    scope: Option<Value>,
+    /// The one body of its stored input state, where its target list was unread.
+    proven_target: Option<&'p str>,
+    /// Whether its body form was unstated.
+    unstated_body: bool,
+}
+
+fn settled<'p>(operation: &Value, feature: &str, plan: &'p Plan) -> Result<Settled<'p>, String> {
     let (mut settled, scope) = scoped(operation, feature, plan)?;
     // The body form comes first: the proof of a first body needs a stated solid.
     let unstated_body = settle_unstated_body(&mut settled, plan);
+    let mut proven_target = None;
     if let Some(output) = settled.get_mut("output") {
         let first = super::ops::first_body_output(output, feature, plan);
+        proven_target = super::ops::proven_solid_target(&first, feature, plan);
         let stored = super::ops::settle_stored_body(&first, feature, plan);
         *output = super::ops::settle_sole_body(&stored, feature, plan);
     }
-    Ok((settled, scope, unstated_body))
+    Ok(Settled {
+        operation: settled,
+        scope,
+        proven_target,
+        unstated_body,
+    })
 }
 
 /// A list that names every input body is left out: the Boolean applies to every body anyway.

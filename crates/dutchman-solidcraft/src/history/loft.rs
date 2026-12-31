@@ -81,6 +81,7 @@ pub(crate) fn map(
     ctx: &mut Context,
     preceding: &mut Vec<Value>,
 ) -> Result<Value, String> {
+    let targets = super::targets::listed(feature, definition, ctx)?;
     let guidance = definition.get("guidance").unwrap_or(&Value::Null);
     let guides = match guidance.get("kind").and_then(Value::as_str) {
         None => &[][..],
@@ -363,6 +364,9 @@ pub(crate) fn map(
         }
         if let Some(names) = body_names {
             fields.insert("body_names".to_owned(), json!(names));
+        }
+        if let Some(targets) = targets {
+            fields.insert("targets".to_owned(), json!(targets));
         }
     }
     // The wall's thickness is laid out in the section planes; the rebuilt body must confirm it.

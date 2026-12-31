@@ -717,6 +717,50 @@ fn a_loft_stored_as_a_join_with_no_body_before_it_makes_the_first_one() {
     )
     .unwrap();
     assert_eq!(row["value"]["op"], "new_body");
+    assert!(row["value"].get("proven_target").is_none());
+
+    // A stored state that holds one body proves the target, and the row says which body it is.
+    for op in ["join", "cut", "intersect"] {
+        let mut operation = design["features"][2]["definition"]["operation"]["value"].clone();
+        operation["output"]["boolean"]["op"]["kind"] = json!(op);
+        let mut plan = Plan::new(design).unwrap();
+        plan.input_topologies = vec![json!({"input_of":"loft","bodies":["test:geometry:body#1"]})];
+        let (row, _) = super::project(
+            &operation,
+            "loft",
+            &plan,
+            &Sketches::new(design),
+            &super::super::parameters::Binder::new(&Value::Null),
+        )
+        .unwrap();
+        assert_eq!(row["value"]["op"], op);
+        assert_eq!(row["value"]["proven_target"], "test:geometry:body#1");
+        assert!(row["value"].get("targets").is_none());
+    }
+}
+
+#[test]
+fn a_thin_loft_carries_its_proven_target_and_a_sheet_does_not() {
+    let doc = document();
+    let mut plan = Plan::new(&doc["design"]).unwrap();
+    plan.input_topologies = vec![json!({"input_of":"loft","bodies":["test:geometry:body#1"]})];
+    for (body, proven) in [
+        ("solid", Some("test:geometry:body#1")),
+        ("thin", Some("test:geometry:body#1")),
+        ("sheet", None),
+    ] {
+        let operation = json!({"output":{"body":{"kind":body},"boolean":{"kind":"apply",
+            "op":{"kind":"join"},
+            "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}}});
+        // The row carries a body exactly where the list was dropped.
+        let (settled, carried, _) = settled(&operation, "loft", &plan).unwrap();
+        assert_eq!(carried, proven, "{body}");
+        assert_eq!(
+            settled["output"]["boolean"].get("targets").is_none(),
+            proven.is_some(),
+            "{body}"
+        );
+    }
 }
 
 fn with(path: &str, value: Value) -> Result<Value, String> {

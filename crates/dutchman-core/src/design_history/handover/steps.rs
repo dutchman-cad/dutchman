@@ -649,6 +649,7 @@ const EXTRUDE: &[&str] = &[
     "extent",
     "op",
     "targets",
+    "proven_target",
     "solid",
     "outside",
     "inner_wire_taper",
@@ -670,7 +671,13 @@ const START: &[&str] = &[
     "parameter",
     "parameter_negated",
 ];
-const REVOLVE: &[&str] = &["construction", "op", "targets", "every_input_body"];
+const REVOLVE: &[&str] = &[
+    "construction",
+    "op",
+    "targets",
+    "proven_target",
+    "every_input_body",
+];
 /// The fuse order and the policy for several faces don't change the result.
 const REVOLVED: &[&str] = &[
     "kind",

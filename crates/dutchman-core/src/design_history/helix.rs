@@ -290,6 +290,9 @@ pub(super) fn project(
     let op = super::ops::scoped_op(output, feature, plan)?;
     if let Some(fields) = row.as_object_mut() {
         fields.insert("op".into(), json!(op));
+        if let Some(body) = super::ops::proven_target(output, feature, plan) {
+            fields.insert("proven_target".into(), json!(body));
+        }
     }
     if let Some(helix) = operation.get("helix").filter(|h| h.get("start").is_some()) {
         let start = start_point(helix, binder)?;

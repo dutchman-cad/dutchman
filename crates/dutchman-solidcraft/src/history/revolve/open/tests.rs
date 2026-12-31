@@ -460,3 +460,28 @@ fn a_boxed_revolve_join_needs_one_closing_inside_the_box() {
         open_evidence::TWO_CLOSINGS
     );
 }
+
+#[test]
+fn a_listed_body_is_the_only_one_an_open_revolve_changes() {
+    let across = lines(&[[5.0, 8.0], [5.0, 12.0]]);
+    let model = model(&across);
+    let mut ctx = Context::testing(&model);
+    ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+    ctx.builds = true;
+    ctx.feature_ids.insert("base".into(), 50);
+    ctx.named_bodies
+        .extend([("a".into(), "Body A".into()), ("b".into(), "Body B".into())]);
+    let (_, sketch) = synthesized(1, "Profile", FRAME, &across).unwrap();
+    ctx.sketches.insert("profile".into(), sketch);
+    let mut definition = json!({"op":"cut","open_side":"left","construction":{"kind":"resolved",
+        "value":{"profile":{"kind":"sketch","value":"profile"},"solid":true,
+            "axis":{"origin":{"x":0.0,"y":0.0,"z":0.0},"direction":{"x":1.0,"y":0.0,"z":0.0}},
+            "extent":{"kind":"one_sided","termination":{"kind":"angle","angle":TAU}}}}});
+    let feature = json!({"id":"turn","ordinal":5});
+    let mapped = map(&feature, &definition, &mut ctx.clone()).unwrap();
+    assert!(mapped.get("targets").is_none());
+    definition["targets"] = json!({"kind":"bodies","value":["b"]});
+    let mapped = map(&feature, &definition, &mut ctx).unwrap();
+    assert_eq!(mapped["targets"], json!(["Body B"]));
+    assert_eq!(mapped[extrude::OUTSIDE_TARGETS], json!(["Body B"]));
+}

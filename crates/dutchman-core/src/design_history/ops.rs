@@ -1383,22 +1383,39 @@ pub(super) fn takes_sole_body(output: &Value, feature: &str, plan: &Plan) -> boo
 /// exactly one body, the unread target list is dropped, by the same proof as for an extrude. A
 /// sheet writes no Boolean, so it keeps its reader's refusal.
 pub(super) fn settle_stored_body(output: &Value, feature: &str, plan: &Plan) -> Value {
-    let proven = output
-        .get("body")
-        .is_none_or(|body| kind(body) == Some("solid"))
-        && output.get("boolean").is_some_and(|boolean| {
-            let states = plan.input_topologies.iter();
-            kind(boolean) == Some("apply")
-                && takes_stored_body(
-                    boolean,
-                    states.filter(|state| super::implicit_input_of(state, feature)),
-                )
-        });
-    if proven {
+    if proven_solid_target(output, feature, plan).is_some() {
         super::boolean_scope::unscoped(output)
     } else {
         output.clone()
     }
+}
+
+/// The body that [`takes_stored_body`] proves to be the target of `output`. The row carries it
+/// beside its Boolean, because the design being written can hold more bodies than the stored
+/// state, and the step must not change those.
+pub(super) fn proven_target<'p>(output: &Value, feature: &str, plan: &'p Plan) -> Option<&'p str> {
+    let boolean = output
+        .get("boolean")
+        .filter(|boolean| kind(boolean) == Some("apply"))?;
+    takes_stored_body(
+        boolean,
+        plan.input_topologies
+            .iter()
+            .filter(|state| super::implicit_input_of(state, feature)),
+    )
+}
+
+/// As [`proven_target`], for the steps whose sheet result writes no Boolean.
+pub(super) fn proven_solid_target<'p>(
+    output: &Value,
+    feature: &str,
+    plan: &'p Plan,
+) -> Option<&'p str> {
+    output
+        .get("body")
+        .is_none_or(|body| kind(body) == Some("solid"))
+        .then(|| proven_target(output, feature, plan))
+        .flatten()
 }
 
 /// `output` as an extrude, revolve, sweep, or loft reads it: where the only body is the
@@ -1652,20 +1669,24 @@ pub(super) fn extrude_op(
     })
 }
 
-/// Whether the target of `boolean` is unread, and the one input state in `states` holds exactly
-/// one body, so only that body can be meant.
-fn takes_stored_body<'a>(boolean: &Value, mut states: impl Iterator<Item = &'a Value>) -> bool {
+/// The one body that the input state in `states` holds, where the target of `boolean` is unread
+/// and there is no other state, so only that body can be meant.
+fn takes_stored_body<'a>(
+    boolean: &Value,
+    mut states: impl Iterator<Item = &'a Value>,
+) -> Option<&'a str> {
     if boolean.get("targets")
         != Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
     {
-        return false;
+        return None;
     }
     let (Some(input), None) = (states.next(), states.next()) else {
-        return false;
+        return None;
     };
-    let bodies = input.get("bodies").and_then(Value::as_array);
-    matches!(bodies.map(Vec::as_slice), Some([Value::String(body)])
-        if body != super::states::OMITTED_BODIES)
+    match input.get("bodies")?.as_array()?.as_slice() {
+        [Value::String(body)] if body != super::states::OMITTED_BODIES => Some(body),
+        _ => None,
+    }
 }
 
 /// `states` yields every stored input state of `feature`.
@@ -1693,7 +1714,7 @@ fn target_op<'a, I: Iterator<Item = &'a Value>>(
     }
     if kind(boolean) == Some("apply") {
         if let Some(op @ ("join" | "cut" | "intersect")) = boolean.get("op").and_then(kind) {
-            if takes_stored_body(boolean, states()) {
+            if takes_stored_body(boolean, states()).is_some() {
                 return Ok(match op {
                     "join" => "join",
                     "cut" => "cut",
@@ -2952,6 +2973,9 @@ fn extrude_of(
     let apart = stays_apart(output, feature, plan).then(new_solid);
     let output = apart.as_ref().or(by_writer.as_ref()).unwrap_or(output);
     row.insert("op".to_owned(), json!(extrude_op(output, feature, plan)?));
+    if let Some(body) = proven_target(output, feature, plan) {
+        row.insert("proven_target".to_owned(), json!(body));
+    }
     match boolean_subset(output, feature, plan)? {
         Some(targets) => {
             row.insert("targets".into(), targets);
@@ -3128,6 +3152,9 @@ pub(super) fn revolve(
         "op".to_owned(),
         json!(named_boolean_op(&output, feature, plan)?),
     );
+    if let Some(body) = proven_solid_target(&first, feature, plan) {
+        row.insert("proven_target".to_owned(), json!(body));
+    }
     if let Some(targets) = boolean_subset(&output, feature, plan)? {
         row.insert("targets".into(), targets);
     }
@@ -7203,6 +7230,42 @@ mod boolean_target_tests {
     }
 
     #[test]
+    fn a_revolve_row_carries_only_the_body_that_the_stored_state_proves() {
+        let design = target_design();
+        let mut plan = Plan::new(&design).unwrap();
+        let empty = json!({});
+        let row = |targets: Option<Value>, plan: &Plan| {
+            let mut output = json!({"body":{"kind":"solid"},
+                "boolean":{"kind":"apply","op":{"kind":"cut"}}});
+            if let Some(targets) = targets {
+                output["boolean"]["targets"] = targets;
+            }
+            let (row, _) = revolve(
+                &json!({"output":output}),
+                "consumer",
+                plan,
+                &Sketches::new(&empty),
+                &Binder::new(&empty),
+            )
+            .unwrap();
+            row["value"].clone()
+        };
+        plan.input_topologies =
+            vec![json!({"input_of":"consumer","bodies":["test:geometry:body#1"]})];
+        let unread = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
+        assert_eq!(
+            row(Some(unread), &plan)["proven_target"],
+            "test:geometry:body#1"
+        );
+        // A named list and an absent one are decided in another way, so their rows don't change.
+        let named = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"feature_result","value":"test:design:feature#producer"},
+             "resolved":[{"kind":"body","value":"test:geometry:body#1"}]}]}});
+        assert!(row(Some(named), &plan).get("proven_target").is_none());
+        assert!(row(None, &plan).get("proven_target").is_none());
+    }
+
+    #[test]
     fn revolves_keep_unproven_unread_targets_refused_with_the_same_reason() {
         let design = target_design();
         let mut plan = Plan::new(&design).unwrap();
@@ -8928,6 +8991,36 @@ mod native_sketch_profile_tests {
             "span":{"kind":"between","start":{"kind":"at_origin"},
                 "end":{"kind":"amount","value":{"kind":"literal","value":2.0}}},
             "output":{"body":{"kind":body},"boolean":{"kind":"new_body"}}})
+    }
+
+    #[test]
+    fn an_extrude_row_carries_the_body_that_the_stored_state_proves() {
+        let d = design();
+        let along = json!({"kind":"along","direction":{"resolved":{"x":0.0,"y":0.0,"z":1.0}}});
+        let mut operation = blind(&selection(None), "solid", &along);
+        let mut plan = Plan::new(&d).unwrap();
+        plan.input_topologies =
+            vec![json!({"input_of":feature_id(2),"bodies":["test:geometry:body#1"]})];
+        let row = |operation: &Value| {
+            let (row, _) = extrude(
+                operation,
+                &feature_id(2),
+                &plan,
+                &Sketches::new(&d),
+                &Binder::new(&d),
+            )
+            .unwrap();
+            row["value"].clone()
+        };
+        assert!(row(&operation).get("proven_target").is_none());
+        for op in ["join", "cut", "intersect"] {
+            operation["output"]["boolean"] = json!({"kind":"apply","op":{"kind":op},
+                "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
+            let row = row(&operation);
+            assert_eq!(row["op"], op);
+            assert_eq!(row["proven_target"], "test:geometry:body#1");
+            assert!(row.get("targets").is_none());
+        }
     }
 
     #[test]
