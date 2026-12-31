@@ -3308,11 +3308,7 @@ mod tests {
     #[test]
     fn a_shape_read_otherwise_than_openscad_builds_it_is_not_called_unsupported() {
         let dir = tempfile::tempdir().unwrap();
-        let path = script(
-            dir.path(),
-            "few.scad",
-            "sphere(5, $fn = 6);\n",
-        );
+        let path = script(dir.path(), "few.scad", "sphere(5, $fn = 6);\n");
         let (model, report) = convert(&path);
         assert!(model.is_ok());
         let said: Vec<&str> = report

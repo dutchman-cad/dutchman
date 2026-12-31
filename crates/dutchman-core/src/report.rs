@@ -3033,9 +3033,11 @@ mod empty_feature_reason_tests {
                     ordinal: None,
                     variant: None,
                     profile_unverified: false,
+                    body_unchecked: false,
                     reapplied: false,
                     final_body: false,
                     inferred: None,
+                    stated: None,
                 }],
             });
             assert_eq!(

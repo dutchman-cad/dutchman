@@ -1040,7 +1040,7 @@ mod tests {
     // changes. Coordinates remain 0..10, so the expected millimeter bounds are known.
     fn step_length_unit_text(unit: &str) -> String {
         let mut model = crate::testing::cube();
-        model.ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        model.ir = cadmpeg_ir::examples::unit_cube().unwrap().into();
         let text = restate(&model, &mut Report::default()).unwrap();
         assert!(text.contains("SI_UNIT(.MILLI.,.METRE.)"));
         let text = text.replace("SI_UNIT(.MILLI.,.METRE.)", unit);
