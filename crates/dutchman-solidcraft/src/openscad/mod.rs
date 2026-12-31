@@ -92,8 +92,17 @@ fn differences(report: &Report) -> Vec<String> {
         said.strip_prefix("line ")
             .and_then(|rest| rest.split_once(": "))
             .is_some_and(|(_, reason)| {
-                lost.iter()
-                    .any(|other| *other != said && other.contains(&format!("({reason})")))
+                // The reader's own reason is in the brackets of its sentence.
+                let reason = reason
+                    .split_once("` is not supported yet (")
+                    .and_then(|(_, reason)| reason.strip_suffix(')'))
+                    .unwrap_or(reason);
+                lost.iter().any(|other| {
+                    *other != said
+                        && [format!("({reason})"), format!("({reason}.)")]
+                            .iter()
+                            .any(|stated| other.contains(stated))
+                })
             })
     };
     lost.iter()
