@@ -3770,6 +3770,62 @@ type Nearest<'a> = (
     &'a [ReplayedFace],
 );
 
+/// What keeps the edges of a face from being the `named` ones although each lies along one of them:
+/// one is there more than once, or the ends of its straight sides are apart.
+fn edges_apart(face: &Boundary, named: &[&ReplayedEdge]) -> String {
+    let same = |a: &ReplayedEdge, b: &ReplayedEdge| {
+        close(a.mid, b.mid)
+            && (close(a.start, b.start) && close(a.end, b.end)
+                || close(a.start, b.end) && close(a.end, b.start))
+    };
+    let doubled = named
+        .iter()
+        .enumerate()
+        .filter(|(at, edge)| named.iter().take(*at).any(|other| same(edge, other)))
+        .count();
+    if doubled > 0 {
+        return format!(
+            "its edges all match, but {doubled} of the rebuilt ones lie where another does"
+        );
+    }
+    let source = straight_runs(
+        face.edges
+            .iter()
+            .filter_map(|edge| match edge {
+                Edge::Line { start, end } => Some((*start, *end)),
+                _ => None,
+            })
+            .collect(),
+    );
+    let rebuilt = straight_runs(
+        named
+            .iter()
+            .filter(|edge| is_straight(edge))
+            .map(|edge| (edge.start, edge.end))
+            .collect(),
+    );
+    let apart = |(a, b): &(V3, V3), (c, d): &(V3, V3)| {
+        let gap = |p: V3, q: V3| norm(sub(p, q));
+        gap(*a, *c)
+            .max(gap(*b, *d))
+            .min(gap(*a, *d).max(gap(*b, *c)))
+    };
+    let most = source
+        .iter()
+        .filter_map(|side| {
+            rebuilt
+                .iter()
+                .map(|other| apart(side, other))
+                .min_by(f64::total_cmp)
+        })
+        .fold(0.0, f64::max);
+    format!(
+        "its edges all lie along those, with {} straight sides against {} and ends up to {most:.6} mm apart",
+        source.len(),
+        rebuilt.len()
+    )
+}
+
 /// Why a face is not among the rebuilt ones: the face on its plane nearest in area, and how its
 /// edges differ.
 fn not_found(face: &Boundary, nearest: Option<Nearest<'_>>) -> String {
@@ -3820,7 +3876,7 @@ fn not_found(face: &Boundary, nearest: Option<Nearest<'_>>) -> String {
                 theirs.join("; ")
             )
         }
-        None => "its edges all match".to_owned(),
+        None => edges_apart(face, &named),
     };
     format!(
         "{head}: the nearest face on its plane is {:.4} mm2 with {} rebuilt edges before joining collinear lines, and {detail}",
