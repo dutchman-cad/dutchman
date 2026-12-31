@@ -3432,6 +3432,10 @@ fn found_faces<'a>(
             }
 
             // Its edges are the face's, no more and no fewer.
+            let listed: Vec<&ReplayedEdge> = edges
+                .iter()
+                .filter(|rebuilt| joins_face(&rebuilt.name, &candidate.name, faces))
+                .collect();
             let named: Vec<&ReplayedEdge> = edges
                 .iter()
                 .filter(|rebuilt| {
@@ -3482,7 +3486,9 @@ fn found_faces<'a>(
                 rims.edges.retain(|edge| !matches!(edge, Edge::Line { .. }));
                 bounds(&rims, &physical)
             } else {
-                bounds(face, &named)
+                // Where two parts of a body only touch, each has an edge of its own in the same
+                // place. The other part's is no side of this face when its own are all there.
+                bounds(face, &listed) || bounds(face, &named)
             };
             if bounded {
                 found.push((dot(outward, normal) < 0.0, (body_index, face_index)));
@@ -3771,23 +3777,8 @@ type Nearest<'a> = (
 );
 
 /// What keeps the edges of a face from being the `named` ones although each lies along one of them:
-/// one is there more than once, or the ends of its straight sides are apart.
+/// there are more or fewer of them, or their ends are apart.
 fn edges_apart(face: &Boundary, named: &[&ReplayedEdge]) -> String {
-    let same = |a: &ReplayedEdge, b: &ReplayedEdge| {
-        close(a.mid, b.mid)
-            && (close(a.start, b.start) && close(a.end, b.end)
-                || close(a.start, b.end) && close(a.end, b.start))
-    };
-    let doubled = named
-        .iter()
-        .enumerate()
-        .filter(|(at, edge)| named.iter().take(*at).any(|other| same(edge, other)))
-        .count();
-    if doubled > 0 {
-        return format!(
-            "its edges all match, but {doubled} of the rebuilt ones lie where another does"
-        );
-    }
     let source = straight_runs(
         face.edges
             .iter()
@@ -6253,6 +6244,30 @@ mod tests {
             let replay = named_replay(&mut edges, vec![flat_face("face")]);
             assert!(prove_selected(&proof, &replay, &mut Vec::new()).is_ok());
         }
+    }
+
+    #[test]
+    fn an_edge_of_another_part_that_lies_on_a_side_does_not_hide_the_face() {
+        // The body touches itself along the first side: another part has an edge there too.
+        let mut edges = replay_lines(&square_boundary(false));
+        for edge in &mut edges {
+            edge.name = "face|wall".to_owned();
+        }
+        let mut other = edges[0].clone();
+        other.name = "post|floor".to_owned();
+        edges.push(other);
+        let mut replay = Replay {
+            bodies: vec![("body".to_owned(), edges)],
+            faces: vec![vec![flat_face("face")]],
+        };
+        let proof = proof_of(square_boundary(false));
+        assert_eq!(
+            prove_selected(&proof, &replay, &mut Vec::new()),
+            Ok((false, vec![(0, 0)]))
+        );
+        // An edge of that part can't take the place of one that runs elsewhere.
+        replay.bodies[0].1[0].end[0] += 1.0;
+        assert!(prove_selected(&proof, &replay, &mut Vec::new()).is_err());
     }
 
     #[test]
