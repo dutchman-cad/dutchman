@@ -317,7 +317,7 @@ const BOTH_CUT: &[[f64; 2]] = &[
 
 /// The records of the body `body`: `outline`, counterclockwise, from z = 0 to 10. The other ids
 /// are in `space`, and the face on side `i` of the outline has the key `i`.
-fn plate(space: &str, body: &str, name: &str, outline: &[[f64; 2]]) -> Value {
+pub(super) fn plate(space: &str, body: &str, name: &str, outline: &[[f64; 2]]) -> Value {
     let sides = outline.len();
     let id = |kind: &str, key: &str| format!("synthetic:{space}:{kind}#{key}");
     let numbered = |kind: &str, n: usize| id(kind, &n.to_string());
@@ -433,7 +433,7 @@ fn plate(space: &str, body: &str, name: &str, outline: &[[f64; 2]]) -> Value {
 }
 
 /// The records of `parts` together, each arena in the order of its ids.
-fn together(parts: &[&Value]) -> Value {
+pub(super) fn together(parts: &[&Value]) -> Value {
     let mut out = parts[0].clone();
     for (arena, rows) in out.as_object_mut().unwrap() {
         let rows = rows.as_array_mut().unwrap();
@@ -566,7 +566,7 @@ fn posts_split_by_a_short_face(later: bool, states: &[usize]) -> Model {
 }
 
 /// What SolidCraft measures of the plate over `outline`.
-fn measured(outline: &[[f64; 2]]) -> Value {
+pub(super) fn measured(outline: &[[f64; 2]]) -> Value {
     let (mut area, mut around, mut x, mut y) = (0.0, 0.0, 0.0, 0.0);
     let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for (n, a) in outline.iter().enumerate() {

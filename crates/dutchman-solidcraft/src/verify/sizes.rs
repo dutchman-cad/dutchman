@@ -24,8 +24,22 @@ pub(crate) type Note = Option<Result<String, String>>;
 /// The most features to name.
 const NAMED: usize = 3;
 
-/// The volume of each body after a step, by name.
+/// The volume of each body after a step, by name. Pieces under one name count together, so a
+/// change of any of them shows.
 type Volumes = BTreeMap<String, f64>;
+
+/// The volumes of the bodies `rows`, as SolidCraft lists them.
+fn by_name(rows: &[Value]) -> Volumes {
+    let mut volumes = Volumes::new();
+    for body in rows {
+        let name = body.get("name").and_then(Value::as_str);
+        let volume = body.get("volume_mm3").and_then(Value::as_f64);
+        if let (Some(name), Some(volume)) = (name, volume) {
+            *volumes.entry(name.to_owned()).or_insert(0.0) += volume;
+        }
+    }
+    volumes
+}
 
 /// The features that change a body by no more than the volume `allowed` for it. A body that a
 /// later step consumes is held to the least of those allowances: its features end up in one of
@@ -134,16 +148,7 @@ fn measure(
                 .get("bodies")
                 .and_then(Value::as_array)
                 .ok_or(FAILED)?;
-            let volumes = rows
-                .iter()
-                .filter_map(|body| {
-                    Some((
-                        body.get("name")?.as_str()?.to_owned(),
-                        body.get("volume_mm3")?.as_f64()?,
-                    ))
-                })
-                .collect();
-            Ok((feature.clone(), volumes))
+            Ok((feature.clone(), by_name(rows)))
         })
         .collect()
 }
@@ -337,6 +342,25 @@ mod tests {
         assert_eq!(too_small(&steps, &volumes(&[("A", 340.0)])), ["Bore"]);
         assert!(too_small(&steps, &volumes(&[("A", 1.0)])).is_empty());
         assert!(too_small(&steps, &volumes(&[("Other", 340.0)])).is_empty());
+    }
+
+    #[test]
+    fn a_small_feature_on_one_of_two_pieces_under_one_name_is_named() {
+        let pieces = |first: f64| {
+            by_name(&[
+                json!({"name": "A", "volume_mm3": first}),
+                json!({"name": "A", "volume_mm3": 1000.0}),
+                json!({"name": "B", "volume_mm3": 500.0}),
+                json!({"name": "C"}),
+            ])
+        };
+        assert_eq!(pieces(90_000.0), volumes(&[("A", 91_000.0), ("B", 500.0)]));
+        let steps = [
+            ("Box".to_owned(), volumes(&[("A", 100_000.0), ("B", 500.0)])),
+            ("Slot".to_owned(), pieces(90_000.0)),
+            ("Bore".to_owned(), pieces(89_965.0)),
+        ];
+        assert_eq!(too_small(&steps, &volumes(&[("A", 340.0)])), ["Bore"]);
     }
 
     #[test]
