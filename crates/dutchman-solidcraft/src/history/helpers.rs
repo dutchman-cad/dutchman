@@ -6,24 +6,29 @@ use super::{describe, operation, Context, Mapped};
 use dutchman_core::{Report, Severity};
 
 pub(super) fn is_helper(feature: &Value) -> bool {
-    matches!(
-        super::operation_kind(feature),
-        Some(
-            "binder"
-                | "datum_point"
-                | "datum_coordinate_system"
-                | "datum_frame"
-                | "datum_axis"
-                | "datum_plane"
+    feature
+        .pointer("/source_properties/helix_path")
+        .and_then(Value::as_str)
+        == Some("true")
+        || matches!(
+            super::operation_kind(feature),
+            Some(
+                "binder"
+                    | "datum_point"
+                    | "datum_coordinate_system"
+                    | "datum_frame"
+                    | "datum_axis"
+                    | "datum_plane"
+            )
         )
-    ) || (super::operation_kind(feature) == Some("native")
-        && operation(feature)
-            .get("kind")
-            .and_then(Value::as_str)
-            .is_some_and(|kind| {
-                dutchman_core::is_native_binder(kind)
-                    || dutchman_core::is_native_coordinate_system(kind)
-            }))
+        || (super::operation_kind(feature) == Some("native")
+            && operation(feature)
+                .get("kind")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| {
+                    dutchman_core::is_native_binder(kind)
+                        || dutchman_core::is_native_coordinate_system(kind)
+                }))
 }
 
 /// A binder, or a native operation other than a coordinate frame: its source geometry must
@@ -44,6 +49,33 @@ fn contains(value: &Value, ids: &[&str]) -> bool {
         Value::Object(fields) => fields.values().any(|v| contains(v, ids)),
         _ => false,
     }
+}
+
+pub(super) fn helix_reason(feature: &Value, ctx: &Context) -> Option<String> {
+    if feature
+        .pointer("/source_properties/helix_path")
+        .and_then(Value::as_str)
+        != Some("true")
+    {
+        return None;
+    }
+    let id = feature.get("id")?.as_str()?;
+    let names: Vec<_> = ctx
+        .arena("features")
+        .iter()
+        .filter(|other| {
+            other.get("suppressed").and_then(Value::as_bool) != Some(true)
+                && other.get("ordinal").and_then(Value::as_u64)
+                    > feature.get("ordinal").and_then(Value::as_u64)
+                && contains(other.get("dependencies").unwrap_or(&Value::Null), &[id])
+        })
+        .map(describe)
+        .collect();
+    Some(if names.is_empty() {
+        "helix reference geometry is not needed for the shape".into()
+    } else {
+        format!("helix path used by {}", names.join(", "))
+    })
 }
 
 pub(super) fn map(feature: &Value, ctx: &Context, report: &mut Report) -> Result<Mapped, String> {
@@ -71,6 +103,14 @@ pub(super) fn map(feature: &Value, ctx: &Context, report: &mut Report) -> Result
                     || contains(operation(other), &ids))
         })
         .collect();
+    if let Some(reason) = helix_reason(feature, ctx) {
+        report.push(
+            Severity::Info,
+            describe(feature),
+            format!("helper not converted: {reason}"),
+        );
+        return Ok(Mapped::Nothing);
+    }
     if users.is_empty() {
         // Frames consumed only by joints already carry their placements there.
         // Preserve their existing silent, non-geometric history handling.
@@ -138,9 +178,15 @@ pub(super) fn map(feature: &Value, ctx: &Context, report: &mut Report) -> Result
         Some("datum_plane" | "datum_coordinate_system" | "datum_frame") => {
             operation(user).get("frame").is_some_and(Value::is_object)
         }
-        Some("datum_point") => operation(user)
-            .get("position")
-            .is_some_and(Value::is_object),
+        // A Creo datum point feature keeps all of its points in one row.
+        Some("datum_point") => {
+            let point = operation(user);
+            point.get("position").is_some_and(Value::is_object)
+                || point
+                    .get("positions")
+                    .and_then(Value::as_array)
+                    .is_some_and(|all| !all.is_empty() && all.iter().all(Value::is_object))
+        }
         Some("datum_axis") => {
             // The model layer nests the axis under `axis`; older rows state it flat.
             let axis = operation(user).get("axis").unwrap_or(operation(user));
@@ -262,6 +308,28 @@ mod tests {
             map(&wire["features"][0], &ctx, &mut Report::default()),
             Ok(Mapped::Nothing)
         ));
+    }
+
+    #[test]
+    fn several_datum_points_carry_their_own_placements() {
+        let axis = helper(json!({"kind": "datum_axis", "value": {}}));
+        for (positions, carried) in [
+            (
+                json!([{"x": 1, "y": 2, "z": 3}, {"x": 4, "y": 5, "z": 6}]),
+                true,
+            ),
+            (json!([{"x": 1, "y": 2, "z": 3}, null]), false),
+            (json!([]), false),
+        ] {
+            let points = user(json!({"kind": "datum_point", "value": {"positions": positions}}));
+            let wire = json!({"features": [axis.clone(), points]});
+            let mapped = map(
+                &wire["features"][0],
+                &Context::testing(&wire),
+                &mut Report::default(),
+            );
+            assert_eq!(mapped.is_ok(), carried, "{positions}");
+        }
     }
 
     #[test]
@@ -492,5 +560,32 @@ mod clean_tests {
         assert_eq!(clean(0.0), "0");
         assert_eq!(clean(12.5), "12.5");
         assert_eq!(clean(1234567.0), "1234567");
+    }
+}
+
+#[cfg(test)]
+mod helix_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn helix_helpers_are_nonblocking_with_or_without_a_sweep_user() {
+        let helix = json!({"id":"helix","name":"Helix","ordinal":1,
+            "source_properties":{"helix_path":"true"},
+            "definition":{"kind":"operation","value":{"kind":"tree_node","value":{}}}});
+        for users in [
+            json!([]),
+            json!([{"id":"sweep","name":"Sweep","ordinal":2,
+            "dependencies":["helix"],"definition":{"kind":"operation","value":{"kind":"helical_sweep","value":{}}}}]),
+        ] {
+            let wire = json!({"features":users});
+            let ctx = Context::new(&wire);
+            let mut report = Report::default();
+            assert!(is_helper(&helix));
+            assert!(matches!(
+                map(&helix, &ctx, &mut report),
+                Ok(Mapped::Nothing)
+            ));
+        }
     }
 }

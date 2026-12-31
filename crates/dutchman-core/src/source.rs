@@ -86,7 +86,9 @@ fn read_decoded(
     finder.part_positions = part_positions;
     let mut model = assembly::read(format, name, report, decode, &finder, &mut Vec::new())?;
     crate::local_components(&mut model, 1, part_positions, report);
+    assembly::refuse_without_parts(format, &model, report)?;
     report.note_part_positions(part_positions);
+    crate::record_format_up_axis(format, &model, report);
     Ok(model)
 }
 
@@ -113,6 +115,9 @@ pub(crate) fn finish_decoded(
 ) -> Result<Model, Error> {
     if matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly) {
         assembly::release_solidworks_display(&mut model, report);
+    }
+    if matches!(format, Format::FusionArchive | Format::FusionMultiDocument) {
+        hidden::by_browser_node(&mut model, report);
     }
     names::saw_model(&model, report);
     if include_hidden {
@@ -190,7 +195,7 @@ mod tests {
                 "path":[1,0], "binding":{"state":"bound","occurrence":"synthetic:assembly:occurrence#0"},
                 "transform":[[1,0,0,25],[0,1,0,0],[0,0,1,0],[0,0,0,1]]
             }]});
-            model.ir = crate::test_products::read(&wire);
+            *model.ir = crate::test_products::read(&wire);
             Ok(model)
         };
         fn leaf_x(model: &Model) -> f64 {

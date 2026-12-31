@@ -76,7 +76,16 @@ pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &M
 /// source's list is complete, the state can't lack anything unsaid, and every body has an exact
 /// box and volume: a box alone can't tell one profile region from another.
 pub(crate) fn exact(step: &StoredStep) -> Option<Vec<StoredBody>> {
-    if !step.complete || step.may_be_short || step.bodies.is_empty() {
+    if !step.complete {
+        return None;
+    }
+    shown(step)
+}
+
+/// The same where the source's list can lack a body, for a check that takes the replay only when
+/// it holds exactly these: a body the list lacks then refuses the replay that makes it.
+pub(crate) fn shown(step: &StoredStep) -> Option<Vec<StoredBody>> {
+    if step.may_be_short || step.bodies.is_empty() {
         return None;
     }
     step.bodies.iter().map(exact_body).collect()
@@ -98,7 +107,7 @@ fn exact_body(body: &MeasuredBody) -> Option<StoredBody> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
     use dutchman_core::design_history::states::measures::StoredBox;
@@ -134,7 +143,7 @@ mod tests {
     /// The cadmpeg example cube, 10 mm a side, as a Fusion design of three features. States are
     /// stored after the first two, where the cube still stood 7 mm away along X: the third
     /// feature changes the body.
-    fn design() -> Model {
+    pub(in crate::history) fn design() -> Model {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
         let format = dutchman_core::Format::FusionArchive;
@@ -195,7 +204,7 @@ mod tests {
             ),
         ]);
         let source = model.ir.source.clone();
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         model.ir.source = source;
         model
     }
@@ -260,6 +269,7 @@ mod tests {
                 reapplied: false,
                 final_body: false,
                 inferred: None,
+                stated: None,
             });
         }
         let mut mapping = Mapping {
@@ -268,6 +278,7 @@ mod tests {
             features,
             references: History::default(),
             keep_sketches: false,
+            withdrawn: Vec::new(),
         };
         let stored = DesignStates::new(&model, report.losses(), true);
         measure(&mut mapping, &stored, &model);
@@ -329,6 +340,7 @@ mod tests {
             faces: Some((6, 7)),
             volume: Some((1000.0, 1e-3)),
             centroid: Some(([5.0; 3], 1e-6)),
+            area: None,
             pieces: 1,
             as_it_ends: false,
         };
@@ -349,9 +361,11 @@ mod tests {
         let mut open = step.clone();
         open.complete = false;
         assert_eq!(exact(&open), None);
+        assert_eq!(shown(&open), Some(found));
         let mut short = step.clone();
         short.may_be_short = true;
         assert_eq!(exact(&short), None);
+        assert_eq!(shown(&short), None);
         let mut unmeasured = step;
         unmeasured.bodies.push(MeasuredBody {
             bounds: None,

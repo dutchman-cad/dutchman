@@ -1,13 +1,23 @@
 use super::*;
 
-fn empty_plan() -> super::super::Plan {
-    super::super::Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
-    .unwrap()
+fn empty_design() -> Value {
+    json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})
 }
 
-fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<String>), String> {
-    super::project(value, "consumer", &empty_plan(), binder)
+/// Projects `value` as the operation of a feature that has the members of `feature`.
+fn project(
+    value: &Value,
+    feature: &Value,
+    binder: &Binder<'_>,
+) -> Result<(Value, Vec<String>), String> {
+    let mut row = feature.clone();
+    row["id"] = json!("consumer");
+    let source = json!({"features":[row]});
+    let design = empty_design();
+    let mut plan = Plan::new(&design).unwrap();
+    plan.design = &source;
+    super::project(value, "consumer", &plan, binder)
 }
 
 fn piece(
@@ -16,20 +26,22 @@ fn piece(
     name: &str,
     binder: &Binder<'_>,
 ) -> Result<Option<Piece>, String> {
-    super::piece(value, "consumer", &empty_plan(), sketch, name, binder)
+    let design = empty_design();
+    let plan = Plan::new(&design).unwrap();
+    super::piece(value, "consumer", &plan, sketch, name, binder)
 }
 
 #[test]
 fn missing_shape_is_refused() {
     let design = json!({});
     let binder = Binder::new(&design);
-    assert!(project(&json!({}), &binder).is_err());
+    assert!(project(&json!({}), &json!({}), &binder).is_err());
 }
 #[test]
 fn sphere_diameter_becomes_radius() {
     let design = json!({});
     let binder = Binder::new(&design);
-    let row = project(&json!({"shape":{"kind":"sphere","value":{"radius":{"kind":"diameter","value":{"kind":"literal","value":12}}}},"output":{"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}}), &binder).unwrap().0;
+    let row = project(&json!({"shape":{"kind":"sphere","value":{"radius":{"kind":"diameter","value":{"kind":"literal","value":12}}}},"output":{"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}}), &json!({}), &binder).unwrap().0;
     assert_eq!(row.pointer("/value/radius"), Some(&json!(6.0)));
 }
 #[test]
@@ -56,7 +68,7 @@ fn placed_shapes_preserve_dimensions() {
             "torus",
         ),
     ] {
-        let row = project(&json!({"shape":shape,"output":{"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}}), &binder).unwrap().0;
+        let row = project(&json!({"shape":shape,"output":{"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}}), &json!({}), &binder).unwrap().0;
         assert_eq!(kind(&row), Some(expected));
     }
 }
@@ -68,7 +80,114 @@ fn incomplete_and_unknown_shapes_are_refused() {
         json!({"kind":"sphere","value":{"longitude":{"kind":"literal","value":1}}}),
         json!({"kind":"ellipsoid","value":{}}),
     ] {
-        assert!(project(&json!({"shape":shape,"output":{"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}}), &binder).is_err());
+        assert!(project(&json!({"shape":shape,"output":{"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}}), &json!({}), &binder).is_err());
+    }
+}
+
+/// A cylinder and a cone, each with `angle` when it is stated.
+fn turned(angle: Option<Value>) -> [Value; 2] {
+    let n = |v: f64| json!({"kind":"literal","value":v});
+    let r = |v: f64| json!({"kind":"radius","value":n(v)});
+    [
+        json!({"kind":"cylinder","value":{"radius":r(3.0),"height":n(8.0)}}),
+        json!({"kind":"cone","value":{"radii":[r(3.0), r(1.0)],"height":n(8.0)}}),
+    ]
+    .map(|mut shape| {
+        if let Some(angle) = &angle {
+            shape["value"]["angle"] = angle.clone();
+        }
+        json!({"shape":shape,"output":{"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}})
+    })
+}
+/// The projected sweep of the cylinder and of the cone, or why each is refused.
+fn sweeps(angle: Option<Value>, feature: &Value, design: &Value) -> [Result<f64, String>; 2] {
+    let binder = Binder::new(design);
+    turned(angle).map(|value| {
+        project(&value, feature, &binder).map(|(row, _)| {
+            row.pointer("/value/solid/angle")
+                .and_then(Value::as_f64)
+                .unwrap()
+        })
+    })
+}
+/// A design whose one parameter, an angle named `Sweep`, resolves to `value`.
+fn sweep_parameter(value: Option<f64>) -> Value {
+    let mut row = json!({"id":"p","name":"Sweep",
+        "kind":{"kind":"quantity","value":{"length":0,"mass":0,"angle":1,"time":0}},
+        "unit":[{"symbol":"rad","power":1}]});
+    if let Some(value) = value {
+        row["value"] = json!({"kind":"number","value":value});
+    }
+    json!({"parameters":[row]})
+}
+#[test]
+fn an_absent_primitive_angle_is_a_full_turn() {
+    for sweep in sweeps(None, &json!({}), &json!({})) {
+        assert_eq!(sweep, Ok(std::f64::consts::TAU));
+    }
+}
+#[test]
+fn an_absent_primitive_angle_of_a_partly_read_feature_is_refused() {
+    let marked = json!({"unstated":"members"});
+    for sweep in sweeps(None, &marked, &json!({})) {
+        let reason = sweep.unwrap_err();
+        assert!(reason.contains("sweep angle is not known"), "{reason}");
+    }
+    // The mark is about what is absent: a stated angle is still the feature's own.
+    let stated = json!({"kind":"literal","value":1.5});
+    for sweep in sweeps(Some(stated), &marked, &json!({})) {
+        assert_eq!(sweep, Ok(1.5));
+    }
+}
+#[test]
+fn a_literal_primitive_angle_is_kept() {
+    for angle in [std::f64::consts::TAU, 0.75] {
+        let stated = json!({"kind":"literal","value":angle});
+        for sweep in sweeps(Some(stated), &json!({}), &json!({})) {
+            assert_eq!(sweep, Ok(angle));
+        }
+    }
+}
+#[test]
+fn a_bound_primitive_angle_needs_a_resolved_parameter() {
+    let bound = json!({"kind":"parameter","value":"p"});
+    for sweep in sweeps(
+        Some(bound.clone()),
+        &json!({}),
+        &sweep_parameter(Some(1.25)),
+    ) {
+        assert_eq!(sweep, Ok(1.25));
+    }
+    for (design, expected) in [
+        (
+            sweep_parameter(None),
+            "the parameter Sweep has no resolved value",
+        ),
+        (json!({}), "dimension parameter p is missing"),
+    ] {
+        for sweep in sweeps(Some(bound.clone()), &json!({}), &design) {
+            let reason = sweep.unwrap_err();
+            assert!(reason.contains("sweep angle"), "{reason}");
+            assert!(reason.contains(expected), "{reason}");
+        }
+    }
+}
+#[test]
+fn a_malformed_primitive_angle_is_refused() {
+    for angle in [
+        Value::Null,
+        json!(1.5),
+        json!({"kind":"literal"}),
+        json!({"kind":"literal","value":"unread"}),
+        json!({"kind":"unread"}),
+    ] {
+        for sweep in sweeps(Some(angle.clone()), &json!({}), &json!({})) {
+            let reason = sweep.unwrap_err();
+            assert!(
+                reason.contains("sweep angle is not readable"),
+                "{angle}: {reason}"
+            );
+        }
     }
 }
 
@@ -223,7 +342,10 @@ fn whole_shapes_that_state_their_bounds_stay_primitives() {
         (torus(None, Some(360.0)), "torus"),
     ] {
         assert!(piece_of(&value).unwrap().is_none());
-        assert_eq!(kind(&project(&value, &binder).unwrap().0), Some(expected));
+        assert_eq!(
+            kind(&project(&value, &json!({}), &binder).unwrap().0),
+            Some(expected)
+        );
     }
 }
 
@@ -277,8 +399,24 @@ fn the_section_and_the_turn_name_their_own_parameters() {
 }
 
 #[test]
+fn a_leaning_cylinder_is_refused() {
+    let design = json!({});
+    let binder = Binder::new(&design);
+    let [upright, _] = turned(None);
+    assert!(project(&upright, &json!({}), &binder).is_ok());
+    for key in ["fcstd:FirstAngle", "fcstd:SecondAngle"] {
+        let mut leaning = upright.clone();
+        leaning["native_options"][key] =
+            json!({"kind": "angle", "value": {"kind": "literal", "value": 0.1}});
+        let why = project(&leaning, &json!({}), &binder).unwrap_err();
+        assert!(why.contains("leans from its axis"), "{why}");
+    }
+}
+
+#[test]
 fn primitives_and_partial_primitive_revolves_share_the_input_target_proof() {
-    let mut plan = empty_plan();
+    let empty = empty_design();
+    let mut plan = Plan::new(&empty).unwrap();
     plan.input_topologies = vec![json!({"input_of":"consumer","bodies":["a"]})];
     let design = json!({});
     let binder = Binder::new(&design);
@@ -298,11 +436,13 @@ fn primitives_and_partial_primitive_revolves_share_the_input_target_proof() {
             .unwrap()
             .unwrap();
             assert_eq!(piece.revolve["value"]["op"], "cut");
+            assert_eq!(piece.revolve["value"]["proven_target"], "a");
         } else {
             let (row, _) = super::project(&value, "consumer", &plan, &binder).unwrap();
             assert_eq!(row["value"]["op"], "cut");
+            assert_eq!(row["value"]["proven_target"], "a");
         }
-        let mut multiple = empty_plan();
+        let mut multiple = Plan::new(&empty).unwrap();
         multiple.input_topologies = vec![json!({"input_of":"consumer","bodies":["a","b"]})];
         if partial {
             assert!(super::piece(
