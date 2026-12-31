@@ -3389,6 +3389,7 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
         .iter()
         .map(|(_, name)| name)
         .chain(ctx.generated_bodies.iter().map(|(_, name)| name))
+        .chain(&ctx.spent_names)
         .cloned()
         .collect();
     let given: Vec<Option<String>> = rows

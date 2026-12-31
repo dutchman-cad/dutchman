@@ -27,6 +27,8 @@ const SHELL_DIRECTION: &str = "its direction is not stated in the file; SolidCra
                                it while converting";
 const TOGETHER: &str = "it picks one of several bodies that one step made together; SolidCraft's \
                         replay has to show which one while converting";
+const KEPT: &str = "it picks the body that an earlier join of several bodies leaves; SolidCraft's \
+                    replay has to show the bodies before that join while converting";
 const PROFILE: &str = "its profile region is not checked against the source; SolidCraft's check \
                        of the converted history compares the result";
 
@@ -78,6 +80,8 @@ struct AcceptEvery {
     shells: Vec<u64>,
     /// Source steps that pick a body only a replay can tell apart.
     picks: BTreeSet<String>,
+    /// Source steps that pick the body a join names once a replay has shown those before it.
+    keeps: BTreeSet<String>,
 }
 
 impl history::infer::Host for AcceptEvery {
@@ -87,6 +91,10 @@ impl history::infer::Host for AcceptEvery {
 
     fn assumed_picks(&mut self, steps: Vec<String>) {
         self.picks.extend(steps);
+    }
+
+    fn assumed_keeps(&mut self, steps: Vec<String>) {
+        self.keeps.extend(steps);
     }
 
     fn recorded_fit(
@@ -266,11 +274,14 @@ impl SolidCraftWriter {
             .features
             .iter()
             .enumerate()
-            .filter(|(_, outcome)| {
-                let id = outcome.source_id.as_ref();
-                id.is_some_and(|id| host.picks.contains(id))
+            .filter_map(|(row, outcome)| {
+                let id = outcome.source_id.as_ref()?;
+                if host.picks.contains(id) {
+                    Some((row, TOGETHER))
+                } else {
+                    host.keeps.contains(id).then_some((row, KEPT))
+                }
             })
-            .map(|(row, _)| (row, TOGETHER))
             .collect();
         if let Ok(history) = &mapping.result {
             for pending in &history.blends {

@@ -48,6 +48,14 @@ const TIME: Duration = infer::MEASURE_BUDGET;
 /// The time the replays of [`MAX_PIECE_REPLAYS`] may take together.
 const PIECE_TIME: Duration = Duration::from_secs(60);
 
+/// Most replays that show the bodies before a join of every body ([`super::survivor`]), for one
+/// history. They are allowed on top too, so that no step after the join loses one.
+const MAX_JOIN_REPLAYS: usize = 4;
+
+/// The time the replays of [`MAX_JOIN_REPLAYS`] may take together: a quarter of [`TIME`], as for
+/// their number.
+const JOIN_TIME: Duration = Duration::from_secs(30);
+
 /// Why nothing was replayed, or no body shown, as the end of the reason a later step stops with.
 pub(crate) const CHECKS_OFF: &str =
     "verification is turned off; turn it on so that a SolidCraft replay can show it";
@@ -71,6 +79,8 @@ pub(crate) enum Allowed {
     /// That of the pieces of cuts and splits, and of bodies made together in a state too large to
     /// read whole.
     Pieces,
+    /// That of the bodies before a join of every body.
+    Joins,
 }
 
 /// What is left of one allowance.
@@ -101,6 +111,7 @@ pub(crate) struct Rebuilds {
     known: Vec<Rebuild>,
     together: Allowance,
     pieces: Allowance,
+    joins: Allowance,
 }
 
 struct Rebuild {
@@ -117,6 +128,7 @@ impl Default for Rebuilds {
             known: Vec::new(),
             together: Allowance::new(MAX_REPLAYS, TIME),
             pieces: Allowance::new(MAX_PIECE_REPLAYS, PIECE_TIME),
+            joins: Allowance::new(MAX_JOIN_REPLAYS, JOIN_TIME),
         }
     }
 }
@@ -126,6 +138,7 @@ impl Rebuilds {
     pub(crate) fn start(&mut self) {
         self.together = Allowance::new(MAX_REPLAYS, TIME);
         self.pieces = Allowance::new(MAX_PIECE_REPLAYS, PIECE_TIME);
+        self.joins = Allowance::new(MAX_JOIN_REPLAYS, JOIN_TIME);
     }
 
     /// The replay of `prefix`, from `run` unless it is known. `run` gets the calls and the time
@@ -139,6 +152,7 @@ impl Rebuilds {
         let own = match allowed {
             Allowed::MadeTogether => &mut self.together,
             Allowed::Pieces => &mut self.pieces,
+            Allowed::Joins => &mut self.joins,
         };
         let left = own.time.saturating_sub(own.spent);
         if own.asked >= own.most || left.is_zero() {
@@ -172,6 +186,15 @@ impl Rebuilds {
         });
         replay
     }
+}
+
+/// The bodies of one step that got no name, because no later step picks one of them.
+#[derive(Clone)]
+pub(super) struct Nameless {
+    /// The id of the feature written for the step that made them.
+    pub(super) row: u64,
+    /// Their CADIR ids.
+    pub(super) bodies: Vec<String>,
 }
 
 /// One body the step made.
@@ -247,14 +270,25 @@ fn picks(feature: &Value, made: &[Made], grouped: bool, ctx: &Context) -> Vec<St
         .filter(|body| !body.bound && body.solid.is_some())
         .map(|body| body.id.as_str())
         .collect();
+    steps_picking(feature, &ids, ctx)
+        .into_iter()
+        .filter(|row| !grouped || !body_groups::takes_all(row, &all))
+        .filter_map(|row| row.get("id")?.as_str())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The steps after `feature` that pick one of the bodies `ids`.
+pub(super) fn steps_picking<'c>(
+    feature: &Value,
+    ids: &BTreeSet<&str>,
+    ctx: &Context<'c>,
+) -> Vec<&'c Value> {
     let ordinal = |row: &Value| row.get("ordinal").and_then(Value::as_u64);
     let own = ordinal(feature);
     ctx.arena("features")
         .iter()
-        .filter(|row| ordinal(row) > own && mentions(operation(row), &ids))
-        .filter(|row| !grouped || !body_groups::takes_all(row, &all))
-        .filter_map(|row| row.get("id")?.as_str())
-        .map(str::to_owned)
+        .filter(|row| ordinal(row) > own && mentions(operation(row), ids))
         .collect()
 }
 
@@ -359,6 +393,12 @@ pub(super) fn tell_apart(
     let all: BTreeSet<&str> = made.iter().map(|body| body.id.as_str()).collect();
     let opens = picked_later(feature, &open, ctx);
     if !opens && !picked_later(feature, &all, ctx) {
+        // A join that takes all bodies does not pick them, but may have to name them.
+        let row = maker.get("id").and_then(Value::as_u64);
+        if let (Some(row), true, None) = (row, given.is_empty(), copies) {
+            let bodies = made.into_iter().map(|body| body.id).collect();
+            ctx.nameless.push(Nameless { row, bodies });
+        }
         return;
     }
     // The solids called by the names the step has now come first, as they do now.
@@ -1362,7 +1402,7 @@ pub(super) mod tests {
     }
 
     /// Writes the step `n` of `model` as an extrude and tells its bodies apart.
-    fn write(
+    pub(in crate::history) fn write(
         n: usize,
         model: &Value,
         ctx: &mut Context,
@@ -1652,6 +1692,37 @@ pub(super) mod tests {
         }
         rebuilds.start();
         assert!(rebuilds.of(Allowed::Pieces, &more, run).is_ok());
+    }
+
+    #[test]
+    fn the_replays_before_joins_leave_the_others_theirs() {
+        let mut rebuilds = Rebuilds::default();
+        let step = |n: usize| asked(json!([{"id": n}]), json!([]));
+        let run = |_: &Budget, _: Duration| Some(Replay::default());
+        for _ in 0..2 {
+            rebuilds.start();
+            for n in 0..MAX_JOIN_REPLAYS {
+                assert!(rebuilds.of(Allowed::Joins, &step(n), run).is_ok());
+            }
+            let refused = rebuilds.of(Allowed::Joins, &step(99), run);
+            assert_eq!(refused.unwrap_err(), USED_UP);
+            for n in 0..MAX_REPLAYS {
+                assert!(rebuilds.of(Allowed::MadeTogether, &step(n), run).is_ok());
+            }
+        }
+        // Their calls and time are their own too.
+        rebuilds.start();
+        let spent = rebuilds.of(Allowed::Joins, &step(100), |work, time| {
+            assert_eq!(time, JOIN_TIME);
+            while work.charge().is_ok() {}
+            None
+        });
+        assert_eq!(spent.unwrap_err(), USED_UP);
+        let other = rebuilds.of(Allowed::MadeTogether, &step(101), |work, time| {
+            assert!(time == TIME && work.charge().is_ok());
+            Some(Replay::default())
+        });
+        assert!(other.is_ok());
     }
 
     #[test]

@@ -37,7 +37,7 @@ impl History {
     }
 
     /// The bodies its features work on that no feature states a name for.
-    fn unstated_operands(&self) -> BTreeSet<String> {
+    pub(super) fn unstated_operands(&self) -> BTreeSet<String> {
         let stated = self.stated_bodies();
         self.features
             .iter()
