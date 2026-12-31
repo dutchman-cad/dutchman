@@ -307,13 +307,17 @@ fn a_join_onto_a_pattern_copy_is_refused() {
     model["features"][1]["definition"]["value"]["kind"] = json!("pattern");
     model["feature_result_topologies"] = json!([{"id": "after second", "output_of": "second",
         "members": [{"kind": "body", "id": "copy"}]}]);
-    for version in [SolidCraftVersion::V0_52_0, SolidCraftVersion::V0_69_0] {
+    // An older target gives the reason that a named list gets there.
+    for (version, expected) in [
+        (SolidCraftVersion::V0_52_0, "choose a newer target"),
+        (SolidCraftVersion::V0_69_0, UNNAMED),
+    ] {
         let mut ctx = context(&model, &BOTH[..1]);
         ctx.unnamed_bodies = true;
         ctx.target_version = version;
         let operation = proven(&extrude("s", "join"), "copy");
         let reason = run(&operation, &mut ctx, &[]).unwrap_err();
-        assert!(reason.starts_with(UNNAMED), "{reason}");
+        assert!(reason.contains(expected), "{reason}");
         assert!(!ctx.unlisted_target);
     }
 }
