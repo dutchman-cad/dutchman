@@ -1206,7 +1206,7 @@ pub(super) fn mirror_made_body(
     Ok(mirror_feature(
         source,
         ctx,
-        &[body.clone()],
+        std::slice::from_ref(body),
         &plane,
         false,
         Some(vec![name]),
