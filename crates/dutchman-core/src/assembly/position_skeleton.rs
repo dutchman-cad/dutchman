@@ -190,7 +190,7 @@ fn level<'a>(
             Located {
                 path: path.clone(),
                 own: path.clone(),
-                shared: None,
+                repeated: Vec::new(),
             },
         );
         let inner = if children.contains_key(&Some(id)) {
