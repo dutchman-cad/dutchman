@@ -20,6 +20,9 @@ const KEPT: &str = "assembly.removed-occurrence-kept";
 /// Of those: one removal that takes nothing out, because its record or its part is not read. A
 /// message for several starts with their number.
 const UNREAD: &str = "assembly.removed-occurrence-native";
+/// Parts that are shown although the step that inserts them can be one that is rolled back. The
+/// message starts with their number.
+const UNDONE: &str = "assembly.occurrence-rollback-unproven";
 
 /// The archive member a decoded id belongs to: `f3d:<member>@...`. The main design's ids have
 /// no member.
@@ -31,7 +34,7 @@ fn member(id: &str) -> Option<&str> {
 }
 
 /// Notes the removals that the reader says nothing of, and records every design that can show a
-/// part its timeline removes as incomplete.
+/// part it no longer has as incomplete: a removed one, or one whose insertion is rolled back.
 pub(crate) fn record(ir: &CadIr, report: &mut Report) {
     let mut left = left_by_the_reader(report);
     note_unread_steps(ir, report, &mut left);
@@ -44,7 +47,7 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
     }
 }
 
-/// How many removed parts can still be there in each design, by what the reader says. The main
+/// How many parts that a design no longer has can still be there, by what the reader says. The main
 /// design has no name.
 fn left_by_the_reader(report: &Report) -> BTreeMap<Option<String>, u64> {
     let mut left = BTreeMap::<Option<String>, u64>::new();
@@ -52,8 +55,10 @@ fn left_by_the_reader(report: &Report) -> BTreeMap<Option<String>, u64> {
         let Some(code) = loss.code.as_deref() else {
             continue;
         };
-        let (kept, unread) = (code.ends_with(KEPT), code.ends_with(UNREAD));
-        if !kept && !unread {
+        if ![KEPT, UNREAD, UNDONE]
+            .iter()
+            .any(|known| code.ends_with(known))
+        {
             continue;
         }
         let inserted = loss
@@ -241,8 +246,8 @@ mod tests {
             Vec::new(),
             None,
         );
-        let main = "1 part that was removed from the design can still be here";
-        let inserted = "2 parts that were removed from \"Hinge\" can still be here";
+        let main = "1 part that the design no longer has can still be here";
+        let inserted = "2 parts that \"Hinge\" no longer has can still be here";
         for (losses, told) in [
             // Nothing reads the step.
             (vec![], vec![main]),
@@ -258,7 +263,7 @@ mod tests {
                     ("native", "Remove 7: its part is not read"),
                     ("native", "4 more Remove records: the first is 9"),
                 ],
-                vec!["5 parts that were removed from the design can still be here"],
+                vec!["5 parts that the design no longer has can still be here"],
             ),
             (
                 vec![
@@ -278,6 +283,38 @@ mod tests {
             assert_eq!(said.is_some(), !told.is_empty(), "{losses:?}: {said:?}");
             for sentence in told {
                 assert!(said.as_deref().unwrap_or("").contains(sentence), "{said:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn parts_of_a_step_that_can_be_rolled_back_make_the_design_incomplete() {
+        let ir = design_only(Vec::new(), Vec::new(), None);
+        for (code, detail, told) in [
+            (
+                UNDONE,
+                "4 component occurrence(s) are placed",
+                Some("4 parts that the design no longer has can still be here"),
+            ),
+            (
+                UNDONE,
+                "xref Hinge: 1 component occurrence(s) are placed",
+                Some("1 part that \"Hinge\" no longer has can still be here"),
+            ),
+            // No step creates them, which says nothing against them.
+            (
+                "assembly.occurrence-creation-unread",
+                "4 component occurrence(s) are placed",
+                None,
+            ),
+        ] {
+            let mut report = Report::default();
+            report.push_coded(Severity::Info, code, &format!("f3d/{code}"), detail);
+            record(&ir, &mut report);
+            let said = report.incomplete_message();
+            match told {
+                Some(sentence) => assert!(said.is_some_and(|said| said.contains(sentence))),
+                None => assert_eq!(said, None),
             }
         }
     }

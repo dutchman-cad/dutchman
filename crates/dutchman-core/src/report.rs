@@ -658,7 +658,8 @@ pub struct MissingGeometry {
     /// A SolidWorks assembly with parts holds this many bodies itself. They can be its parts with
     /// a cut or hole made in the assembly, and the whole parts are there too.
     pub assembly_bodies: u64,
-    /// This many parts that the timeline of a Fusion design removes can still be there.
+    /// This many parts that a Fusion design no longer has can still be there: its timeline removes
+    /// them, or the step that inserts them is rolled back.
     pub removed_parts: u64,
     /// The assembly places this configuration of the part, and the shape is another
     /// configuration's: the file's shape for this one could not be told.
@@ -901,9 +902,9 @@ impl MissingGeometry {
                 name.as_str()
             };
             said.push(match self.removed_parts {
-                1 => format!("1 part that was removed from {whose} can still be here"),
+                1 => format!("1 part that {whose} no longer has can still be here"),
                 count => {
-                    format!("{count} parts that were removed from {whose} can still be here")
+                    format!("{count} parts that {whose} no longer has can still be here")
                 }
             });
         }
