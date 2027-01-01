@@ -363,7 +363,8 @@ const TOUCHING: f64 = 1e-5;
 /// sketch. Solid, such a curve divides the region and SolidCraft finds no profile with the
 /// source's boundary. A curve or selected loop that cannot be followed counts as dividing.
 /// Where a round curve only touches a round loop from outside, the chords sampled from both stay
-/// apart. `touching` also compares lines, arcs, and circles exactly to find that.
+/// apart. `touching` also compares lines, arcs, and circles exactly to find that. An end beside
+/// the other curve counts too, since a curve can stop just short of where it would touch.
 pub(super) fn dividing(
     sketch: &Value,
     entities: &[&Value],
@@ -416,8 +417,11 @@ pub(super) fn dividing(
         .collect();
     let touches = |entity: &Value| {
         Piece::of(entity).is_some_and(|curve| {
-            rims.iter()
-                .any(|rim| !meetings(curve, *rim, TOUCHING).is_empty())
+            rims.iter().any(|&rim| {
+                !meetings(curve, rim, TOUCHING).is_empty()
+                    || curve.ends().iter().any(|&p| rim.passes(p, TOUCHING))
+                    || rim.ends().iter().any(|&p| curve.passes(p, TOUCHING))
+            })
         })
     };
     ids.iter()
@@ -2855,6 +2859,17 @@ impl Piece {
                 (-tol..=length + tol).contains(&t)
             }
             arc => arc.holds_angle_of(p, tol),
+        }
+    }
+
+    /// Whether the curve runs within `tol` of a point.
+    fn passes(self, p: P2, tol: f64) -> bool {
+        match self {
+            Piece::Line(a, b) => distance_to_edge(p, a, b) <= tol,
+            Piece::Arc(c, r, ..) => {
+                let d = subtract(p, c);
+                (d[0].hypot(d[1]) - r.abs()).abs() <= tol && self.holds_angle_of(p, tol)
+            }
         }
     }
 }
@@ -5319,14 +5334,28 @@ mod tests {
                 "center": {"u": 3.0, "v": 3.0}, "radius": 1.0}}),
             arc("touching", 0.0),
             arc("apart", 1e-3),
+            arc("just apart", 3e-5),
             line("tangent", beside(-0.5), beside(0.5)),
+            // These stop before the point of contact, 5e-7 and 5e-5 from the circle.
+            line("ends near", beside(-0.5), beside(-0.001)),
+            line("ends off", beside(-0.5), beside(-0.01)),
         ];
         let refs: Vec<&Value> = entities.iter().collect();
         let feature = extrude(json!([{"kind": "loops", "outer": 0, "holes": []}]));
-        let ids = BTreeSet::from(["apart", "tangent", "touching"].map(str::to_owned));
+        let ids = BTreeSet::from(
+            [
+                "apart",
+                "just apart",
+                "tangent",
+                "touching",
+                "ends near",
+                "ends off",
+            ]
+            .map(str::to_owned),
+        );
         assert_eq!(
             dividing(&sketch, &refs, &feature, &ids, true, true),
-            BTreeSet::from(["tangent", "touching"].map(str::to_owned))
+            BTreeSet::from(["ends near", "tangent", "touching"].map(str::to_owned))
         );
         assert!(dividing(&sketch, &refs, &feature, &ids, true, false).is_empty());
     }
