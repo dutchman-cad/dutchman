@@ -2122,9 +2122,12 @@ pub(super) mod tests {
             assert_eq!(last["id"], after);
             // The step is still repeated, not the body.
             assert_eq!(last["features"], json!(["Step 1"]));
+            // Each box has tags of its own, so that no edge is taken for one of another box.
             let blocks = |boxes: Boxes<'_>| -> Vec<Block<'static>> {
-                let block = |(low, high): &(f64, f64)| ("", [*low, 0.0, 0.0], [*high, 10.0, 10.0]);
-                boxes.iter().map(block).collect()
+                let block = |((low, high), tag): (&(f64, f64), _)| {
+                    (tag, [*low, 0.0, 0.0], [*high, 10.0, 10.0])
+                };
+                boxes.iter().zip(["a", "b"]).map(block).collect()
             };
             let seed = blocks(self.0);
             let copy = self.1.map(blocks);
