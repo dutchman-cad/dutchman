@@ -1065,6 +1065,8 @@ Bézier spline pieces, up to 200 pieces, sharing their endpoints. Uniform spline
 spline. Profiles and sweep paths select the entire chain; constraints that cannot apply to
 a chain are left out with an Info message. A loft whose section or guide rail uses such a
 chain is not mapped yet: more edges in a section would make a different lofted surface.
+When sketch curves that meet are given one shared endpoint, ends within 1e-6 mm of each other count as
+one point and give no note; a larger move is reported.
 A ruled solid loft through more than two sections is written as one two-section loft for each
 pair of neighboring sections, named "... segment N" but for the last, which keeps the feature's
 name. A later mirror or pattern of the loft repeats all of them. A FreeCAD solid loft section
