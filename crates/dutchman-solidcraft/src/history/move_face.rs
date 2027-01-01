@@ -238,7 +238,7 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
         .ok_or("the motion of its faces is not given")?;
     let kind = motion.get("kind").and_then(Value::as_str);
     let affine = matches!(kind, Some("translate" | "rotate"))
-        && VersionGate::TransformFace.supported(ctx.target_version);
+        && crate::VersionGate::TransformFace.supported(ctx.target_version);
     let distance = match motion.get("kind").and_then(Value::as_str) {
         Some("offset") => {
             number(motion.get("distance")).ok_or("the distance its faces move is not resolved")?
