@@ -228,6 +228,10 @@ pub(super) fn project(
                                     .into(),
                             );
                         }
+                        let places = plan.positions.get(id).zip(plan.positions.get(feature));
+                        if all && places.is_some_and(|(plane, split)| plane >= split) {
+                            return Err("its splitting plane does not come before it".into());
+                        }
                         if all {
                             dependencies.push(id.to_owned());
                         }

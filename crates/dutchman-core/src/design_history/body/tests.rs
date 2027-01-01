@@ -767,6 +767,15 @@ fn a_split_depends_on_its_plane_and_refuses_another_components() {
     assert_eq!(row["value"]["tool"]["value"]["plane"], plane);
     assert_eq!(dependencies, [plane]);
 
+    plan.positions.insert("split".into(), 1);
+    plan.positions.insert(plane.into(), 0);
+    assert!(project(&operation, "split", &plan, &sketches, &binder).is_ok());
+    plan.positions.insert(plane.into(), 2);
+    assert!(project(&operation, "split", &plan, &sketches, &binder)
+        .unwrap_err()
+        .contains("does not come before it"));
+    plan.positions.clear();
+
     plan.owners
         .insert(plane.into(), Some("test:model:component#other".into()));
     assert!(project(&operation, "split", &plan, &sketches, &binder)
