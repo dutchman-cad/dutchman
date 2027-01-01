@@ -78,7 +78,7 @@ pub(super) fn unchanged_result_bodies(
         if kind == "sketch"
             || kind.starts_with("datum_")
             || matches!(kind, "tree_node" | "reference_image")
-            || super::is_grounding(later)
+            || crate::history::is_grounding(later)
             || later
                 .pointer("/source_properties/transition_geometry")
                 .and_then(Value::as_str)
