@@ -2699,3 +2699,20 @@ fn another_programs_projected_split_line_is_not_read_as_a_split_face() {
         }
     }
 }
+
+#[test]
+fn a_join_that_made_a_body_anew_is_its_maker_from_then_on() {
+    let mut plan = unknown_producers(&[&[], &[], &[]], &["lid"]);
+    plan.result_topologies = ["p0", "p2"]
+        .map(|step| json!({"output_of": step, "members": [{"kind": "body", "id": "lid"}]}))
+        .to_vec();
+    let maker = |plan: &Plan, user: &str| earlier_results(vec!["lid".to_owned()], user, plan);
+    // Two steps that list one body say nothing about which made it.
+    assert!(maker(&plan, "consumer").is_err());
+    plan.refilled.insert("p2".to_owned(), "lid".to_owned());
+    let (_, steps) = maker(&plan, "consumer").unwrap();
+    assert_eq!(steps, ["p2"]);
+    // A step before the join still finds the first.
+    let (_, steps) = maker(&plan, "p1").unwrap();
+    assert_eq!(steps, ["p0"]);
+}

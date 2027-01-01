@@ -1048,3 +1048,132 @@ fn solidcraft_judges_an_assumed_cut_by_the_body_stored_after_it() {
         SolidCraftWriter::new().verification(Verification::With(cli.clone().into()))
     });
 }
+
+/// A bar, a cut that takes all of it away, and a join of a shorter bar to the body that is gone,
+/// which Fusion still lists without a shape.
+fn bar_made_anew() -> Model {
+    const BODY: &str = "synthetic:bar:body#0";
+    let pick = json!({"target": {"kind": "native", "value": {}},
+        "native": {"codec": "f3d", "value": {"kind": "integers", "value": [1]}},
+        "resolved": [{"kind": "body", "value": BODY}]});
+    let boolean = |op: &str| {
+        json!({"kind": "apply", "op": {"kind": op}, "targets": {"kind": "selected",
+            "at": {"kind": "input"}, "picks": {"kind": "named", "value": [pick.clone()]}}})
+    };
+    let (mut cut, mut join) = (extrude(2), extrude(3));
+    cut["value"]["output"]["boolean"] = boolean("cut");
+    join["value"]["output"]["boolean"] = boolean("join");
+    let sides: Vec<Value> = (0..4)
+        .map(|side| json!({"entity": format!("test:design:sketch-entity#3{side}")}))
+        .collect();
+    join["value"]["profile"]["picks"]["value"] = json!([{"target": {"kind": "sketch_region",
+        "value": {"sketch": "test:design:sketch#3", "region": {"outer": sides, "holes": []}}}}]);
+    let whole = plate("whole", BODY, "Bar", BAR);
+    let mut gone = whole.clone();
+    for (arena, rows) in gone.as_object_mut().unwrap() {
+        if arena == "bodies" {
+            rows[0]["kind"] = json!("wire");
+        } else {
+            *rows = json!([]);
+        }
+    }
+    let mut model = design_of_plates(
+        &[("Base", extrude(1)), ("Cut", cut), ("Join", join)],
+        &[BAR, AROUND_BAR, SHORT_BAR],
+        (&[BODY], plate("end", BODY, "Bar", SHORT_BAR)),
+        &[(1, whole), (2, gone)],
+        (3, &[1, 2, 3]),
+    );
+    // Only Fusion's steps are read this way.
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let wire = wire
+        .to_string()
+        .replace("test:design:feature#", "f3d:design:feature#");
+    let source = model.ir.source.clone();
+    *model.ir = dutchman_core::ir_wire::from_str(&wire).unwrap();
+    model.ir.source = source;
+    model
+}
+
+const AROUND_BAR: &[[f64; 2]] = &[[-5.0, -5.0], [45.0, -5.0], [45.0, 15.0], [-5.0, 15.0]];
+const SHORT_BAR: &[[f64; 2]] = &[[0.0, 0.0], [30.0, 0.0], [30.0, 10.0], [0.0, 10.0]];
+
+/// Answers as SolidCraft does for [`bar_made_anew`]: a cut that covers a body deletes it.
+#[derive(Debug)]
+struct Bars;
+
+impl SolidCraftEvaluator for Bars {
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let live = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|feature| feature["type"] == "extrude" && feature["suppressed"] != true)
+            .count();
+        let bodies = match live {
+            1 => vec![measured(BAR)],
+            2 => Vec::new(),
+            _ => vec![measured(SHORT_BAR)],
+        };
+        let faces = 6 * bodies.len();
+        Ok(json!({"bodies": bodies, "timeline": [], "total": {"faces": faces}}))
+    }
+
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("scripted host without commands".to_owned())
+    }
+}
+
+fn assert_the_bar_is_made_anew(writer: &SolidCraftWriter) {
+    let (mut bytes, mut report) = (Vec::new(), Report::default());
+    writer
+        .write(&bar_made_anew(), &mut bytes, &mut report)
+        .unwrap();
+    let outcome = report.outcome().unwrap();
+    for name in ["Base", "Cut", "Join"] {
+        let mut features = outcome.features.iter();
+        let step = features
+            .find(|feature| feature.name.as_deref() == Some(name))
+            .unwrap();
+        assert_eq!(
+            step.status,
+            FeatureStatus::Mapped,
+            "{name}: {:?}",
+            step.reason
+        );
+        assert!(name != "Join" || !step.body_unchecked, "{outcome:?}");
+    }
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let document: Value =
+        serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+    let extrudes: Vec<(&Value, &Value)> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|feature| feature["type"] == "extrude")
+        .map(|feature| (&feature["operation"], &feature["body_names"]))
+        .collect();
+    let (bar, none) = (json!(["Bar"]), Value::Null);
+    let (new, cut) = (json!("new_body"), json!("cut"));
+    assert_eq!(extrudes, [(&new, &bar), (&cut, &none), (&new, &bar)]);
+}
+
+#[test]
+fn a_join_to_a_body_that_is_gone_makes_it_anew_under_its_name() {
+    let _integration_test = crate::parallel_test();
+    assert_the_bar_is_made_anew(&SolidCraftWriter::new().evaluator(Arc::new(Bars)));
+}
+
+#[test]
+fn solidcraft_makes_a_body_anew_that_a_cut_took_away() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = std::env::var_os("SOLIDCRAFT_CLI") else {
+        eprintln!("skipped: set SOLIDCRAFT_CLI to replay the design in SolidCraft");
+        return;
+    };
+    let writer = SolidCraftWriter::new().verification(Verification::With(cli.into()));
+    assert_the_bar_is_made_anew(&writer);
+}

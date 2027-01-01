@@ -223,6 +223,25 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_finds_the_one_body_that_a_join_made_anew() {
+        let made = |step: &str| {
+            json!({"id": format!("r:{step}"), "output_of": step,
+                "members": [{"kind": "body", "id": "b"}]})
+        };
+        let model = json!({"bodies": [{"id": "b", "name": "Lid"}],
+            "feature_result_topologies": [made("first"), made("again")]});
+        let mut ctx = Context::testing(&model);
+        let again = json!({"id": "again", "definition": {"value": {"value": {"refills": "b"}}}});
+        for step in [json!({"id": "first"}), again] {
+            super::super::extrude::body_names(&step, &mut ctx, "new_body").unwrap();
+        }
+        // The shell states only faces that an extrude made, so it has to be the only body.
+        let selection = json!({"kind": "produced", "value": {"feature": "again"}});
+        let body = target(&json!({"id": "shell"}), &selection, &ctx, &[]);
+        assert_eq!(body, Ok(Some("Lid".to_owned())));
+    }
+
+    #[test]
     fn a_state_that_only_numbers_its_bodies_names_the_shelled_one_unless_two_share_the_name() {
         let block = |n: u64| {
             json!({"id": format!("block{n}"), "ordinal": n, "outputs": [format!("final{n}")],

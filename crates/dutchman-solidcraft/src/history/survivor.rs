@@ -163,7 +163,8 @@ fn in_order(
 }
 
 /// `named` in the order in which the features `earlier` made the bodies. `None` when one of them
-/// is not known to be the whole body of a step: the pieces of a body stand next to it.
+/// is not known to be the whole body of a step: the pieces of a body stand next to it. A name
+/// made twice is that of the later body: the earlier one was gone by then.
 fn by_age(named: &[(String, Part)], earlier: &[Value]) -> Option<Vec<(String, Part)>> {
     let made: Vec<&str> = earlier
         .iter()
@@ -177,7 +178,7 @@ fn by_age(named: &[(String, Part)], earlier: &[Value]) -> Option<Vec<(String, Pa
         .collect();
     let mut placed = named
         .iter()
-        .map(|body| Some((made.iter().position(|name| *name == body.0)?, body.clone())))
+        .map(|body| Some((made.iter().rposition(|name| *name == body.0)?, body.clone())))
         .collect::<Option<Vec<_>>>()?;
     placed.sort_by_key(|(at, _)| *at);
     Some(placed.into_iter().map(|(_, body)| body).collect())
@@ -190,6 +191,21 @@ mod tests {
     use crate::history::made_together::tests::{step, stored, LEFT, RIGHT};
 
     const LOW: &str = "synthetic:low:body#0";
+
+    #[test]
+    fn a_body_made_anew_is_as_old_as_its_last_making() {
+        let made = |name: &str| json!({"operation": "new_body", "body_names": [name]});
+        let named = ["Lid", "Box"].map(|name| (name.to_owned(), Part::Stays));
+        let order = |earlier: &[Value]| -> Vec<String> {
+            let sorted = by_age(&named, earlier).unwrap();
+            sorted.into_iter().map(|(name, _)| name).collect()
+        };
+        assert_eq!(order(&[made("Lid"), made("Box")]), ["Lid", "Box"]);
+        assert_eq!(
+            order(&[made("Lid"), made("Box"), made("Lid")]),
+            ["Box", "Lid"]
+        );
+    }
 
     /// The targets of a join of three blocks, left, right and low, called "Body 1" to "Body 3"
     /// in the order they were made, after which the source holds `after`. A block that moved

@@ -2870,6 +2870,17 @@ pub(super) fn earlier_results(
         if producers.len() > 1 {
             producers.retain(|producer| !held_before(&body, producer, plan));
         }
+        // A join that made the body anew, after a cut took it away, is its maker from then on.
+        let anew = plan
+            .refilled
+            .iter()
+            .filter(|(_, refilled)| **refilled == body)
+            .filter_map(|(step, _)| plan.positions.get(step))
+            .filter(|position| *position < consumer)
+            .max();
+        if let Some(anew) = anew {
+            producers.retain(|producer| plan.positions.get(*producer) >= Some(anew));
+        }
         // One split or pattern can make several bodies, and its result need not list each.
         // The stored states around it can still prove the step where this one first appears.
         if producers.is_empty() {

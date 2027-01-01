@@ -591,10 +591,12 @@ fn may_be_gone(
 }
 
 /// The one step before `source` whose stored result lists `body` and that did not have it
-/// before.
+/// before. A join that made the body anew after a cut took it away is its maker from then on.
 fn maker<'a>(source: &Value, body: &str, ctx: &Context<'a>) -> Option<&'a str> {
     let own = source.get("ordinal").and_then(Value::as_u64)?;
     let mut makers = std::collections::BTreeSet::new();
+    // The place of the last step that made the body anew.
+    let mut anew = 0;
     for state in ctx.arena("feature_result_topologies") {
         let lists = state
             .get("members")
@@ -615,10 +617,13 @@ fn maker<'a>(source: &Value, body: &str, ctx: &Context<'a>) -> Option<&'a str> {
         let Some(row) = ctx.row("features", step) else {
             continue;
         };
-        let earlier = row
+        let Some(ordinal) = row
             .get("ordinal")
             .and_then(Value::as_u64)
-            .is_some_and(|ordinal| ordinal < own);
+            .filter(|ordinal| *ordinal < own)
+        else {
+            continue;
+        };
         // A step's result also lists the bodies it only changed.
         let had_it = ctx.implicit_input_states(row).any(|input| {
             input
@@ -628,11 +633,16 @@ fn maker<'a>(source: &Value, body: &str, ctx: &Context<'a>) -> Option<&'a str> {
                 .flatten()
                 .any(|held| held.as_str() == Some(body))
         });
-        if earlier && !had_it {
-            makers.insert(step);
+        if !had_it {
+            let refills = row.pointer("/definition/value/value/refills");
+            if refills.and_then(Value::as_str) == Some(body) {
+                anew = anew.max(ordinal);
+            }
+            makers.insert((ordinal, step));
         }
     }
-    let first = makers.pop_first()?;
+    makers.retain(|(ordinal, _)| *ordinal >= anew);
+    let (_, first) = makers.pop_first()?;
     makers.is_empty().then_some(first)
 }
 
@@ -3781,6 +3791,27 @@ mod tests {
         assert!(picked(&never, "one")
             .unwrap_err()
             .contains("several bodies"));
+    }
+
+    #[test]
+    fn a_join_that_made_a_body_anew_is_its_maker_from_then_on() {
+        let made = |step: &str| {
+            json!({"id": format!("r:{step}"), "output_of": step,
+                "members": [{"kind": "body", "id": "lid"}]})
+        };
+        let model = |refills: Value| {
+            json!({"features": [{"id": "f:one", "ordinal": 1}, {"id": "f:join", "ordinal": 3,
+                    "definition": {"value": {"value": {"refills": refills}}}}],
+                "feature_result_topologies": [made("f:one"), made("f:join")]})
+        };
+        let (anew, other) = (model(json!("lid")), model(json!("box")));
+        let by = |model: &Value, ordinal: u64| {
+            let ctx = Context::testing(model);
+            maker(&json!({"ordinal": ordinal}), "lid", &ctx).map(str::to_owned)
+        };
+        assert_eq!(by(&anew, 4).as_deref(), Some("f:join"));
+        assert_eq!(by(&anew, 2).as_deref(), Some("f:one"));
+        assert_eq!(by(&other, 4), None);
     }
 
     #[test]
