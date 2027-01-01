@@ -238,6 +238,9 @@ pub(crate) struct History {
     /// The row of the last source feature that builds the geometry the source ends with, whose
     /// result is therefore the source's final shape. `None` when no feature is known to be it.
     pub(crate) last_builder: Option<usize>,
+    /// The rows of the source features that change no body in the file, mapped or not. Kept in
+    /// [`Mapping::references`].
+    pub(crate) idle_rows: BTreeSet<usize>,
 }
 
 /// What a source feature can do to the extent of the bodies before it.
@@ -3692,10 +3695,21 @@ fn map_into(
         });
         let idle = changes_no_body(feature);
         let noted = report.losses().len();
+        // Mapping can change the context and the sketches before the step in place.
+        let mut untouched = idle.then(|| (ctx.clone(), history.features.clone()));
+        if idle {
+            references.idle_rows.insert(out.len());
+        }
+        let given_up = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|_| idle)
+            .and_then(|id| check.given_up(id));
         let judged = operation_kind(feature) == Some("extrude");
         let split = several_sketches::one_sweep_per_part(feature, &ctx);
         let feature = split.as_ref().unwrap_or(feature);
-        let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
+        let mapped = if let Some(reason) = given_up
+            .or_else(|| base::undecoded_wall(feature, source_losses))
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
             .or_else(|| assumed.clone().filter(|_| !judged))
         {
@@ -4276,16 +4290,10 @@ fn map_into(
                         "Left out, because it can't be rebuilt ({reason}) and changes no shape in the file. Later steps go on without it. If you edit an earlier step so that this one would change the shape, SolidCraft won't bring it back; add it there yourself"
                     ),
                 );
-                known.restore(&mut ctx);
-                ctx.profile_unverified = false;
-                ctx.profile_mismatch = false;
-                ctx.final_body = false;
-                ctx.inferred = None;
-                ctx.measured = None;
-                ctx.extra.clear();
-                history.features.truncate(before);
-                ctx.blends.truncate(blends);
-                ctx.terminal_faces.truncate(terminal_faces);
+                if let Some((before_it, preceding)) = untouched.take() {
+                    ctx = before_it;
+                    history.features = preceding;
+                }
                 // It is no step that needs a SolidCraft feature, and does nothing to a body.
                 history.total = history.total.saturating_sub(1);
                 if let Some(growth) = growth.get_mut(position) {
@@ -6380,6 +6388,21 @@ pub(crate) fn leave_out(mapping: &mut Mapping, dropped: &BTreeSet<usize>, reason
     }
     recount(history, &mapping.features);
     discard_reference_sketches(mapping);
+}
+
+/// The step that stops the history after it was mapped, by its source id, and why, when it
+/// changes no body in the file. The history can do without it, but what follows it then has to
+/// be mapped and checked again.
+pub(crate) fn failed_idle_step(mapping: &Mapping) -> Option<(String, String)> {
+    let (row, step) = mapping
+        .features
+        .iter()
+        .enumerate()
+        .find(|(_, step)| step.status == FeatureStatus::Blocked)?;
+    if !mapping.references.idle_rows.contains(&row) {
+        return None;
+    }
+    Some((step.source_id.clone()?, step.reason.clone()?))
 }
 
 /// Keeps the prefix before a failed source feature, plus independently placed sketches, each

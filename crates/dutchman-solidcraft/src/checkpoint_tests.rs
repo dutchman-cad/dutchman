@@ -1598,6 +1598,7 @@ fn a_flange_search_evaluates_the_original_once() {
         stored: &stored,
         search: None,
         rejected: None,
+        given_up: Default::default(),
         choices: Default::default(),
         clock: Default::default(),
         readings: Default::default(),

@@ -1464,6 +1464,7 @@ impl SolidCraftWriter {
             stored: &stored,
             search: None,
             rejected: None,
+            given_up: Default::default(),
             choices: Default::default(),
             clock: Default::default(),
             rebuilds: Default::default(),
@@ -3675,6 +3676,8 @@ impl SolidCraftWriter {
     /// Maps, proves and checks `model`'s history. An extrude that names only its sketch is
     /// written with every profile of it; when the check rejects that step, the profiles it takes
     /// are measured ([`history::infer::whole_sketch`]) and the history is built again with them.
+    /// It is also built again without a step that changes no body in the file, when the check
+    /// rejected that step.
     /// A design whose check passes, and one that stops elsewhere, is built once. The measuring
     /// and the rebuilds share one [`history::infer::whole_sketch::Clock`]; when it runs out, the
     /// result so far, with its refusal, stands.
@@ -3699,6 +3702,7 @@ impl SolidCraftWriter {
             stored,
             search: None,
             rejected: None,
+            given_up: Default::default(),
             choices: Default::default(),
             clock: Default::default(),
             rebuilds: Default::default(),
@@ -3710,25 +3714,46 @@ impl SolidCraftWriter {
             return Err(Error::Encode("the history was not built".to_owned()));
         };
         for _ in 0..MAX_MEASURED_SKETCHES {
-            let Some(step) = rejected.take() else { break };
-            if history::infer::Host::sketch_time(&mut host).is_zero() {
+            if let Some(step) = rejected.take() {
+                if history::infer::Host::sketch_time(&mut host).is_zero() {
+                    break;
+                }
+                let row = step.row;
+                let measured =
+                    self.build_history_once(&mut host, Some(step), losses, part, evaluator)?;
+                // The profiles matched at their own step. Unless that keeps the step in the whole
+                // history too, the first result and its refusal stand.
+                if let Some((again, next)) = measured.filter(|(again, _)| {
+                    again.mapping.result.is_ok()
+                        && again
+                            .mapping
+                            .features
+                            .get(row)
+                            .is_some_and(|feature| feature.status == FeatureStatus::Mapped)
+                }) {
+                    (built, rejected) = (again, next);
+                    continue;
+                }
+            }
+            // A step that changes no body in the file is given up only once nothing else keeps it.
+            let Some((feature, why)) = history::failed_idle_step(&built.mapping) else {
+                break;
+            };
+            if host.given_up.contains_key(&feature)
+                || history::infer::Host::sketch_time(&mut host).is_zero()
+            {
                 break;
             }
-            let row = step.row;
+            host.given_up.insert(feature, why);
             let Some((again, next)) =
-                self.build_history_once(&mut host, Some(step), losses, part, evaluator)?
+                self.build_history_once(&mut host, None, losses, part, evaluator)?
             else {
                 break;
             };
-            // The profiles matched at their own step. Unless that keeps the step in the whole
-            // history too, the first result and its refusal stand.
-            let keeps = again.mapping.result.is_ok()
-                && again
-                    .mapping
-                    .features
-                    .get(row)
-                    .is_some_and(|feature| feature.status == FeatureStatus::Mapped);
-            if !keeps {
+            // Without the step the history has to get further, or the first result stands.
+            if again.mapping.result.is_err()
+                || steps_before_a_stop(&again.mapping) <= steps_before_a_stop(&built.mapping)
+            {
                 break;
             }
             (built, rejected) = (again, next);
@@ -4077,6 +4102,9 @@ pub(crate) struct Measuring<'a, 'p> {
     pub(crate) search: Option<(SolidCraftWriter, std::sync::Arc<evaluator::Budgeted>)>,
     /// The step to measure in this pass, because the check rejected its whole sketch.
     rejected: Option<RejectedStep>,
+    /// The steps that change no body in the file and failed a check in an earlier pass, by source
+    /// feature id, each with why.
+    given_up: std::collections::BTreeMap<String, String>,
     /// The profiles measured so far, by source feature id.
     choices: std::collections::BTreeMap<String, history::infer::whole_sketch::Choice>,
     /// The time that measuring them has left.
@@ -4117,6 +4145,10 @@ impl history::infer::Host for Measuring<'_, '_> {
             .as_ref()
             .filter(|step| step.feature == feature)
             .map(|step| Retry::Measure(Box::new(step.before.clone())))
+    }
+
+    fn given_up(&mut self, feature: &str) -> Option<String> {
+        self.given_up.get(feature).cloned()
     }
 
     fn sketch_time(&mut self) -> Duration {

@@ -124,6 +124,12 @@ pub(crate) trait Host {
         None
     }
 
+    /// Why this source feature id, a step that changes no body in the file, is not to be written:
+    /// an earlier pass over the same design wrote it, and it failed a check.
+    fn given_up(&mut self, _feature: &str) -> Option<String> {
+        None
+    }
+
     /// The time left for measuring which profiles the extrudes of this design take.
     fn sketch_time(&mut self) -> Duration {
         MEASURE_BUDGET

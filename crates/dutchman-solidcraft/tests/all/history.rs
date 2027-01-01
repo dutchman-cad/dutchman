@@ -3171,6 +3171,81 @@ fn a_cut_that_changes_no_body_is_left_out_only_where_it_cannot_be_rebuilt() {
     }
 }
 
+/// A coil moves its tilted profile sketch in place before it is refused. Where the step is left
+/// out, the sketch has to be back where the file has it.
+#[test]
+fn a_step_left_out_leaves_the_sketches_before_it_as_they_were() {
+    let _integration_test = crate::parallel_test();
+    let mut model = helical_history(|coil| coil["op"] = json!("cut"));
+    let mut wire = unshared_value(&model.ir).unwrap();
+    wire["model"]["features"][1]["outputs"] = json!([]);
+    // A block of a sketch of its own after the coil, which had nothing to cut.
+    let block: Value = serde_json::from_str(
+        &cube_wire_with_history(10.0, first_profile(), None)["model"]
+            .to_string()
+            .replace("sketch-entity#", "sketch-entity#9")
+            .replace(SKETCH, "f3d:model:sketch#9")
+            .replace("f3d:model:feature#1", "f3d:model:feature#8")
+            .replace("f3d:model:feature#2", "f3d:model:feature#9"),
+    )
+    .unwrap();
+    for arena in ["sketches", "sketch_entities", "features"] {
+        let mut rows = block[arena].as_array().unwrap().clone();
+        for row in &mut rows {
+            if let Some(ordinal) = row.get("ordinal").and_then(Value::as_u64) {
+                row["ordinal"] = json!(ordinal + 2);
+            }
+        }
+        wire["model"][arena].as_array_mut().unwrap().extend(rows);
+    }
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    // No body before the coil and none after it.
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    let timeline = wire["design"]["scopes"][0]["roots"][0].clone();
+    let nothing = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+    let state = |n: u32, at: Value| {
+        json!({"id": format!("test:design:evaluation#{n}"), "scope": scope, "status": "current",
+            "of": {"kind": "state", "value": at},
+            "content": {"base": {"kind": "empty"}, "delta": {"records": nothing, "removed": [],
+                "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
+    };
+    wire["design"]["evaluations"] = json!([
+        state(1, json!({"kind": "start", "value": timeline})),
+        state(
+            2,
+            json!({"kind": "after", "value": {"kind": "feature", "value": "f3d:model:feature#2"}})
+        ),
+    ]);
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_25_1));
+    let (document, report) = convert(&model, &writer);
+    let coil = &report.outcome().unwrap().features[1];
+    assert_eq!(
+        coil.status,
+        dutchman_core::FeatureStatus::LeftOut,
+        "{report:?}"
+    );
+    let note = report
+        .losses()
+        .iter()
+        .find(|loss| loss.code.as_deref() == Some("history/idle-step-left-out"))
+        .unwrap();
+    assert!(
+        note.detail
+            .contains("no earlier feature in the history builds one"),
+        "{note:?}"
+    );
+    // Nothing is said of a profile that was not moved after all.
+    assert_eq!(coil_profile_notes(&report), 0, "{report:?}");
+    let plane = &document["features"][0]["plane"]["plane"];
+    let across = plane["y_dir"][1].as_f64().unwrap();
+    assert!((across.abs() - 0.0793266968436579).abs() < 1e-9, "{plane}");
+}
+
 #[test]
 fn an_unused_joint_origin_does_not_stop_later_body_history() {
     let _integration_test = crate::parallel_test();

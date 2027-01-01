@@ -857,6 +857,7 @@ mod history_tests {
             growth: Vec::new(),
             marker: None,
             last_builder: None,
+            idle_rows: Default::default(),
             stop: None,
             other_timelines: false,
             replayed_bodies: None,

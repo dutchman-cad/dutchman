@@ -333,6 +333,54 @@ fn a_file_with_a_stored_state_is_checked_against_that() {
     );
 }
 
+/// The last step takes one square, as the others do, so no step rests on an assumption.
+fn take_one_square(wire: &mut Value, last: usize) {
+    let second = format!("#{last}1");
+    let loops = &mut wire["design"]["sketches"][last - 1]["loops"];
+    loops.as_array_mut().unwrap().truncate(1);
+    wire["design"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entity| !entity["id"].as_str().unwrap().contains(&second));
+}
+
+/// The second of three steps changes nothing in the file, but cuts in the replay.
+#[test]
+fn a_step_that_changes_nothing_and_fails_its_check_is_left_out_and_the_rest_checked_again() {
+    let _integration_test = crate::parallel_test();
+    let mut model = part(&[false, true, true], true);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    take_one_square(&mut wire, 3);
+    let states = wire["design"]["evaluations"].as_array_mut().unwrap();
+    let mut second = states[0].clone();
+    second["id"] = json!("test:design:evaluation#2");
+    second["of"]["value"]["value"]["value"] = json!(feature_id(2));
+    states.push(second);
+    let text = wire
+        .to_string()
+        .replace("test:design:feature#", "f3d:design:feature#");
+    let source = model.ir.source.clone();
+    *model.ir = dutchman_core::ir_wire::from_str(&text).unwrap();
+    model.ir.source = source;
+    let host = |last: f64| Blocks {
+        original: vec![("One", 0.0, last)],
+        replay: |live| {
+            let height = match (live.contains(&2), live.contains(&3)) {
+                (true, _) => 8.0,
+                (false, true) => 5.0,
+                (false, false) => 10.0,
+            };
+            vec![("A", 0.0, height)]
+        },
+    };
+    let (steps, _, why) = converted(&model, host(5.0));
+    assert_eq!(steps, [Mapped, FeatureStatus::LeftOut, Mapped], "{why:?}");
+    assert_eq!(why[1], "changes no geometry in the source");
+    // The step after it is no more certain for that: here it doesn't give the finished shape.
+    let (steps, _, why) = converted(&model, host(6.0));
+    assert_eq!(steps, [Mapped, FeatureStatus::LeftOut, Blocked], "{why:?}");
+}
+
 /// `count` steps, each an extrude, where the state stored after the first can't confirm it:
 /// the reader left bodies out of the states.
 fn unsettled(
@@ -352,13 +400,7 @@ fn unsettled(
         "value": {"kind": "circle", "center": xyz(5.0, 5.0, 5.0), "axis": xyz(0.0, 0.0, 1.0),
             "ref_direction": xyz(1.0, 0.0, 0.0), "radius": 1.0}}}),
     );
-    let second = format!("#{count}1");
-    let loops = &mut wire["design"]["sketches"][count - 1]["loops"];
-    loops.as_array_mut().unwrap().truncate(1);
-    wire["design"]["sketch_entities"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|entity| !entity["id"].as_str().unwrap().contains(&second));
+    take_one_square(&mut wire, count);
     let source = model.ir.source.clone();
     *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model.ir.source = source;

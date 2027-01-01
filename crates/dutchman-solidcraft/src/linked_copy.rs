@@ -68,6 +68,7 @@ impl SolidCraftWriter {
                 stored,
                 search: None,
                 rejected: None,
+                given_up: Default::default(),
                 choices: Default::default(),
                 clock: Default::default(),
                 readings: Default::default(),
