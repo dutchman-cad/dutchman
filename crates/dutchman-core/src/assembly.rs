@@ -6272,7 +6272,7 @@ fn slice(
         // The sketches of other components that the part holds.
         let mut borrowed: Vec<BorrowedSketch<'_>> = Vec::new();
         // How the places the components have now put what `owner` holds into the part.
-        let present = |owner: Option<&str>| match owner.and_then(&inside) {
+        let present = |owner: Option<&str>| match owner.and_then(inside) {
             Some(within) => Some(inverse(&within)),
             None => here
                 .zip(owner.map_or(Some(IDENTITY), world))
