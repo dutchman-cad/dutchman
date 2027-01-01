@@ -53809,13 +53809,35 @@ fn chamfer_beside_a_part_of_the_same_name(
         let (_, nests) = based_cube_changed_later_fixture(true);
         wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
         wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
-        with_chamfer.ir = common::legacy::from_str(&wire.to_string()).unwrap().into();
+        let ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        // The part is a design that the opened one inserts, with its member key in every id.
+        // cadmpeg ends the id of an extrude with the scope record its losses name.
+        let wire = serde_json::to_value(&ir).unwrap().to_string();
+        let wire = wire
+            .replace("f3d:model:feature#2", "f3d:model:feature#2:Extrude1:217")
+            .replace("f3d:model:", "f3d:linked@model:")
+            .replace("synthetic:cube:", "f3d:linked@cube:");
+        with_chamfer.ir = dutchman_core::ir_wire::from_str(&wire).unwrap().into();
     }
     let mut model = assembly_of_histories();
     let parts = &mut model.assembly.as_mut().unwrap().parts;
     parts[chamfered].ir = with_chamfer.ir;
     if neighbor == BaseBody::Imported {
         parts[1 - chamfered].ir = cadmpeg_ir::examples::unit_cube().unwrap().into();
+    }
+    if own == BaseBody::Imported {
+        let file = Some("pair.f3z".to_owned());
+        parts[chamfered].ir.fragment = true;
+        parts[chamfered].source_file.clone_from(&file);
+        let definition = json!({"id": "f3d:xref:product-definition#linked",
+            "label": parts[chamfered].name, "storage": {"kind": "embedded"},
+            "bom_properties": {}, "bodies": [], "occurrences": [], "instance_bodies": []});
+        model.source_file = file;
+        model
+            .ir
+            .model
+            .product_definitions
+            .push(serde_json::from_value(definition).unwrap());
     }
     model
 }
@@ -53835,11 +53857,16 @@ fn a_chamfer_stays_on_its_own_part_beside_a_body_of_the_same_name() {
                 let mut decoded = Report::default();
                 if own == Imported {
                     // How the decode of a linked design says that a profile's sketch is absent.
+                    let code = "f3d/feature.extrude-profile-sketch-absent";
                     decoded.push_coded(
                         Severity::Degraded,
-                        "source",
-                        "f3d/feature.extrude-profile-sketch-absent",
-                        format!("xref {name}: Profile sketch absent"),
+                        code,
+                        code,
+                        format!(
+                            "xref {name}: Profile selection record 220 of Extrude scope record \
+                             217 has a chain record that names no Sketch, and the profile stays \
+                             native."
+                        ),
                     );
                 }
                 for (document, _, report) in assert_same_bodies_after(&model, &decoded, &case) {
