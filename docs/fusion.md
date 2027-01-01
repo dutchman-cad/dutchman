@@ -934,6 +934,9 @@ is not known, the font's nominal height is used with a degraded note, and a step
 letters is refused. See [Feature by feature](history.md#feature-by-feature) for the steps that
 can take letters.
 
+Mirrored letters are set unmirrored at the same place with a degraded note, and a step that takes
+them is refused.
+
 A text whose height or words follow a parameter is kept with the values it has now. Words that
 follow a parameter stay fixed in SolidCraft, and the report says so.
 

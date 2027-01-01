@@ -402,6 +402,15 @@ impl Sketches<'_> {
                 differs = Some(note);
             }
         }
+        if content
+            .get("mirror")
+            .is_some_and(|mirror| !mirror.is_null())
+        {
+            let note =
+                "its letters are mirrored in the source, but are set unmirrored in the same place";
+            notes.push(note);
+            differs = Some(note);
+        }
         if let Some(filled) = content.get("filled").filter(|value| !value.is_null()) {
             if payload(filled).as_bool() != Some(true) {
                 let note = "its letters are outlines without an inside, but are set filled";
