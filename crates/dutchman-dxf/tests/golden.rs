@@ -231,7 +231,8 @@ fn plain_dimensions_show_the_same_numbers_at_the_same_places() {
             let mut texts: Vec<_> = entities
                 .iter()
                 .filter(|entity| entity.kind == "TEXT")
-                .map(outline)
+                // A text inside a dimension's drawing takes the layer of the dimension.
+                .map(|entity| outline(entity).replacen(&format!(" {} ", layer(entity)), " ", 1))
                 .collect();
             texts.sort();
             texts
