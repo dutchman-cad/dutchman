@@ -20,6 +20,8 @@
 //! # Ok::<(), dutchman_module::Error>(())
 //! ```
 
+mod additional;
+pub use additional::*;
 mod blend;
 mod body;
 mod hole;

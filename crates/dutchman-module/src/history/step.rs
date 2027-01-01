@@ -53,6 +53,15 @@ pub struct Step {
     pub makes: Option<Vec<Id>>,
     /// What it does.
     pub operation: Operation,
+    /// The source record for `shape_after`. Missing and null stay distinct.
+    #[serde(default)]
+    pub shape_after: crate::Field<serde_json::Value>,
+    /// The source record for `shape_after_bodies`. Missing and null stay distinct.
+    #[serde(default)]
+    pub shape_after_bodies: crate::Field<serde_json::Value>,
+    /// The source record for `shape_after_reason`. Missing and null stay distinct.
+    #[serde(default)]
+    pub shape_after_reason: crate::Field<serde_json::Value>,
 }
 
 kinds! {
@@ -163,6 +172,42 @@ kinds! {
         StoredShape = "stored_shape",
         /// The step changes no shape, such as a folder or a joint.
         NoShape(NoShape) = "no_shape",
+        /// thin extrude two walls.
+        ThinExtrudeTwoWalls(super::additional::ThinExtrudeTwoWalls) = "thin_extrude_two_walls",
+        /// draft sets.
+        DraftSets(super::additional::DraftSets) = "draft_sets",
+        /// hole with exit.
+        HoleWithExit(super::additional::HoleWithExit) = "hole_with_exit",
+        /// hole both sides.
+        HoleBothSides(super::additional::HoleBothSides) = "hole_both_sides",
+        /// sheet from solid.
+        SheetFromSolid(super::additional::SheetFromSolid) = "sheet_from_solid",
+        /// sheet partial flange.
+        SheetPartialFlange(super::additional::SheetPartialFlange) = "sheet_partial_flange",
+        /// sheet mitered flange.
+        SheetMiteredFlange(super::additional::SheetMiteredFlange) = "sheet_mitered_flange",
+        /// sheet profile flange.
+        SheetProfileFlange(super::additional::SheetProfileFlange) = "sheet_profile_flange",
+        /// sheet fold.
+        SheetFold(super::additional::SheetFold) = "sheet_fold",
+        /// sheet rip.
+        SheetRip(super::additional::SheetRip) = "sheet_rip",
+        /// sheet corner seam.
+        SheetCornerSeam(super::additional::SheetCornerSeam) = "sheet_corner_seam",
+        /// split and keep.
+        SplitAndKeep(super::additional::SplitAndKeep) = "split_and_keep",
+        /// move bodies in order.
+        MoveBodiesInOrder(super::additional::MoveBodiesInOrder) = "move_bodies_in_order",
+        /// scale bodies.
+        ScaleBodies(super::additional::ScaleBodies) = "scale_bodies",
+        /// conical coil.
+        ConicalCoil(super::additional::ConicalCoil) = "conical_coil",
+        /// spiral coil.
+        SpiralCoil(super::additional::SpiralCoil) = "spiral_coil",
+        /// conical helical sweep.
+        ConicalHelicalSweep(super::additional::ConicalHelicalSweep) = "conical_helical_sweep",
+        /// spiral sweep.
+        SpiralSweep(super::additional::SpiralSweep) = "spiral_sweep",
         /// Dutchman can't describe the step yet.
         Unread(UnreadStep) = "unread",
     }
@@ -198,6 +243,24 @@ impl Operation {
                 "This module does not know this kind of step yet ({}).",
                 unknown.kind
             )),
+            Self::ThinExtrudeTwoWalls(_) => Some("This module preserves this operation but does not interpret its geometry yet (thin_extrude_two_walls).".to_owned()),
+            Self::DraftSets(_) => Some("This module preserves this operation but does not interpret its geometry yet (draft_sets).".to_owned()),
+            Self::HoleWithExit(_) => Some("This module preserves this operation but does not interpret its geometry yet (hole_with_exit).".to_owned()),
+            Self::HoleBothSides(_) => Some("This module preserves this operation but does not interpret its geometry yet (hole_both_sides).".to_owned()),
+            Self::SheetFromSolid(_) => Some("This module preserves this operation but does not interpret its geometry yet (sheet_from_solid).".to_owned()),
+            Self::SheetPartialFlange(_) => Some("This module preserves this operation but does not interpret its geometry yet (sheet_partial_flange).".to_owned()),
+            Self::SheetMiteredFlange(_) => Some("This module preserves this operation but does not interpret its geometry yet (sheet_mitered_flange).".to_owned()),
+            Self::SheetProfileFlange(_) => Some("This module preserves this operation but does not interpret its geometry yet (sheet_profile_flange).".to_owned()),
+            Self::SheetFold(_) => Some("This module preserves this operation but does not interpret its geometry yet (sheet_fold).".to_owned()),
+            Self::SheetRip(_) => Some("This module preserves this operation but does not interpret its geometry yet (sheet_rip).".to_owned()),
+            Self::SheetCornerSeam(_) => Some("This module preserves this operation but does not interpret its geometry yet (sheet_corner_seam).".to_owned()),
+            Self::SplitAndKeep(_) => Some("This module preserves this operation but does not interpret its geometry yet (split_and_keep).".to_owned()),
+            Self::MoveBodiesInOrder(_) => Some("This module preserves this operation but does not interpret its geometry yet (move_bodies_in_order).".to_owned()),
+            Self::ScaleBodies(_) => Some("This module preserves this operation but does not interpret its geometry yet (scale_bodies).".to_owned()),
+            Self::ConicalCoil(_) => Some("This module preserves this operation but does not interpret its geometry yet (conical_coil).".to_owned()),
+            Self::SpiralCoil(_) => Some("This module preserves this operation but does not interpret its geometry yet (spiral_coil).".to_owned()),
+            Self::ConicalHelicalSweep(_) => Some("This module preserves this operation but does not interpret its geometry yet (conical_helical_sweep).".to_owned()),
+            Self::SpiralSweep(_) => Some("This module preserves this operation but does not interpret its geometry yet (spiral_sweep).".to_owned()),
             Self::SweepsTogether(together) => together.sweeps.iter().find_map(Self::unread_reason),
             _ => self.unknown_part().map(|part| {
                 format!(

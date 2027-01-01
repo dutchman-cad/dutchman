@@ -69,18 +69,38 @@ pub struct SketchCurve {
     pub construction: Option<bool>,
     /// What it is.
     pub shape: SketchShape,
+    /// The source record for `text`. Missing and null stay distinct.
+    pub text: crate::Field<serde_json::Value>,
+    /// The source record for `derived`. Missing and null stay distinct.
+    pub derived: crate::Field<serde_json::Value>,
+    /// The source record for `offset`. Missing and null stay distinct.
+    pub offset: crate::Field<serde_json::Value>,
+    /// The source record for `offset_of`. Missing and null stay distinct.
+    pub offset_of: crate::Field<serde_json::Value>,
 }
 
 impl<'de> Deserialize<'de> for SketchCurve {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         struct Beside {
+            #[serde(default)]
+            text: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            derived: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            offset: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            offset_of: crate::Field<serde_json::Value>,
             id: Id,
             #[serde(deserialize_with = "nullable")]
             construction: Option<bool>,
         }
         let (beside, shape): (Beside, SketchShape) = both(deserializer)?;
         Ok(Self {
+            text: beside.text,
+            derived: beside.derived,
+            offset: beside.offset,
+            offset_of: beside.offset_of,
             id: beside.id,
             construction: beside.construction,
             shape,
@@ -103,6 +123,8 @@ kinds! {
     SketchShape, "a sketch curve", "kind" {
         /// A point.
         Point(PointAt<Vec2>) = "point",
+        /// Text placed in the sketch.
+        Text(SketchText) = "text",
         /// A straight line between two points.
         Line(Line<Vec2>) = "line",
         /// A line without ends.
@@ -369,12 +391,16 @@ pub struct SketchCurve3d {
     pub derived: Option<Derived>,
     /// What it is.
     pub shape: Curve,
+    /// The source record for `derived`. Missing and null stay distinct.
+    pub derived: crate::Field<serde_json::Value>,
 }
 
 impl<'de> Deserialize<'de> for SketchCurve3d {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         struct Beside {
+            #[serde(default)]
+            derived: crate::Field<serde_json::Value>,
             id: Id,
             #[serde(deserialize_with = "nullable")]
             construction: Option<bool>,
@@ -384,6 +410,7 @@ impl<'de> Deserialize<'de> for SketchCurve3d {
         }
         let (beside, shape): (Beside, Curve) = both(deserializer)?;
         Ok(Self {
+            derived: beside.derived,
             id: beside.id,
             construction: beside.construction,
             roles: beside.roles,
@@ -601,6 +628,38 @@ kinds! {
         ParallelToDirection = "parallel_to_direction",
         /// A constraint Dutchman could not describe. [`Constraint::source_kind`] is a label for it.
         Unread = "unread",
+        /// The source states `equal_distance`.
+        EqualDistance = "equal_distance",
+        /// The source states `fixed_length`.
+        FixedLength = "fixed_length",
+        /// The source states `fixed_angle`.
+        FixedAngle = "fixed_angle",
+        /// The source states `distance_along`.
+        DistanceAlong = "distance_along",
+        /// The source states `doubled_distance`.
+        DoubledDistance = "doubled_distance",
+        /// The source states `major_radius`.
+        MajorRadius = "major_radius",
+        /// The source states `minor_radius`.
+        MinorRadius = "minor_radius",
+        /// The source states `arc_angle`.
+        ArcAngle = "arc_angle",
+        /// The source states `angle_at_point`.
+        AngleAtPoint = "angle_at_point",
+        /// The source states `offset`.
+        Offset = "offset",
+        /// The source states `linear_pattern`.
+        LinearPattern = "linear_pattern",
+        /// The source states `circular_pattern`.
+        CircularPattern = "circular_pattern",
+        /// The source states `polygon`.
+        Polygon = "polygon",
+        /// The source states `slot`.
+        Slot = "slot",
+        /// The source states `pierce`.
+        Pierce = "pierce",
+        /// The source states `pole_weight`.
+        PoleWeight = "pole_weight",
     }
 }
 
@@ -635,12 +694,76 @@ pub struct Constraint {
     pub active: Option<bool>,
     /// A label for logs on one that is `unread`. It can change.
     pub source_kind: Option<String>,
+    /// The source record for `not_read`. Missing and null stay distinct.
+    pub not_read: crate::Field<serde_json::Value>,
+    /// The source record for `contact`. Missing and null stay distinct.
+    pub contact: crate::Field<serde_json::Value>,
+    /// The source record for `along`. Missing and null stay distinct.
+    pub along: crate::Field<serde_json::Value>,
+    /// The source record for `sector`. Missing and null stay distinct.
+    pub sector: crate::Field<serde_json::Value>,
+    /// The source record for `pairs`. Missing and null stay distinct.
+    pub pairs: crate::Field<serde_json::Value>,
+    /// The source record for `runs`. Missing and null stay distinct.
+    pub runs: crate::Field<serde_json::Value>,
+    /// The source record for `instances`. Missing and null stay distinct.
+    pub instances: crate::Field<serde_json::Value>,
+    /// The source record for `center`. Missing and null stay distinct.
+    pub center: crate::Field<serde_json::Value>,
+    /// The source record for `circle`. Missing and null stay distinct.
+    pub circle: crate::Field<serde_json::Value>,
+    /// The source record for `circle_touches`. Missing and null stay distinct.
+    pub circle_touches: crate::Field<serde_json::Value>,
+    /// The source record for `slot`. Missing and null stay distinct.
+    pub slot: crate::Field<serde_json::Value>,
+    /// The source record for `centers`. Missing and null stay distinct.
+    pub centers: crate::Field<serde_json::Value>,
+    /// The source record for `pole`. Missing and null stay distinct.
+    pub pole: crate::Field<serde_json::Value>,
+    /// The source record for `weight`. Missing and null stay distinct.
+    pub weight: crate::Field<serde_json::Value>,
+    /// The source record for `reason`. Missing and null stay distinct.
+    pub reason: crate::Field<serde_json::Value>,
+    /// The source record for `source_values`. Missing and null stay distinct.
+    pub source_values: crate::Field<serde_json::Value>,
 }
 
 impl<'de> Deserialize<'de> for Constraint {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         struct Beside {
+            #[serde(default)]
+            not_read: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            contact: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            along: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            sector: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            pairs: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            runs: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            instances: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            center: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            circle: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            circle_touches: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            slot: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            centers: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            pole: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            weight: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            reason: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            source_values: crate::Field<serde_json::Value>,
             id: Id,
             name: Option<String>,
             on: Vec<Operand>,
@@ -652,6 +775,22 @@ impl<'de> Deserialize<'de> for Constraint {
         }
         let (beside, kind): (Beside, ConstraintKind) = both(deserializer)?;
         Ok(Self {
+            not_read: beside.not_read,
+            contact: beside.contact,
+            along: beside.along,
+            sector: beside.sector,
+            pairs: beside.pairs,
+            runs: beside.runs,
+            instances: beside.instances,
+            center: beside.center,
+            circle: beside.circle,
+            circle_touches: beside.circle_touches,
+            slot: beside.slot,
+            centers: beside.centers,
+            pole: beside.pole,
+            weight: beside.weight,
+            reason: beside.reason,
+            source_values: beside.source_values,
             id: beside.id,
             name: beside.name,
             kind,
@@ -706,4 +845,35 @@ words! {
         /// Dutchman could not read what it is.
         Unread = "unread",
     }
+}
+
+/// Text placed in a flat sketch. Unstated style fields remain null.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct SketchText {
+    /// The words in the source.
+    pub says: String,
+    /// The placement point.
+    pub at: Vec2,
+    /// The rotation in radians.
+    pub angle: f64,
+    /// The font name, or null when unstated.
+    #[serde(deserialize_with = "nullable")]
+    pub font: Option<String>,
+    /// The height in millimeters.
+    pub height: f64,
+    /// The font weight, or null when unstated.
+    #[serde(deserialize_with = "nullable")]
+    pub weight: Option<f64>,
+    /// Whether the letters are italic, or null when unstated.
+    #[serde(deserialize_with = "nullable")]
+    pub italic: Option<bool>,
+    /// The width factor, or null when unstated.
+    #[serde(deserialize_with = "nullable")]
+    pub width_factor: Option<f64>,
+    /// Horizontal alignment, including an unknown source word.
+    #[serde(deserialize_with = "nullable")]
+    pub horizontal: Option<String>,
+    /// Vertical alignment, including an unknown source word.
+    #[serde(deserialize_with = "nullable")]
+    pub vertical: Option<String>,
 }

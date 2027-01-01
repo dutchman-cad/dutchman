@@ -153,6 +153,24 @@ fn describe(history: &History, step: &Step) -> Result<Option<String>, Error> {
         Operation::Point(at) => format!("point at {}", point(at.at)),
         Operation::StoredShape => "a shape without steps".to_owned(),
         Operation::NoShape(step) => format!("changes no shape ({})", step.source_kind),
+        Operation::ThinExtrudeTwoWalls(_) => return Ok(None), // Leaves out thin extrude two walls.
+        Operation::DraftSets(_) => return Ok(None), // Leaves out draft sets.
+        Operation::HoleWithExit(_) => return Ok(None), // Leaves out hole with exit.
+        Operation::HoleBothSides(_) => return Ok(None), // Leaves out hole both sides.
+        Operation::SheetFromSolid(_) => return Ok(None), // Leaves out sheet from solid.
+        Operation::SheetPartialFlange(_) => return Ok(None), // Leaves out sheet partial flange.
+        Operation::SheetMiteredFlange(_) => return Ok(None), // Leaves out sheet mitered flange.
+        Operation::SheetProfileFlange(_) => return Ok(None), // Leaves out sheet profile flange.
+        Operation::SheetFold(_) => return Ok(None), // Leaves out sheet fold.
+        Operation::SheetRip(_) => return Ok(None), // Leaves out sheet rip.
+        Operation::SheetCornerSeam(_) => return Ok(None), // Leaves out sheet corner seam.
+        Operation::SplitAndKeep(_) => return Ok(None), // Leaves out split and keep.
+        Operation::MoveBodiesInOrder(_) => return Ok(None), // Leaves out move bodies in order.
+        Operation::ScaleBodies(_) => return Ok(None), // Leaves out scale bodies.
+        Operation::ConicalCoil(_) => return Ok(None), // Leaves out conical coil.
+        Operation::SpiralCoil(_) => return Ok(None), // Leaves out spiral coil.
+        Operation::ConicalHelicalSweep(_) => return Ok(None), // Leaves out conical helical sweep.
+        Operation::SpiralSweep(_) => return Ok(None), // Leaves out spiral sweep.
         _ => return Ok(None),
     }))
 }
@@ -413,6 +431,9 @@ fn profile_words(history: &History, profile: &Profile) -> Result<String, Error> 
         Profile::Areas(_) | Profile::Boundaries(_) => {}
         Profile::Curves(open) => {
             return Ok(format!(", from {} curves of a sketch", open.curves.len()));
+        }
+        Profile::Curves3d(open) => {
+            return Ok(format!(", from {} curves of a 3D sketch", open.curves.len()));
         }
         Profile::Faces(picked) => {
             return Ok(format!(", from {}", picked_faces(&picked.faces)));

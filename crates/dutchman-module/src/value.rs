@@ -185,6 +185,11 @@ macro_rules! kinds {
         }
 
         impl $name {
+            /// Whether this crate has a record for this kind.
+            pub fn knows_kind(word: &str) -> bool {
+                matches!(word, $( $word )|+)
+            }
+
             /// The word the document uses for this kind.
             #[allow(clippy::unneeded_struct_pattern)] // One arm fits kinds with and without fields.
             pub fn kind(&self) -> &str {

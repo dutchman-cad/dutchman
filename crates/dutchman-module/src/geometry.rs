@@ -202,7 +202,7 @@ impl SketchShape {
             Self::Parabola(parabola) => Some((parabola.from, parabola.to)),
             Self::Hyperbola(hyperbola) => Some((hyperbola.from, hyperbola.to)),
             Self::Spline(spline) => spline.range(),
-            Self::Point(_) | Self::InfiniteLine(_) | Self::Unread(_) | Self::Unknown(_) => None,
+            Self::Point(_) | Self::InfiniteLine(_) | Self::Text(_) | Self::Unread(_) | Self::Unknown(_) => None,
         }
     }
 
@@ -261,7 +261,7 @@ impl SketchShape {
                 hyperbola.minor_radius * t.sinh(),
             ),
             Self::Spline(spline) => return spline.point_at(t),
-            Self::Unread(_) | Self::Unknown(_) => return None,
+            Self::Text(_) | Self::Unread(_) | Self::Unknown(_) => return None,
         };
         finite(point)
     }
@@ -458,6 +458,7 @@ impl Profile {
             Self::Areas(profile) => Some(&profile.sketch),
             Self::Boundaries(profile) => Some(&profile.sketch),
             Self::Curves(profile) => Some(&profile.sketch),
+            Self::Curves3d(profile) => Some(&profile.sketch),
             Self::Faces(_) | Self::Unknown(_) => None,
         }
     }
@@ -501,7 +502,7 @@ impl Profile {
                 });
                 Some(rings.collect())
             }
-            Self::Curves(_) | Self::Faces(_) | Self::Unknown(_) => None,
+            Self::Curves(_) | Self::Faces(_) | Self::Curves3d(_) | Self::Unknown(_) => None,
         }
     }
 }

@@ -72,3 +72,9 @@ and `dutchman module export` makes one from a file of yours.
 
 This crate needs only `serde` and `serde_json`. It is licensed under Apache-2.0, like the rest of
 Dutchman.
+
+A module must not print anything else to standard output. Write diagnostics to standard error.
+
+New operation records preserve fields that have no dedicated Rust type as JSON.
+Missing and null values stay distinct in these fields. These records are not yet
+recipes the crate can interpret, so reports cannot claim them as mapped.

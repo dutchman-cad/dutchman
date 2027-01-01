@@ -1,0 +1,617 @@
+[
+  {
+    "profile": {
+      "kind": "areas",
+      "sketch": "synthetic",
+      "areas": []
+    },
+    "direction": [
+      1,
+      1,
+      1
+    ],
+    "start": {
+      "kind": "profile"
+    },
+    "first": {
+      "kind": "distance",
+      "distance": {
+        "value": 1,
+        "unit": "mm"
+      }
+    },
+    "second": {
+      "kind": "distance",
+      "distance": {
+        "value": 1,
+        "unit": "mm"
+      }
+    },
+    "walls": {
+      "first": {
+        "thickness": {
+          "kind": "one_side",
+          "side": "inside",
+          "thickness": {
+            "value": 1,
+            "unit": "mm"
+          }
+        },
+        "ends": null,
+        "corners": null
+      },
+      "second": {
+        "thickness": {
+          "kind": "one_side",
+          "side": "inside",
+          "thickness": {
+            "value": 1,
+            "unit": "mm"
+          }
+        },
+        "ends": null,
+        "corners": null
+      }
+    },
+    "effect": {
+      "result": "new_body"
+    },
+    "kind": "thin_extrude_two_walls"
+  },
+  {
+    "sets": [
+      {
+        "faces": [
+          {
+            "of": "face",
+            "known": "no",
+            "reason": "The synthetic source does not identify the face."
+          }
+        ],
+        "angle": {
+          "kind": "one",
+          "angle": {
+            "value": 1,
+            "unit": "mm"
+          }
+        }
+      }
+    ],
+    "neutral": null,
+    "pull": [
+      1,
+      1,
+      1
+    ],
+    "kind": "draft_sets"
+  },
+  {
+    "kind": "hole_with_exit",
+    "places": [],
+    "end": {
+      "kind": "through_all"
+    },
+    "exit": {
+      "kind": "countersink",
+      "diameter": {
+        "value": 3,
+        "unit": "mm"
+      },
+      "depth": {
+        "value": 1,
+        "unit": "mm"
+      }
+    },
+    "effect": {
+      "result": "new_body"
+    }
+  },
+  {
+    "kind": "hole_both_sides",
+    "places": [],
+    "end": {
+      "kind": "through_all"
+    },
+    "other_end": {
+      "kind": "through_all"
+    },
+    "effect": {
+      "result": "new_body"
+    }
+  },
+  {
+    "body": {
+      "stated": "all"
+    },
+    "fixed_face": {
+      "of": "face",
+      "known": "no",
+      "reason": "The synthetic source does not identify the face."
+    },
+    "thickness": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "bend_radius": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "relief": null,
+    "keeps_solid": false,
+    "kind": "sheet_from_solid"
+  },
+  {
+    "edges": [
+      {
+        "of": "face",
+        "known": "no",
+        "reason": "The synthetic source does not identify the face."
+      }
+    ],
+    "height": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "height_from": "outer_sharp",
+    "angle": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "bend_radius": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "bend_position": "material_inside",
+    "thickness": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "k_factor": 1,
+    "spans": [
+      {
+        "ends": [
+          {
+            "at": [
+              1,
+              1,
+              1
+            ],
+            "setback": {
+              "value": 1,
+              "unit": "mm"
+            }
+          },
+          {
+            "at": [
+              1,
+              1,
+              1
+            ],
+            "setback": {
+              "value": 1,
+              "unit": "mm"
+            }
+          }
+        ]
+      }
+    ],
+    "relief": null,
+    "kind": "sheet_partial_flange"
+  },
+  {
+    "edges": [
+      {
+        "of": "face",
+        "known": "no",
+        "reason": "The synthetic source does not identify the face."
+      },
+      {
+        "of": "face",
+        "known": "no",
+        "reason": "The synthetic source does not identify the face."
+      }
+    ],
+    "height": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "height_from": "outer_sharp",
+    "angle": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "bend_radius": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "bend_position": "material_inside",
+    "thickness": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "k_factor": 1,
+    "miter": {
+      "gap": {
+        "value": 1,
+        "unit": "mm"
+      },
+      "relief": null,
+      "corners": [
+        {
+          "edges": [
+            1,
+            1
+          ],
+          "at": [
+            1,
+            1,
+            1
+          ],
+          "angle": {
+            "value": 1,
+            "unit": "mm"
+          }
+        }
+      ]
+    },
+    "kind": "sheet_mitered_flange"
+  },
+  {
+    "profile": {
+      "kind": "areas",
+      "sketch": "synthetic",
+      "areas": []
+    },
+    "normal": [
+      1,
+      1,
+      1
+    ],
+    "run": {
+      "kind": "extruded",
+      "direction": [
+        1,
+        1,
+        1
+      ],
+      "first": {
+        "kind": "distance",
+        "distance": {
+          "value": 1,
+          "unit": "mm"
+        }
+      }
+    },
+    "thickness": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "side": {
+      "side": "left",
+      "walk": "as_listed"
+    },
+    "bend_radius": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "corner_radii": [],
+    "k_factor": 1,
+    "relief": null,
+    "kind": "sheet_profile_flange"
+  },
+  {
+    "line": {
+      "sketch": "synthetic",
+      "curve": "synthetic"
+    },
+    "stays": "left",
+    "turn": {
+      "kind": "angle",
+      "angle": {
+        "value": 1,
+        "unit": "mm"
+      }
+    },
+    "radius": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "radius_side": "inside",
+    "zone": "moving_side",
+    "line_face": "inner",
+    "k_factor": 1,
+    "kind": "sheet_fold"
+  },
+  {
+    "cut": {
+      "kind": "faces",
+      "faces": [
+        {
+          "of": "face",
+          "known": "no",
+          "reason": "The synthetic source does not identify the face."
+        }
+      ]
+    },
+    "kind": "sheet_rip"
+  },
+  {
+    "corners": [
+      {
+        "edges": [
+          {
+            "of": "face",
+            "known": "no",
+            "reason": "The synthetic source does not identify the face."
+          },
+          {
+            "of": "face",
+            "known": "no",
+            "reason": "The synthetic source does not identify the face."
+          }
+        ]
+      }
+    ],
+    "seam": {
+      "gap": {
+        "value": 1,
+        "unit": "mm"
+      },
+      "kind": "butt"
+    },
+    "relief": null,
+    "kind": "sheet_corner_seam"
+  },
+  {
+    "kind": "split_and_keep",
+    "bodies": {
+      "stated": "all"
+    },
+    "tool": {
+      "kind": "plane",
+      "step": "synthetic"
+    },
+    "tool_extended": false,
+    "kept": {
+      "kind": "side",
+      "toward": [
+        1,
+        1,
+        1
+      ]
+    }
+  },
+  {
+    "bodies": {
+      "stated": "all"
+    },
+    "copy": false,
+    "motions": [
+      {
+        "kind": "translate",
+        "direction": [
+          1,
+          1,
+          1
+        ],
+        "distance": {
+          "value": 1,
+          "unit": "mm"
+        }
+      }
+    ],
+    "kind": "move_bodies_in_order"
+  },
+  {
+    "kind": "scale_bodies",
+    "bodies": {
+      "stated": "all"
+    },
+    "copy": false,
+    "about": [
+      1,
+      1,
+      1
+    ],
+    "scale": {
+      "kind": "uniform",
+      "factor": {
+        "value": 2
+      }
+    }
+  },
+  {
+    "kind": "conical_coil",
+    "axis": {
+      "through": [
+        1,
+        1,
+        1
+      ],
+      "direction": [
+        1,
+        1,
+        1
+      ]
+    },
+    "start_direction": [
+      1,
+      1,
+      1
+    ],
+    "diameter": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "pitch": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "height": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "turns": {
+      "value": 1
+    },
+    "stated": [
+      "pitch",
+      "pitch"
+    ],
+    "radius_per_turn": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "taper": {
+      "kind": "per_turn"
+    },
+    "hand": "right",
+    "section": {
+      "kind": "circle",
+      "diameter": {
+        "value": 1,
+        "unit": "mm"
+      }
+    },
+    "section_plane": "through_axis",
+    "section_placement": "inside",
+    "effect": {
+      "result": "new_body"
+    }
+  },
+  {
+    "kind": "spiral_coil",
+    "axis": {
+      "through": [
+        1,
+        1,
+        1
+      ],
+      "direction": [
+        1,
+        1,
+        1
+      ]
+    },
+    "start_direction": [
+      1,
+      1,
+      1
+    ],
+    "diameter": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "radius_per_turn": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "turns": {
+      "value": 1
+    },
+    "end_radius": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "stated": [
+      "radius_per_turn",
+      "radius_per_turn"
+    ],
+    "hand": "right",
+    "section": {
+      "kind": "circle",
+      "diameter": {
+        "value": 1,
+        "unit": "mm"
+      }
+    },
+    "section_plane": "through_axis",
+    "section_placement": "inside",
+    "effect": {
+      "result": "new_body"
+    }
+  },
+  {
+    "kind": "conical_helical_sweep",
+    "profile": {
+      "kind": "areas",
+      "sketch": "synthetic",
+      "areas": []
+    },
+    "axis": {
+      "through": [
+        1,
+        1,
+        1
+      ],
+      "direction": [
+        1,
+        1,
+        1
+      ]
+    },
+    "pitch": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "height": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "turns": {
+      "value": 1
+    },
+    "stated": [
+      "pitch",
+      "pitch"
+    ],
+    "radius_per_turn": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "taper": {
+      "kind": "per_turn"
+    },
+    "orientation": "not_stated",
+    "hand": "right",
+    "effect": {
+      "result": "new_body"
+    }
+  },
+  {
+    "kind": "spiral_sweep",
+    "profile": {
+      "kind": "areas",
+      "sketch": "synthetic",
+      "areas": []
+    },
+    "axis": {
+      "through": [
+        1,
+        1,
+        1
+      ],
+      "direction": [
+        1,
+        1,
+        1
+      ]
+    },
+    "radius_per_turn": {
+      "value": 1,
+      "unit": "mm"
+    },
+    "turns": {
+      "value": 1
+    },
+    "stated": [
+      "radius_per_turn",
+      "radius_per_turn"
+    ],
+    "orientation": "not_stated",
+    "hand": "right",
+    "effect": {
+      "result": "new_body"
+    }
+  }
+]

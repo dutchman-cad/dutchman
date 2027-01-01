@@ -69,6 +69,8 @@ kinds! {
         Boundaries(BoundariesProfile) = "boundaries",
         /// Single curves the source picked. Closing them is up to you.
         Curves(SketchCurves) = "curves",
+        /// Curves in a stated plane of a 3D sketch.
+        Curves3d(Curves3dProfile) = "curves_3d",
         /// Faces of the body instead of a sketch.
         Faces(Faces) = "faces",
     }
@@ -157,4 +159,15 @@ pub struct SketchCurves {
 pub struct Faces {
     /// The faces, each with how well it is known.
     pub faces: Vec<Pick>,
+}
+
+/// Curves of a 3D sketch, in the plane the source states.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Curves3dProfile {
+    /// The sketch id.
+    pub sketch: Id,
+    /// The curve ids.
+    pub curves: Vec<Id>,
+    /// The stated profile plane.
+    pub plane: crate::Frame,
 }

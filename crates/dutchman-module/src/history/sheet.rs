@@ -37,6 +37,9 @@ pub struct SheetBase {
     /// The id of its rule in [`History::sheet_rules`](super::History::sheet_rules). The step's own
     /// values win over the rule's.
     pub rule: Option<Id>,
+    /// The source record for `source_options`. Missing and null stay distinct.
+    #[serde(default)]
+    pub source_options: crate::Field<serde_json::Value>,
 }
 
 words! {
@@ -91,6 +94,9 @@ pub struct SheetEdgeFlange {
     pub k_factor: Option<f64>,
     /// The id of its rule.
     pub rule: Option<Id>,
+    /// The source record for `corners`. Missing and null stay distinct.
+    #[serde(default)]
+    pub corners: crate::Field<serde_json::Value>,
 }
 
 words! {

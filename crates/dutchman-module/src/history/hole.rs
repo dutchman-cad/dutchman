@@ -39,6 +39,9 @@ pub struct Hole {
     pub thread_spec: Option<ThreadSpec>,
     /// Which bodies it cuts.
     pub effect: Effect,
+    /// The source record for `start_plane`. Missing and null stay distinct.
+    #[serde(default)]
+    pub start_plane: crate::Field<serde_json::Value>,
 }
 
 impl Hole {

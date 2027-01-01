@@ -63,12 +63,32 @@ pub struct Body {
     pub material: Option<BodyMaterial>,
     /// Whether the source shows it.
     pub visible: Option<bool>,
+    /// The source record for `instance_colors`. Missing and null stay distinct.
+    pub instance_colors: crate::Field<serde_json::Value>,
+    /// The source record for `surface_properties`. Missing and null stay distinct.
+    pub surface_properties: crate::Field<serde_json::Value>,
+    /// The source record for `instance_materials`. Missing and null stay distinct.
+    pub instance_materials: crate::Field<serde_json::Value>,
+    /// The source record for `earlier_colors`. Missing and null stay distinct.
+    pub earlier_colors: crate::Field<serde_json::Value>,
+    /// The source record for `earlier_materials`. Missing and null stay distinct.
+    pub earlier_materials: crate::Field<serde_json::Value>,
 }
 
 impl<'de> Deserialize<'de> for Body {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         struct Beside {
+            #[serde(default)]
+            instance_materials: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            earlier_colors: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            earlier_materials: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            instance_colors: crate::Field<serde_json::Value>,
+            #[serde(default)]
+            surface_properties: crate::Field<serde_json::Value>,
             id: Id,
             name: Option<String>,
             step: Option<Id>,
@@ -81,6 +101,11 @@ impl<'de> Deserialize<'de> for Body {
         }
         let (beside, kind): (Beside, BodyKind) = both(deserializer)?;
         Ok(Self {
+            instance_materials: beside.instance_materials,
+            earlier_colors: beside.earlier_colors,
+            earlier_materials: beside.earlier_materials,
+            instance_colors: beside.instance_colors,
+            surface_properties: beside.surface_properties,
             id: beside.id,
             name: beside.name,
             kind,

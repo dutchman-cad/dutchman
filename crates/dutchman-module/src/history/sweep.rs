@@ -18,6 +18,8 @@ kinds! {
     Path, "a path", "kind" {
         /// Curves of a sketch.
         Curves(CurvePath) = "curves",
+        /// Curves of a 3D sketch.
+        Curves3d(CurvePath) = "curves_3d",
         /// Picked edges of the stored shape.
         Edges(EdgePath) = "edges",
     }
@@ -40,6 +42,12 @@ pub struct CurvePath {
     pub curves: Vec<Id>,
     /// Which way the path runs.
     pub path_direction: PathDirection,
+    /// The source record for `order`. Missing and null stay distinct.
+    #[serde(default)]
+    pub order: crate::Field<serde_json::Value>,
+    /// The source record for `path_start`. Missing and null stay distinct.
+    #[serde(default)]
+    pub path_start: crate::Field<serde_json::Value>,
 }
 
 /// A path of picked edges.
@@ -56,6 +64,12 @@ pub struct EdgePath {
     pub edges: Vec<Pick>,
     /// Which way the path runs.
     pub path_direction: PathDirection,
+    /// The source record for `order`. Missing and null stay distinct.
+    #[serde(default)]
+    pub order: crate::Field<serde_json::Value>,
+    /// The source record for `path_start`. Missing and null stay distinct.
+    #[serde(default)]
+    pub path_start: crate::Field<serde_json::Value>,
 }
 
 /// How much of a path a sweep covers.
