@@ -9858,6 +9858,32 @@ fn settings_panel_height_is_the_same_before_and_after_a_module_check() {
     }
 }
 
+/// "Open with" in a file manager starts the app with the files, or sends them to its window.
+#[test]
+fn files_given_at_the_start_are_added_once() {
+    let work = tempfile::tempdir().unwrap();
+    let design = work.path().join("cube.f3d");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &design).unwrap();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 800.0))
+        .build_eframe(|cc| {
+            let mut app = test_app(cc);
+            app.open_path(design.clone(), &cc.egui_ctx);
+            app
+        });
+    h.run_steps(8);
+    assert_eq!(h.state().inputs_for_test(), std::slice::from_ref(&design));
+    let (sent, inbox) = std::sync::mpsc::channel();
+    h.state_mut().set_design_inbox(inbox);
+    let second = work.path().join("second.f3d");
+    std::fs::copy(&design, &second).unwrap();
+    for path in [&design, &second] {
+        sent.send(path.clone()).unwrap();
+    }
+    h.run_steps(8);
+    assert_eq!(h.state().inputs_for_test(), [design, second]);
+}
+
 #[cfg(feature = "test-support")]
 #[test]
 #[ignore = "renders settings update screenshots"]

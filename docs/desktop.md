@@ -78,6 +78,9 @@ shows its own.
 
 ## Paste files and links
 
+On Linux, **Open with** > **Dutchman Convert** in your file manager adds the files you picked, to the
+window that is open if there is one. So does `dutchman-gui part.f3d folder`.
+
 With no text field focused, press ⌘V on macOS or Ctrl+V on Windows/Linux anywhere
 in the main window. The line under the buttons that add designs, **Drop, or paste files or links**,
 is the reminder. Dutchman handles these clipboard contents in order:
