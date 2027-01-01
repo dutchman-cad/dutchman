@@ -218,6 +218,24 @@ pub(super) fn project(
                         }
                         tool.clone()
                     }
+                    Some("sketch_line") => {
+                        let line = payload(tool)
+                            .as_str()
+                            .ok_or("its splitting line is not resolved")?;
+                        let sketch = sketches
+                            .sketch_of(line)
+                            .ok_or("the sketch of its splitting line was not read")?;
+                        let carrier = super::ops::carrier(sketch, feature, plan, sketches)?;
+                        // As for a datum: a sketch that the part took over is its own by now.
+                        if plan.component(carrier) != plan.component(feature) {
+                            return Err(
+                                "splitting by a sketch line of another component is not supported yet"
+                                    .into(),
+                            );
+                        }
+                        dependencies.push(carrier.to_owned());
+                        json!({"kind":"sketch_line","value":{"sketch":sketch,"line":line}})
+                    }
                     Some("body") => match selection(Some(payload(tool))) {
                         Ok(bodies) => {
                             json!({"kind":"body","value":{"kind":"bodies","value":bodies}})
@@ -1799,7 +1817,10 @@ fn normalize_unread(operation: &Value) -> Result<Value, String> {
     }
     let mut row = normalize(&stated).map_err(|_| refusal())?;
     if kind(&row) != Some("split_body")
-        || row.pointer("/value/tool/kind").and_then(Value::as_str) == Some("sketch")
+        || matches!(
+            row.pointer("/value/tool/kind").and_then(Value::as_str),
+            Some("sketch" | "sketch_line")
+        )
     {
         return Err(refusal());
     }
@@ -2281,6 +2302,17 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         .and_then(selection_kind)
         .and_then(Value::as_str)
         .ok_or("its splitting tool kind is missing")?;
+    if tool_kind == "sketch_entity" && label == "split_body" {
+        let line = extended_sketch_line(mode, tools, selection, tool_picks)?;
+        // As for a plane tool: a trim states no kept pieces.
+        if pieces.is_none() {
+            return Err("which pieces its split keeps is not read".into());
+        }
+        return Ok(
+            json!({"kind":label,"value":{"targets":targets,"pieces":"all",
+            "tool":{"kind":"sketch_line","value":line}}}),
+        );
+    }
     let tool = match tool_kind {
         "body" => json!({"kind":"body","value":selection}),
         // An unresolved native tool may be faces: keep it, so the writer names the native
@@ -2306,9 +2338,6 @@ fn normalize(operation: &Value) -> Result<Value, String> {
             json!({"kind":"sketch","value":sketches.first()})
         }
         _ if label == "split_face" => json!({"kind":"unsupported"}),
-        "sketch_entity" => {
-            return Err("splitting a body by sketch curves is not supported yet, only by planes and flat faces; the final shape is kept".into())
-        }
         _ => return Err("its splitting tool is not supported yet".into()),
     };
     // A projected split states no extension, so its method is what stops it.
@@ -2360,6 +2389,42 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         }
     }
     Ok(json!({"kind":label,"value":mapped}))
+}
+
+/// The one sketch curve that splits a body along its sketch's normal, extended past its ends.
+/// A straight one then cuts as the plane through it does; the mapper checks that it is straight.
+fn extended_sketch_line<'a>(
+    mode: &Value,
+    tools: &Value,
+    selection: &Value,
+    picks: &'a [Value],
+) -> Result<&'a str, String> {
+    let [pick] = picks else {
+        return Err("splitting a body by sketch curves is not supported yet, only by one straight line, planes and flat faces; the final shape is kept".into());
+    };
+    super::ops::refuse_stated(pick, &["target", "native"], &[])?;
+    if selection.get("at") != Some(&json!({"kind":"input"})) {
+        return Err("its splitting line is not selected at input".into());
+    }
+    if mode.get("method") != Some(&json!({"kind":"project","value":{"kind":"sketch_normal"}})) {
+        return Err("its split method is not supported yet".into());
+    }
+    match tools.get("extend") {
+        Some(extend) if extend == &json!({"kind":"extended"}) => {}
+        // A line that ends inside the body may cut less than its plane does.
+        Some(extend) if extend == &json!({"kind":"off"}) => {
+            return Err("splitting a body by a sketch line with \"Extend Splitting Tool\" off is not supported yet; turn it on in Fusion and convert again. The final shape is kept".into())
+        }
+        _ => {
+            return Err(
+                "its \"Extend Splitting Tool\" setting is not supported yet: it is not read as on or off"
+                    .into(),
+            )
+        }
+    }
+    pick.pointer("/target/value")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "its splitting line is not resolved".into())
 }
 
 /// Why a body split by `tool` with "Extend Splitting Tool" on stops.

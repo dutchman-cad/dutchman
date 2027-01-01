@@ -2119,10 +2119,6 @@ fn body_by_id(source: &Value, selection: &Value, ctx: &Context) -> Option<String
 fn sketch_line_plane(sketch: &str, ctx: &Context) -> Result<([f64; 3], [f64; 3]), String> {
     const LINE: &str =
         "splitting a body by a sketch that is not one straight line is not supported yet";
-    let mapped = ctx
-        .sketches
-        .get(sketch)
-        .ok_or("its splitting sketch is not an earlier mapped sketch")?;
     let mut curves = ctx.arena("sketch_entities").iter().filter(|entity| {
         entity.get("sketch").and_then(Value::as_str) == Some(sketch)
             && entity.get("construction").and_then(Value::as_bool) != Some(true)
@@ -2131,33 +2127,100 @@ fn sketch_line_plane(sketch: &str, ctx: &Context) -> Result<([f64; 3], [f64; 3])
                 None | Some("point")
             )
     });
+    if !ctx.sketches.contains_key(sketch) {
+        return Err("its splitting sketch is not an earlier mapped sketch".to_owned());
+    }
     let (Some(entity), None) = (curves.next(), curves.next()) else {
         return Err(LINE.to_owned());
     };
-    let curve = entity
-        .get("id")
-        .and_then(Value::as_str)
-        .and_then(|id| mapped.curve(id))
+    let line = entity.get("id").and_then(Value::as_str).ok_or(LINE)?;
+    line_plane(sketch, line, ctx, LINE)
+}
+
+/// The plane the curve `line` of a sketch sweeps along the sketch's normal, as a point on it and
+/// its unit normal. `other` is the reason when the curve is not one straight line.
+fn line_plane(
+    sketch: &str,
+    line: &str,
+    ctx: &Context,
+    other: &str,
+) -> Result<([f64; 3], [f64; 3]), String> {
+    let mapped = ctx
+        .sketches
+        .get(sketch)
+        .ok_or("its splitting sketch is not an earlier mapped sketch")?;
+    let curve = mapped
+        .curve(line)
         .filter(|curve| curve.kind == "line" && curve.pieces.is_empty())
-        .ok_or(LINE)?;
+        .ok_or(other)?;
     let end = |index: Option<usize>| {
         index
             .and_then(|index| mapped.points.get(index))
             .map(|(_, at)| *at)
     };
-    let ([u0, v0], [u1, v1]) = end(curve.start)
+    let (start, end) = end(curve.start)
         .zip(end(curve.end))
         .ok_or("its splitting line is not placed")?;
-    let ([ox, oy, oz], [xx, xy, xz], [yx, yy, yz]) = (mapped.origin, mapped.x_dir, mapped.y_dir);
-    let origin = [
-        ox + u0 * xx + v0 * yx,
-        oy + u0 * xy + v0 * yy,
-        oz + u0 * xz + v0 * yz,
-    ];
-    let (du, dv) = (u1 - u0, v1 - v0);
+    let origin = mapped.world(start);
+    let ([xx, xy, xz], [yx, yy, yz]) = (mapped.x_dir, mapped.y_dir);
+    let (du, dv) = (end[0] - start[0], end[1] - start[1]);
     let along = [du * xx + dv * yx, du * xy + dv * yy, du * xz + dv * yz];
     let normal = unit(cross(along, mapped.normal)).ok_or("its splitting line has no length")?;
     Ok((origin, normal))
+}
+
+/// The plane of a splitting tool given as one sketch line, extended past its ends. The line is
+/// where the finished design has it, which need not be where it was when it split the body: only
+/// the shapes stored before and after the split show that this plane is the one that cut.
+fn stored_line_plane(
+    source: &Value,
+    selection: &Value,
+    tool: &Value,
+    ctx: &Context,
+) -> Result<([f64; 3], [f64; 3]), String> {
+    if !crate::VersionGate::StoredResultSplit.supported(ctx.target_version) {
+        return Err(format!(
+            "splitting a body by a sketch line needs SolidCraft 0.69 or newer (target {})",
+            ctx.target_version.minor()
+        ));
+    }
+    let stated = |key: &str| tool.get(key).and_then(Value::as_str);
+    let (sketch, line) = stated("sketch")
+        .zip(stated("line"))
+        .ok_or("its splitting line is not resolved")?;
+    let (origin, normal) = line_plane(
+        sketch,
+        line,
+        ctx,
+        "splitting a body by a sketch curve that is not a straight line is not supported yet; the final shape is kept",
+    )?;
+    let cut = source
+        .get("id")
+        .and_then(Value::as_str)
+        .zip(selected_id(selection))
+        .and_then(|(own, body)| ctx.states()?.pieces_of(own, body).ok())
+        .is_some_and(|pieces| {
+            pieces
+                .iter()
+                .all(|piece| has_face_on(piece, origin, normal))
+        });
+    if !cut || stored_halves(source, selection, origin, normal, ctx).is_none() {
+        return Err("the shapes stored before and after it do not show two pieces that meet at its sketch line, so where it cuts is not certain; this is not supported yet, and the final shape is kept".to_owned());
+    }
+    Ok((origin, normal))
+}
+
+/// Whether a stored piece has a flat face on the plane.
+fn has_face_on(
+    piece: &dutchman_core::design_history::states::StoredPiece,
+    origin: [f64; 3],
+    normal: [f64; 3],
+) -> bool {
+    piece.flat_faces.iter().any(|(at, facing)| {
+        let off = [at[0] - origin[0], at[1] - origin[1], at[2] - origin[2]];
+        dot(off, normal).abs() <= ON_PLANE
+            && unit(*facing).is_some_and(|facing| dot(facing, normal).abs() >= 1.0 - 1e-9)
+    })
 }
 
 /// The ids of the two pieces the source stores right after a split, the one the plane's normal
@@ -2364,12 +2427,7 @@ fn split_by_stored_result(
         .map_err(|why| unproven(&why))?;
     let (mut front, mut behind) = (Vec::new(), Vec::new());
     for piece in &pieces {
-        let on_plane = piece.flat_faces.iter().any(|(at, facing)| {
-            let off = [at[0] - origin[0], at[1] - origin[1], at[2] - origin[2]];
-            dot(off, normal).abs() <= ON_PLANE
-                && unit(*facing).is_some_and(|facing| dot(facing, normal).abs() >= 1.0 - 1e-9)
-        });
-        if !on_plane {
+        if !has_face_on(piece, origin, normal) {
             return Err(unproven("a piece has no flat face on the splitting plane"));
         }
         match side_of(&piece.vertices, origin, normal) {
@@ -2571,6 +2629,12 @@ fn split_body(
     let extend = definition.get("extend").and_then(Value::as_bool) == Some(true);
     let (origin, normal) = match tool.get("kind").and_then(Value::as_str) {
         Some("plane") => plane_tool(tool, ctx, "splitting plane")?,
+        Some("sketch_line") => stored_line_plane(
+            source,
+            selection,
+            tool.get("value").unwrap_or(&Value::Null),
+            ctx,
+        )?,
         Some("faces") => face_tool(
             source,
             tool.get("value").unwrap_or(&Value::Null),
@@ -2988,6 +3052,93 @@ mod tests {
             &mut ctx,
         );
         (out, removed, unnamed)
+    }
+
+    /// A split of the cube of [`stored_split`] by a sketch line on X = 0 that is only 2 mm long.
+    fn split_by_line(
+        source: &dutchman_core::Model,
+        kind: &'static str,
+        version: crate::SolidCraftVersion,
+    ) -> Result<Value, String> {
+        use super::super::sketch::{Curve, Mapped, Shape};
+        let split_id = "test:design:feature#2";
+        let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
+        let input = states.input_topology(split_id).unwrap();
+        let targets = json!({"kind": "historical", "value": {
+            "state": input["id"], "bodies": ["synthetic:cube:body#0"]}});
+        let model = json!({"bodies": [{"id": "synthetic:cube:body#0", "name": null}],
+            "feature_input_topologies": [input]});
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(source);
+        ctx.target_version = version;
+        ctx.named_bodies
+            .push(("synthetic:cube:body#0".into(), "Block".into()));
+        let curve = Curve {
+            pieces: Vec::new(),
+            index: 0,
+            id: "l1".into(),
+            kind,
+            start: Some(0),
+            end: Some(1),
+            center: None,
+        };
+        ctx.sketches.insert(
+            "sketch".into(),
+            Mapped {
+                feature: 7,
+                normal: [0.0, 0.0, 1.0],
+                origin: [0.0; 3],
+                x_dir: [1.0, 0.0, 0.0],
+                y_dir: [0.0, 1.0, 0.0],
+                points: vec![("p1".into(), [0.0, 4.0]), ("p2".into(), [0.0, 2.0])],
+                point_displacement: 0.0,
+                shapes: [("line".to_owned(), Shape::Curve(curve))].into(),
+            },
+        );
+        let definition = json!({"pieces": "all", "targets": targets,
+            "tool": {"kind": "sketch_line", "value": {"sketch": "sketch", "line": "line"}}});
+        let row = json!({"id": split_id, "name": "Split", "outputs": []});
+        split(&row, &definition, &mut ctx)
+    }
+
+    #[test]
+    fn a_short_sketch_line_splits_by_its_plane_where_the_stored_pieces_meet_on_it() {
+        let newest = crate::SolidCraftVersion::V0_69_0;
+        let out = split_by_line(&stored_split(-10.0, &[0.0]), "line", newest).unwrap();
+        assert_eq!(out["type"], "split");
+        assert_eq!(out["body"], "Block");
+        let plane = &out["plane"]["plane"];
+        assert_eq!(plane["origin"][0], json!(0.0));
+        // Both plane axes lie in X = 0.
+        for axis in ["x_dir", "y_dir"] {
+            assert!(plane[axis][0].as_f64().unwrap().abs() < 1e-12, "{out}");
+        }
+    }
+
+    #[test]
+    fn a_sketch_line_the_stored_pieces_do_not_meet_on_splits_nothing() {
+        let newest = crate::SolidCraftVersion::V0_69_0;
+        for (kept, others) in [
+            // The cut lies beside the line, as when the sketch moved after the split.
+            (-10.15, vec![-0.15]),
+            // The pieces leave a gap on both sides of the line, or on one.
+            (-50.0, vec![50.0]),
+            (-10.0, vec![50.0]),
+            // Another piece, and no cut at all.
+            (-10.0, vec![0.0, 20.0]),
+            (-10.0, vec![]),
+        ] {
+            let why = split_by_line(&stored_split(kept, &others), "line", newest).unwrap_err();
+            assert!(
+                why.contains("do not show two pieces"),
+                "{kept} {others:?}: {why}"
+            );
+        }
+        let source = stored_split(-10.0, &[0.0]);
+        let why = split_by_line(&source, "arc", newest).unwrap_err();
+        assert!(why.contains("not a straight line"), "{why}");
+        let why = split_by_line(&source, "line", crate::SolidCraftVersion::V0_68_0).unwrap_err();
+        assert!(why.contains("needs SolidCraft 0.69"), "{why}");
     }
 
     /// Boxes 10 mm deep and high, each (id prefix, where it starts along X, its length there, where

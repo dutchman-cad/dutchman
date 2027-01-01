@@ -186,27 +186,60 @@ fn a_stored_transform_result_only_confirms_the_steps() {
     assert!(motion(&value).unwrap_err().contains("disagree"));
 }
 
-#[test]
-fn a_body_split_by_sketch_curves_names_its_tool() {
-    let line = |id: &str| {
-        json!({"target":{"kind":"sketch_entity","value":id},
-        "native":{"codec":"f3d","value":{"kind":"integers","value":[4]}}})
-    };
-    let why = normalize(
-        &json!({"kind":"split","value":{"native_options":{},"source_settings":{},
+/// A Fusion body split by sketch curves along their sketch's normal, keeping every piece.
+fn split_by_sketch_lines(lines: &[&str], extend: &str) -> Value {
+    let picks: Vec<Value> = lines
+        .iter()
+        .map(|id| {
+            json!({"target":{"kind":"sketch_entity","value":id},
+                "native":{"codec":"f3d","value":{"kind":"integers","value":[4]}}})
+        })
+        .collect();
+    json!({"kind":"split","value":{"native_options":{},"source_settings":{},
         "mode":{"kind":"by_tools",
             "targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
                 "target":{"kind":"native","value":{}},
                 "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
                 "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}},
-            "tools":{"kind":"geometry","extend":{"kind":"off"},
-                "tools":{"at":{"kind":"input"},"picks":{"kind":"named",
-                    "value":[line("test:sketch:line#1"), line("test:sketch:line#2")]}}},
+            "tools":{"kind":"geometry","extend":{"kind":extend},
+                "tools":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}},
             "method":{"kind":"project","value":{"kind":"sketch_normal"}},
-            "kept":{"kind":"all","value":{"form":"bodies"}}}}}),
-    )
-    .unwrap_err();
-    assert!(why.contains("by sketch curves"), "{why}");
+            "kept":{"kind":"all","value":{"form":"bodies"}}}}})
+}
+
+#[test]
+fn a_body_split_by_several_sketch_curves_names_its_tool() {
+    for extend in ["off", "extended"] {
+        let lines = ["test:sketch:line#1", "test:sketch:line#2"];
+        let why = normalize(&split_by_sketch_lines(&lines, extend)).unwrap_err();
+        assert!(why.contains("by sketch curves"), "{why}");
+        assert!(why.contains("the final shape is kept"), "{why}");
+    }
+}
+
+#[test]
+fn a_body_split_by_one_extended_sketch_line_keeps_the_line() {
+    let line = "test:sketch:line#1";
+    let extended = split_by_sketch_lines(&[line], "extended");
+    let row = normalize(&extended).unwrap();
+    assert_eq!(row["kind"], "split_body");
+    assert_eq!(
+        row["value"]["tool"],
+        json!({"kind":"sketch_line","value":line})
+    );
+    assert_eq!(row["value"]["pieces"], "all");
+
+    // Off, the line may end inside the body, where its plane would cut on.
+    let off = normalize(&split_by_sketch_lines(&[line], "off")).unwrap_err();
+    assert!(off.contains("Extend Splitting Tool"), "{off}");
+    // Another method, and kept pieces that are not stated.
+    let mut method = extended.clone();
+    method["value"]["mode"]["method"] = json!({"kind":"intersect"});
+    assert!(normalize(&method).unwrap_err().contains("split method"));
+    let mut kept = extended;
+    let mode = kept["value"]["mode"].as_object_mut().unwrap();
+    mode.remove("kept");
+    assert!(normalize(&kept).unwrap_err().contains("which pieces"));
 }
 
 #[test]

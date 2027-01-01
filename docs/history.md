@@ -744,9 +744,13 @@ off, SolidCraft has to confirm the history unless two stored pieces with flat si
 the faces reach across the body. A target body that the source names only by a surface of one of
 its faces is that face's body. With the setting on, a Split Body by flat
 faces on one plane splits by that whole plane, as Fusion's extended faces do, however many pieces
-it leaves. With the setting on, a curved face, faces on several planes, a surface body, or a sketch
-as the tool stops the Split with a named reason, and the final shape is kept. A split by a surface
-body or a sketch, a trim, or a split whose kept pieces the source doesn't state is not supported
+it leaves. With the setting on, one straight sketch line splits by the plane through
+the line along its sketch's normal, when the shapes stored before and after the Split show two
+pieces that meet on that plane. A line that lies elsewhere, as when its sketch or the body moved
+later, stops the Split with a reason. This needs SolidCraft 0.69 or newer. With the setting on, a
+curved face, faces on several planes, a surface body, or any other sketch tool stops the Split
+with a named reason, and the final shape is kept. A split by a surface body, by several sketch
+curves or a curved one, a trim, or a split whose kept pieces the source doesn't state is not supported
 yet. Curved or noncoplanar tools, incomplete input selections, and
 final-body face selections receive specific refusal reasons; conversion keeps the original
 geometry.
