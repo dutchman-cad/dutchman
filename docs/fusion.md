@@ -49,7 +49,8 @@ from the face, and outlines with curves other than lines, arcs, and circles can'
 this way.
 An extrude of several flat faces that share edges, such as triangles of a converted mesh, is
 written with one sketch of the outline they have together. SolidCraft's replay must still have
-each picked face with its own edges. Connected faces around an opening, and drafted extrudes of
+each picked face with its own edges. At most 64 faces can be picked for one profile. Connected
+faces around an opening or with an outline that meets itself at a point, and drafted extrudes of
 connected faces, are not supported yet.
 Newer cadmpeg versions read more kinds of steps, and say where they only assumed how: which region
 of its sketch a step uses, which way an extrude or revolve runs, where it ends or how it tapers,
@@ -753,8 +754,9 @@ not a line or circular arc, a boundary that does not close or is not flat, an in
 without edge geometry for the face, a direction of its own, unresolved object ends or starts, and
 an extrude that re-applies to a base body cadmpeg gives only as the design ends (where the face's
 outward side is not the one it had) leave the extrude unmapped with the reason. Faces that share an
-edge are refused. Without a SolidCraft CLI to replay the history, the extrude waits for one like a
-blend does.
+edge are extruded by the outline they have together; a drafted extrude of them is refused. A profile
+can have up to 64 faces. Without a SolidCraft CLI to replay the history, the extrude waits for one
+like a blend does.
 
 An extrude profile can also be picked by a rule, such as a group of faces. Dutchman takes the faces
 cadmpeg says the rule came to. Where cadmpeg notes that it inferred or assumed them, the shapes

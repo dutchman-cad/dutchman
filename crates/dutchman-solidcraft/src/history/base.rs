@@ -647,14 +647,18 @@ fn assumed_face(loss: &dutchman_core::Loss) -> Option<&str> {
 }
 
 /// The faces of `losses` that only steps other than `operation` pick. A face that no step picks
-/// by the source's name is left out: then the loss may be about any of them.
+/// by the source's name is left out: then the loss may be about any of them. So is every face
+/// when `operation` has such a pick that leads to nothing, as a loss may be about that one.
 fn picks_of_other_steps<'l>(
     operation: &Value,
     design: &Value,
     losses: &'l [dutchman_core::Loss],
 ) -> BTreeSet<&'l str> {
     let mut faces: BTreeSet<&str> = losses.iter().filter_map(assumed_face).collect();
-    if faces.is_empty() || !(named_operands(operation, "face") || rule_faces(operation)) {
+    if faces.is_empty()
+        || !(named_operands(operation, "face") || rule_faces(operation))
+        || unread_pick(operation)
+    {
         return BTreeSet::new();
     }
     let mut own = BTreeSet::new();
@@ -674,6 +678,20 @@ fn picks_of_other_steps<'l>(
     }
     faces.retain(|face| named.contains(face));
     faces
+}
+
+/// Whether `value` holds a pick by the source's own name that says nothing it resolves to.
+fn unread_pick(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => {
+            let named = value.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+                && fields.contains_key("native");
+            let resolved = fields.get("resolved").and_then(Value::as_array);
+            (named && resolved.is_none_or(Vec::is_empty)) || fields.values().any(unread_pick)
+        }
+        Value::Array(rows) => rows.iter().any(unread_pick),
+        _ => false,
+    }
 }
 
 /// Adds the numbers that end the identities of the faces picked in `value`, or, with `named`,
@@ -2716,6 +2734,25 @@ mod tests {
                 "Extrude profile group synthetic:group#1 takes the faces in order.",
             );
             assert!(assumed_pick(&row(2), &design, both.losses()).is_some());
+        }
+        // A second pick of this step that leads to no face may be the assumed one.
+        for resolved in [None, Some(json!([]))] {
+            let mut design = design.clone();
+            let picks = design["features"][1]["definition"]["operation"]["value"]["faces"]["picks"]
+                ["value"]
+                .as_array_mut()
+                .unwrap();
+            let mut second = picks[0].clone();
+            second.as_object_mut().unwrap().remove("resolved");
+            if let Some(resolved) = resolved {
+                second["resolved"] = resolved;
+            }
+            picks.push(second);
+            let other = losses(
+                "f3d/feature.face-recipe-own-name-assumed",
+                "Face operand synthetic:operand#9 selects preceding face 14, the one it names.",
+            );
+            assert!(assumed_pick(&row(2), &design, other.losses()).is_some());
         }
         // Face 1 is picked by this step and by others, and face 141 by none.
         for (face, covered) in [("1", true), ("141", true), ("14", false)] {

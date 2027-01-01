@@ -2667,6 +2667,10 @@ fn named_boundaries(
                 "its selected face is not a unique member of its input topology".to_owned(),
             );
         }
+        // A face picked twice would take its own edges for shared ones.
+        if ids.iter().filter(|other| *other == id).count() > 1 {
+            return Err(SHARED.to_owned());
+        }
         let mut edges = Vec::new();
         let mut own: Vec<String> = Vec::new();
         for row in geometry.iter().filter(|row| {
@@ -3171,10 +3175,35 @@ fn rim(faces: &[Boundary]) -> impl Iterator<Item = (usize, &Edge)> {
         .map(|(k, (_, edge))| (k, edge))
 }
 
+/// The refusal of connected faces whose outline can't be told apart into loops.
+const PINCHED: &str = "its profile is several faces that share an edge, and their common outline \
+                       meets itself at a point, which is not supported yet";
+
+/// Whether more than two ends of `edges` are at one point. Then the order of the edges decides
+/// which loops they make. A circle counts with the point it starts at, as both its ends.
+fn meet_at_a_point(edges: &[Edge]) -> bool {
+    let ends: Vec<V3> = edges
+        .iter()
+        .flat_map(|edge| {
+            let (start, end) = edge.ends();
+            [start, end]
+        })
+        .collect();
+    ends.iter()
+        .any(|at| ends.iter().filter(|other| close(*at, **other)).count() > 2)
+}
+
 /// Whether `faces` together leave a hole: a loop of their [`rim`] inside another is a hole
-/// no face fills.
+/// no face fills. An outline that meets itself is refused, as an opening can touch it there.
 fn leave_a_hole(faces: &[Boundary], origin: V3, x: V3, y: V3) -> Result<bool, String> {
-    let edges = rim(faces).map(|(_, edge)| edge.clone()).collect();
+    let edges: Vec<Edge> = rim(faces).map(|(_, edge)| edge.clone()).collect();
+    // Two faces over each other have every edge in common.
+    if edges.is_empty() {
+        return Err(SHARED.to_owned());
+    }
+    if meet_at_a_point(&edges) {
+        return Err(PINCHED.to_owned());
+    }
     let outline = Boundary {
         source_id: None,
         edges,
@@ -5478,14 +5507,67 @@ mod tests {
             "kind": kind, "value": {"extent": {"kind": "one_sided", "side": {"draft": draft,
                 "termination": {"kind": "blind", "length": 5.0}}}}}}});
         let mut ctx = Context::testing(model);
-        let value = json!({"state": "state",
-            "faces": model["feature_input_topologies"][0]["faces"]});
+        let state = &model["feature_input_topologies"][0];
+        let value = json!({"state": "state", "faces": state["faces"]});
         let (key, profiles) = map(&feature, &value, &mut ctx, None)?;
         // The replay still has to find every picked face, with all of its own edges.
         let proof = ctx.blends.last().unwrap().face.as_ref().unwrap();
         assert_eq!(proof.faces.len(), value["faces"].as_array().unwrap().len());
-        assert!(proof.faces.iter().all(|face| face.edges.len() >= 3));
-        Ok((ctx.sketches[&key].shapes.len(), profiles))
+        let rows = state["edge_geometry"].as_array().unwrap().iter();
+        let uses: usize = rows.map(|row| row["faces"].as_array().unwrap().len()).sum();
+        assert_eq!(
+            proof
+                .faces
+                .iter()
+                .map(|face| face.edges.len())
+                .sum::<usize>(),
+            uses
+        );
+        // Written on the other side, the sketch has the same curves in the same places.
+        let corners = |sketch: &super::super::sketch::Mapped| {
+            let mut corners: Vec<[i64; 3]> = sketch
+                .points
+                .iter()
+                .map(|(_, [u, v])| {
+                    let at = add(scale(sketch.x_dir, *u), scale(sketch.y_dir, *v));
+                    add(sketch.origin, at).map(|value| (value * 1e6).round() as i64)
+                })
+                .collect();
+            corners.sort_unstable();
+            corners
+        };
+        let written = &ctx.sketches[&key];
+        let (_, mirrored) = proof.sketch(true).unwrap();
+        assert!(dot(written.normal, mirrored.normal) < 0.0);
+        assert_eq!(mirrored.shapes.len(), written.shapes.len());
+        assert_eq!(corners(&mirrored), corners(written));
+        Ok((written.shapes.len(), profiles))
+    }
+
+    /// `model` with its edges in every order that a turn of the list gives, each also with the
+    /// ends of every edge exchanged.
+    fn edge_orders(model: &Value) -> Vec<Value> {
+        let rows = model["feature_input_topologies"][0]["edge_geometry"]
+            .as_array()
+            .unwrap();
+        let mut orders = Vec::new();
+        for first in 0..rows.len() {
+            for turned in [false, true] {
+                let mut rows = rows.clone();
+                rows.rotate_left(first);
+                if turned {
+                    for row in &mut rows {
+                        let start = row["start"].take();
+                        row["start"] = row["end"].take();
+                        row["end"] = start;
+                    }
+                }
+                let mut model = model.clone();
+                model["feature_input_topologies"][0]["edge_geometry"] = json!(rows);
+                orders.push(model);
+            }
+        }
+        orders
     }
 
     #[test]
@@ -5509,9 +5591,20 @@ mod tests {
             ],
         );
         // Two sides of 10 mm on the left and on the right, one below and one above.
+        for strip in edge_orders(&strip) {
+            assert_eq!(
+                swept_as_one(&strip, "extrude", 0.0),
+                Ok((6, json!({"type": "all"})))
+            );
+        }
+        // A face picked twice has no edge in common with itself.
+        let mut ctx = Context::testing(&strip);
+        let feature = json!({"id": "feature", "definition": {"kind": "operation", "value": {
+            "kind": "extrude", "value": {}}}});
+        let value = json!({"state": "state", "faces": ["a", "b", "a"]});
         assert_eq!(
-            swept_as_one(&strip, "extrude", 0.0),
-            Ok((6, json!({"type": "all"})))
+            map(&feature, &value, &mut ctx, None).unwrap_err(),
+            SHARED.to_owned()
         );
         // A draft leans every side, and a revolve is not read this way.
         for (kind, draft) in [("extrude", 0.1), ("revolve", 0.0)] {
@@ -5521,7 +5614,7 @@ mod tests {
                 "{kind}"
             );
         }
-        // Two triangles that meet only at a corner have no outline that can be told.
+        // The third triangle touches the other two only at a corner.
         let bow = polygons(
             &[
                 (0.0, 0.0),
@@ -5533,7 +5626,72 @@ mod tests {
             ],
             &[("a", &[0, 1, 2]), ("b", &[2, 4, 3]), ("c", &[1, 5, 2])],
         );
-        assert!(swept_as_one(&bow, "extrude", 0.0).is_err());
+        for bow in edge_orders(&bow) {
+            assert_eq!(swept_as_one(&bow, "extrude", 0.0), Err(PINCHED.to_owned()));
+        }
+    }
+
+    #[test]
+    fn an_opening_that_touches_the_outline_at_a_corner_is_never_filled() {
+        // A triangular opening in a square, with one corner on a corner of the square.
+        let corners = [
+            (0.0, 0.0),
+            (30.0, 0.0),
+            (30.0, 30.0),
+            (0.0, 30.0),
+            (20.0, 10.0),
+            (10.0, 20.0),
+        ];
+        let faces: [(&str, &[usize]); 3] = [
+            ("right", &[0, 1, 2, 4]),
+            ("middle", &[0, 4, 5]),
+            ("left", &[0, 5, 2, 3]),
+        ];
+        for model in edge_orders(&polygons(&corners, &faces)) {
+            assert_eq!(
+                swept_as_one(&model, "extrude", 0.0),
+                Err(PINCHED.to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn connected_faces_with_round_edges_keep_only_their_common_outline() {
+        let named = |name: &str, faces: &[&str], mut row: Value| {
+            row["edge"] = json!(name);
+            row["faces"] = json!(faces);
+            row
+        };
+        let side = |name: &str, faces: &[&str], a: (f64, f64), b: (f64, f64)| {
+            let middle = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+            let along = ((b.0 - a.0) / 10.0, (b.1 - a.1) / 10.0);
+            named(name, faces, row(a, middle, b, along))
+        };
+        let model = |faces: &[&str], edges: Vec<Value>| {
+            json!({"feature_input_topologies": [{"id": "state", "input_of": "feature",
+                "faces": faces, "edge_geometry": edges}]})
+        };
+        let all = json!({"type": "all"});
+        let square = |right: &[&str]| {
+            vec![
+                side("below", &["square"], (0.0, 0.0), (10.0, 0.0)),
+                side("right", right, (10.0, 0.0), (10.0, 10.0)),
+                side("above", &["square"], (10.0, 10.0), (0.0, 10.0)),
+                side("left", &["square"], (0.0, 10.0), (0.0, 0.0)),
+            ]
+        };
+        // A half disc on the right side of the square: three lines and the arc are left.
+        let mut edges = square(&["square", "cap"]);
+        let arc = row((10.0, 0.0), (15.0, 5.0), (10.0, 10.0), (0.0, 1.0));
+        edges.push(named("arc", &["cap"], arc));
+        let capped = model(&["square", "cap"], edges);
+        assert_eq!(swept_as_one(&capped, "extrude", 0.0), Ok((4, all.clone())));
+        // A disc that fills the round hole of the square: the square is left.
+        let round = row((7.0, 5.0), (3.0, 5.0), (7.0, 5.0), (0.0, -1.0));
+        let mut edges = square(&["square"]);
+        edges.push(named("circle", &["square", "disc"], round));
+        let filled = model(&["square", "disc"], edges);
+        assert_eq!(swept_as_one(&filled, "extrude", 0.0), Ok((4, all)));
     }
 
     #[test]
