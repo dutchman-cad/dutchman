@@ -36,6 +36,7 @@ use super::omitted::OmittedBodies;
 
 mod body_rows;
 mod chains;
+pub(crate) mod component;
 mod hole_change;
 pub mod measures;
 mod qualified;

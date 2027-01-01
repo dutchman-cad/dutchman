@@ -45,6 +45,7 @@ pub(crate) use export::placed_files;
 pub(crate) use export::resolve as resolve_inserted;
 pub(crate) use poses::flattened_completeness;
 
+use crate::design_history::states::component::LastBodies;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -1810,6 +1811,7 @@ fn local_components_in_document(
     }
     let mut tree = Tree {
         studio_steps: std::cell::OnceCell::new(),
+        last_bodies: std::cell::OnceCell::new(),
         unproven,
         prepared,
         external,
@@ -4908,6 +4910,8 @@ fn prepare_slices<'a>(
 struct Tree<'a> {
     /// The Part Studio exports of an Onshape design, read the first time a part needs one.
     studio_steps: std::cell::OnceCell<crate::decode::StudioSteps>,
+    /// Read when a component without a body is first met.
+    last_bodies: std::cell::OnceCell<LastBodies<'a>>,
     unproven: BTreeSet<String>,
     prepared: BTreeMap<Slice<'a>, Model>,
     external: &'a ExternalParts,
@@ -4957,6 +4961,16 @@ struct Tree<'a> {
 }
 
 impl<'a> Tree<'a> {
+    /// The last own shape of a component the finished design holds no body of.
+    fn historical_component(
+        &self,
+        definition: &str,
+        name: String,
+    ) -> Result<Option<Model>, String> {
+        let last = self.last_bodies.get_or_init(|| last_bodies(self.model));
+        historical_component_in(last, self.model, definition, name)
+    }
+
     fn sliced(&mut self, key: Slice<'a>, bodies: &[&str], name: String) -> Result<Model, String> {
         let prepared = if bodies.is_empty() {
             self.prepared.get(&Slice::Empty).cloned()
@@ -5216,7 +5230,7 @@ impl<'a> Tree<'a> {
         };
         let model = if inner.is_empty() {
             if bodies.is_empty() {
-                if let Some(part) = historical_component(self.model, definition, name.clone())? {
+                if let Some(part) = self.historical_component(definition, name.clone())? {
                     part
                 } else if self.all_owned || external {
                     self.sliced(Slice::Empty, &[], name)?
@@ -5245,7 +5259,7 @@ impl<'a> Tree<'a> {
             self.open.pop();
             let mut placements = placed?;
             let historical = if bodies.is_empty() {
-                historical_component(self.model, definition, format!("{name} bodies"))?
+                self.historical_component(definition, format!("{name} bodies"))?
             } else {
                 None
             };
@@ -5492,14 +5506,68 @@ fn name_of(definition: &Value) -> Option<&str> {
         .filter(|name| !name.trim().is_empty())
 }
 
-/// A component whose final output was consumed still has its last own result. The stored
-/// states of a consumed body are not read through the design layer yet, so there is none to use.
+fn last_bodies(model: &Model) -> LastBodies<'_> {
+    let mut states = crate::design_history::states::StateIndex::new(&model.ir);
+    states.doubt(model.ir.doubts().as_ref().clone());
+    LastBodies::new(states)
+}
+
+#[cfg(test)]
 fn historical_component(
-    _model: &Model,
-    _definition: &str,
-    _name: String,
+    model: &Model,
+    definition: &str,
+    name: String,
 ) -> Result<Option<Model>, String> {
-    Ok(None)
+    historical_component_in(&last_bodies(model), model, definition, name)
+}
+
+/// A component whose final output was consumed keeps its last explicitly owned shape as a
+/// reference part. It is not a body of the finished design, even when a source shows its occurrence.
+fn historical_component_in(
+    last: &LastBodies<'_>,
+    model: &Model,
+    definition: &str,
+    name: String,
+) -> Result<Option<Model>, String> {
+    use cadmpeg_core::text::NonBlankString;
+
+    let Some(mut geometry) = last.of(definition) else {
+        return Ok(None);
+    };
+    for body in &mut geometry.bodies {
+        body.visible = Some(false);
+    }
+    let mut ir = cadmpeg_ir::CadIr::empty();
+    ir.fragment = true;
+    ir.tolerances = model.ir.tolerances;
+    ir.geometry = geometry;
+    ir.source = match model.ir.source.clone() {
+        Some(source) => Some(source),
+        None => Some(
+            serde_json::from_value(serde_json::json!({
+                "identity": {"kind": "unclassified", "format": "cadir"}, "attributes": {}
+            }))
+            .map_err(|err| err.to_string())?,
+        ),
+    };
+    let key = NonBlankString::new(crate::HISTORICAL_COMPONENT)
+        .ok_or("the historical component marker could not be written")?;
+    if let Some(source) = ir.source.as_mut() {
+        source.attributes.insert(key, definition.to_owned());
+    }
+    Ok(Some(Model {
+        ir: ir.into(),
+        name,
+        source_file: model.source_file.clone(),
+        fidelity: None,
+        assembly: None,
+        source_step: None,
+        merge_bodies: false,
+        openscad: None,
+        configuration_geometry: BTreeMap::new(),
+        preview: None,
+        linked_copies: BTreeMap::new(),
+    }))
 }
 
 /// One part of `document`. A history that cannot be sliced out leaves the part its geometry
@@ -7886,6 +7954,10 @@ fn transform(occurrence: &Value) -> Result<[[f64; 4]; 3], String> {
     Ok(out)
 }
 
+#[cfg(test)]
+#[path = "../tests/support/consumed_component.rs"]
+mod consumed_component_fixture;
+
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
@@ -9972,6 +10044,322 @@ mod tests {
             true,
             0,
         )
+    }
+
+    fn historical_component_model(wire: Value) -> Model {
+        Model {
+            ir: crate::ir_wire::from_value(wire).unwrap().into(),
+            fidelity: None,
+            name: "Consumed box".to_owned(),
+            source_file: None,
+            assembly: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
+            merge_bodies: false,
+            openscad: None,
+        }
+    }
+
+    fn historical_component_volumes(model: &Model) -> Vec<f64> {
+        use cadmpeg_core::decode::{DecodeArena, DecodeContext, DecodePolicy};
+        use cadmpeg_measure::{MeasureInput, MeasureOptions, Measurer, Selection};
+        let arena = DecodeArena::new();
+        let context = DecodeContext::for_loaded_input(&arena, &DecodePolicy::service(), 0).unwrap();
+        let input = MeasureInput {
+            ir: &model.ir,
+            fidelity: None,
+            geometry_transferred: true,
+        };
+        let report = Measurer::new(input, MeasureOptions::default())
+            .measure(&context, &Selection::default())
+            .unwrap();
+        report
+            .bodies()
+            .iter()
+            .map(|body| {
+                body.volume()
+                    .as_ref()
+                    .unwrap()
+                    .measured()
+                    .unwrap()
+                    .value()
+                    .value
+                    .get()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn historical_component_keeps_the_last_own_box_without_changing_the_finished_plate() {
+        use super::consumed_component_fixture as fixture;
+        let model = historical_component_model(fixture::wire());
+        let before = model.ir.geometry.clone();
+        let measures = historical_component_volumes(&model);
+        let assembly = local_assembly(&model).unwrap().unwrap();
+        let part = assembly
+            .parts
+            .iter()
+            .find(|part| part.name == "Box component")
+            .unwrap();
+        assert!(part.is_historical_component());
+        assert_eq!(part.ir.geometry.bodies.len(), 1);
+        assert_eq!(part.ir.geometry.bodies[0].id.as_str(), fixture::BOX);
+        assert_eq!(part.ir.geometry.faces.len(), 6);
+        assert_eq!(part.ir.geometry.edges.len(), 12);
+        assert_eq!(part.ir.geometry.points.len(), 8);
+        assert_eq!(part.ir.geometry.bodies[0].visible, Some(false));
+        assert_eq!(
+            assembly
+                .placements
+                .iter()
+                .map(|p| p.hidden)
+                .collect::<Vec<_>>(),
+            [true, false]
+        );
+        assert_eq!(model.ir.geometry, before);
+        assert_eq!(historical_component_volumes(&model), measures);
+        let plate = assembly
+            .parts
+            .iter()
+            .find(|part| part.name == "Plate component")
+            .unwrap();
+        assert!(!plate.is_historical_component());
+        assert_eq!(plate.ir.geometry.bodies.len(), 1);
+        assert_eq!(historical_component_volumes(plate), measures);
+    }
+
+    #[test]
+    fn historical_component_reads_inherited_owners_and_the_last_shape_through_the_resolver() {
+        use super::consumed_component_fixture as fixture;
+        let mut wire = fixture::wire();
+        let mut box_body =
+            wire["design"]["evaluations"][0]["content"]["delta"]["records"]["bodies"][0].clone();
+        box_body["name"] = json!("Last own box");
+        let last_transform = json!([
+            [1.0, 0.0, 0.0, 2.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0]
+        ]);
+        box_body["transform"] = last_transform.clone();
+        // Evaluation 2 adds the plate and only replaces the box's body row. The box's
+        // faces and owner come from evaluation 1, rather than this delta's records.
+        let plate_records = wire["geometry"].clone();
+        let plate_body = plate_records["bodies"][0].clone();
+        let delta = &mut wire["design"]["evaluations"][1]["content"];
+        delta["base"] = json!({"kind":"evaluation","value":"synthetic:consumed:evaluation#1"});
+        delta["delta"]["records"] = plate_records;
+        delta["delta"]["records"]["bodies"] = json!([box_body, plate_body]);
+        delta["delta"]["owners"]
+            .as_object_mut()
+            .unwrap()
+            .remove(fixture::BOX);
+        let model = historical_component_model(wire);
+        let part = historical_component(&model, fixture::A, "Box".to_owned())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            part.ir.geometry.bodies[0].name.as_deref(),
+            Some("Last own box")
+        );
+        assert_eq!(
+            serde_json::to_value(part.ir.geometry.bodies[0].transform).unwrap(),
+            last_transform
+        );
+        assert_eq!(part.ir.geometry.faces.len(), 6);
+    }
+
+    #[test]
+    fn historical_component_can_be_consumed_in_another_components_timeline() {
+        use super::consumed_component_fixture as fixture;
+        let mut wire = fixture::wire();
+        let mut scope = wire["design"]["scopes"][0].clone();
+        scope["definition"] = json!(fixture::B);
+        scope["roots"] = json!(["synthetic:consumed:timeline#2"]);
+        wire["design"]["scopes"].as_array_mut().unwrap().push(scope);
+        let mut timeline = wire["design"]["containers"][0].clone();
+        let combine = wire["design"]["containers"][0]["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .pop()
+            .unwrap();
+        timeline["value"]["id"] = json!("synthetic:consumed:timeline#2");
+        timeline["value"]["members"] = json!([combine]);
+        wire["design"]["containers"]
+            .as_array_mut()
+            .unwrap()
+            .push(timeline);
+        wire["design"]["evaluations"][2]["scope"] = json!(fixture::B);
+        let model = historical_component_model(wire);
+        assert!(historical_component(&model, fixture::A, "Box".to_owned())
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn historical_component_uses_only_its_owner_even_when_two_components_overlap() {
+        use super::consumed_component_fixture as fixture;
+        let mut wire = fixture::wire();
+        // Both boxes disappear. They have identical geometry and placements, but distinct ids
+        // and explicit owners in their shared last state.
+        wire["geometry"] = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+        for definition in wire["model"]["product_definitions"].as_array_mut().unwrap() {
+            definition["bodies"] = json!([]);
+        }
+        wire["design"]["evaluations"][2]["content"]["delta"]["records"] = wire["geometry"].clone();
+        wire["design"]["evaluations"][2]["content"]["delta"]["owners"] = json!({});
+        let model = historical_component_model(wire);
+        let a = historical_component(&model, fixture::A, "Box".to_owned())
+            .unwrap()
+            .unwrap();
+        let b = historical_component(&model, fixture::B, "Plate".to_owned())
+            .unwrap()
+            .unwrap();
+        assert_eq!(a.ir.geometry.bodies[0].id.as_str(), fixture::BOX);
+        assert_ne!(a.ir.geometry.bodies[0].id, b.ir.geometry.bodies[0].id);
+        assert_eq!(a.ir.geometry.faces.len(), 6);
+        assert_eq!(b.ir.geometry.faces.len(), 6);
+    }
+
+    #[test]
+    fn historical_component_refuses_two_independent_last_states() {
+        use super::consumed_component_fixture as fixture;
+        let mut wire = fixture::wire();
+        let mut scope = wire["design"]["scopes"][0].clone();
+        scope["definition"] = json!(fixture::A);
+        scope["roots"] = json!(["synthetic:consumed:timeline#2"]);
+        wire["design"]["scopes"].as_array_mut().unwrap().push(scope);
+        let mut timeline = wire["design"]["containers"][0].clone();
+        timeline["value"]["id"] = json!("synthetic:consumed:timeline#2");
+        timeline["value"]["members"] =
+            json!([{"kind":"feature","value":"synthetic:consumed:feature#4"}]);
+        wire["design"]["containers"]
+            .as_array_mut()
+            .unwrap()
+            .push(timeline);
+        let mut feature = wire["design"]["features"][0].clone();
+        feature["id"] = json!("synthetic:consumed:feature#4");
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(feature);
+        let mut alternative = wire["design"]["evaluations"][0].clone();
+        alternative["id"] = json!("synthetic:consumed:evaluation#4");
+        alternative["scope"] = json!(fixture::A);
+        alternative["of"]["value"]["value"]["value"] = json!("synthetic:consumed:feature#4");
+        wire["design"]["evaluations"]
+            .as_array_mut()
+            .unwrap()
+            .push(alternative);
+        let model = historical_component_model(wire);
+        assert!(historical_component(&model, fixture::A, "Box".to_owned())
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn historical_component_ignores_states_after_the_rollback_marker() {
+        use super::consumed_component_fixture as fixture;
+        let mut wire = fixture::wire();
+        wire["design"]["containers"][0]["value"]["rollback"] = json!({
+            "kind":"before","value":{"kind":"feature","value":"synthetic:consumed:feature#1"}
+        });
+        let model = historical_component_model(wire);
+        assert!(historical_component(&model, fixture::A, "Box".to_owned())
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn historical_component_refuses_owners_the_reader_only_assumed() {
+        use super::consumed_component_fixture as fixture;
+        let mut model = historical_component_model(fixture::wire());
+        let mut report = Report::default();
+        report.push_coded(
+            Severity::Degraded,
+            "components",
+            "f3d/assembly.component-body-owner-unresolved",
+            "a stored body has no unique admitted component owner",
+        );
+        model.ir.doubt(std::sync::Arc::new(
+            crate::design_history::states::Doubts::read(report.losses()),
+        ));
+        assert!(historical_component(&model, fixture::A, "Box".to_owned())
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn historical_component_refuses_missing_ambiguous_stale_and_unowned_states() {
+        use super::consumed_component_fixture as fixture;
+        for problem in [
+            "missing",
+            "duplicate",
+            "stale",
+            "unowned",
+            "two bodies",
+            "other owner",
+            "unread base",
+        ] {
+            let mut wire = fixture::wire();
+            let states = wire["design"]["evaluations"].as_array_mut().unwrap();
+            match problem {
+                "missing" => states[1]["content"] = Value::Null,
+                "duplicate" => {
+                    let mut duplicate = states[1].clone();
+                    duplicate["id"] = json!("synthetic:consumed:evaluation#duplicate");
+                    states.push(duplicate);
+                }
+                "stale" => states[1]["status"] = json!("stale"),
+                "unowned" => {
+                    states[1]["content"]["delta"]["owners"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove(fixture::BOX);
+                }
+                "two bodies" => {
+                    for owner in states[1]["content"]["delta"]["owners"]
+                        .as_object_mut()
+                        .unwrap()
+                        .values_mut()
+                    {
+                        *owner = json!(fixture::A);
+                    }
+                }
+                "other owner" => {
+                    for state in states {
+                        if let Some(owner) =
+                            state["content"]["delta"]["owners"].get_mut(fixture::BOX)
+                        {
+                            *owner = json!(fixture::B);
+                        }
+                    }
+                }
+                "unread base" => {
+                    states[1]["content"]["base"] =
+                        json!({"kind":"evaluation","value":"synthetic:consumed:evaluation#missing"})
+                }
+                _ => unreachable!(),
+            }
+            // Unread evaluation references are deliberately not validated before the resolver.
+            let ir = if problem == "unread base" {
+                let mut ir = crate::ir_wire::from_value(fixture::wire()).unwrap();
+                ir.design.evaluations =
+                    serde_json::from_value(wire["design"]["evaluations"].clone()).unwrap();
+                ir
+            } else {
+                crate::ir_wire::from_value(wire).unwrap()
+            };
+            let mut model = historical_component_model(fixture::wire());
+            *model.ir = ir;
+            assert!(
+                historical_component(&model, fixture::A, "Box".to_owned())
+                    .unwrap()
+                    .is_none(),
+                "{problem}"
+            );
+        }
     }
 
     fn feature_ids(part: &Model) -> Vec<String> {

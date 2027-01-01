@@ -138,6 +138,10 @@ pub use progress::{
 /// the stored bodies; the model's own design does not hold them.
 pub const WITH_VISITING_STEPS: &str = "dutchman:with-visiting-steps";
 
+/// Source attribute identifying a component's last own shape, retained for reference after
+/// consumption. Writers must keep its geometry out of the finished design.
+pub const HISTORICAL_COMPONENT: &str = "dutchman.historical-component";
+
 /// The neutral model every conversion passes through.
 #[derive(Clone, Debug)]
 pub struct Model {
@@ -175,6 +179,16 @@ pub struct Model {
 }
 
 impl Model {
+    /// Whether this part holds an earlier component shape, rather than finished geometry.
+    pub fn is_historical_component(&self) -> bool {
+        self.ir.source.as_ref().is_some_and(|source| {
+            source
+                .attributes
+                .keys()
+                .any(|key| key.as_str() == HISTORICAL_COMPONENT)
+        })
+    }
+
     /// Classifies an assignment no placed component retained, using decoded identities.
     pub fn unplaced_appearance_cause(
         &self,

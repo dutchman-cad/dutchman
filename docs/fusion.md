@@ -195,7 +195,10 @@ has not named". Older targets keep the previous mapping.
 An output missing from current geometry can bind to its exact producer's unique
 historical body. A component with no current bodies retains its last proved
 historical output, including its own bodies when it also holds child components.
-Ambiguous history states are left unresolved.
+The design layer must state exactly one last body and its component owner. Missing,
+ambiguous, or unread states leave the component empty. The retained shape is a hidden
+reference part with a suppressed Import in SolidCraft, so it adds no body or volume
+to the finished design. RemoveBody mapping stays unchanged.
 Where the reader states that the stored states leave out the bodies of part of
 the history, such a state proves no body absent and none the only one. A body or
 face it does hold is still used.

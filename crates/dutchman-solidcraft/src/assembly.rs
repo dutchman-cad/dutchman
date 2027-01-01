@@ -2278,8 +2278,16 @@ impl Builder<'_> {
         };
         let component = self.id();
         let name = self.unique(component_name(&part.name));
-        self.components
-            .push(json!({"id": component, "name": name, "parent": parent}));
+        self.components.push(if part.is_historical_component() {
+            crate::document::editable_history_component(
+                component,
+                &name,
+                parent,
+                self.writer.resolved_version(),
+            )
+        } else {
+            json!({"id": component, "name": name, "parent": parent})
+        });
         match (&part.assembly, step) {
             (Some(sub), _) => {
                 if let Some(p) = self.progress {
@@ -2323,6 +2331,9 @@ impl Builder<'_> {
                     Replay::Rest(label) => (label.clone(), false),
                     _ => (feature_name(part), false),
                 };
+                // A consumed component's stored shape remains available in its Import, but
+                // replay must not add it to the finished design (hiding alone still counts it).
+                let suppressed = suppressed || part.is_historical_component();
                 let mut imported =
                     import_feature(part, id, &label, Some(component), suppressed, &first);
                 if matches!(replayed, Replay::None | Replay::Rest(_)) {
@@ -2391,6 +2402,9 @@ impl Builder<'_> {
         prepared: Option<PreparedHistory>,
         references: Option<(history::History, Report)>,
     ) -> Result<Replay, Error> {
+        if part.is_historical_component() {
+            return Ok(Replay::None);
+        }
         let file = part.source_file.as_deref().unwrap_or(&part.name).to_owned();
         for sketch in &part.ir.design.sketches {
             self.slice_sketches

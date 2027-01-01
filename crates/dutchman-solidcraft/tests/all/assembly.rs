@@ -5575,3 +5575,94 @@ fn a_failed_solid_is_never_counted_as_a_source_sheet() {
         }
     }
 }
+
+#[path = "../../../dutchman-core/tests/support/consumed_component.rs"]
+mod consumed_component_fixture;
+
+fn historical_component_model() -> Model {
+    let mut model = Model {
+        ir: dutchman_core::ir_wire::from_value(consumed_component_fixture::wire())
+            .unwrap()
+            .into(),
+        fidelity: None,
+        name: "Consumed box".to_owned(),
+        source_file: None,
+        assembly: None,
+        source_step: None,
+        merge_bodies: false,
+        openscad: None,
+        configuration_geometry: Default::default(),
+        preview: None,
+        linked_copies: Default::default(),
+    };
+    model.assembly = dutchman_core::local_assembly(&model).unwrap();
+    model
+}
+
+#[test]
+fn historical_component_stores_its_box_in_a_suppressed_import() {
+    let _integration_test = crate::parallel_test();
+    let model = historical_component_model();
+    // Suppression, rather than visibility or a new target-only field, keeps the finished
+    // body count unchanged on older SolidCraft targets too.
+    for target in ["0.18.2", "0.29.0", "0.30.0"] {
+        let mut bytes = Vec::new();
+        SolidCraftWriter::new()
+            .target_version(Some(target.parse().unwrap()))
+            .verification(Verification::Off)
+            .write(&model, &mut bytes, &mut Report::default())
+            .unwrap();
+        let doc = document(&bytes);
+        let components = doc["components"].as_array().unwrap();
+        let historical = components
+            .iter()
+            .find(|c| c["name"] == "Box component")
+            .unwrap();
+        assert_eq!(
+            historical.get("history_hidden"),
+            (target == "0.30.0").then_some(&json!(true))
+        );
+        let features = doc["features"].as_array().unwrap();
+        let stored_box = features
+            .iter()
+            .find(|f| f["component"] == historical["id"] && f["type"] == "import")
+            .unwrap();
+        assert_eq!(stored_box["suppressed"], true);
+        assert_eq!(
+            features
+                .iter()
+                .filter(|f| f["type"] == "import" && f["suppressed"] != true)
+                .count(),
+            1
+        );
+        // The original model is still one finished plate, including its stored volume.
+        assert_eq!(model.ir.geometry.bodies.len(), 1);
+    }
+}
+
+#[test]
+fn historical_component_does_not_change_replayed_finished_body_count_or_volume() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
+        eprintln!("skipped: set {CLI_ENV} to check finished bodies in SolidCraft");
+        return;
+    };
+    let model = historical_component_model();
+    let (with_reference, _) = written(&model);
+    // Compare with the same source and empty historical component, as before this fallback.
+    let mut without = model.clone();
+    for part in without.assembly.as_mut().unwrap().parts.iter_mut() {
+        if part.is_historical_component() {
+            part.ir.geometry = Default::default();
+        }
+    }
+    let (without_reference, _) = written(&without);
+    let before = evaluate(&cli, &without_reference);
+    let after = evaluate(&cli, &with_reference);
+    assert_eq!(before.len(), 1, "{before:?}");
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_eq!(
+        after[0]["volume_mm3"].as_f64().unwrap(),
+        before[0]["volume_mm3"].as_f64().unwrap()
+    );
+}

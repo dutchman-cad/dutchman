@@ -5,6 +5,11 @@ Apache-2.0; its donated FreeCAD corpus is CC0-1.0), a CC0 CAD Fixture Recipes mo
 model made for these tests, as its row says.
 None is a real design.
 
+The in-memory consumed-component tests share `tests/support/consumed_component.rs`.
+It builds boxes from `cadmpeg_ir::examples::unit_cube()` (cadmpeg's public synthetic
+example), renames topology ids, and states component ownership and consumption in
+CADIR. It reads no fixture or native CAD file.
+
 The CLI test `oversized_input_reports_size_cap_and_next_step` creates a sparse,
 zero-filled file one byte over `MAX_INPUT_BYTES` at runtime using `File::set_len`.
 It contains no CAD design or third-party data.

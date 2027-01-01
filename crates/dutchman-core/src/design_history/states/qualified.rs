@@ -250,6 +250,9 @@ pub(crate) struct Doubts {
     lingering: BTreeSet<String>,
     /// A loss about such bodies did not read: any body can be meant.
     unread: bool,
+    /// Stored body owners are assumed, so they cannot establish a historical component.
+    /// This alone says nothing about comparisons of the shapes themselves.
+    pub(super) owners_unsure: bool,
 }
 
 impl Doubts {
@@ -259,6 +262,10 @@ impl Doubts {
             let Some(code) = loss.code.as_deref() else {
                 continue;
             };
+            read.owners_unsure |= matches!(
+                reading(code),
+                Some(Reading::Owners | Reading::NamedOrOwners(_))
+            );
             let bodies = match code {
                 "f3d/history.state-body-inherited" | "f3d/history.state-member-body-inherited" => {
                     &mut read.inherited
@@ -289,6 +296,7 @@ impl Doubts {
         self.inherited.extend(other.inherited);
         self.lingering.extend(other.lingering);
         self.unread |= other.unread;
+        self.owners_unsure |= other.owners_unsure;
     }
 
     pub(super) fn is_empty(&self) -> bool {
