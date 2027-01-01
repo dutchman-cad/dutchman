@@ -20,8 +20,10 @@ fn moved_part(wrong: bool) -> Model {
                         let y = child["y"].as_f64().unwrap();
                         child["x"] = json!(30.0 - y);
                         child["y"] = json!(30.0 + x);
-                    } else if matches!(key.as_str(), "direction" | "normal" | "x_axis" | "y_axis" | "z_axis")
-                        && child.get("x").is_some()
+                    } else if matches!(
+                        key.as_str(),
+                        "direction" | "normal" | "x_axis" | "y_axis" | "z_axis"
+                    ) && child.get("x").is_some()
                     {
                         let x = child["x"].as_f64().unwrap();
                         let y = child["y"].as_f64().unwrap();
@@ -60,21 +62,32 @@ fn moved_part(wrong: bool) -> Model {
         from: ["synthetic:before:body#0".to_owned()].into(),
         to: ["synthetic:cube:body#0".to_owned()].into(),
         all: ["synthetic:cube:body#0".to_owned()].into(),
-        by: [[0.0, -1.0, 0.0, 30.0], [1.0, 0.0, 0.0, 30.0], [0.0, 0.0, 1.0, 0.0]],
+        by: [
+            [0.0, -1.0, 0.0, 30.0],
+            [1.0, 0.0, 0.0, 30.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ],
     };
     followed["definition"]["operation"]["value"]["source_settings"] = json!({
         "dutchman:moved_bodies": {"kind": "text", "value": {"kind": "literal",
             "value": serde_json::to_string(&moved).unwrap()}}});
-    visiting["design"]["features"].as_array_mut().unwrap().push(followed);
-    visiting["design"]["containers"][0]["value"]["members"].as_array_mut().unwrap()
+    visiting["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(followed);
+    visiting["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
         .push(json!({"kind": "feature", "value": feature_id(2)}));
     for document in [&mut wire, &mut visiting] {
         document["design"]["scopes"][0]["current"][0]["at"] = json!({
             "kind": "after", "value": {"kind": "feature", "value": feature_id(2)}});
     }
     *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
-    model.configuration_geometry.insert(dutchman_core::WITH_VISITING_STEPS.to_owned(),
-        Arc::new(dutchman_core::ir_wire::from_value(visiting).unwrap()));
+    model.configuration_geometry.insert(
+        dutchman_core::WITH_VISITING_STEPS.to_owned(),
+        Arc::new(dutchman_core::ir_wire::from_value(visiting).unwrap()),
+    );
     model
 }
 
@@ -86,22 +99,39 @@ fn check(wrong: bool) {
     };
     let mut bytes = Vec::new();
     let mut report = Report::default();
-    SolidCraftWriter::new().verification(Verification::With(cli.clone()))
-        .write(&moved_part(wrong), &mut bytes, &mut report).unwrap();
-    assert_eq!(report.losses().iter().any(|loss|
-        loss.code.as_deref() == Some("history/visiting-step-unmatched")), wrong,
-        "{:?}", report.losses());
+    SolidCraftWriter::new()
+        .verification(Verification::With(cli.clone()))
+        .write(&moved_part(wrong), &mut bytes, &mut report)
+        .unwrap();
+    assert_eq!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("history/visiting-step-unmatched")),
+        wrong,
+        "{:?}",
+        report.losses()
+    );
     let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
     let doc: Value = serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
-    assert_eq!(doc["features"].as_array().unwrap().iter().any(|step|
-        step["type"] == "extrude" && step["suppressed"] != true), !wrong, "{doc}");
+    assert_eq!(
+        doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|step| step["type"] == "extrude" && step["suppressed"] != true),
+        !wrong,
+        "{doc}"
+    );
     let bodies = crate::assembly::evaluate(&cli, &bytes);
     assert_eq!(bodies.len(), 1, "{bodies:?}");
     let body = &bodies[0];
     assert!((body["volume_mm3"].as_f64().unwrap() - 1000.0).abs() < 1e-3);
     for (axis, expected) in [25.0, 35.0, 5.0].into_iter().enumerate() {
-        assert!((body["center_of_mass"][axis].as_f64().unwrap() - expected).abs() < 1e-3,
-            "{body}");
+        assert!(
+            (body["center_of_mass"][axis].as_f64().unwrap() - expected).abs() < 1e-3,
+            "{body}"
+        );
     }
 }
 

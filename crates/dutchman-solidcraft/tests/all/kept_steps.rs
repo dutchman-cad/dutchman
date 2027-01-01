@@ -45,8 +45,7 @@ fn extrude(n: usize, cut: bool) -> Value {
 fn part(cuts: &[bool], state: bool) -> Model {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
-    let model =
-        dutchman_core::read(Format::FusionArchive, &path, &mut Report::default()).unwrap();
+    let model = dutchman_core::read(Format::FusionArchive, &path, &mut Report::default()).unwrap();
     fill_part(model, cuts, state)
 }
 
@@ -67,7 +66,6 @@ fn synthetic_part() -> Model {
     fill_part(model, &[false], false)
 }
 
-#[path = "moved_bodies.rs"]
 mod moved_bodies;
 
 fn fill_part(mut model: Model, cuts: &[bool], state: bool) -> Model {

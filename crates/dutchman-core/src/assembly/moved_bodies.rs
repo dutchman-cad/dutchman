@@ -145,7 +145,10 @@ pub(super) fn find(ir: &CadIr, histories: &[ScopeHistory], shown: &Shown<'_, '_>
         .features
         .iter()
         .map(|feature| {
-            (feature.id.as_str(), serde_json::to_value(&feature.definition).ok())
+            (
+                feature.id.as_str(),
+                serde_json::to_value(&feature.definition).ok(),
+            )
         })
         .collect();
     for paste in &pastes {

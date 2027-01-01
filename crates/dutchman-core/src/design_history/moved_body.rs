@@ -316,10 +316,14 @@ mod tests {
     #[test]
     fn a_stored_body_with_a_move_setting_is_not_a_followed_move() {
         let mut operation = linked(resolved(&["test:model:body#a"]));
-        set(&mut operation["value"], SETTING, &serde_json::to_string(&Moved::default()).unwrap())
-            .unwrap();
-        let feature: Feature = serde_json::from_value(design::feature(1, "Stored", operation))
-            .unwrap();
+        set(
+            &mut operation["value"],
+            SETTING,
+            &serde_json::to_string(&Moved::default()).unwrap(),
+        )
+        .unwrap();
+        let feature: Feature =
+            serde_json::from_value(design::feature(1, "Stored", operation)).unwrap();
         assert_eq!(moved(&feature), None);
     }
 
