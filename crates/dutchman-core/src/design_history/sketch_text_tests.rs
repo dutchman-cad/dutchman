@@ -331,6 +331,7 @@ fn a_step_takes_letters_only_when_they_are_all_its_sketch_draws() {
         ("tracking", literal(0.1), "letter spacing"),
         ("oblique", literal(0.1), "slant"),
         ("filled", literal(false), "without an inside"),
+        ("mirror", json!("vertical"), "are mirrored in the source"),
     ] {
         let mut content = full();
         content[key] = value;
