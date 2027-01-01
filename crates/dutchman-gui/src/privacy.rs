@@ -115,6 +115,11 @@ impl Privacy {
     pub(crate) fn sharing(&self) -> bool {
         self.view.consent == Some(Consent::Accepted) && self.view.reason.is_none()
     }
+    /// [`Self::sharing`] as the shared file says now, for a window outside Settings > Privacy.
+    pub(crate) fn sharing_now(&mut self) -> bool {
+        self.refresh();
+        self.sharing()
+    }
     fn set(&mut self, consent: Consent) {
         if let Some(env) = (self.env)() {
             if let Err(error) = env.set_consent(consent) {

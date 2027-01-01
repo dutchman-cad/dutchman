@@ -11267,3 +11267,98 @@ fn fusion_exporter_screenshots() {
     }
     std::fs::write(dir.join("fusion-exporter-index.md"), index).unwrap();
 }
+
+#[test]
+fn about_window_opens_from_settings_and_closes() {
+    // The smallest window the app allows.
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(520.0, 420.0))
+        .build_eframe(|cc| test_app(cc));
+    h.run_steps(8);
+    h.get_by_label("Settings").click_accesskit();
+    h.run_steps(8);
+    h.get_by_label("About Dutchman").click_accesskit();
+    h.run_steps(8);
+    h.get_by_label(&format!("Version {}", dutchman::BUILD_VERSION));
+    h.get_by_label("Apache License 2.0");
+    h.get_by_label("Read the license");
+    h.get_by_label("Dutchman contributors");
+    h.get_by_label("cadmpeg, which reads the files");
+    h.get_by_label_contains("Copyright 2026 Dutchman contributors");
+    h.get_by_label_contains("Daily conversion counts are");
+    let close = h.get_by_label("Close").rect();
+    assert!(
+        h.ctx.content_rect().contains_rect(close),
+        "Close {close:?} is outside the window"
+    );
+    h.get_by_label("Close").click_accesskit();
+    h.run_steps(8);
+    assert!(h.query_by_label("Apache License 2.0").is_none());
+    // Escape closes it too.
+    h.get_by_label("About Dutchman").click_accesskit();
+    h.run_steps(8);
+    h.get_by_label("Apache License 2.0");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(8);
+    assert!(h.query_by_label("Apache License 2.0").is_none());
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn about_screenshots() {
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::fs::canonicalize(dir).unwrap();
+    let Some(language) = std::env::var_os("DUTCHMAN_ABOUT_SHOT_LANGUAGE") else {
+        for language in ["en", "de"] {
+            let screenshot_state = screenshot_state::State::new();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "ui::about_screenshots"])
+                .env("DUTCHMAN_ABOUT_SHOT_LANGUAGE", language)
+                .env("DUTCHMAN_LANGUAGE", language)
+                .env("DUTCHMAN_GUI_SCREENSHOTS", &dir)
+                .envs(screenshot_state.env())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        return;
+    };
+    let language = language.to_string_lossy().into_owned();
+    let (settings, about) = match language.as_str() {
+        "de" => ("Einstellungen", "Über Dutchman"),
+        _ => ("Settings", "About Dutchman"),
+    };
+    let mut index = String::new();
+    for (theme, preference) in [
+        ("day", ThemePreference::Light),
+        ("night", ThemePreference::Dark),
+    ] {
+        for (state, size) in [
+            ("about", egui::vec2(1280.0, 800.0)),
+            ("about-smallest", egui::vec2(520.0, 420.0)),
+        ] {
+            let mut harness = Harness::builder()
+                .with_size(size)
+                .build_eframe(|cc| test_app(cc));
+            harness.ctx.set_theme(preference);
+            harness.state_mut().preview_solidcraft(Some("0.66.0"));
+            harness.run_steps(8);
+            harness.get_by_label(settings).click_accesskit();
+            harness.run_steps(8);
+            harness.get_by_label(about).click_accesskit();
+            harness.run_steps(8);
+            harness.get_by_label("Apache License 2.0");
+            shot(
+                &mut harness,
+                &dir,
+                &mut index,
+                &format!("{state}-{language}"),
+                theme,
+                "The About Dutchman window.",
+            );
+        }
+    }
+    std::fs::write(dir.join(format!("about-{language}.md")), index).unwrap();
+}

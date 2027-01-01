@@ -527,6 +527,8 @@ pub struct Updater {
     pub(crate) addins: crate::addins_panel::Panel,
     /// Settings > Community modules.
     pub(crate) modules: crate::modules_panel::Panel,
+    /// The "About Dutchman" window.
+    about: crate::about::About,
 }
 
 impl Updater {
@@ -571,6 +573,7 @@ impl Updater {
             privacy: crate::privacy::Privacy::new(),
             addins: crate::addins_panel::Panel::default(),
             modules: crate::modules_panel::Panel::default(),
+            about: crate::about::About::default(),
             skipped: get("skipped").and_then(Value::as_str).unwrap_or("").into(),
             remind_at: get("remind_at").and_then(Value::as_u64).unwrap_or(0),
             release: None,
@@ -1013,9 +1016,22 @@ impl Updater {
                     {
                         activity_requested = true;
                     }
+                    ui.add_space(12.0);
+                    ui.separator();
+                    if ui
+                        .button(crate::i18n::current_text(crate::i18n::Text::AboutOpen))
+                        .clicked()
+                    {
+                        self.about.open();
+                    }
                 });
             });
         self.settings = settings;
+        if self.about.is_open() {
+            let sharing = self.privacy.sharing_now();
+            self.about
+                .window(ctx, crate::i18n::current_locale(), sharing);
+        }
         let locale = self.combined.locale;
         let t = |text: Text| i18n::text(locale, text);
         // The window keeps its English id in every language, so its place is kept.

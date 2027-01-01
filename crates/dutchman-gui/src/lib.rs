@@ -227,6 +227,8 @@ fn icon() -> Option<eframe::egui::IconData> {
 
 pub mod update;
 
+mod about;
+
 mod diagnose;
 
 mod i18n;

@@ -831,6 +831,9 @@ off unless you say yes when the app first asks. Turning it off stops sending at 
 the counts not sent yet; **Show the pending report** shows exactly what would be sent. See
 [Privacy and network traffic](privacy.md).
 
+**About Dutchman**, at the end of Settings, shows the version, the license, the credits, and what
+leaves your computer.
+
 ## Supported formats
 
 Run `dutchman formats --json` for the formats this build knows. **Reads** describes
