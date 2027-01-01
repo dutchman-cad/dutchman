@@ -139,6 +139,19 @@ impl Lookup {
         Ok(needs)
     }
 
+    /// Whether the step `feature` uses `sketch`, also where only its native form names it.
+    pub fn uses(&self, ir: &CadIr, feature: &Feature, sketch: &str) -> Result<bool, String> {
+        if self.needs(ir, feature)?.sketches.contains(sketch) {
+            return Ok(true);
+        }
+        let row = serde_json::to_value(&feature.definition).map_err(|err| err.to_string())?;
+        let mut names = Vec::new();
+        strings(&row, &mut names);
+        Ok(names
+            .into_iter()
+            .any(|name| name == sketch || self.sketch_of.get(name).is_some_and(|id| id == sketch)))
+    }
+
     /// The sketch the sketch feature `id` builds.
     pub fn sketch_of_step(&self, id: &str) -> Option<&str> {
         self.built.get(id).map(String::as_str)
@@ -239,6 +252,25 @@ fn chain<'a>(occurrences: &'a [Value], definition: &str) -> Vec<&'a Value> {
             });
     }
     found
+}
+
+/// The step that owns the sketch of the curve `line`.
+pub(super) fn line_owner<'d>(
+    design: &'d cadmpeg_ir::document::Design,
+    line: &str,
+) -> Option<&'d Feature> {
+    let row = design
+        .sketch_entities
+        .iter()
+        .find(|row| row.id.as_str() == line)?;
+    let sketch = design
+        .sketches
+        .iter()
+        .find(|sketch| sketch.id == row.sketch)?;
+    design
+        .features
+        .iter()
+        .find(|feature| feature.id == sketch.owner)
 }
 
 /// Whether the constraints and dimensions of `sketch` use its own curves only, none of them

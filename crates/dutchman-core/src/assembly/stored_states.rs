@@ -37,6 +37,9 @@ pub(super) struct Index {
     /// What the body an extrude or revolve changed says of where its sketch lies, for a step of
     /// another component than the one that holds the body.
     pub evidence: BTreeMap<String, super::profile_frame::Evidence>,
+    /// The splits of a body by one line of another component's sketch, with what the pieces say of
+    /// where the line lay.
+    pub cuts: BTreeMap<String, super::cut_line::CutLine>,
     /// The steps whose whole change is known: the states on both sides of them are complete, or
     /// they state every body they add.
     pub settled: BTreeSet<String>,
@@ -213,6 +216,7 @@ impl Index {
             feature_bodies: BTreeMap::new(),
             framed: BTreeSet::new(),
             evidence: BTreeMap::new(),
+            cuts: BTreeMap::new(),
             settled: BTreeSet::new(),
             consumed: super::consumed::Consumed::default(),
             isolated: BTreeSet::new(),
@@ -696,9 +700,24 @@ impl Index {
                     .map(|id| (id.as_str(), history.definition.as_str()))
             })
             .collect();
+        let component = |feature: &Feature| {
+            let stated = feature.component.as_ref().map(|id| id.as_str().to_owned());
+            let id = feature.id.as_str();
+            stated.or_else(|| timelines.get(id).map(|id| (*id).to_owned()))
+        };
         let mut evidence = BTreeMap::new();
+        let mut cuts = BTreeMap::new();
         for feature in features {
             let id = feature.id.as_str();
+            if let Some(line) = super::cut_line::named(feature) {
+                let elsewhere = super::foreign::line_owner(&ir.design, &line)
+                    .is_some_and(|owner| component(owner) != component(feature));
+                if elsewhere {
+                    let cut = super::cut_line::CutLine::of(feature, &line, &ir.design, &stored);
+                    cuts.extend(cut.map(|cut| (id.to_owned(), cut)));
+                }
+                continue;
+            }
             if !matches!(
                 feature.definition.operation,
                 FeatureOperation::Extrude(_) | FeatureOperation::Revolve(_)
@@ -755,6 +774,7 @@ impl Index {
             }
         }
         self.evidence = evidence;
+        self.cuts = cuts;
         self.descendants = descendants;
     }
 

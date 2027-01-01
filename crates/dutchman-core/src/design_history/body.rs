@@ -226,8 +226,13 @@ pub(super) fn project(
                             .sketch_of(line)
                             .ok_or("the sketch of its splitting line was not read")?;
                         let carrier = super::ops::carrier(sketch, feature, plan, sketches)?;
-                        // As for a datum: a sketch that the part took over is its own by now.
-                        if plan.component(carrier) != plan.component(feature) {
+                        // As for a datum: a sketch that the part took over is its own by now. One
+                        // that the split itself owns has no step of its own.
+                        let own = plan
+                            .owned
+                            .get(feature)
+                            .is_some_and(|owned| owned.iter().any(|id| id == sketch));
+                        if !own && plan.component(carrier) != plan.component(feature) {
                             return Err(
                                 "splitting by a sketch line of another component is not supported yet"
                                     .into(),

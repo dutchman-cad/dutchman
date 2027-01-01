@@ -825,7 +825,11 @@ faces on one plane splits by that whole plane, as Fusion's extended faces do, ho
 it leaves. With the setting on, one straight sketch line splits by the plane through
 the line along its sketch's normal, when the shapes stored before and after the Split show two
 pieces that meet on that plane. A line that lies elsewhere, as when its sketch or the body moved
-later, stops the Split with a reason. This needs SolidCraft 0.69 or newer. With the setting on, a
+later, stops the Split with a reason. A line in a sketch of another component comes into the part by
+where the components are now. When the stored pieces don't meet there but do meet at the line's own
+coordinates, the components moved after the Split, and the sketch is kept where it was drawn. If
+another step of the part uses the same sketch, that one stays and the Split gets a sketch of its own
+with the line, named after both (`Sketch3 (Split1)`). This needs SolidCraft 0.69 or newer. With the setting on, a
 curved face, faces on several planes, a surface body, or any other sketch tool stops the Split
 with a named reason, and the final shape is kept. A split by a surface body, by several sketch
 curves or a curved one, a trim, or a split whose kept pieces the source doesn't state is not supported
