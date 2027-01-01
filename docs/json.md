@@ -3255,8 +3255,9 @@ A Fusion canvas or coordinate system in the design history is reported with the 
 
 A Fusion decal is reported with the Dropped code `design-history/decal-left-out`: its image is
 missing from the converted design. The subject names the decal, and its row in
-`history.features` has kind `reference_image` and status `not_needed`. A suppressed or rolled back
-decal is not reported.
+`history.features` has kind `reference_image` and status `not_needed`. In an assembly, a decal that
+no part lists keeps the source's kind instead, `decal`, or `unresolved` when only its family was
+read. A suppressed or rolled back decal is not reported.
 
 A helical sweep that states native options is projected with them unread, and reports
 the Info code `design-history/native-options-unread`; the subject names the feature and

@@ -78,6 +78,7 @@ pub(super) fn unchanged_result_bodies(
         if kind == "sketch"
             || kind.starts_with("datum_")
             || matches!(kind, "tree_node" | "reference_image")
+            || super::is_grounding(later)
             || later
                 .pointer("/source_properties/transition_geometry")
                 .and_then(Value::as_str)
@@ -186,6 +187,19 @@ mod final_body_tests {
         assert!(unchanged_result_bodies(&model(&later), &json!({}), &first, &geometry).is_none());
         later["definition"]["value"]["kind"] = json!("native");
         assert!(unchanged_result_bodies(&model(&later), &json!({}), &first, &geometry).is_none());
+    }
+    #[test]
+    fn a_ground_step_keeps_a_final_witness() {
+        let first = feature("first", 0, "first-body", "new_body");
+        let native = |kind: &str| {
+            let step = json!({"id":"step","ordinal":1,"outputs":[],"definition":{
+                "kind":"operation","value":{"kind":"native","value":{"kind":kind}}}});
+            let geometry = json!({"bodies":[{"id":"first-body"}]});
+            let model = json!({"features":[first, step]});
+            unchanged_result_bodies(&model, &json!({}), &first, &geometry)
+        };
+        assert_eq!(native("f3d:Ground"), Some(vec!["first-body".to_owned()]));
+        assert_eq!(native("f3d:Other"), None);
     }
     #[test]
     fn inferred_profile_explicit_disjoint_sweep_target_preserves_a_final_witness() {

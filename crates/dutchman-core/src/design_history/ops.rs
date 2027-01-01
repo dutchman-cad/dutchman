@@ -3207,9 +3207,9 @@ pub(super) fn input_axis_producer(feature: &str, plan: &Plan, states: &[Value]) 
                 .filter(|id| {
                     plan.features.get(*id).is_some_and(|f| {
                         !super::timeline::independent_group_feature(f)
-                            && f.pointer("/definition/operation/kind")
-                                .and_then(Value::as_str)
-                                != Some("datum")
+                            && !f
+                                .pointer("/definition/operation")
+                                .is_some_and(shapes_no_body)
                     })
                 })
                 .collect();

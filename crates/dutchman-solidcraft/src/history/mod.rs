@@ -7793,6 +7793,15 @@ fn is_occurrence_item(feature: &Value) -> bool {
             .is_some_and(dutchman_core::is_native_occurrence_item)
 }
 
+/// A native timeline item that only fixes a component occurrence in place.
+fn is_grounding(feature: &Value) -> bool {
+    operation_kind(feature) == Some("native")
+        && operation(feature)
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(dutchman_core::is_native_grounding)
+}
+
 /// The tagged operation enum, looking through the definition wrapper.
 fn operation_enum(feature: &Value) -> &Value {
     let definition = feature.get("definition").unwrap_or(&Value::Null);

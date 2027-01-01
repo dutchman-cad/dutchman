@@ -2699,3 +2699,31 @@ fn another_programs_projected_split_line_is_not_read_as_a_split_face() {
         }
     }
 }
+
+#[test]
+fn a_step_that_shapes_no_body_hides_no_maker_of_a_body() {
+    use crate::design_history::tests::{decal, ground, native};
+    let maker = |between: Value| {
+        let step =
+            |id: &str, operation: Value| json!({"id":id,"definition":{"operation":operation}});
+        let member = |id: &str| json!({"kind":"feature","value":id});
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline",
+                "members":[member("block"),member("between"),member("cut")]}}],
+            "features":[step("block", json!({"kind":"extrude","value":{}})),
+                step("between", between),
+                step("cut", json!({"kind":"extrude","value":{}}))]});
+        let plan = Plan::new(&design).unwrap();
+        // The two states stand on both sides of the block and the step after it.
+        let states = [
+            json!({"input_of":"block","bodies":[]}),
+            json!({"input_of":"cut","bodies":["body"]}),
+        ];
+        body_creation_producer("body", &plan, &states)
+    };
+    for inert in [decal(), ground(), native("f3d:Canvas")] {
+        assert_eq!(maker(inert.clone()).as_deref(), Some("block"), "{inert}");
+    }
+    // Without the source's own marker, either step can have made it.
+    assert_eq!(maker(native("f3d:Ground")), None);
+}

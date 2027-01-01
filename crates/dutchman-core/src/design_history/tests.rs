@@ -6195,6 +6195,45 @@ fn design_history_decals_keep_the_timeline() {
 }
 
 #[test]
+fn a_face_pinned_to_the_state_after_a_decal_needs_nothing_of_the_decal() {
+    let boss = |target: Value| {
+        let plane = json!({"kind":"plane","origin":xyz([0.0, 0.0, 7.0]),
+            "normal":xyz([0.0, 0.0, 1.0]),"u_axis":xyz([1.0, 0.0, 0.0])});
+        let mut boss = extrude(2, Some(blind(5.0)), new_body());
+        boss["value"]["span"] = json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"to_geometry","value":{"target":{
+                "at":{"kind":"pinned","value":{"kind":"after",
+                    "value":{"kind":"feature","value":feature_id(2)}}},
+                "picks":{"kind":"named","value":[{"target":target,
+                    "witness":{"curves":[],"surface":plane}}]}}}}});
+        let mut ir = with_final_cube(design_only(
+            vec![
+                feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
+                feature(2, "Label", decal()),
+                feature(3, "Boss", boss),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 3)],
+            None,
+        ));
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        (operation(rows(&ir).last().unwrap()).clone(), report)
+    };
+    let (row, report) = boss(json!({"kind":"native"}));
+    assert_eq!(row["kind"], "extrude", "{report:?}");
+    // A pick of the decal itself asks for geometry that it doesn't have.
+    let (row, report) = boss(json!({"kind":"feature_result","value":feature_id(2)}));
+    assert_eq!(row["kind"], "native");
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("its geometry is not resolved")),
+        "{report:?}"
+    );
+}
+
+#[test]
 fn a_native_step_without_a_marker_is_not_taken_as_body_free() {
     for kind in ["f3d:Ground", "f3d:MotionLink"] {
         assert_eq!(super::ops::body_free_marker(&native(kind)), None);

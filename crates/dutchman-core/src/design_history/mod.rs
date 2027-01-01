@@ -3594,7 +3594,8 @@ fn unresolved_topology(
 }
 
 /// Resolved carriers already state the geometry their provenance refers to. An omitted
-/// helper must otherwise be refused by its consumer, rather than cutting at the helper.
+/// helper must otherwise be refused by its consumer, rather than cutting at the helper. The state
+/// a selection is pinned to is no such reference: a step that shapes no body leaves it as it was.
 fn unresolved_body_free_reference(
     value: &Value,
     features: &BTreeMap<String, &Value>,
@@ -3618,7 +3619,11 @@ fn unresolved_body_free_reference(
             }
             fields
                 .iter()
-                .filter(|(key, _)| !matches!(key.as_str(), "native_options" | "source_settings"))
+                .filter(|(key, v)| match key.as_str() {
+                    "native_options" | "source_settings" => false,
+                    "at" => kind(v) != Some("pinned"),
+                    _ => true,
+                })
                 .find_map(|(_, v)| unresolved_body_free_reference(v, features))
         }
         _ => None,

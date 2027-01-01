@@ -955,6 +955,14 @@ fn typed_and_projected_steps_agree_on_what_shapes_no_body() {
     };
     for (operation, inert) in [
         (json!({"kind": "sketch", "value": sketch_id(1)}), true),
+        (
+            json!({"kind": "spatial_sketch", "value": "test:design:spatial-sketch#1"}),
+            true,
+        ),
+        (
+            json!({"kind": "spreadsheet", "value": "test:design:spreadsheet#1"}),
+            true,
+        ),
         (plane_feature(1)["definition"]["operation"].clone(), true),
         (decal(), true),
         (ground(), true),

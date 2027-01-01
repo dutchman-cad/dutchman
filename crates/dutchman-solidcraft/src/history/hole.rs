@@ -658,6 +658,7 @@ fn last_body_change(feature: &Value, ctx: &Context) -> bool {
                 .get("id")
                 .is_some_and(|id| Some(id) == feature.get("id"))
             || row.get("suppressed").and_then(Value::as_bool) == Some(true)
+            || super::is_grounding(row)
         {
             return true;
         }
@@ -1621,6 +1622,7 @@ fn extruded_round(
 fn leaves_bodies(row: &Value) -> bool {
     row.get("suppressed").and_then(Value::as_bool) == Some(true)
         || super::unchanged_geometry(row)
+        || super::is_grounding(row)
         || super::operation_kind(row).is_some_and(|kind| {
             matches!(
                 kind,
