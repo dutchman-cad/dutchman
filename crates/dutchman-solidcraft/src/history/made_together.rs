@@ -277,7 +277,12 @@ fn told_apart(feature: &Value) -> bool {
 
 /// Why nothing shows which of the bodies the step `step` made together is which.
 pub(super) fn untold(step: &str, ctx: &Context) -> String {
-    if !ctx.row("features", step).is_some_and(told_apart) {
+    let told = |row: &&Value| {
+        told_apart(row)
+            && !(operation_kind(row) == Some("pattern")
+                && super::pattern::repeats_other_step(operation(row), ctx))
+    };
+    if ctx.row("features", step).filter(told).is_none() {
         return NOT_YET.to_owned();
     }
     if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {

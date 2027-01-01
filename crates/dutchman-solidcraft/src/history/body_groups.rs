@@ -140,8 +140,14 @@ fn taken_later(feature: &Value, bodies: &[&str], ctx: &Context) -> bool {
 /// selection until a Combine takes them all. `None`, which leaves them unnamed, when no later step
 /// does.
 /// Where it matters which body is which, no solid gets the source's name or color of a body
-/// here: it could be another one.
-pub(super) fn form(feature: &Value, bodies: &[&str], ctx: &mut Context) -> Option<Vec<String>> {
+/// here: it could be another one. `unnamed` is whether a body made before them has no name here:
+/// SolidCraft named that one, so no body gets a name that could already be its.
+pub(super) fn form(
+    feature: &Value,
+    bodies: &[&str],
+    unnamed: bool,
+    ctx: &mut Context,
+) -> Option<Vec<String>> {
     let step = feature.get("id").and_then(Value::as_str)?;
     if !matches!(
         operation_kind(feature),
@@ -171,6 +177,7 @@ pub(super) fn form(feature: &Value, bodies: &[&str], ctx: &mut Context) -> Optio
             .and_then(Value::as_str)
             .filter(|name| !pattern || made_together::kept_by_pattern(name))
             .filter(|name| !name.trim().is_empty() && free(name))
+            .filter(|name| !unnamed || !given_by_solidcraft(name))
             .map(str::to_owned)
             .or_else(|| {
                 made_together::numbered(|name| {
@@ -189,6 +196,13 @@ pub(super) fn form(feature: &Value, bodies: &[&str], ctx: &mut Context) -> Optio
     group.members = members;
     ctx.body_groups.push(group);
     Some(names)
+}
+
+/// Whether SolidCraft can give a body the name `name` by itself: "Body3", or "Lid (2)" for a copy.
+fn given_by_solidcraft(name: &str) -> bool {
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let copy = || name.strip_suffix(')')?.rsplit_once(" (");
+    name.strip_prefix("Body").is_some_and(number) || copy().is_some_and(|(_, text)| number(text))
 }
 
 /// Binds the names of every group `combine` takes whole, so that its operands resolve. A
@@ -288,6 +302,34 @@ mod tests {
     fn combine(model: &Value, ctx: &mut Context) -> Result<Value, String> {
         let definition = &model["features"][2]["definition"]["value"]["value"];
         super::super::modify::combine(&json!({"id": "mix", "ordinal": 3}), definition, ctx)
+    }
+
+    #[test]
+    fn a_group_takes_no_name_that_solidcraft_may_have_given_another_body() {
+        for (name, given) in [
+            ("Body3", true),
+            ("Lid (2)", true),
+            ("Body 3", false),
+            ("Body", false),
+            ("Body3a", false),
+            ("Lid (left)", false),
+            ("Lid", false),
+        ] {
+            assert_eq!(given_by_solidcraft(name), given, "{name}");
+            let mut model = model(definition("join", false, "b", &["a", "o", "c"]));
+            for row in model["bodies"].as_array_mut().unwrap() {
+                if row["name"] == "Lid" {
+                    row["name"] = json!(name);
+                }
+            }
+            for unnamed in [false, true] {
+                let mut ctx = Context::testing(&model);
+                let feature = &model["features"][1];
+                let names = form(feature, &["a", "b", "c"], unnamed, &mut ctx).unwrap();
+                let kept = names.iter().any(|known| known == name);
+                assert_eq!(kept, !(unnamed && given), "{names:?}");
+            }
+        }
     }
 
     #[test]

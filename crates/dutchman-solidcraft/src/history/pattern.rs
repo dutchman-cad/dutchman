@@ -345,7 +345,7 @@ fn known_names(
     if let [only] = ids.as_slice() {
         return super::made_together::name_sole(feature, only, unnamed, ctx).map(|name| vec![name]);
     }
-    super::body_groups::form(feature, &ids, ctx)
+    super::body_groups::form(feature, &ids, unnamed, ctx)
 }
 
 /// Whether the source pattern `definition` repeats bodies, or one step, in rows or on a circle,
@@ -365,6 +365,21 @@ pub(super) fn repeats_bodies(definition: &Value) -> bool {
                     || matches!(seeds.as_slice(),
                         [seed] if kind(seed).as_deref() == Some("feature"))
             })
+}
+
+/// Whether the source pattern `definition` repeats one step that did not make exactly one new body,
+/// whose copies can't be told apart on any target.
+pub(super) fn repeats_other_step(definition: &Value, ctx: &Context) -> bool {
+    let seeds = definition.get("seeds").and_then(Value::as_array);
+    let Some([seed]) = seeds.map(Vec::as_slice) else {
+        return false;
+    };
+    seed.get("kind").and_then(Value::as_str) == Some("feature")
+        && seed
+            .get("value")
+            .and_then(Value::as_str)
+            .and_then(|step| ctx.states()?.proven_new_bodies(step))
+            .is_none_or(|made| made.len() != 1)
 }
 
 /// How many bodies the written pattern `made` adds after the features `before`, when it repeats
@@ -1845,6 +1860,49 @@ mod tests {
         // Nothing picks it.
         let (names, _, open) = run(&two[..1], &["o"], true, false);
         assert_eq!((names, open), (Value::Null, true));
+    }
+
+    #[test]
+    fn a_mapped_pattern_of_a_step_names_its_copies_as_one_of_the_body_does() {
+        use crate::history::made_together::tests::{step, stored, LEFT, RIGHT};
+        let seed = ("seed", -150.0);
+        let run = |copies: &[(&str, f64)], tools: &[&str], operation: &str| {
+            let after: Vec<(&str, f64)> = std::iter::once(seed).chain(copies.to_vec()).collect();
+            let source = stored(&[(1, &[seed]), (2, &after)]);
+            let row = |n: usize, kind: &str, value: Value| {
+                json!({"id": step(n), "ordinal": n, "outputs": [], "definition": {
+                    "kind": "operation", "value": {"kind": kind, "value": value}}})
+            };
+            let held = |bodies: Value| json!({"kind": "bodies", "value": {"bodies": bodies}});
+            let definition = json!({"seeds": [{"kind": "feature", "value": step(1)}],
+                "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+                    "spacing": 20.0, "count": copies.len() + 1, "omitted_instances": [],
+                    "symmetric": false}});
+            let model = json!({
+                "bodies": [{"id": LEFT, "name": "Left"}, {"id": RIGHT, "name": "Right"}],
+                "features": [row(1, "extrude", json!({})), row(2, "pattern", definition.clone()),
+                    row(3, "combine", json!({"op": "cut", "keep_tools": true, "operands": {
+                        "target": held(json!(["o"])), "tools": held(json!(tools))}}))]});
+            let mut ctx = Context::testing(&model);
+            ctx.set_source(&source);
+            ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+            ctx.feature_names.insert(step(1), "Block".to_owned());
+            let mut before = vec![json!({"id": 1, "type": "extrude", "name": "Block",
+                "operation": operation, "body_names": ["Seed"]})];
+            let out = map(&model["features"][1], &definition, &mut ctx, &mut before).unwrap();
+            assert_eq!(out["features"], json!(["Block"]));
+            (out["body_names"].clone(), ctx.unnamed_bodies)
+        };
+        let two = [("left", -50.0), ("right", 50.0)];
+        // All copies together, the only copy, and one of two, which only a replay could show.
+        let all = run(&two, &[LEFT, RIGHT], "new_body");
+        assert_eq!(all, (json!(["Body 1", "Body 2"]), false));
+        let only = run(&two[..1], &[LEFT], "new_body");
+        assert_eq!(only, (json!(["Left"]), false));
+        let one = run(&two, &[LEFT], "new_body");
+        assert_eq!(one, (Value::Null, true));
+        // A repeated cut makes no bodies to name.
+        assert_eq!(run(&two, &[LEFT, RIGHT], "cut").0, Value::Null);
     }
 
     #[test]
