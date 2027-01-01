@@ -2169,6 +2169,9 @@ fn line_plane(
     Ok((origin, normal))
 }
 
+/// A point and the normal of the plane through a splitting line, and the pieces on its two sides.
+type LineCut = ([f64; 3], [f64; 3], [String; 2]);
+
 /// The plane of a splitting tool given as one sketch line, extended past its ends. The line is
 /// where the finished design has it, which need not be where it was when it split the body: only
 /// the shapes stored before and after the split show that this plane is the one that cut. They
@@ -2178,7 +2181,7 @@ fn stored_line_plane(
     selection: &Value,
     tool: &Value,
     ctx: &Context,
-) -> Result<([f64; 3], [f64; 3], [String; 2]), String> {
+) -> Result<LineCut, String> {
     if !crate::VersionGate::StoredResultSplit.supported(ctx.target_version) {
         return Err(format!(
             "splitting a body by a sketch line needs SolidCraft 0.69 or newer (target {})",
