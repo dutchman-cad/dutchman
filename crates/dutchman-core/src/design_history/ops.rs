@@ -9126,6 +9126,7 @@ mod timeline_body_tests {
                 &std::collections::BTreeMap::new(),
                 &design.features,
                 &std::collections::BTreeSet::new(),
+                &std::collections::BTreeMap::new(),
             );
             let mut own = plan(vec![block(), step(json!({"kind":"datum","value":{}}))]);
             own.features
