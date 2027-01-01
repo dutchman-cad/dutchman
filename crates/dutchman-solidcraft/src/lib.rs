@@ -2363,19 +2363,50 @@ impl SolidCraftWriter {
         evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
     ) -> Result<Check, Error> {
         let mut compared = Compared::default();
+        // What `partial_prefix` may cut, kept while an offset cylinder still needs confirming.
+        let before = mapping
+            .result
+            .as_ref()
+            .is_ok_and(|history| history.first_offset_cylinder(&Default::default()).is_some())
+            .then(|| mapping.clone());
+        let mut notes = Report::default();
         let mut check = self.partial_prefix(
             model,
             mapping,
             step,
             why,
-            report,
+            &mut notes,
             progress,
             evaluator,
             &mut compared,
         )?;
-        // Each cut takes at least that thread, so this ends.
+        let unconfirmed = before.and_then(|before| {
+            let history = before.result.as_ref().ok()?;
+            let (row, why) = history.first_offset_cylinder(&compared.confirmed)?;
+            Some((before, row, why))
+        });
+        if let Some((before, row, why)) = unconfirmed {
+            // The history stops before it, as before such offsets were written, and the
+            // steps before it are compared on their own.
+            *mapping = before;
+            history::shorten(mapping, row, why);
+            compared = Compared::default();
+            notes = Report::default();
+            check = self.partial_prefix(
+                model,
+                mapping,
+                step,
+                None,
+                &mut notes,
+                progress,
+                evaluator,
+                &mut compared,
+            )?;
+        }
+        // Each cut takes at least that step, so this ends.
         while matches!(check, Check::Partial(_))
-            && unconfirmed_resize_stop(mapping, &compared.confirmed)
+            && (unconfirmed_offset_stop(mapping, &compared.confirmed)
+                || unconfirmed_resize_stop(mapping, &compared.confirmed))
         {
             compared = Compared::default();
             check = self.partial_prefix(
@@ -2383,12 +2414,13 @@ impl SolidCraftWriter {
                 mapping,
                 step,
                 None,
-                report,
+                &mut notes,
                 progress,
                 evaluator,
                 &mut compared,
             )?;
         }
+        report.append(notes);
         let Check::Partial(message) = check else {
             return Ok(check);
         };
@@ -5530,6 +5562,24 @@ fn keep_listed_references(features: &[Value], references: &mut history::History,
             *reference = changed.clone();
         }
     }
+}
+
+/// Cuts the history before its first offset of whole cylinders that `confirmed` lacks. False
+/// when it has none.
+fn unconfirmed_offset_stop(
+    mapping: &mut history::Mapping,
+    confirmed: &std::collections::BTreeSet<usize>,
+) -> bool {
+    let stop = mapping
+        .result
+        .as_ref()
+        .ok()
+        .and_then(|history| history.first_offset_cylinder(confirmed));
+    let Some((row, why)) = stop else {
+        return false;
+    };
+    history::shorten(mapping, row, why);
+    true
 }
 
 /// Cuts the history before its first thread that resized a face only its input state gives.

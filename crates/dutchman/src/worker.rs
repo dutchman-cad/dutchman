@@ -19,6 +19,7 @@ use dutchman_core::Stage;
 use serde_json::{json, Value};
 
 use crate::batch::Job;
+use crate::choices::Preset;
 use crate::json::{self, CONVERT};
 use crate::{ConvertOptions, PartSearch};
 
@@ -106,7 +107,7 @@ impl Holder {
 
     /// With free memory low: records what this conversion holds, and says whether it stops.
     /// `confirmed` is false on the first low look, when the others may not have measured yet.
-    fn stop_message(&self, confirmed: bool) -> Option<String> {
+    fn stop_message(&self, confirmed: bool, preset: Preset) -> Option<String> {
         let own = resident_tree_bytes(self.0).unwrap_or(0);
         let mut holders = HOLDERS.lock().ok()?;
         holders.insert(self.0, own);
@@ -122,7 +123,8 @@ impl Holder {
         let total = holders
             .values()
             .fold(0u64, |all, held| all.saturating_add(*held));
-        let message = crate::stop::low_memory(total, own, crate::choices::available_memory())?;
+        let message =
+            crate::stop::low_memory(total, own, crate::choices::available_memory(), preset)?;
         *last = Some(Instant::now());
         Some(message)
     }
@@ -137,15 +139,15 @@ impl Drop for Holder {
 }
 
 /// Watches this process and what it started. When memory really runs low, stops them and
-/// calls `stopped`, which ends the program.
-pub fn watch_own_memory(stopped: impl FnOnce(String) + Send + 'static) {
-    let check = || {
+/// calls `stopped`, which ends the program. `preset` is the one it converts with.
+pub fn watch_own_memory(preset: Preset, stopped: impl FnOnce(String) + Send + 'static) {
+    let check = move || {
         let available = crate::choices::available_memory();
         if !crate::stop::memory_is_low(available) {
             return None;
         }
         let held = resident_tree_bytes(std::process::id())?;
-        crate::stop::low_memory(held, held, available)
+        crate::stop::low_memory(held, held, available, preset)
     };
     let first = check();
     std::thread::spawn(move || {
@@ -946,7 +948,7 @@ fn convert_once(
             limits,
             started,
             &reading,
-            !options.no_memory_check,
+            (!options.no_memory_check).then_some(options.preset),
             shutdown,
         );
         let text = stdout
@@ -1396,13 +1398,14 @@ enum Stopped {
     Stuck(Option<String>),
 }
 
-/// Waits for `child`, stopping it when it runs past `limits`.
+/// Waits for `child`, stopping it when it runs past `limits`, or when memory runs low while
+/// it converts with the preset in `watch_memory`.
 fn supervise(
     child: &mut Process,
     limits: &Limits,
     started: Instant,
     reading: &Mutex<Reading>,
-    watch_memory: bool,
+    watch_memory: Option<Preset>,
     shutdown: Option<StopSignal<'_>>,
 ) -> Stopped {
     let mut stopping = None;
@@ -1462,7 +1465,9 @@ fn supervise(
                 }
             }
         }
-        if watch_memory && (first_look || looked.elapsed() >= LOW_MEMORY_POLL) {
+        if let Some(preset) =
+            watch_memory.filter(|_| first_look || looked.elapsed() >= LOW_MEMORY_POLL)
+        {
             first_look = false;
             looked = Instant::now();
             if crate::stop::memory_is_low(crate::choices::available_memory()) {
@@ -1470,7 +1475,7 @@ fn supervise(
                 let test = std::env::var_os("DUTCHMAN_TEST_LOW_MEMORY").is_some();
                 #[cfg(not(debug_assertions))]
                 let test = false;
-                if let Some(message) = holder.stop_message(was_low || test) {
+                if let Some(message) = holder.stop_message(was_low || test, preset) {
                     stop(child);
                     return Stopped::LowMemory(message);
                 }

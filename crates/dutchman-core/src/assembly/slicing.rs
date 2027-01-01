@@ -167,6 +167,11 @@ pub(super) struct Refused {
     pub why: String,
 }
 
+/// Texts about components, each with the id of the component's definition, or an empty one for the
+/// design's own bodies. The report names the component: a job on another thread does not have the
+/// name yet.
+pub(super) type Notes = std::sync::Mutex<BTreeSet<(String, String)>>;
+
 pub(super) struct Index<'a> {
     pub document: &'a Value,
     /// A model holding only the entries the topology rows share, for reading a row whole.
@@ -191,9 +196,9 @@ pub(super) struct Index<'a> {
     /// What the references of the design's steps are looked up in, read when a slice asks.
     lookup: std::sync::OnceLock<Result<super::foreign::Lookup, String>>,
     /// What the report says of sketches taken over from another component.
-    pub notes: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    pub notes: Notes,
     /// What the report says of planes of other components whose place is not certain.
-    pub unsure: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    pub unsure: Notes,
     /// The components whose history could not be sliced out and which came across as geometry
     /// alone, each with why. Slicing runs on several threads, so the list is shared.
     pub refused: std::sync::Mutex<Vec<Refused>>,

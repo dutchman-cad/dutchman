@@ -241,6 +241,9 @@ pub(crate) struct History {
     /// profile. Which of them it takes isn't stated, so each is kept only when SolidCraft's
     /// check confirms the replay ([`History::first_unconfirmed`]).
     pub(crate) unconfirmed: BTreeSet<u64>,
+    /// Ids of offsets of whole cylinders. Which way their distance runs shows only in their
+    /// result, so a partial history keeps one only where a comparison confirms it.
+    pub(crate) offset_cylinders: Vec<u64>,
     /// Why a feature of `unconfirmed` is there, when it took the only body of its part because
     /// the source doesn't settle which body it changes.
     pub(crate) only_bodies: BTreeMap<u64, &'static str>,
@@ -1125,6 +1128,27 @@ impl History {
         self.stored_bodies
             .get(&last.get("id").and_then(Value::as_u64)?)
             .map(Vec::as_slice)
+    }
+
+    /// The source row of the first kept offset of whole cylinders that `confirmed` lacks, and
+    /// why it cannot stay.
+    pub(crate) fn first_offset_cylinder(
+        &self,
+        confirmed: &BTreeSet<usize>,
+    ) -> Option<(usize, String)> {
+        self.features.iter().find_map(|feature| {
+            let id = feature.get("id").and_then(Value::as_u64)?;
+            let row = *self.sources.get(&id)?;
+            if confirmed.contains(&row) || !self.offset_cylinders.contains(&id) {
+                return None;
+            }
+            let name = feature.get("name").and_then(Value::as_str).unwrap_or("?");
+            let why = format!(
+                "feature \"{name}\": which way its offset moves the cylindrical faces could not \
+                 be confirmed against the source's stored bodies, so it is not written yet"
+            );
+            Some((row, why))
+        })
     }
 
     /// `why` nothing decided on this history, with the bodies its steps cannot end with.
@@ -2152,6 +2176,7 @@ pub(crate) struct Context<'a> {
     hollow_coils: BTreeSet<String>,
     pattern_replay_required: bool,
     topological_replay_required: bool,
+    offset_cylinders: Vec<u64>,
     native_loft_replay_required: bool,
     /// See [`History::input_resizes`].
     input_resizes: BTreeSet<u64>,
@@ -2382,6 +2407,7 @@ impl<'a> Context<'a> {
             hollow_coils: BTreeSet::new(),
             pattern_replay_required: false,
             topological_replay_required: false,
+            offset_cylinders: Vec::new(),
             native_loft_replay_required: false,
             input_resizes: BTreeSet::new(),
             named_bodies: Vec::new(),
@@ -2907,6 +2933,7 @@ pub(crate) const PAST_END: &str =
     "the source ends this part before this step; it is written suppressed";
 
 /// The history as far as it maps, and what became of each feature.
+#[derive(Clone)]
 pub(crate) struct Mapping {
     pub(crate) notes: Report,
     /// The replayable history, or why there is none.
@@ -5102,6 +5129,7 @@ fn map_into(
     history.next_id = ctx.next_id;
     history.pattern_replay_required = ctx.pattern_replay_required;
     history.topological_replay_required = ctx.topological_replay_required;
+    history.offset_cylinders = std::mem::take(&mut ctx.offset_cylinders);
     history.native_loft_replay_required = ctx.native_loft_replay_required;
     history.frames = ctx
         .sketches
