@@ -54,7 +54,10 @@ after it. There have to be as many, and their volume and center of mass may be o
 than a thousandth of what the step itself changes, or a hundredth where faces aren't flat. So a
 small cut in the wrong place shows on a large body too. An error that is the same on two
 opposite sides doesn't show in that. A step that changes too little to be seen is not
-confirmed. A stored state that may lack a step's last changes, as after a pattern, says
+confirmed. A body that can't be measured closely, such as one with a face cadmpeg can't measure, is
+left out only when the file stores the very same records of it before and after the step, and the
+replay has a body there that the step leaves as it was.
+A stored state that may lack a step's last changes, as after a pattern, says
 nothing. A mirror of a single body or feature has only one copy to store, so its state counts.
 These checks use at most half of the time limit below.
 When the file stores nothing after the step that is known closely enough, the bodies it stores

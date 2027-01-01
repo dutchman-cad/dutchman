@@ -5,6 +5,7 @@ use super::*;
 use dutchman_core::design_history::states::measures::{
     Corners, MeasuredBody, StoredBox, StoredStep,
 };
+use std::collections::BTreeSet;
 
 /// The most bodies of a step to pair up; a step with more is unknown.
 const MAX_BODIES: usize = 256;
@@ -472,20 +473,26 @@ fn known(step: &StoredStep) -> Option<(Vec<Solid>, f64)> {
     if !step.complete || step.may_be_short || step.bodies.len() > MAX_BODIES {
         return None;
     }
-    let mut loose = 0.0;
     let bodies = step
         .bodies
         .iter()
-        .map(|body| {
-            let size = diagonal(exact_box(body.bounds.as_ref()?)?);
-            let (volume, open) = body.volume?;
-            let (center, off) = body.centroid?;
-            loose += body.volume_computing.max(0.0);
-            (within(open, OPEN_VOLUME * volume.abs()) && within(off, position_allowance(size)))
-                .then_some((volume, center))
-        })
+        .map(known_solid)
         .collect::<Option<Vec<_>>>()?;
+    let loose = step
+        .bodies
+        .iter()
+        .map(|body| body.volume_computing.max(0.0))
+        .sum();
     Some((bodies, loose))
+}
+
+/// The volume and the center of a stored body. `None` when they, or its box, aren't known closely.
+fn known_solid(body: &MeasuredBody) -> Option<Solid> {
+    let size = diagonal(exact_box(body.bounds.as_ref()?)?);
+    let (volume, open) = body.volume?;
+    let (center, off) = body.centroid?;
+    (within(open, OPEN_VOLUME * volume.abs()) && within(off, position_allowance(size)))
+        .then_some((volume, center))
 }
 
 /// Whether a state can say anything of a replay: it is certain to be whole, and every body in it
@@ -595,6 +602,118 @@ pub(crate) fn judge(before: &Before, after: &StoredStep, replayed: &[Replayed]) 
     } else {
         Verdict::Silent
     }
+}
+
+/// [`judge`] for a step beside bodies that aren't known closely, such as one with a face that
+/// can't be measured. Such a body is left out on both sides when the step is shown to leave it
+/// alone on both: its id is in `untouched`, which says that the source stores the very same
+/// records of it before and after the step, and the replay has a body in its place that measures
+/// the same before and after it. All the others are compared as ever, and have to be as many.
+///
+/// `stored` and `replayed` are the bodies before the step and after it. This never refutes: which
+/// replayed body stands for one that isn't known can be a wrong guess.
+pub(crate) fn judge_beside(
+    (stored, after): (&StoredStep, &StoredStep),
+    untouched: &BTreeSet<String>,
+    (earlier, replayed): (&[Replayed], &[Replayed]),
+) -> Verdict {
+    let left_alone = |body: &MeasuredBody| {
+        known_solid(body).is_none()
+            && untouched.contains(&body.id)
+            && stored.bodies.iter().any(|before| before.id == body.id)
+    };
+    let (aside, rest): (Vec<&MeasuredBody>, Vec<&MeasuredBody>) =
+        after.bodies.iter().partition(|body| left_alone(body));
+    if aside.is_empty()
+        || rest.is_empty()
+        || after.bodies.len() != replayed.len()
+        || replayed.len().max(earlier.len()) > MAX_BODIES
+    {
+        return Verdict::Silent;
+    }
+    // The body the replay has before the step for each one that the step leaves alone.
+    let mut free: Vec<Option<&Replayed>> = earlier.iter().map(Some).collect();
+    let same: Vec<Option<usize>> = replayed
+        .iter()
+        .map(|got| {
+            let at = free
+                .iter()
+                .position(|was| was.is_some_and(|was| left_as_it_was(was, got)))?;
+            free.get_mut(at)?.take()?;
+            Some(at)
+        })
+        .collect();
+    let fits: Vec<Vec<usize>> = aside
+        .iter()
+        .map(|want| (want, true))
+        .chain(rest.iter().map(|want| (want, false)))
+        .map(|(want, alone)| {
+            replayed
+                .iter()
+                .zip(&same)
+                .enumerate()
+                .filter(|(_, (got, same))| {
+                    (!alone || same.is_some()) && conflict(want, got).is_none()
+                })
+                .map(|(slot, _)| slot)
+                .collect()
+        })
+        .collect();
+    let mut taken: Vec<Option<usize>> = vec![None; replayed.len()];
+    let all = (0..fits.len())
+        .all(|index| place(index, &fits, &mut taken, &mut vec![false; replayed.len()]));
+    if !all {
+        return Verdict::Silent;
+    }
+    let (mut gone, mut others) = (BTreeSet::new(), Vec::new());
+    for ((got, same), holder) in replayed.iter().zip(&same).zip(&taken) {
+        if holder.is_some_and(|index| index < aside.len()) {
+            gone.extend(*same);
+        } else {
+            others.push(*got);
+        }
+    }
+    let was: Vec<Replayed> = earlier
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| !gone.contains(at))
+        .map(|(_, body)| *body)
+        .collect();
+    let without = |step: &StoredStep| {
+        let mut step = step.clone();
+        step.bodies
+            .retain(|body| !aside.iter().any(|left| left.id == body.id));
+        step
+    };
+    let (stored, after) = (without(stored), without(after));
+    let before = if known(&stored).is_some() {
+        Before::Stored(&stored)
+    } else {
+        Before::Replayed(&was)
+    };
+    match judge(&before, &after, &others) {
+        Verdict::Confirms => Verdict::Confirms,
+        Verdict::Silent | Verdict::Refutes(_) => Verdict::Silent,
+    }
+}
+
+/// Whether a step of the replay left a body as it was, by every measure SolidCraft gives of it.
+fn left_as_it_was(was: &Replayed, is: &Replayed) -> bool {
+    let (share, distance) = crate::tolerances::STEP_IDLE;
+    let near = |a: f64, b: f64| within((a - b).abs(), share * a.abs().max(b.abs()));
+    let center = match (was.centroid, is.centroid) {
+        (Some(was), Some(is)) => within(diagonal((was, is)), distance),
+        _ => false,
+    };
+    let area = match (was.area, is.area) {
+        (Some(was), Some(is)) => near(was, is),
+        _ => false,
+    };
+    center
+        && area
+        && near(was.volume, is.volume)
+        && within(furthest(was.bounds, is.bounds), distance)
+        && (was.faces, was.kinds, was.flat) == (is.faces, is.kinds, is.flat)
 }
 
 /// Whether the replay leaves what the source stores after a later step. That speaks for all the
@@ -1139,6 +1258,82 @@ mod tests {
         // One body more than a list that is certain to be whole.
         let two = [pocketed(20_000.0, 100.0).1, cube_at(900.0).1];
         assert!(matches!(judge_later(&after, &two), Verdict::Refutes(_)));
+    }
+
+    #[test]
+    fn a_body_the_step_leaves_alone_need_not_be_measured() {
+        let step = |bodies: &[&MeasuredBody]| StoredStep {
+            bodies: bodies.iter().map(|body| (*body).clone()).collect(),
+            counted: true,
+            complete: true,
+            may_be_short: false,
+        };
+        let (mut beside, other) = cube_at(900.0);
+        (beside.bounds, beside.volume, beside.centroid) = (None, None, None);
+        let (whole, was) = pocketed(0.0, 0.0);
+        let (cut, is) = pocketed(1_000.0, 100.0);
+        let (before, after) = (step(&[&beside, &whole]), step(&[&beside, &cut]));
+        let alone = BTreeSet::from([beside.id.clone()]);
+        let judged = |before: &StoredStep, is: &[Replayed]| {
+            judge_beside((before, &after), &alone, (&[other, was], is))
+        };
+        assert_eq!(judged(&before, &[other, is]), Verdict::Confirms);
+        assert_eq!(judged(&before, &[is, other]), Verdict::Confirms);
+        // The plain comparison can't say.
+        let plain = judge(&Before::Replayed(&[other, was]), &after, &[other, is]);
+        assert_eq!(plain, Verdict::Silent);
+        // A state before that may lack bodies leaves the change to the replay's own bodies.
+        let mut short = before.clone();
+        short.may_be_short = true;
+        assert_eq!(judged(&short, &[other, is]), Verdict::Confirms);
+        // A step that makes the only other body.
+        let made = step(&[&beside]);
+        let first = judge_beside((&made, &after), &alone, (&[other], &[other, is]));
+        assert_eq!(first, Verdict::Confirms);
+
+        // The replay cuts elsewhere, deeper, or into the body that can't be measured as well.
+        let (_, moved) = pocketed(1_000.0, 120.0);
+        let (_, deeper) = pocketed(2_000.0, 100.0);
+        let hit = |change: fn(&mut Replayed)| {
+            let mut hit = other;
+            change(&mut hit);
+            hit
+        };
+        for wrong in [
+            [other, moved],
+            [other, deeper],
+            [hit(|body| body.volume -= 0.01), is],
+            [hit(|body| body.area = Some(600.01)), is],
+            [hit(|body| body.area = None), is],
+            [hit(|body| body.faces = Some(7)), is],
+            [hit(|body| body.centroid = Some([905.0, 5.0, 5.001])), is],
+            [hit(|body| body.bounds.1[2] = 10.001), is],
+        ] {
+            assert_eq!(judged(&before, &wrong), Verdict::Silent, "{wrong:?}");
+        }
+        // One body too many, or too few.
+        assert_eq!(judged(&before, &[other, is, other]), Verdict::Silent);
+        assert_eq!(judged(&before, &[is]), Verdict::Silent);
+
+        // Nothing shows that the source's step left the body alone.
+        let ends = (&[other, was][..], &[other, is][..]);
+        let unsaid = judge_beside((&before, &after), &BTreeSet::new(), ends);
+        assert_eq!(unsaid, Verdict::Silent);
+        let absent = judge_beside((&step(&[&whole]), &after), &alone, ends);
+        assert_eq!(absent, Verdict::Silent);
+        // A body the step did change has to be measured.
+        let mut open = after.clone();
+        open.bodies[1].volume = None;
+        let changed = judge_beside((&before, &open), &alone, ends);
+        assert_eq!(changed, Verdict::Silent);
+        // A list that may lack a body, or the step's last changes, proves nothing.
+        let (mut partial, mut late) = (after.clone(), after.clone());
+        partial.complete = false;
+        late.may_be_short = true;
+        for after in [partial, late] {
+            let found = judge_beside((&before, &after), &alone, ends);
+            assert_eq!(found, Verdict::Silent);
+        }
     }
 
     fn cube_at(x: f64) -> (MeasuredBody, Replayed) {

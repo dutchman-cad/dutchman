@@ -92,6 +92,8 @@ pub(crate) struct Around {
     /// `None` when none is stored, or for the first step.
     pub before: Option<StoredStep>,
     pub after: StoredStep,
+    /// The bodies whose records are the very same in both, so that the step left them alone.
+    pub untouched: BTreeSet<String>,
     /// The step before, as the feature that the replay runs to for its bodies. `None` for the
     /// first step, which has no body before it.
     pub previous: Option<u64>,
@@ -118,9 +120,19 @@ pub(crate) fn around(
     let (_, row) = *steps.get(at)?;
     let earlier = at.checked_sub(1).and_then(|before| steps.get(before));
     let after = of(row)?;
+    let before = earlier.and_then(|(_, earlier)| {
+        let mut rows = (*earlier..row).rev();
+        rows.find_map(|row| Some((row, of(row)?)))
+    });
+    let source = |row: usize| rows.get(row)?.as_deref();
+    let untouched = before
+        .as_ref()
+        .and_then(|(before, _)| Some(stored.untouched(source(*before)?, source(row)?)))
+        .unwrap_or_default();
     Some(Around {
-        before: earlier.and_then(|(_, earlier)| (*earlier..row).rev().find_map(of)),
+        before: before.map(|(_, before)| before),
         after,
+        untouched,
         previous: earlier.map(|(previous, _)| *previous),
     })
 }
@@ -538,6 +550,7 @@ mod tests {
         let second = find(&history, 3).unwrap();
         assert_eq!((second.before, Some(second.after)), (own(0), own(1)));
         assert_eq!(second.previous, Some(1));
+        assert_eq!(second.untouched, BTreeSet::from([CUBE.to_owned()]));
         // Nothing is stored after the last one.
         assert!(find(&history, 4).is_none());
         assert_eq!(

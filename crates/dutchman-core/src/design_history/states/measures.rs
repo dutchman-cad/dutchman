@@ -139,7 +139,19 @@ struct Held {
     owner: String,
     /// The feature after which it first exists, when that is certain.
     born: Option<String>,
+    /// See [`Known::reading`].
+    reading: usize,
     body: MeasuredBody,
+}
+
+/// What is known of a body that the walk over the states has met.
+#[derive(Debug)]
+struct Known {
+    body: MeasuredBody,
+    /// The pass over the body's records that gave its measures. Where a state's change touches no
+    /// record of the body, the state before it has the same one. So two states with one reading of
+    /// a body hold the very same records of it, also when nothing could be measured.
+    reading: usize,
 }
 
 /// Whose bodies of a state to keep.
@@ -218,6 +230,26 @@ impl<'a> DesignStates<'a> {
         })
     }
 
+    /// The bodies that the states after the features `earlier` and `later` hold with the very same
+    /// records: no step between the two touched them. Also bodies that can't be measured.
+    pub fn untouched(&self, earlier: &str, later: &str) -> BTreeSet<String> {
+        let steps = &self.measured().steps;
+        let (Some(earlier), Some(later)) = (steps.get(earlier), steps.get(later)) else {
+            return BTreeSet::new();
+        };
+        let before: BTreeMap<&str, usize> = earlier
+            .bodies
+            .iter()
+            .map(|held| (held.body.id.as_str(), held.reading))
+            .collect();
+        later
+            .bodies
+            .iter()
+            .filter(|held| before.get(held.body.id.as_str()) == Some(&held.reading))
+            .map(|held| held.body.id.clone())
+            .collect()
+    }
+
     fn measured(&self) -> &Measured {
         self.measured.get_or_init(|| {
             let ir = &self.design.ir;
@@ -269,7 +301,7 @@ struct At<'a> {
     evaluation: &'a Evaluation,
     state: ResolvedState,
     /// The measures of its bodies made so far.
-    known: BTreeMap<String, MeasuredBody>,
+    known: BTreeMap<String, Known>,
     /// The bodies that are here as the design ends with them.
     ends: BTreeSet<String>,
 }
@@ -306,6 +338,7 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
         .map(|body| body.id.as_str().to_owned())
         .collect();
     let (mut records_left, mut faces_left) = (limits.records, limits.faces);
+    let mut readings = 0;
     let mut out = Measured::default();
     // The bodies each resolved state holds, whether or not it turns out to be evidence.
     let mut present: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -364,7 +397,16 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
                 .flatten()
                 .map(|body| body.as_str())
                 .collect();
-            if let Some(bodies) = step(ir, &state, &left_out, &ends, &mut known, &mut faces_left) {
+            let bodies = step(
+                ir,
+                &state,
+                &left_out,
+                &ends,
+                &mut known,
+                &mut readings,
+                &mut faces_left,
+            );
+            if let Some(bodies) = bodies {
                 out.steps.insert(
                     feature.to_owned(),
                     Step {
@@ -702,7 +744,7 @@ fn carried(
     before: Option<At<'_>>,
     evaluation: &Evaluation,
     state: &ResolvedState,
-) -> (BTreeMap<String, MeasuredBody>, BTreeSet<String>) {
+) -> (BTreeMap<String, Known>, BTreeSet<String>) {
     let nothing = (BTreeMap::new(), BTreeSet::new());
     let Some(content) = &evaluation.content else {
         return nothing;
@@ -749,13 +791,14 @@ fn carried(
 }
 
 /// The measured bodies of `state` with their owners, measuring those not `known` yet. `None`
-/// when that would pass the limit on faces.
+/// when that would pass the limit on faces. `readings` counts the bodies measured.
 fn step(
     ir: &CadIr,
     state: &ResolvedState,
     left_out: &BTreeSet<&str>,
     ends: &BTreeSet<String>,
-    known: &mut BTreeMap<String, MeasuredBody>,
+    known: &mut BTreeMap<String, Known>,
+    readings: &mut usize,
     faces_left: &mut usize,
 ) -> Option<Vec<Held>> {
     let records = state.records();
@@ -777,18 +820,22 @@ fn step(
         crate::ir_retain::drop_unowned_shells(&mut fresh);
         *faces_left = faces_left.checked_sub(fresh.faces.len())?;
         for body in measure(ir, fresh) {
-            known.insert(body.id.clone(), body);
+            *readings = readings.saturating_add(1);
+            let reading = *readings;
+            known.insert(body.id.clone(), Known { body, reading });
         }
     }
     let owners = state.owners();
     Some(
         kept.into_iter()
             .filter_map(|body| {
-                let mut found = known.get(body.id.as_str())?.clone();
+                let known = known.get(body.id.as_str())?;
+                let mut found = known.body.clone();
                 found.as_it_ends = ends.contains(body.id.as_str());
                 Some(Held {
                     owner: owners.get(&body.id)?.as_str().to_owned(),
                     born: None,
+                    reading: known.reading,
                     body: found,
                 })
             })

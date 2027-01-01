@@ -677,6 +677,7 @@ fn an_assumed_step_is_compared_with_its_own_state_when_its_change_shows() {
             Some(Around {
                 before,
                 after,
+                untouched: Default::default(),
                 previous,
             })
         };
@@ -706,6 +707,7 @@ fn an_assumed_step_is_compared_with_its_own_state_when_its_change_shows() {
             Some(Around {
                 before: Some(sized(1500.0)),
                 after: short.clone(),
+                untouched: Default::default(),
                 previous: Some(2),
             })
         };
@@ -745,6 +747,73 @@ fn an_assumed_step_is_compared_with_its_own_state_when_its_change_shows() {
     };
     let none = off.own_state_fit(&model, &history, (3, true), &step, states, &left);
     assert!(none.is_err() && !looked.get());
+}
+
+/// Holds a cube that no step changes beside a bar that the extrude 3 shortens to 10 mm.
+#[derive(Debug)]
+struct Pair;
+
+impl SolidCraftEvaluator for Pair {
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(design)).unwrap();
+        let doc: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let features = doc["features"].as_array().unwrap();
+        let cut = features.iter().any(|feature| feature["id"] == 3);
+        let length = if cut { 10.0 } else { 15.0 };
+        let body = |x: f64, length: f64| {
+            json!({"volume_mm3": length * 100.0, "area_mm2": 200.0 + 40.0 * length, "faces": 6,
+                "center_of_mass": [x + length / 2.0, 5.0, 5.0],
+                "bbox": {"min": [x, 0, 0], "max": [x + length, 10, 10]}})
+        };
+        Ok(json!({"bodies": [body(50.0, 10.0), body(0.0, length)], "timeline": []}))
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("Synthetic host that runs no commands".into())
+    }
+}
+
+/// The body of [`stated_fixture`] as a bar of `length` mm, beside one that nothing is known of.
+fn bar_beside_an_unmeasured_body(cube: &StoredStep, length: f64) -> StoredStep {
+    let mut state = cube.clone();
+    let mut beside = state.bodies[0].clone();
+    beside.id = "synthetic:body#2".to_owned();
+    (beside.bounds, beside.volume, beside.centroid) = (None, None, None);
+    let bar = &mut state.bodies[0];
+    let bounds = bar.bounds.as_mut().unwrap();
+    bounds.outer.1[0] = length;
+    bounds.inner = Some(bounds.outer);
+    bar.volume = Some((length * 100.0, 0.0));
+    bar.centroid = Some(([length / 2.0, 5.0, 5.0], 0.0));
+    state.bodies.push(beside);
+    state
+}
+
+#[test]
+fn an_assumed_step_is_compared_beside_a_body_that_cannot_be_measured() {
+    use history::{infer::Fit, stored_states::Around};
+    let (model, step, history) = stated_fixture();
+    let writer = SolidCraftWriter::new()
+        .evaluator(std::sync::Arc::new(Pair))
+        .target_version(Some(SolidCraftVersion::default()));
+    let state = |length: f64| bar_beside_an_unmeasured_body(&history.stored_states[&0], length);
+    let fit = |untouched: &[&str]| {
+        let states = || {
+            Some(Around {
+                before: Some(state(15.0)),
+                after: state(10.0),
+                untouched: untouched.iter().map(|id| (*id).to_owned()).collect(),
+                previous: Some(2),
+            })
+        };
+        let left = ReadingTime::new(writer.timeout);
+        writer.own_state_fit(&model, &history, (3, true), &step, states, &left)
+    };
+    let found = fit(&["synthetic:body#2"]);
+    assert!(matches!(found, Ok(Fit::Matches(_))), "{found:?}");
+    // The step may have changed the body, and nothing could show it.
+    let found = fit(&[]);
+    assert!(matches!(found, Ok(Fit::Unknown)), "{found:?}");
 }
 
 fn set_volume(history: &mut history::History, row: usize, volume: Option<f64>) {

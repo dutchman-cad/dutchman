@@ -246,6 +246,29 @@ fn a_body_a_later_step_changes_is_measured_again_and_not_as_it_ends() {
     assert_eq!(states.after(&part, &feature_id(2)), None);
 }
 
+#[test]
+fn a_body_is_untouched_between_two_states_that_share_its_records() {
+    let untouched = |ir: CadIr, earlier: usize, later: usize| {
+        let part = model(ir);
+        let found = states(&part, &[]).untouched(&feature_id(earlier), &feature_id(later));
+        found.into_iter().collect::<Vec<_>>()
+    };
+    // The second cube is gone after the first step.
+    assert_eq!(untouched(chain(), 1, 2), [CUBE]);
+    assert_eq!(untouched(chain(), 1, 3), [CUBE]);
+    // The step moves the cube, which keeps its ids. And no state is stored after the second one.
+    let moving = || {
+        design(|cube, nothing| {
+            vec![
+                state(3, nothing, &current()),
+                state(1, &moved(cube, "synthetic:cube:", 7.0), &after(3)),
+            ]
+        })
+    };
+    assert!(untouched(moving(), 1, 3).is_empty());
+    assert!(untouched(moving(), 2, 3).is_empty());
+}
+
 /// `geometry` with a construction for the curve `made`, as a part of the curve `source`.
 fn construct(geometry: &mut Value, made: &str, source: &str) {
     let arenas = geometry.as_object_mut().unwrap();

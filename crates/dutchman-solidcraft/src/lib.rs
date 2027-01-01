@@ -1331,7 +1331,7 @@ impl SolidCraftWriter {
         readings: &ReadingTime,
     ) -> Result<history::infer::Fit, String> {
         use history::infer::{Fit, Measure};
-        use verify::states::{judge, judge_later, usable, Before, Verdict};
+        use verify::states::{judge, judge_beside, judge_later, usable, Before, Verdict};
         let cli = self
             .selected_evaluator(&self.verification)
             .map_err(|_| "result verification is unavailable".to_owned())?;
@@ -1376,7 +1376,20 @@ impl SolidCraftWriter {
                     (None, Some(earlier)) => Before::Replayed(earlier),
                     (None, None) => Before::Nothing,
                 };
-                Some(judge(&before, &states.after, &replayed))
+                let verdict = judge(&before, &states.after, &replayed);
+                if verdict != Verdict::Silent {
+                    return Some(verdict);
+                }
+                // A body the step left alone need not be measured, as long as the replay leaves
+                // one alone in its place.
+                let (Some(stored), Some(earlier)) = (&states.before, &earlier) else {
+                    return Some(verdict);
+                };
+                Some(judge_beside(
+                    (stored, &states.after),
+                    &states.untouched,
+                    (earlier, &replayed),
+                ))
             }),
             _ => Some(Verdict::Silent),
         };
