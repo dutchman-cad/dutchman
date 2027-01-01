@@ -190,6 +190,44 @@ fn reads_open(row: &Value, meshes: bool) -> bool {
     false
 }
 
+/// Takes the faces out of `holder`, and says whether it lists them pick by pick.
+fn take_named_faces(holder: &mut Value) -> bool {
+    holder
+        .as_object_mut()
+        .and_then(|fields| fields.remove("faces"))
+        .is_some_and(|faces| faces.pointer("/picks/kind").and_then(Value::as_str) == Some("named"))
+}
+
+/// Whether all the step leaves open is which faces it deletes, moves or offsets in place. Such a
+/// step reads and changes only the bodies those faces are on.
+fn opens_only_its_own_faces(row: &Value) -> bool {
+    let text = |path: &str| row.pointer(path).and_then(Value::as_str);
+    let in_sets = match text("/operation/kind") {
+        Some("delete_faces" | "move_faces") => false,
+        Some("offset") => {
+            if text("/operation/value/result/kind") != Some("move") {
+                return false;
+            }
+            true
+        }
+        _ => return false,
+    };
+    let mut rest = row.clone();
+    let Some(value) = rest.pointer_mut("/operation/value") else {
+        return false;
+    };
+    let named = if in_sets {
+        value
+            .get_mut("sets")
+            .and_then(Value::as_array_mut)
+            .is_some_and(|sets| sets.iter_mut().all(take_named_faces))
+    } else {
+        take_named_faces(value)
+    };
+    // What is left, such as the direction of a move, can come from any body.
+    named && !leaves_open(&rest)
+}
+
 /// Whether the step can make a solid of a mesh, or take one as an operand.
 fn may_take_mesh(feature: &Feature, row: &Value) -> bool {
     if draws(feature)
@@ -359,7 +397,8 @@ fn rank(history: &ScopeHistory, position: &Position) -> Option<usize> {
 
 /// The bodies of `lives` that are proven to be gone, with the steps that use them. `reached`
 /// gives the bodies, in any state, that a record belongs to; `omits` whether the source says
-/// that the states of a timeline leave bodies out.
+/// that the states of a timeline leave bodies out; `untouched` whether the stored states prove
+/// that a step left a body as it was.
 pub(super) fn find(
     ir: &CadIr,
     histories: &[ScopeHistory],
@@ -367,6 +406,7 @@ pub(super) fn find(
     changed: &BTreeMap<String, BTreeSet<String>>,
     reached: &dyn Fn(&str) -> Vec<String>,
     omits: &dyn Fn(&str) -> bool,
+    untouched: &dyn Fn(&str, &str) -> bool,
 ) -> Consumed {
     let mut consumed = Consumed::default();
     if lives.bodies.is_empty() {
@@ -520,7 +560,9 @@ pub(super) fn find(
                     |at| {
                         at > start
                             && at <= until
-                            && (at > life.last && removal.is_none() || leaves_open(row))
+                            && (at > life.last && removal.is_none()
+                                || leaves_open(row)
+                                    && !(opens_only_its_own_faces(row) && untouched(step, body)))
                     },
                 );
             if reads && (stated || open) {
@@ -688,7 +730,7 @@ impl Consumed {
 mod tests {
     use serde_json::json;
 
-    use super::{leaves_open, places};
+    use super::{leaves_open, opens_only_its_own_faces, places};
 
     #[test]
     fn an_unresolved_face_or_edge_pick_leaves_its_body_open() {
@@ -700,6 +742,39 @@ mod tests {
             json!({"kind":"unresolved","reason":"not_found"})
         )));
         assert!(!leaves_open(&row(json!({"kind":"alias"}))));
+    }
+
+    #[test]
+    fn only_the_faces_a_step_changes_in_place_can_be_shown_not_to_be_of_a_body() {
+        let open = json!({"picks":{"kind":"named","value":[
+            {"target":{"kind":"native","value":{}},
+             "resolution":{"kind":"unresolved","reason":"not_found"}}]}});
+        let row = |kind: &str, value: serde_json::Value| {
+            let row = json!({"operation":{"kind":kind,"value":value}});
+            assert!(leaves_open(&row), "{row}");
+            opens_only_its_own_faces(&row)
+        };
+        let set = json!([{"faces":open}]);
+        assert!(row("delete_faces", json!({"faces":open})));
+        assert!(row(
+            "move_faces",
+            json!({"faces":open,"transformation":{"steps":[]}})
+        ));
+        assert!(row("offset", json!({"sets":set,"result":{"kind":"move"}})));
+        // A copy of the faces is a body of its own, and another step reads what it picks.
+        assert!(!row("offset", json!({"sets":set,"result":{"kind":"copy"}})));
+        assert!(!row("draft", json!({"sets":set})));
+        assert!(!row("extrude", json!({"extent":{"face":open}})));
+        assert!(!row("combine", json!({"target":open,"tools":open})));
+        // The move can follow an edge of any body, and not every pick is known.
+        assert!(!row(
+            "move_faces",
+            json!({"faces":open,"transformation":{"steps":[{"direction":{"reference":open}}]}})
+        ));
+        assert!(!row(
+            "delete_faces",
+            json!({"faces":{"picks":{"kind":"unread"}}})
+        ));
     }
 
     #[test]

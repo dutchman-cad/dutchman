@@ -1320,6 +1320,9 @@ transform, and each component as a product definition.
   the states of a component leave bodies out (`history.state-body-omitted`), any step there can
   have made one of them. Only a removal or a move of other, named bodies still counts as fully
   known then, and an import of the bodies it lists.
+  A Delete Face, Move Face or Offset Faces can pick faces that cadmpeg doesn't resolve. They
+  count as possible faces of every body around then, except one that the stored states right
+  before and right after the step prove unchanged.
 - **When it does not,** the design converts as stored and the report says so (Degraded,
   `components`): the geometry is written once, so a placement whose geometry the file does
   not store separately is not shown.

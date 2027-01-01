@@ -277,6 +277,8 @@ pub(crate) struct Doubts {
     owners: BTreeSet<String>,
     /// The steps whose own state is not known.
     unread_steps: BTreeSet<String>,
+    /// The steps that store no state of their own and were given the one before them.
+    held: BTreeSet<String>,
     /// The steps whose state of a history was inferred, and may hold a change of another step.
     filled: BTreeSet<At>,
     /// The steps before which a history already holds a body, though no step made it.
@@ -504,6 +506,7 @@ impl Doubts {
                     &mut read.inherited
                 }
                 "f3d/history.state-body-consumer-unresolved" => &mut read.lingering,
+                "f3d/history.state-held" => &mut read.held,
                 _ => continue,
             };
             let ids = match (reading(code), scoped(text)) {
@@ -515,6 +518,8 @@ impl Doubts {
             match ids {
                 Some((_, ids)) => bodies.extend(ids.into_iter().map(str::to_owned)),
                 None if of_owners => unproven.owners_unsure = true,
+                // `take_steps` made its scope unusable.
+                None if code == "f3d/history.state-held" => {}
                 None => read.unread = true,
             }
         }
@@ -529,6 +534,7 @@ impl Doubts {
         self.own.add(other.own);
         self.merged.add(other.merged);
         self.unread_steps.extend(other.unread_steps);
+        self.held.extend(other.held);
         self.filled.extend(other.filled);
         self.unborn.extend(other.unborn);
         self.unusable.extend(other.unusable);
@@ -637,6 +643,16 @@ impl Doubts {
             || self.marker_unread
             || !self.unusable.is_empty()
             || self.unread_steps.contains(step)
+    }
+
+    /// Whether the state after `step` is only the one before it, as the file stores none for it.
+    pub(super) fn step_held(&self, step: &str) -> bool {
+        self.held.contains(step)
+    }
+
+    /// Whether `body` is held on an assumption, whatever its shape.
+    pub(super) fn body_assumed(&self, body: &str) -> bool {
+        self.inherits(body) || self.lingering.contains(body)
     }
 
     /// Whether no body is held on an assumption that a comparison of two states can't rest on.

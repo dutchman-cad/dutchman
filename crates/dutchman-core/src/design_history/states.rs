@@ -1488,6 +1488,45 @@ impl<'a> StateIndex<'a> {
             .is_some_and(|(before, after)| before == after)
     }
 
+    /// The bodies with the same records right before and right after `feature`, where the file
+    /// stores both states and the reader left nothing open about them: no body it only assumed,
+    /// and none of those it says the states leave out. Empty when a state is no such proof.
+    pub(crate) fn untouched_bodies(&self, feature: &str) -> BTreeSet<String> {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return BTreeSet::new();
+        };
+        if !self.usable(feature)
+            || self.doubts.step_unread(feature)
+            || self.doubts.step_held(feature)
+            || self.rests_on_unproven(feature, place)
+        {
+            return BTreeSet::new();
+        }
+        // A state stored only after a later step is not this step's own.
+        let Ok((output, Some(at))) = self.step_state_from(place, true) else {
+            return BTreeSet::new();
+        };
+        let Ok([before, after]) = self.bodies_around(feature) else {
+            return BTreeSet::new();
+        };
+        if at != place.after {
+            return BTreeSet::new();
+        }
+        let left_out = self.doubts.left_out(place.scope.definition.as_str());
+        before
+            .into_iter()
+            .filter(|(body, records)| {
+                after.get(body) == Some(records)
+                    && !left_out.may_be(body)
+                    && !self.doubts.body_assumed(body)
+                    && !self.doubts.unborn(feature, body)
+                    // A state can name a body and give it no geometry.
+                    && !faces(output.records(), body).is_empty()
+            })
+            .map(|(body, _)| body)
+            .collect()
+    }
+
     /// The bodies `ids` as they stood right after `feature`, when a later step moved them or
     /// faces of them: the state holds the faces of the final geometry, some on another surface,
     /// or a body at another place. Such a step keeps the identities of the faces, so the

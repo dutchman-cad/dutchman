@@ -10133,6 +10133,132 @@ mod tests {
         }
     }
 
+    /// Faces whose body the source doesn't say.
+    fn unresolved_faces() -> Value {
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[9]}},
+            "resolution":{"kind":"unresolved","reason":"not_found"}}]}})
+    }
+
+    fn deleting_unresolved_faces() -> Value {
+        json!({"kind":"delete_faces","value":{"faces":unresolved_faces(),
+            "heal":{"kind":"extend"},"native_options":{},"source_settings":{}}})
+    }
+
+    #[test]
+    fn faces_the_source_does_not_resolve_are_of_no_body_their_step_left_as_it_was() {
+        let moving = json!({"kind":"move_faces","value":{"faces":unresolved_faces(),
+            "transformation":{"steps":[{"kind":"fixed","value":[
+                [1.0,0.0,0.0,0.0],[0.0,1.0,0.0,2.0],[0.0,0.0,1.0,0.0]]}]},
+            "native_options":{},"source_settings":{}}});
+        let offsetting = json!({"kind":"offset","value":{"sets":[{"faces":unresolved_faces()}],
+            "result":{"kind":"move"},"native_options":{},"source_settings":{}}});
+        for operation in [deleting_unresolved_faces(), moving, offsetting] {
+            let model = removed_after(&[(operation.clone(), false)]);
+            let [tool, step, last] = unclaimed(&model, &[2, 3, 4]).try_into().unwrap();
+            assert!(!tool.needed && !last.needed, "{operation}: {tool:?}");
+            // What the step itself changed is as open as before.
+            assert!(step.needed, "{step:?}");
+        }
+    }
+
+    #[test]
+    fn unresolved_faces_can_be_of_a_body_the_states_do_not_prove_unchanged() {
+        use crate::design_history::tests as design;
+        let tool = |model: &Model| unclaimed(model, &[2]).remove(0);
+        let kept = |model: &Model| {
+            let tool = tool(model);
+            assert!(tool.needed, "{tool:?}");
+            assert!(tool.reason.contains("\"Step3\" may use it"), "{tool:?}");
+        };
+        let plain = || removed_after(&[(deleting_unresolved_faces(), false)]);
+        assert!(!tool(&plain()).needed);
+
+        let step = design::feature_id(3);
+        for (code, text) in [
+            (
+                "f3d/history.state-held",
+                format!("features {step} store no history state: the state after each is taken to be the state that each history holds at it, as such an item changes no history."),
+            ),
+            (
+                "f3d/history.state-inferred",
+                format!("the states after features {step} are inferred: no timeline item joins the states of Design/BREP.x after state 1."),
+            ),
+            (
+                "f3d/history.state-body-inherited",
+                format!("the states after its timeline items hold the current bodies {GONE} as the current geometry does, also before the item that makes them."),
+            ),
+        ] {
+            let mut model = plain();
+            reported(&mut model, &[(code, text)]);
+            kept(&model);
+        }
+
+        let edited = |edit: &dyn Fn(&mut Value)| {
+            let mut model = plain();
+            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+            edit(&mut wire);
+            *model.ir = crate::test_products::read(&wire);
+            model
+        };
+        let of = |wire: &mut Value, step: &str| {
+            let rows = wire["design"]["evaluations"].as_array().unwrap();
+            rows.iter()
+                .position(|row| row["of"]["value"]["value"]["value"] == step)
+                .unwrap()
+        };
+        kept(&edited(&|wire| {
+            let at = of(wire, &step);
+            wire["design"]["evaluations"][at]["status"] = json!("stale");
+        }));
+        // Without a state of the step, the next one is that of the removal.
+        kept(&edited(&|wire| {
+            let at = of(wire, &design::feature_id(4));
+            wire["design"]["evaluations"][at]["content"]["base"]["value"] =
+                json!("test:design:evaluation#2");
+            let at = of(wire, &step);
+            wire["design"]["evaluations"]
+                .as_array_mut()
+                .unwrap()
+                .remove(at);
+        }));
+
+        // `Block` is a step of the other timeline, which can come at any time.
+        let mut model = removed_after(&[]);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == design::feature_id(1))
+            .unwrap()["definition"]["operation"] = deleting_unresolved_faces();
+        *model.ir = crate::test_products::read(&wire);
+        let found = tool(&model);
+        assert!(found.needed, "{found:?}");
+        assert!(found.reason.contains("\"Block\" may use it"), "{found:?}");
+    }
+
+    /// The states show that the faces are of none of their bodies, and the loss that one is
+    /// missing there. So the step that made the missing one stays, and what it worked on.
+    #[test]
+    fn faces_of_an_omitted_body_keep_the_steps_that_may_have_made_it() {
+        let cut = json!({"kind":"combine","value":{"target":body_pick(GONE),
+            "tools":body_pick("synthetic:cube:body#0"),"op":{"kind":"cut"},"tools_after":"kept",
+            "native_options":{},"source_settings":{}}});
+        let steps = |losses: &[(&str, String)]| {
+            let mut model =
+                removed_after(&[(cut.clone(), true), (deleting_unresolved_faces(), false)]);
+            reported(&mut model, losses);
+            unclaimed(&model, &[2, 3, 5])
+        };
+        assert!(steps(&[]).iter().all(|step| !step.needed));
+        for step in steps(&[omitting(PIECE)]) {
+            assert!(step.needed, "{step:?}");
+            assert!(!step.reason.contains("no other step"), "{step:?}");
+        }
+    }
+
     #[test]
     fn a_body_omitted_from_another_timeline_unsettles_no_step() {
         let mut model = removed_after(&[]);

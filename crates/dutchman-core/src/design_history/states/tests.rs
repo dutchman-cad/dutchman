@@ -3509,6 +3509,42 @@ fn a_step_leaves_a_body_alone_only_when_both_states_hold_the_same_records() {
     assert!(!super::StateIndex::of_model(&given).unchanged_by(&feature_id(2), CUBE));
 }
 
+#[test]
+fn a_body_is_untouched_only_where_both_stored_states_hold_it_alike() {
+    let geometry = serde_json::to_value(&history(|_, _| Vec::new()).geometry).unwrap();
+    let mut elsewhere = geometry.clone();
+    elsewhere["points"][0]["position"] = geometry["points"][1]["position"].clone();
+    let cube = std::collections::BTreeSet::from([CUBE.to_owned()]);
+    let untouched = |ir: &CadIr, step: u32, losses: &[_]| {
+        super::StateIndex::of_model(&with_losses(ir, losses)).untouched_bodies(&feature_id(step))
+    };
+    let same = history(|_, _| vec![state(1, 1, &geometry), state(2, 2, &geometry)]);
+    assert_eq!(untouched(&same, 2, &[]), cube);
+    for ir in [
+        // Changed by the step, absent before it, absent after it, and without a state before it.
+        history(|_, _| vec![state(1, 1, &elsewhere), state(2, 2, &geometry)]),
+        history(|_, nothing| vec![state(1, 1, nothing), state(2, 2, &geometry)]),
+        history(|_, nothing| vec![state(1, 1, &geometry), state(2, 2, nothing)]),
+        history(|_, _| vec![state(2, 2, &geometry)]),
+    ] {
+        assert!(untouched(&ir, 2, &[]).is_empty());
+    }
+    // A loss that the states leave another body out doesn't concern this one. One that names it,
+    // or that doesn't say which are missing, does.
+    let omitting = |bodies: &str| {
+        loss(format!("scope {SCOPE}: the states after its timeline items omit the bodies {bodies} of the head of Design/BREP.x: the owner of their body-map pairs is not known."))
+    };
+    assert_eq!(
+        untouched(&same, 2, &[omitting("synthetic:other:body#0")]),
+        cube
+    );
+    for bodies in [CUBE, "synthetic:other:body#0 and 3 more"] {
+        assert!(untouched(&same, 2, &[omitting(bodies)]).is_empty());
+    }
+    let joined = loss(format!("scope {SCOPE}: the states after its timeline items join no body to the body-map pairs 4:2 of Design/BREP.x: their keys select no body of its head."));
+    assert!(untouched(&same, 2, &[joined]).is_empty());
+}
+
 /// A body the source gave to every state shows nothing of any step.
 #[test]
 fn a_body_given_to_every_state_is_no_evidence() {

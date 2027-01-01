@@ -7,6 +7,7 @@
 //! with. Selecting the same records from every state keeps each difference exact: a record is
 //! stated, removed or inherited in the slice where it is in the source.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use cadmpeg_ir::design::evaluation::{
@@ -656,6 +657,8 @@ impl Index {
             .filter(|(_, number)| self.reach.contains_key(number))
             .map(|(id, number)| (*number, id.as_str()))
             .collect();
+        // By step: comparing two states reads every record of both.
+        let untouched: RefCell<BTreeMap<String, BTreeSet<String>>> = RefCell::default();
         let consumed = super::consumed::find(
             ir,
             &histories,
@@ -668,6 +671,15 @@ impl Index {
                     .collect()
             },
             &|scope| stored.omits_in(scope),
+            // A step found to leave a body alone can still have changed one that the states
+            // leave out: `settled` lacks those that may have made that one, so they stay needed.
+            &|step, body| {
+                untouched
+                    .borrow_mut()
+                    .entry(step.to_owned())
+                    .or_insert_with(|| stored.untouched_bodies(step))
+                    .contains(body)
+            },
         );
         self.consumed = consumed;
         for feature in &features {
