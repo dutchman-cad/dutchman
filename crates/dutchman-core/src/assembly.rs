@@ -15,6 +15,7 @@ mod history_slice;
 mod linked_copy;
 mod missing_parts;
 mod part_list;
+pub(crate) mod part_losses;
 mod pattern_frame;
 mod placed_joints;
 mod poses;

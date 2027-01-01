@@ -709,7 +709,7 @@ impl SolidCraftWriter {
                 &mut history_report,
                 self.resolved_version(),
                 self.sketches,
-                report.losses(),
+                &report.history_losses(),
                 self.plan_deadline,
                 &|| self.compares_copies(),
             )
@@ -6753,7 +6753,7 @@ impl SolidCraftWriter {
                 model,
                 &step,
                 &stored,
-                report.losses(),
+                &report.history_losses(),
                 false,
                 progress,
                 final_evaluator.as_ref(),

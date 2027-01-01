@@ -300,7 +300,7 @@ pub(crate) fn write(
     if let Some(p) = progress {
         p.begin_assembly_for(0, &model.name, assembly.parts.len() as u64);
     }
-    let stored = DesignStates::new(model, &source_losses, true);
+    let stored = DesignStates::of_report(model, report);
     let prepared = prepare_parts(writer, assembly, &repeats, report);
     let mut builder = Builder {
         progress,
@@ -783,8 +783,10 @@ pub(crate) fn plan(
     let repeats = repeats::find(assembly);
     let mut parts = Vec::new();
     repeats::leaves(assembly, &repeats, &mut Vec::new(), &mut parts);
+    let design = DesignStates::of_report(model, report);
     plan_parts(
         writer,
+        &design,
         &parts,
         model.source_file.as_deref(),
         report,
@@ -865,6 +867,7 @@ fn rooted(model: &Model, import_only: bool, mut result: Outcome) -> Outcome {
 
 fn plan_parts(
     writer: &SolidCraftWriter,
+    design: &DesignStates<'_>,
     parts: &[&Model],
     design_file: Option<&str>,
     report: &mut Report,
@@ -889,7 +892,7 @@ fn plan_parts(
             &mut part_report,
             writer.resolved_version(),
             writer.sketches,
-            &own_losses(&part.name, report.losses()),
+            &design.losses_of(part),
             writer.plan_deadline,
             &|| writer.compares_copies(),
         );
@@ -1151,17 +1154,6 @@ pub(crate) struct PreparedHistory {
     pub(crate) visited: Option<Box<Model>>,
 }
 
-/// The decode losses the source reported for `part`'s own design. cadmpeg prefixes a loss from
-/// a referenced design with `xref <design name>: `; another design's loss is never evidence here.
-fn own_losses(name: &str, losses: &[dutchman_core::Loss]) -> Vec<dutchman_core::Loss> {
-    let prefix = format!("xref {name}: ");
-    losses
-        .iter()
-        .filter(|loss| loss.detail.starts_with(&prefix))
-        .cloned()
-        .collect()
-}
-
 /// `part`'s history: with the steps other components hold that change only its bodies when the
 /// replay with them matches the stored bodies, and without them otherwise.
 pub(crate) fn prepare_history(
@@ -1304,7 +1296,7 @@ fn prepare_sliced_history(
         part,
         step,
         stored,
-        &own_losses(&part.name, source_losses),
+        &design.losses_of(part),
         true,
         progress,
         evaluator.as_ref(),
@@ -3175,24 +3167,6 @@ fn sketch_owners(model: &Model) -> BTreeMap<String, String> {
         return BTreeMap::new();
     }
     dutchman_core::design_history::sketch_owners(&model.ir)
-}
-
-#[cfg(test)]
-#[test]
-fn a_part_keeps_only_the_decode_losses_of_its_own_design() {
-    let mut report = Report::default();
-    for design in ["Panel", "Panel Copy", "Other"] {
-        report.push_coded(
-            Severity::Degraded,
-            "source",
-            "f3d/feature.extrude-profile-sketch-absent",
-            format!("xref {design}: Extrude scope record 950 names an absent Sketch"),
-        );
-    }
-    let own = own_losses("Panel", report.losses());
-    assert_eq!(own.len(), 1);
-    assert!(own[0].detail.starts_with("xref Panel: "));
-    assert!(own_losses("Missing", report.losses()).is_empty());
 }
 
 #[cfg(test)]
