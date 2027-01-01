@@ -2219,7 +2219,7 @@ fn convert(
     let progress = dutchman::progress::StderrProgress::new(quiet, as_json, verbose);
     if !options.no_memory_check {
         let (failed_input, failed_options) = (input.to_owned(), options.clone());
-        dutchman::worker::watch_own_memory(move |message| {
+        dutchman::worker::watch_own_memory(options.preset, move |message| {
             if as_json {
                 print_json(&json::memory_failure(
                     json::CONVERT,
