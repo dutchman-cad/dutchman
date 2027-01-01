@@ -54393,3 +54393,5 @@ fn a_partial_history_is_never_said_to_be_verified() {
         .iter()
         .all(|loss| !loss.detail.contains("verified against the original")));
 }
+
+mod own_result;

@@ -1105,6 +1105,59 @@ fn the_states_of_a_real_design_hold_what_its_author_describes() {
 }
 
 #[test]
+fn the_records_after_a_step_come_only_from_a_state_that_is_evidence() {
+    let read = |ir: CadIr, losses: &[(&str, &str)]| {
+        let part = model(ir);
+        states(&part, losses)
+            .result_records(&part, &feature_id(2), |_| true)
+            .map(|records| records.faces.len())
+    };
+    let stored = |second: fn(&mut Value), more: fn(&Value) -> Vec<Value>| {
+        design(move |cube, nothing| {
+            let mut evaluation = state(2, cube, &json!({"kind": "empty"}));
+            second(&mut evaluation);
+            let mut all = vec![state(3, nothing, &current()), evaluation];
+            all.extend(more(nothing));
+            all
+        })
+    };
+    let none = |_: &Value| Vec::new();
+    assert_eq!(read(stored(|_| {}, none), &[]), Some(6));
+    // A caller's bound is applied to the records themselves.
+    let part = model(stored(|_| {}, none));
+    assert!(states(&part, &[])
+        .result_records(&part, &feature_id(2), |records| records.faces.len() < 6)
+        .is_none());
+    // The reader inferred which state stands after the feature.
+    let inferred = format!(
+        "the state after feature {} is taken to be state 4",
+        feature_id(2)
+    );
+    let losses = [("history.state-inferred", inferred.as_str())];
+    assert_eq!(read(stored(|_| {}, none), &losses), None);
+    // The state is current itself, and stated from a stale one.
+    let on_stale = stored(
+        |evaluation| evaluation["content"]["base"] = after(1),
+        |nothing| {
+            let mut base = state(1, nothing, &json!({"kind": "empty"}));
+            base["status"] = json!("stale");
+            vec![base]
+        },
+    );
+    assert_eq!(read(on_stale, &[]), None);
+    // Two states claim the position after the feature.
+    let twice = stored(
+        |_| {},
+        |nothing| {
+            let mut other = state(2, nothing, &json!({"kind": "empty"}));
+            other["id"] = json!("test:design:evaluation#other");
+            vec![other]
+        },
+    );
+    assert_eq!(read(twice, &[]), None);
+}
+
+#[test]
 fn the_shapes_around_a_step_are_measured_for_the_proof_of_a_cut() {
     let ir = chain();
     let index = crate::design_history::states::StateIndex::new(&ir);

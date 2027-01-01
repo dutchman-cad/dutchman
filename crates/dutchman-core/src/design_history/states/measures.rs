@@ -11,6 +11,7 @@
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use cadmpeg_core::decode::{DecodeArena, DecodeContext, DecodePolicy, ResourceLimits};
@@ -320,6 +321,29 @@ impl<'a> DesignStates<'a> {
             complete,
             may_be_short: step.may_be_short,
         })
+    }
+
+    /// The records of the state the source stores after `feature`, only where [`Self::after`]
+    /// takes that state as evidence and counts all of it: nothing about it inferred, nothing it
+    /// is stated from stale, and no second state at its position. `fits` sees the records
+    /// before they are copied.
+    pub fn result_records(
+        &self,
+        part: &Model,
+        feature: &str,
+        fits: impl Fn(&Topology) -> bool,
+    ) -> Option<Rc<Topology>> {
+        let step = self.after(part, feature)?;
+        if !step.counted || step.may_be_short {
+            return None;
+        }
+        let index = StateIndex::new(&part.ir);
+        let place = index.outputs.places.get(feature)?;
+        let evaluation = index.pinned_evaluations.get(&place.after).copied()??;
+        if !fits(index.resolve(evaluation)?.state.records()) {
+            return None;
+        }
+        index.records(evaluation.id.as_str())
     }
 
     fn measured(&self) -> &Measured {
