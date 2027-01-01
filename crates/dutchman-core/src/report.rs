@@ -2299,6 +2299,12 @@ impl Report {
             1 => said.push("1 more part is incomplete.".to_owned()),
             n => said.push(format!("{n} more parts are incomplete.")),
         }
+        said.extend(
+            self.losses
+                .iter()
+                .filter(|loss| loss.code.as_deref() == Some("body.cavity-not-inside"))
+                .map(|loss| format!("{}: {}.", loss.subject, loss.detail)),
+        );
         let left_out = self
             .losses
             .iter()

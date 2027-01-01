@@ -2332,6 +2332,28 @@ fn restate_from(history: &mut History, take: &dutchman_core::TakePart<'_>) -> Re
     Ok(())
 }
 
+/// Checks final bodies retained by base Imports. A rebuilt body has no `_bodies` entry.
+/// Earlier history states must not be judged from the final body's geometry.
+pub(crate) fn check_stored_solids(history: &History, model: &Model, report: &mut Report) {
+    let ids: Vec<_> = history
+        .features
+        .iter()
+        .filter(|feature| {
+            feature.get("type").and_then(Value::as_str) == Some("import")
+                && feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+        })
+        .filter_map(|feature| feature.get(BODIES).and_then(Value::as_array))
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    if let Ok(part) = dutchman_core::with_bodies(model, &ids, model.name.clone()) {
+        step::check_stored_solids(&part, true, report);
+    }
+}
+
 /// Whether `history` holds nothing but Imports: nothing in it can be edited.
 pub(crate) fn only_stored(history: &History) -> bool {
     history

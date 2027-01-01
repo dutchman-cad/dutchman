@@ -49,6 +49,8 @@ jobs:
       actions: read
     outputs:
       mac: ${{ steps.runners.outputs.mac }}
+      # 'true' when two places at our Linux runners are free, which leaves one for the merge queue.
+      flyer: ${{ steps.runners.outputs.flyer_spare }}
       build: ${{ steps.compare.outputs.build }}
       dutchman: ${{ steps.compare.outputs.dutchman }}
       cadmpeg: ${{ steps.compare.outputs.cadmpeg }}
@@ -125,7 +127,9 @@ jobs:
       fail-fast: true
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # The scheduled run's Linux leg takes one of our runners when one is spare: GitHub's places are shared with the merge queue.
+    # Only with the pinned cadmpeg: newer cadmpeg code is unread, and our runners keep their folders between jobs.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && github.event_name == 'schedule' && needs.changes.outputs.flyer == 'true' && needs.probe.outputs.mode == 'pinned' && fromJSON('["self-hosted", "flyer"]') || matrix.os }}
     env:
       # Debug info filled the runners: the linker died with a bus error. No job here needs it.
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -134,15 +138,42 @@ jobs:
       # The Linux runner fills its disk building every crate's tests: free toolchains no job
       # here uses.
       - name: Free disk space
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         run: |
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
+      # Our runners are shared and reuse one clone: as in ci.yml's test job.
+      - name: Cap cargo parallelism on the shared runner
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
+      - name: Clear a corrupt reused workspace
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          if [ -d "$GITHUB_WORKSPACE/.git" ] && ! git -C "$GITHUB_WORKSPACE" fsck --connectivity-only --no-progress >/dev/null 2>&1; then
+            echo "::warning::corrupt git workspace on $RUNNER_NAME; clearing it before checkout"
+            find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          fi
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.changes.outputs.dutchman }}
+      - name: Keep tests out of the runner's own Dutchman folders
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: echo "DUTCHMAN_USER_DIR=$RUNNER_TEMP/dutchman-user" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@1.100.1
+        if: runner.environment == 'github-hosted'
+      - name: Keep the build on the self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          bash scripts/ci-keep-target.sh "target"
+          bash scripts/ci-sccache.sh
+          bash scripts/ci-runner-toolchain.sh
       - shell: bash
         if: needs.probe.outputs.mode == 'main'
         run: scripts/use-cadmpeg-main.sh "${{ needs.changes.outputs.cadmpeg }}"

@@ -3812,6 +3812,31 @@ mod partial_body_exit_tests {
     }
 
     #[test]
+    fn a_misplaced_hollow_returns_exit_code_three() {
+        let mut report = dutchman_core::Report::default();
+        report.push_coded_at(
+            dutchman_core::Stage::Write,
+            dutchman_core::Severity::Degraded,
+            "body Housing in part Block",
+            "body.cavity-not-inside",
+            "its hollow couldn't be placed inside it; volume and mass can be wrong; compare it with the original",
+        );
+        report.set_outcome(dutchman_core::Outcome {
+            mode: dutchman_core::Mode::Import,
+            check: dutchman_core::Check::Verified,
+            features: vec![],
+        });
+        assert_partial(&report, "body Housing in part Block: its hollow couldn't be placed inside it; volume and mass can be wrong; compare it with the original.");
+        let loss = serde_json::json!({
+            "level": "Degraded", "code": "body.cavity-not-inside",
+            "subject": "body Housing in part Block", "message": "compare it with the original",
+        });
+        let line = crate::json::loss_line(&loss, false).0;
+        assert!(line.contains("Housing"));
+        assert!(line.contains("volume and mass can be wrong"));
+    }
+
+    #[test]
     fn a_wrong_volume_returns_exit_code_three() {
         let mut report = dutchman_core::Report::default();
         report.record_missing_geometry(dutchman_core::MissingGeometry {

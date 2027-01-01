@@ -812,6 +812,7 @@ impl SolidCraftWriter {
         references: Option<&history::History>,
         report: &mut Report,
     ) -> Result<Vec<u8>, Error> {
+        step::check_stored_solids(model, model.source_step.as_deref() != Some(step), report);
         let references = references.filter(|_| self.sketches);
         document::report_unmapped(model, references, report);
         let design = container::Container::for_model(model, step)?;
@@ -857,6 +858,12 @@ impl SolidCraftWriter {
         stand_up: bool,
         report: &mut Report,
     ) -> Result<Vec<u8>, Error> {
+        if matches!(live, Live::Partial | Live::PartialHidden | Live::Unverified) {
+            step::check_stored_solids(model, model.source_step.as_deref() != Some(step), report);
+        }
+        if matches!(live, Live::History | Live::Whole) {
+            history::base::check_stored_solids(history, model, report);
+        }
         let mut design = if live == Live::Whole {
             container::Container::empty()
         } else {
@@ -7296,8 +7303,14 @@ impl SolidCraftWriter {
                     } else {
                         Live::History
                     };
-                    let written =
-                        self.history_design(model, history, &step, live, self.should_stand_up())?;
+                    let written = self.history_design_report(
+                        model,
+                        history,
+                        &step,
+                        live,
+                        self.should_stand_up(),
+                        report,
+                    )?;
                     let steps = format!("\"{}\"", history.frozen.join("\", \""));
                     let steps = if history.frozen.len() == 1 {
                         format!("{steps} is a frozen shape")
@@ -7349,12 +7362,13 @@ impl SolidCraftWriter {
                 }
                 (Ok(history), _) if only_stored_geometry(&mapping.features) => {
                     report.append(history_report);
-                    let written = self.history_design(
+                    let written = self.history_design_report(
                         model,
                         history,
                         &step,
                         final_live(history, model),
                         self.should_stand_up(),
+                        report,
                     )?;
                     let outcome = Outcome {
                         mode: Mode::Import,
@@ -7364,12 +7378,13 @@ impl SolidCraftWriter {
                     (written, outcome)
                 }
                 (Ok(history), _) => {
-                    let written = self.history_design(
+                    let written = self.history_design_report(
                         model,
                         history,
                         &step,
                         final_live(history, model),
                         self.should_stand_up(),
+                        report,
                     )?;
                     let summary = self.history_summary(history);
                     let written_as = |check| Outcome {
@@ -7785,7 +7800,9 @@ fn parameter_values(
 /// Restates geometry with the existing guarded STEP encoder, for output adapters that
 /// preserve the original beside rebuilt features.
 pub fn restate_step(model: &Model, report: &mut Report) -> Result<String, Error> {
-    step::restate(model, report)
+    let text = step::restate(model, report)?;
+    step::check_stored_solids(model, true, report);
+    Ok(text)
 }
 
 /// Below 0.69 a loft to a circle whose volume differs is not retried with a spline section, so its
