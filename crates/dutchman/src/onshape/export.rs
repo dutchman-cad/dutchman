@@ -281,10 +281,10 @@ fn validate_job(value: &Value, source: &DocumentUrl, eid: &str) -> Result<()> {
         ("documentId", source.document.as_str()),
         ("requestElementId", eid),
         (
-            if source.kind == "v" {
-                "versionId"
-            } else {
-                "workspaceId"
+            match source.kind.as_str() {
+                "v" => "versionId",
+                "m" => "microversionId",
+                _ => "workspaceId",
             },
             source.version.as_str(),
         ),
