@@ -315,11 +315,17 @@ mod tests {
 
     #[test]
     fn a_stored_body_with_a_move_setting_is_not_a_followed_move() {
+        let bodies = Moved {
+            from: ["before".to_owned()].into(),
+            to: ["test:model:body#a".to_owned()].into(),
+            all: ["before".to_owned()].into(),
+            by: IDENTITY,
+        };
         let mut operation = linked(resolved(&["test:model:body#a"]));
         set(
             &mut operation["value"],
             SETTING,
-            &serde_json::to_string(&Moved::default()).unwrap(),
+            &serde_json::to_string(&bodies).unwrap(),
         )
         .unwrap();
         let feature: Feature =
