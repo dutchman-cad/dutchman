@@ -1323,7 +1323,7 @@ transform, and each component as a product definition.
   named bodies, an import of the bodies it lists, and a step after which the states show as many
   new or changed bodies as cadmpeg counted for it (`feature.output-body-unbound`). Tools that a
   part's cut used up still go into that part, as the check of the part counts its bodies.
-  A Delete Face, Move Face or Offset Faces can pick faces that cadmpeg doesn't resolve. They
+  A Delete Face, Move Face, or Offset Faces can pick faces that cadmpeg doesn't resolve. They
   count as possible faces of every body around then, except one that the stored states right
   before and right after the step prove unchanged. That needs the rest of the step to be read.
 - **When it does not,** the design converts as stored and the report says so (Degraded,
