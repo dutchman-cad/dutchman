@@ -442,12 +442,6 @@ fn write_unrecorded(
     }
     temporary.as_file().sync_all()?;
     let _publication = PENDING.lock().unwrap_or_else(|error| error.into_inner());
-    if replace && !retire_old {
-        return temporary
-            .persist(destination.as_ref())
-            .map(drop)
-            .map_err(|e| e.error);
-    }
     // A name that only matches an existing file apart from case is that file on macOS and
     // Windows, where it exists; on a case-sensitive filesystem there is nothing to move.
     let changed = CHECKED.with(|slot| {
@@ -462,6 +456,12 @@ fn write_unrecorded(
             std::io::ErrorKind::AlreadyExists,
             "The output changed while converting. Choose whether to replace it or keep both.",
         ));
+    }
+    if replace && !retire_old {
+        return temporary
+            .persist(destination.as_ref())
+            .map(drop)
+            .map_err(|e| e.error);
     }
     if replace && destination.try_exists().unwrap_or(true) {
         retire(destination.as_ref())?;
@@ -927,6 +927,27 @@ mod checked_tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn checked_own_output_preserves_an_edit_during_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("design.sc");
+        std::fs::write(&path, b"original").unwrap();
+        let checked = CheckedOutput::capture(&path).unwrap();
+        let result = with_checked(&path, Some(&checked), || {
+            write_with_mode(&path, true, false, None, |file| {
+                use std::io::Write;
+                file.write_all(b"conversion")?;
+                std::fs::write(&path, b"edited")?;
+                Ok(())
+            })
+        });
+        assert_eq!(
+            result.unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"edited");
     }
 }
 

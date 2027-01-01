@@ -4,5 +4,6 @@ mod onshape_link;
 mod privacy;
 mod screenshot_state;
 mod send_to_app;
+mod sync_status;
 mod ui;
 mod window_state;
