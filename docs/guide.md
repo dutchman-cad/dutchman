@@ -2360,7 +2360,9 @@ edit. A flat-sided cavity less than
 
 A solid shows that nothing else is gone by closing. A surface body can't, so we compare the
 faces of the surface bodies on their own, and count how many neighboring faces lie on one
-surface and can be merged. When more faces than that are gone, the rest are reported as
+surface and can be merged. Where all of them are flat with straight edges, we also compare their
+area and the number of faces SolidCraft holds before it merges any: neighbors that are almost in
+one plane may then be shown as one, and a small face that is gone is still reported. When more faces than that are gone, the rest are reported as
 missing. A surface face the STEP writer recorded as left out is always missing, even when other
 faces could merge. We count each omitted face once, including when several losses name it.
 When we can't compare the remaining faces, a note says so. In an assembly we count the surface
