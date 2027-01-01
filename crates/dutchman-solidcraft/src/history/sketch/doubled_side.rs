@@ -731,7 +731,7 @@ mod tests {
             let model = model(FOUND, second, &json!([]));
             let source = stored_steps(&plate(inner), after);
             let (today, _) = written(&model, None);
-            written(&model, Some(&source)).0.to_string() != today.to_string()
+            written(&model, Some(&source)).0 != today
         };
         // The second step makes faces of its own.
         let again = |side: f64| {
@@ -757,7 +757,7 @@ mod tests {
             let (out, _) = written(&model, Some(&source));
             let (today, _) = written(&model, None);
             let count = today["sketch"]["constraints"].as_array().unwrap().len();
-            (out.to_string() != today.to_string(), count)
+            (out != today, count)
         };
         // An upright side stays upright when it moves, and the constraint stays with it.
         let upright = json!([row(1, json!({"kind": "vertical", "entity": "line2"}))]);
