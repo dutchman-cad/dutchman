@@ -159,8 +159,8 @@ replay showed it. Tools that a Combine of all the bodies keeps get their own nam
 only when a replay shows them; otherwise they are numbered, and the Combine stays editable. This
 needs a SolidCraft CLI and verification left on. Each history gets up to 16 such replays, which
 share 240 SolidCraft calls and two minutes; bodies made by later steps stay as they are. The
-pieces of cuts and splits have an allowance of their own, which they share: 8 replays, 120 calls
-and one minute. The copies of mirrored steps have another one: 4 replays, 60 calls and 30 seconds.
+pieces of cuts and splits have an allowance of their own, which they share: 8 replays, 120 calls,
+and one minute. The copies of mirrored steps have another one: 4 replays, 60 calls, and 30 seconds.
 Both pieces of a body split by a plane can be picked too, also one that a later step removes: the
 shapes stored before and after the split show the side each piece is on. Where a split leaves
 several pieces on one side, the same kind of replay has to show every piece when a later step
