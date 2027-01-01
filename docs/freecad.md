@@ -236,7 +236,8 @@ vector and its corresponding poles. Dutchman inserts endpoint knots to clamp the
 parameter interval without changing the curve, and shares the seam point in SolidCraft.
 Equal-weight rational splines map the same way. Clamped splines with nonuniform spacing
 or repeated interior knots become chains of exact spline pieces, up to 200 pieces, with
-shared endpoints. Uniform splines stay one spline. Unequal weights remain unsupported
+shared endpoints. Uniform splines stay one spline, and so does, on SolidCraft 0.69 and newer, an
+open spline without corners in a sketch that a loft uses. Unequal weights remain unsupported
 because SolidCraft control splines have no weights.
 
 The CC0 FreeCAD 1.1.4 recipe fixtures N04a and N04b currently stop before this mapping:

@@ -668,8 +668,12 @@ profiles and sweep paths select the whole chain. Constraints that cannot apply t
 are left out with an Info message; the solved geometry remains exact. A loft through such a
 chain is not mapped yet (more edges in a section would change the lofted surface). On SolidCraft
 0.69 and newer, a sketch that a loft uses as a section or guide rail therefore keeps an open
-spline without corners as one curve with its own knots, and the loft stays editable when the
-rebuilt bodies match the source's. Closed splines and splines with corners stay chains.
+spline without corners as one curve with its own knots, in every source format. The sketch shows it
+as one curve also where the loft is then refused for another reason, such as a closed spline in its
+other section, and everything else drawn from that sketch uses the one curve. Closed splines and
+splines with corners stay chains. A complete history with such a loft is the visible model only when
+its rebuilt bodies match the source's. In a partial history the loft can stay without that proof,
+marked `body_unchecked` in the report.
 
 Fusion Remove features leave out a stored body only when no later active feature produces
 that body again. This preserves solids re-created under the same body identity.

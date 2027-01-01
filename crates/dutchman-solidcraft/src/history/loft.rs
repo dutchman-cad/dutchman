@@ -17,8 +17,8 @@ use serde_json::{json, Value};
 
 use super::extrude::{body_names, first_body, operation};
 use super::profile::{profile, profile_count};
-use super::sketch::v3;
-use super::sketch::{Mapped, Shape};
+use super::sketch::{distance, number, p2, spline_parts, v3, GAP};
+use super::sketch::{Mapped, Shape, P2};
 use super::sweep::curves;
 use super::{name, Context};
 
@@ -74,7 +74,8 @@ fn split_spline(sketch: &Mapped, ids: Option<&[&str]>) -> bool {
     })
 }
 
-/// Whether a loft that could be written takes `sketch` as a section or a guide rail.
+/// Whether a loft that could be written takes `sketch` as a section or a guide rail. What only
+/// the written sketches show, such as a split spline in another section, is not looked at.
 pub(super) fn runs_through(ctx: &Context, sketch: &str) -> bool {
     ctx.arena("features").iter().any(|feature| {
         if super::operation_kind(feature) != Some("loft")
@@ -83,18 +84,114 @@ pub(super) fn runs_through(ctx: &Context, sketch: &str) -> bool {
             return false;
         }
         let definition = super::operation(feature);
-        let guidance = definition.get("guidance");
-        let centerline =
-            guidance.and_then(|g| g.get("kind")).and_then(Value::as_str) == Some("centerline");
-        !centerline
-            // A thin loft draws its own sections.
-            && definition.get("wall").is_none_or(Value::is_null)
-            && definition.get("closed").and_then(Value::as_bool) != Some(true)
-            && [definition.get("sections"), guidance]
-                .into_iter()
-                .flatten()
-                .any(|operands| holds(operands, sketch))
+        [definition.get("sections"), definition.get("guidance")]
+            .into_iter()
+            .flatten()
+            .any(|operands| holds(operands, sketch))
+            && could_be_written(definition, ctx)
     })
+}
+
+/// Whether the source alone gives no reason for [`map`] to refuse the loft `definition`.
+fn could_be_written(definition: &Value, ctx: &Context) -> bool {
+    let guidance = definition.get("guidance").unwrap_or(&Value::Null);
+    let rails = match guidance.get("kind").and_then(Value::as_str) {
+        None => 0,
+        Some("guides") => guidance
+            .get("value")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len),
+        Some(_) => return false,
+    };
+    let unset = |key: &str| definition.get(key).is_none_or(Value::is_null);
+    let on = |key: &str| definition.get(key).and_then(Value::as_bool) == Some(true);
+    let sections = definition
+        .get("sections")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    rails <= 2
+        && !(on("ruled") && rails > 0)
+        // A thin loft draws its own sections.
+        && unset("wall")
+        && unset("max_degree")
+        && !on("closed")
+        && (2..=50).contains(&sections.len())
+        && sections
+            .iter()
+            .filter_map(|section| section.get("value"))
+            .all(|section| loops_selected(section, ctx) <= 1 && one_closed_chain(section, ctx))
+}
+
+/// Whether the curves that a section picks one by one close to a single loop, by the ends the
+/// source gives them. True for any other section, and where the ends of a curve are not read.
+fn one_closed_chain(section: &Value, ctx: &Context) -> bool {
+    let section = super::profile::planar(section);
+    if section.get("kind").and_then(Value::as_str) != Some("sketch_entities") {
+        return true;
+    }
+    let Some(picked) = section
+        .pointer("/value/entities")
+        .and_then(Value::as_array)
+        .filter(|picked| picked.len() <= MAX_RAIL)
+    else {
+        return true;
+    };
+    let mut curves = Vec::with_capacity(picked.len());
+    for entity in picked {
+        let geometry = entity
+            .as_str()
+            .and_then(|id| ctx.row("sketch_entities", id))
+            .and_then(|row| row.get("geometry"));
+        let Some(ends) = geometry.and_then(ends) else {
+            return true;
+        };
+        curves.push(ends);
+    }
+    let meet = |a: &P2, b: &P2| distance(*a, *b) <= GAP;
+    let closed = curves.iter().enumerate().all(|(index, own)| {
+        own.iter().enumerate().all(|(side, end)| {
+            curves.iter().enumerate().any(|(other, ends)| {
+                ends.iter()
+                    .enumerate()
+                    .any(|(at, point)| (other, at) != (index, side) && meet(end, point))
+            })
+        })
+    });
+    // Walk from the first curve: what it does not reach is another loop.
+    let mut reached: Vec<[P2; 2]> = Vec::new();
+    let mut left = curves;
+    reached.extend(left.pop());
+    let mut at = 0;
+    while let Some(from) = reached.get(at).copied() {
+        let (near, far): (Vec<_>, Vec<_>) = left
+            .into_iter()
+            .partition(|ends| ends.iter().any(|end| from.iter().any(|own| meet(own, end))));
+        reached.extend(near);
+        left = far;
+        at += 1;
+    }
+    closed && left.is_empty()
+}
+
+/// The two ends of a line, an arc or a spline of a planar sketch. `None` for any other curve.
+fn ends(geometry: &Value) -> Option<[P2; 2]> {
+    match geometry.get("kind")?.as_str()? {
+        "line" => Some([p2(geometry.get("start"))?, p2(geometry.get("end"))?]),
+        "arc" => {
+            let [u, v] = p2(geometry.get("center"))?;
+            let radius = number(geometry.get("radius"))?;
+            let at = |key: &str| {
+                let angle = number(geometry.get(key))?;
+                Some([u + radius * angle.cos(), v + radius * angle.sin()])
+            };
+            Some([at("start_angle")?, at("end_angle")?])
+        }
+        "nurbs" => {
+            let pieces = spline_parts(geometry.get("curve"), true).ok()?.pieces;
+            Some([*pieces.first()?.first()?, *pieces.last()?.last()?])
+        }
+        _ => None,
+    }
 }
 
 /// Whether the text `id` stands anywhere in `value`.
@@ -651,16 +748,44 @@ mod tests {
     #[test]
     fn a_sketch_is_lofted_only_by_a_loft_that_could_be_written() {
         use serde_json::json;
+        let section = |kind: &str, value: serde_json::Value| {
+            json!({"kind": "profile", "value": {"kind": "planar", "value":
+                {"kind": kind, "value": value}}})
+        };
+        let whole = |profiles: &[u32]| {
+            section(
+                "sketch_profiles",
+                json!({"sketch": "s", "profiles": profiles}),
+            )
+        };
+        let picked = |curves: &[&str]| {
+            section(
+                "sketch_entities",
+                json!({"sketch": "s", "entities": curves}),
+            )
+        };
+        let corners = [[0.0, 0.0], [4.0, 0.0], [0.0, 4.0]];
+        let side = |id: String, [a, b]: [[f64; 2]; 2]| {
+            json!({"id": id, "sketch": "s", "geometry": {"kind": "line",
+                "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}})
+        };
+        // Two triangles, the second one apart from the first.
+        let mut sides = Vec::new();
+        for (name, shift) in [("a", 0.0), ("b", 9.0)] {
+            let moved = corners.map(|[u, v]| [u + shift, v]);
+            for (k, pair) in [[0_usize, 1], [1, 2], [2, 0]].iter().enumerate() {
+                sides.push(side(format!("{name}{k}"), pair.map(|at| moved[at])));
+            }
+        }
         let found = |kind: &str, change: &[(&str, serde_json::Value)]| {
             let mut definition = json!({
-                "sections": [{"kind": "profile", "value": {"kind": "planar", "value":
-                    {"kind": "sketch_profiles", "value": {"sketch": "s", "profiles": [0]}}}}],
+                "sections": [whole(&[0]), whole(&[0])],
                 "guidance": {"kind": "guides", "value": [
                     {"kind": "sketch_curves", "value": {"sketch": "rail", "curves": ["c"]}}]}});
             for (key, value) in change {
                 definition[*key] = value.clone();
             }
-            let model = json!({"features": [{"id": "f", "definition":
+            let model = json!({"sketch_entities": sides, "features": [{"id": "f", "definition":
                 {"kind": "operation", "value": {"kind": kind, "value": definition}}}]});
             let ctx = super::Context::testing(&model);
             ["s", "rail", "other"].map(|sketch| super::runs_through(&ctx, sketch))
@@ -671,6 +796,21 @@ mod tests {
         assert_eq!(found("loft", &[("wall", json!({}))]), [false; 3]);
         let along = json!({"kind": "centerline", "value": {"sketch": "rail"}});
         assert_eq!(found("loft", &[("guidance", along)]), [false; 3]);
+        assert_eq!(found("loft", &[("max_degree", json!(3))]), [false; 3]);
+        assert_eq!(found("loft", &[("ruled", json!(true))]), [false; 3]);
+        let rail = json!({"kind": "sketch_curves", "value": {"sketch": "rail", "curves": ["c"]}});
+        let rails = json!({"kind": "guides", "value": [rail.clone(), rail.clone(), rail]});
+        assert_eq!(found("loft", &[("guidance", rails)]), [false; 3]);
+        let with =
+            |last: serde_json::Value| found("loft", &[("sections", json!([whole(&[0]), last]))]);
+        assert_eq!(with(whole(&[0, 1])), [false; 3]);
+        // One closed loop, an open chain, and two loops.
+        assert_eq!(with(picked(&["a0", "a1", "a2"])), [true, true, false]);
+        assert_eq!(with(picked(&["a0", "a1"])), [false; 3]);
+        assert_eq!(
+            with(picked(&["a0", "a1", "a2", "b0", "b1", "b2"])),
+            [false; 3]
+        );
     }
 
     #[test]
