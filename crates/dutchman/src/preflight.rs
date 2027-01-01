@@ -120,24 +120,11 @@ pub fn preflight(path: &Path, budget: Budget) -> Forecast {
                 Mode::PartialHistory => Prediction::Partial,
                 Mode::Import => Prediction::SolidOnly,
             };
-            let active: Vec<_> = outcome
+            let counts = dutchman_solidcraft::history_counts::HistoryCounts::of(&outcome.features);
+            prediction.total_features = Some(counts.total);
+            prediction.mapped_features = Some(counts.mapped);
+            prediction.first_blocking_feature = outcome
                 .features
-                .iter()
-                .filter(|feature| feature.status != FeatureStatus::LeftOut)
-                .collect();
-            prediction.total_features = Some(active.len());
-            prediction.mapped_features = Some(
-                active
-                    .iter()
-                    .filter(|feature| {
-                        matches!(
-                            feature.status,
-                            FeatureStatus::Mapped | FeatureStatus::NotNeeded
-                        )
-                    })
-                    .count(),
-            );
-            prediction.first_blocking_feature = active
                 .iter()
                 .find(|feature| feature.status == FeatureStatus::Blocked)
                 .map(|feature| BlockingFeature {

@@ -832,7 +832,13 @@ pub fn outcome(report: &serde_json::Value) -> Outcome {
                     .pointer("/history/total")
                     .and_then(serde_json::Value::as_u64),
             )
-            .is_some_and(|(mapped, total)| mapped > 0 && mapped < total)
+            .is_some_and(|(mapped, total)| {
+                let counted_left_out = report
+                    .pointer("/history/counted_left_out")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or_default();
+                mapped > 0 && mapped < total.saturating_sub(counted_left_out)
+            })
     {
         return Outcome::Partial;
     }
@@ -1562,6 +1568,23 @@ fn valid_buckets(map: &BTreeMap<String, u64>, conversions: u64, labels: &[&str])
 mod precedence_tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    fn intentional_omissions_alone_do_not_change_the_conversion_outcome() {
+        let mut report = json!({"ok": true, "mode": "history",
+            "verification": {"status": "verified"},
+            "history": {"mapped": 3, "total": 5, "counted_left_out": 2}});
+        let mut before = report.clone();
+        before["history"]["total"] = json!(3);
+        before["history"]
+            .as_object_mut()
+            .unwrap()
+            .remove("counted_left_out");
+        assert_eq!(outcome(&report), outcome(&before));
+        report["history"]["total"] = json!(6);
+        assert_eq!(outcome(&report), Outcome::Partial);
+    }
+
     #[test]
     fn final_structured_output_and_refusal_take_precedence() {
         assert_eq!(

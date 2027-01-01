@@ -127,7 +127,9 @@ pub fn fixtures_pitch<'a>(reports: impl IntoIterator<Item = &'a Value>) -> Optio
                 .and_then(Value::as_u64)
                 .zip(report.pointer("/history/total").and_then(Value::as_u64))
                 // Features that need none are mapped too, so this says the same of `rebuilt`.
-                .is_some_and(|(mapped, total)| mapped < total)
+                .is_some_and(|(mapped, total)| {
+                    mapped < total.saturating_sub(crate::present::counted_left_out(report))
+                })
         {
             programs.insert(
                 input
@@ -1686,34 +1688,15 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
             row
         })
         .collect();
-    let counted = |f: &&dutchman_core::FeatureOutcome| f.status != FeatureStatus::LeftOut;
-    let mapped = outcome
-        .features
-        .iter()
-        .filter(|f| matches!(f.status, FeatureStatus::Mapped | FeatureStatus::NotNeeded))
-        .count();
-    let total = outcome.features.iter().filter(counted).count();
-    let rebuilt = outcome
-        .features
-        .iter()
-        .filter(|f| f.status == FeatureStatus::Mapped && !f.reapplied)
-        .count();
-    let reapplied = outcome
-        .features
-        .iter()
-        .filter(|f| f.status == FeatureStatus::Mapped && f.reapplied)
-        .count();
-    let unchecked = outcome
-        .features
-        .iter()
-        .filter(|f| f.status == FeatureStatus::Mapped && f.body_unchecked && !f.reapplied)
-        .count();
-    let needing = outcome
-        .features
-        .iter()
-        .filter(counted)
-        .filter(|f| f.status != FeatureStatus::NotNeeded)
-        .count();
+    let dutchman_solidcraft::history_counts::HistoryCounts {
+        mapped,
+        total,
+        rebuilt,
+        needing,
+        reapplied,
+        unchecked,
+        counted_left_out,
+    } = dutchman_solidcraft::history_counts::HistoryCounts::of(&outcome.features);
     let mut out = Map::new();
     out.insert(
         "mode".to_owned(),
@@ -1728,7 +1711,8 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
         json!({"status": status, "reason": reason}),
     );
     let mut history = json!({"mapped": mapped, "total": total, "rebuilt": rebuilt,
-        "needing": needing, "reapplied": reapplied, "unchecked": unchecked, "features": features});
+        "needing": needing, "reapplied": reapplied, "unchecked": unchecked,
+        "counted_left_out": counted_left_out, "features": features});
     // The first feature not converted: from it on, the design is one imported body.
     if let (Mode::PartialHistory, Some(rest), Some(fields)) = (
         outcome.mode,
@@ -4026,6 +4010,169 @@ mod tests {
         assert_eq!(out["history"]["needing"], 2);
         assert_eq!(out["history"]["features"][3]["status"], "left_out");
         assert_eq!(out["losses"], json!([]));
+    }
+
+    #[test]
+    fn intentional_omissions_agree_in_json_and_text_without_changing_verification() {
+        for (unchanged, split, omitted) in [(true, false, 1), (false, true, 1), (true, true, 2)] {
+            let mut rows = vec![
+                feature("sketch", FeatureStatus::Mapped),
+                feature("extrude", FeatureStatus::Mapped),
+            ];
+            if unchanged {
+                let mut cut = feature("extrude", FeatureStatus::LeftOut);
+                cut.name = Some("Missed cut".to_owned());
+                cut.reason = Some(
+                    "changes no geometry in the source: its profile pick could not be read"
+                        .to_owned(),
+                );
+                rows.push(cut);
+            }
+            if split {
+                let mut split = feature("split_face", FeatureStatus::LeftOut);
+                split.reason =
+                    Some("Split Face left out: its tool is not supported yet".to_owned());
+                rows.push(split);
+            }
+            rows.push(feature("fillet", FeatureStatus::Mapped));
+            let mut report = Report::default();
+            report.set_outcome(Outcome {
+                mode: Mode::History,
+                check: Check::Verified,
+                features: rows,
+            });
+            let out = Value::Object(success(CONVERT, json!({"program": "SolidWorks"}), &report));
+            assert_eq!(out["history"]["mapped"], 3);
+            assert_eq!(out["history"]["rebuilt"], 3);
+            assert_eq!(out["history"]["total"], 3 + omitted);
+            assert_eq!(out["history"]["needing"], 3 + omitted);
+            assert_eq!(out["history"]["counted_left_out"], omitted);
+            assert_eq!(out["verification"]["status"], "verified");
+            assert_eq!(out["mode"], "history");
+            assert_eq!(out["ok"], true);
+            assert_eq!(
+                crate::present::outcome(&out),
+                format!(
+                    "Editable history, 3 of {} features rebuilt; verified in SolidCraft.",
+                    3 + omitted
+                )
+            );
+            assert!(fixtures_pitch([&out]).is_none());
+            if unchanged {
+                assert_eq!(out["history"]["features"][2]["name"], "Missed cut");
+                assert_eq!(out["history"]["features"][2]["status"], "left_out");
+                assert!(out["history"]["features"][2]["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("profile pick could not be read"));
+            }
+        }
+    }
+
+    #[test]
+    fn assembly_part_counts_add_up_in_json_and_printed_text() {
+        let mut report = Report::default();
+        let mut all = Vec::new();
+        for (name, omissions) in [
+            (
+                "Unchanged",
+                vec![("extrude", "changes no geometry in the source")],
+            ),
+            (
+                "Split",
+                vec![(
+                    "split_face",
+                    "Split Face left out: its tool is not supported yet",
+                )],
+            ),
+            (
+                "Both",
+                vec![
+                    (
+                        "extrude",
+                        "changes no geometry in the source: its pick could not be read",
+                    ),
+                    (
+                        "split_face",
+                        "Split Face left out: its tool is not supported yet",
+                    ),
+                ],
+            ),
+        ] {
+            let mut rows = vec![feature("extrude", FeatureStatus::Mapped)];
+            for (kind, reason) in omissions {
+                let mut row = feature(kind, FeatureStatus::LeftOut);
+                row.reason = Some(reason.to_owned());
+                rows.push(row);
+            }
+            let counts = dutchman_solidcraft::history_counts::HistoryCounts::of(&rows);
+            report.push_part(dutchman_core::PartHistory {
+                name: name.to_owned(),
+                check: Check::Verified,
+                mapped: counts.mapped,
+                total: counts.total,
+                rebuilt: counts.rebuilt,
+                needing: counts.needing,
+                reapplied: counts.reapplied,
+                unchecked: counts.unchecked,
+            });
+            all.extend(rows);
+        }
+        report.set_outcome(Outcome {
+            mode: Mode::History,
+            check: Check::Verified,
+            features: all,
+        });
+        let out = Value::Object(success(CONVERT, json!({}), &report));
+        for field in ["total", "needing", "mapped", "rebuilt"] {
+            let sum: u64 = out["history"]["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|part| part[field].as_u64().unwrap())
+                .sum();
+            assert_eq!(out["history"][field], sum);
+        }
+        assert_eq!(out["history"]["rebuilt"], 3);
+        assert_eq!(out["history"]["needing"], 7);
+        assert_eq!(out["history"]["counted_left_out"], 4);
+        assert_eq!(
+            crate::present::outcome(&out),
+            "Editable history, 3 of 7 features rebuilt; verified in SolidCraft."
+        );
+    }
+
+    #[test]
+    fn other_omissions_and_reapplied_steps_keep_their_counting() {
+        let mut rows = vec![feature("datum_principal_plane", FeatureStatus::NotNeeded)];
+        for (kind, reason) in [
+            ("split_face", "suppressed in the source"),
+            ("extrude", "suppressed in the source"),
+            ("sketch", "reference sketch left out by choice"),
+            (
+                "stored_geometry",
+                "its stored body holds no solid or surface",
+            ),
+            (
+                "surface_offset",
+                "makes construction geometry only; changes no solid",
+            ),
+        ] {
+            let mut row = feature(kind, FeatureStatus::LeftOut);
+            row.reason = Some(reason.to_owned());
+            rows.push(row);
+        }
+        let mut reapplied = feature("extrude", FeatureStatus::Mapped);
+        reapplied.reapplied = true;
+        reapplied.body_unchecked = true;
+        rows.extend([reapplied, feature("fillet", FeatureStatus::Frozen)]);
+        let counts = dutchman_solidcraft::history_counts::HistoryCounts::of(&rows);
+        assert_eq!((counts.mapped, counts.total), (2, 3));
+        assert_eq!((counts.rebuilt, counts.needing), (0, 2));
+        assert_eq!(
+            (counts.reapplied, counts.unchecked, counts.counted_left_out),
+            (1, 0, 0)
+        );
     }
 
     #[test]

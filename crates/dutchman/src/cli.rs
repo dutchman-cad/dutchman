@@ -3774,6 +3774,20 @@ mod activity_option_tests {
 #[cfg(test)]
 mod partial_body_exit_tests {
     #[test]
+    fn intentional_omission_counts_do_not_change_exit_codes() {
+        for (ok, status, expected) in [
+            (true, "verified", crate::exit_codes::SUCCESS),
+            (true, "unverified", crate::exit_codes::SUCCESS),
+            (false, "partial", crate::exit_codes::PARTIAL),
+        ] {
+            let report = serde_json::json!({"ok": ok, "mode": "history",
+                "verification": {"status": status},
+                "history": {"rebuilt": 3, "needing": 5, "counted_left_out": 2}});
+            assert_eq!(super::exit(&report), std::process::ExitCode::from(expected));
+        }
+    }
+
+    #[test]
     fn omitted_bodies_return_exit_code_three() {
         for code in ["body.check-failed", "body.voids-not-closed"] {
             let mut report = dutchman_core::Report::default();
