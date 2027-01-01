@@ -478,6 +478,43 @@ pub fn from_str(text: &str) -> Result<CadIr, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+
+    /// The rows of every arena that state an identity, with it.
+    fn records(arenas: &Value) -> Vec<(&str, &Value)> {
+        arenas
+            .as_object()
+            .unwrap()
+            .values()
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter_map(|row| Some((row["id"].as_str()?, row)))
+            .collect()
+    }
+
+    fn ids(arenas: &Value) -> BTreeSet<&str> {
+        records(arenas).into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// Which two records are linked, whichever of them names the other.
+    fn links(arenas: &Value) -> BTreeSet<(&str, &str)> {
+        let ids = ids(arenas);
+        let mut links = BTreeSet::new();
+        for (id, row) in records(arenas) {
+            let mut pending = vec![row];
+            while let Some(value) = pending.pop() {
+                match value {
+                    Value::String(text) if text != id && ids.contains(text.as_str()) => {
+                        links.insert((id.min(text.as_str()), id.max(text.as_str())));
+                    }
+                    Value::Array(values) => pending.extend(values),
+                    Value::Object(fields) => pending.extend(fields.values()),
+                    _ => {}
+                }
+            }
+        }
+        links
+    }
 
     #[test]
     fn the_shapes_alone_are_stated_as_in_the_whole_document() {
@@ -549,11 +586,14 @@ mod tests {
             let mut whole = model_to_value(&model.ir).unwrap();
             let reduced = body_rows(&model.ir).unwrap();
             let rows = reduced.document();
-            // Every row names what it names in the whole document.
-            let (mut names, mut all) = (rows["geometry"].clone(), whole["geometry"].clone());
-            crate::ir_retain::keep_names(&mut names);
-            crate::ir_retain::keep_names(&mut all);
-            assert_eq!(names, all, "{name}");
+            // The same records with the same links. The whole document states a construction
+            // with the curve or surface it makes, the rows state a curve with its construction.
+            assert_eq!(ids(&rows["geometry"]), ids(&whole["geometry"]), "{name}");
+            assert_eq!(
+                links(&rows["geometry"]),
+                links(&whole["geometry"]),
+                "{name}"
+            );
             assert!(rows.get("native").is_none() && rows.get("design").is_none());
             if let Some(rows) = whole["model"].get_mut("attributes") {
                 crate::ir_retain::keep_names(rows);
