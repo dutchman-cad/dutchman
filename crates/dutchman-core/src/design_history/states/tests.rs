@@ -3561,6 +3561,40 @@ fn a_step_leaves_a_body_alone_only_when_both_states_hold_the_same_records() {
     assert!(!super::StateIndex::of_model(&given).unchanged_by(&feature_id(2), CUBE));
 }
 
+#[test]
+fn a_body_has_changed_only_when_two_sure_states_differ() {
+    let geometry = serde_json::to_value(&history(|_, _| Vec::new()).geometry).unwrap();
+    let mut elsewhere = geometry.clone();
+    elsewhere["points"][0]["position"] = geometry["points"][1]["position"].clone();
+    let stored = |states: Vec<Value>| {
+        let ir = three_steps(extrude(2, Some(blind(1.0)), cut()));
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["evaluations"] = Value::Array(states);
+        crate::ir_wire::from_str(&wire.to_string()).unwrap()
+    };
+    let between = |ir: &crate::ModelIr| {
+        let index = super::StateIndex::of_model(ir);
+        let (one, three) = (feature_id(1), feature_id(3));
+        (
+            index.same_until(&one, &three, CUBE),
+            index.changed_until(&one, &three, CUBE),
+        )
+    };
+    let same = stored(vec![state(1, 1, &geometry), state(2, 2, &geometry)]);
+    assert_eq!(between(&with_losses(&same, &[])), (true, false));
+    let other = stored(vec![state(1, 1, &elsewhere), state(2, 2, &geometry)]);
+    assert_eq!(between(&with_losses(&other, &[])), (false, true));
+    // A missing state proves neither.
+    let alone = stored(vec![state(2, 2, &geometry)]);
+    assert_eq!(between(&with_losses(&alone, &[])), (false, false));
+    // Nor does one the reader inferred.
+    let unread = loss_of(
+        "history.states-unread",
+        format!("scope {SCOPE}: its stored states are not read: x"),
+    );
+    assert_eq!(between(&with_losses(&other, &[unread])), (false, false));
+}
+
 /// A body the source gave to every state shows nothing of any step.
 #[test]
 fn a_body_given_to_every_state_is_no_evidence() {

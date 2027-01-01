@@ -1465,6 +1465,18 @@ impl<'a> StateIndex<'a> {
     /// Whether the model holds `body` right before `later` with the same records as right after
     /// `first`. `false` when no state says.
     pub fn same_until(&self, first: &str, later: &str, body: &str) -> bool {
+        self.compared_until(first, later, body) == Some(true)
+    }
+
+    /// Whether the model is proven to hold `body` right before `later` with other records than right
+    /// after `first`. `false` when no state says.
+    pub fn changed_until(&self, first: &str, later: &str, body: &str) -> bool {
+        self.compared_until(first, later, body) == Some(false)
+    }
+
+    /// Whether `body` has the same records right after `first` and right before `later`. `None` when
+    /// one of the two states is missing, doubtful, or without the body.
+    fn compared_until(&self, first: &str, later: &str, body: &str) -> Option<bool> {
         let held = |state: Option<StateBodies>| {
             let (evaluation, _, state) = state?;
             let held = StateBody {
@@ -1484,7 +1496,45 @@ impl<'a> StateIndex<'a> {
         };
         let made = place(first).and_then(|at| held(bodies(self, at.scope, &at.after)));
         let kept = place(later).and_then(|at| held(self.bodies_before(at)));
-        made.is_some() && made == kept
+        Some(made? == kept?)
+    }
+
+    /// Whether the states right before and right after `feature` prove that it added the body `new`
+    /// and left every other body that has faces with the same records. `false` when no state says.
+    pub fn only_adds(&self, feature: &str, new: &str) -> bool {
+        let held = |state: Option<StateBodies>| {
+            let (evaluation, _, state) = state?;
+            let mut records = body_records(state.state.records())?;
+            records.retain(|id, _| !state.faces(id).is_empty());
+            let sure = records.keys().all(|id| {
+                self.is_evidence(&StateBody {
+                    id: id.clone(),
+                    name: None,
+                    evaluation: evaluation.clone(),
+                    state_of: None,
+                })
+            });
+            sure.then_some(records)
+        };
+        let place = self.outputs.places.get(feature);
+        let Some(place) = place.filter(|place| !self.omits_around(place)) else {
+            return false;
+        };
+        let before = held(self.bodies_before(place));
+        let after = held(bodies(self, place.scope, &place.after));
+        let (Some(before), Some(mut after)) = (before, after) else {
+            return false;
+        };
+        after.remove(new).is_some()
+            && before == after
+            && !before.keys().any(|id| self.may_hold_early(feature, id))
+    }
+
+    /// How many faces `body` has in the state right after `feature`, however large that is.
+    pub fn face_count(&self, feature: &str, body: &str) -> Option<usize> {
+        let place = self.outputs.places.get(feature)?;
+        let (_, held, state) = bodies(self, place.scope, &place.after)?;
+        held.contains_key(body).then(|| state.faces(body).len())
     }
 
     /// Whether the states right before and right after `feature` hold `body` with the same
