@@ -171,21 +171,33 @@ that piece has no name of its own in Fusion, nor the split body. In a model too 
 whole, only the bodies in question are read, and of bodies that are too large themselves only a
 few flat faces; bodies made together there use the allowance of cuts and splits. A cut can leave
 a body in several pieces too. When a later step picks a new one, the same kind of replay has to
-show every new piece. Where SolidCraft leaves the cut body's name on another piece than Fusion,
-the names change places, unless Fusion has a name of its own for one of the two. Picking one body
-or one piece needs SolidCraft 0.69 or newer. When a later step picks the body that is left of
-several a join makes into one, the join names them as its targets, that body first: SolidCraft
-keeps the first target the join meets, or the oldest body when none is named. Dutchman does so
-where SolidCraft would keep another body, or where the order it would take them in isn't known.
-The finished body then has the name and color Fusion keeps. This needs SolidCraft 0.69, and a
-join written as several features is left as it is. A stored body that the finished design no
-longer holds, such as a pasted body that a Combine uses up, gets a name when a later step can
-only be written with it.
-Selecting the same body twice, or a native body reference
-that resolves to no body, is
-not supported yet; Dutchman keeps the final geometry and reports the reason. Bodies a definition
-holds without being placed (stored frames) are placed with the occurrence that inserts them,
-and an archive whose design metadata joins an asset identity to its version now reads.
+show every new piece. When too many faces of a piece come back differently, as where several
+areas of the cut's sketch meet on one side of it, the flat faces that the cut left as they were
+decide. This needs a cut that can reach one body only, and a replay with as many bodies as the
+file. At least three of these faces have to be found, and three for each that is not, all on one
+solid and no other. Every other piece has to be found as well, each on a solid of its own, and all
+of them have to be solids the cut named or the cut body itself. The same proof can show that
+SolidCraft's name for the cut body is on another piece.
+Where SolidCraft leaves the cut body's name on another piece than Fusion,
+the names change places, unless Fusion has a name of its own for one of the two. When later
+steps name only the cut body itself, as the target of a cut or join or as a body they move,
+copy, combine, or split, and no new piece (picked faces and edges don't count), a replay shows whether SolidCraft leaves its name on
+the same piece as Fusion, and the names change places where it doesn't. Up to 4 such replays,
+60 calls, and 30 seconds are allowed on top, and none is made for a body that Fusion doesn't
+list among those the cut changes. A name that a replay shows on another piece is never used:
+where the names can't change places, a later step that picks the cut body stops and says so.
+Picking one body or one piece needs SolidCraft 0.69 or newer. When a later step picks the body
+that is left of several a join makes into one, the join names them as its targets, that body
+first: SolidCraft keeps the first target the join meets, or the oldest body when none is named.
+Dutchman does so where SolidCraft would keep another body, or where the order it would take
+them in isn't known. The finished body then has the name and color Fusion keeps. This needs
+SolidCraft 0.69, and a join written as several features is left as it is. A stored body that
+the finished design no longer holds, such as a pasted body that a Combine uses up, gets a name
+when a later step can only be written with it. Selecting the same body twice, or a native body
+reference that resolves to no body, is not supported yet; Dutchman keeps the final geometry and
+reports the reason. Bodies a definition holds without being placed (stored frames) are placed
+with the occurrence that inserts them, and an archive whose design metadata joins an asset
+identity to its version now reads.
 
 A Move whose pick names a body that the shape stored before it does not hold is settled by the
 shapes stored on both sides of it: as many bodies must have changed as the Move picks, and each
@@ -681,18 +693,31 @@ nothing. When another feature takes a region between other lines, outside those 
 picked loops are listed instead, so the first feature doesn't take that region too.
 
 When a complete-loop extrusion needs a region that solid curves it does not use subdivide
-(those lines, or a notch drawn from the loop's edge that another feature's region keeps
-solid), it uses an editable profile copy of the sketch. The copy retains its points, curves,
-constraints, and parameter expressions, with every unused curve that touches, enters, or crosses
-a selected loop as construction geometry. Trimmed selections, which take parts of curves,
-continue to use the shared sketch. SolidCraft takes only the undivided area around a point, so
-a trimmed region that solid curves divide is named by a point in each part. A part that a
-smaller picked region covers is left to that region, but what lies in its holes isn't covered.
-Lofts and sweeps take the parts as one section. A helix takes one area only and is refused
-then. One point stays for a region when a curve of the sketch that can reach it cannot be
-followed, when the region holds too much to compare (some 50 to 100 round holes), or when a
-part is too narrow to hold a point. Each selected boundary must still match exactly one
-SolidCraft region; unavailable or ambiguous boundaries remain history blockers.
+(those lines, or a notch drawn from the loop's edge that another feature's region keeps solid),
+it uses an editable profile copy of the sketch. The copy retains its points, curves,
+constraints, and parameter expressions, with every unused curve that touches, enters, or
+crosses a selected loop as construction geometry. Trimmed selections, which take parts of
+curves, continue to use the shared sketch. SolidCraft takes only the undivided area around a
+point, so a trimmed region that solid curves divide is named by a point in each part. A curve
+of the region's own outline counts too where it runs on inside the region, such as a side that
+goes on through a round bulge. A part that a smaller picked region covers is left to that
+region, but what lies in its holes isn't covered. Lofts and sweeps take the parts as one
+section. A helix takes one area only and is refused then.
+
+What another closed curve inside a trimmed region holds belongs to the region too, unless the
+region states it as a hole, and gets a point of its own; a helix over such a region is refused.
+cadmpeg states the holes that lines, circles, arcs, and plain splines make. It can leave out a
+hole that an ellipse or a periodic spline makes, and says with
+`f3d/feature.profile-island-absence-assumed` that it took a region without knowing. So such an
+area isn't filled when an ellipse, another conic, or a periodic spline bounds it, when that
+loss can be about the step, or when two curves run so close together that the narrow area
+between them has no room for a point. Then none of the closed areas in the region is filled.
+
+One point stays for a region when a curve of the sketch that can reach it cannot be followed,
+when the region holds too much to compare (some 50 to 100 round holes), or when a part is too
+narrow to hold a point. In all of these cases the step may use only part of its region, and the
+loss `history/profile-area-unsettled` names it. Each selected boundary must still match exactly
+one SolidCraft region; unavailable or ambiguous boundaries remain history blockers.
 
 Resolved `to_plane` extrude ends map before any body-building feature when the terminating
 plane is parallel to the sketch. The plane origin becomes a fixed SolidCraft To Object point;

@@ -8147,6 +8147,10 @@ fn whole_and_trimmed_history_with(profile: Value) -> Model {
 
 /// The same, with `more` curves in the sketch.
 fn whole_and_trimmed_history_beside(profile: Value, more: &[Value]) -> Model {
+    cube_model(&whole_and_trimmed_wire(profile, more))
+}
+
+fn whole_and_trimmed_wire(profile: Value, more: &[Value]) -> Value {
     let mut wire = cube_wire_with_history(2.0, whole_sketch(), None);
     let m = &mut wire["model"];
     m["sketch_entities"].as_array_mut().unwrap().extend(
@@ -8176,7 +8180,7 @@ fn whole_and_trimmed_history_beside(profile: Value, more: &[Value]) -> Model {
     // State the selection only after all of its synthetic boundaries exist.
     wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] =
         json!({"kind":"planar","value":profile});
-    cube_model(&wire)
+    wire
 }
 
 #[test]
@@ -8269,6 +8273,62 @@ fn solidcraft_builds_the_whole_of_a_divided_trimmed_region() {
     );
     // A square of 10 mm less a hole of 1 mm radius, 2 mm high, less a strip of 3 mm, 1 mm deep.
     let expected = 2.0 * (100.0 - std::f64::consts::PI) - 30.0;
+    let got = volumes(&cli, &bytes);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!((got[0] - expected).abs() < 1e-3, "{got:?} for {expected}");
+}
+
+/// The square, picked without a hole although a circle lies in it, and a line across it. Two
+/// later cuts take the strip beside the line and the disc in the circle, each 1 mm deep.
+fn region_around_a_circle_that_is_no_hole() -> Model {
+    let boundary = |key: u32, range: [f64; 2]| json!({"entity": format!("f3d:model:sketch-entity#{key}"), "parameter_range": range, "reversed": false});
+    let mut wire = whole_and_trimmed_wire(
+        json!({"kind": "sketch_regions", "value": {
+        "sketch": SKETCH, "regions": [{"kind": "trimmed", "outer_boundary": [
+            boundary(1, [0.0, 0.3]), boundary(1, [0.3, 1.0]), boundary(2, [0.0, 1.0]),
+            boundary(3, [0.0, 1.0]), boundary(4, [0.0, 1.0])], "hole_boundaries": []}]}}),
+        &[],
+    );
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    let mut cut = features.last().unwrap().clone();
+    cut["id"] = json!("synthetic:disc:feature#cut");
+    cut["name"] = json!("Disc cut");
+    cut["ordinal"] = json!(3);
+    cut["definition"]["value"]["value"]["profile"]["value"] = json!({"kind": "sketch_regions",
+        "value": {"sketch": SKETCH, "regions": [{"kind": "loops", "outer": 1, "holes": []}]}});
+    features.push(cut);
+    cube_model(&wire)
+}
+
+#[test]
+fn a_circle_in_a_picked_region_is_filled_unless_it_is_a_hole() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, report) = convert(&region_around_a_circle_that_is_no_hole(), &writer);
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{report:?}"
+    );
+    let features = document["features"].as_array().unwrap();
+    let block = features.iter().find(|f| f["type"] == "extrude").unwrap();
+    // The square on both sides of the line, and the disc.
+    let points = block["profiles"]["points"].as_array().unwrap();
+    assert_eq!(points.len(), 3, "{points:?}");
+    let in_the_circle = |p: &&Value| {
+        let (x, y) = (p[0].as_f64().unwrap() - 7.0, p[1].as_f64().unwrap() - 5.0);
+        x.hypot(y) < 1.0
+    };
+    assert_eq!(points.iter().filter(in_the_circle).count(), 1, "{points:?}");
+}
+
+#[test]
+fn solidcraft_fills_a_circle_in_a_picked_region_that_is_no_hole() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (bytes, _) = written_with(&region_around_a_circle_that_is_no_hole(), &writer);
+    // A square of 10 mm, 2 mm high, less the strip of 3 mm and the disc of 1 mm radius.
+    let expected = 200.0 - 30.0 - std::f64::consts::PI;
     let got = volumes(&cli, &bytes);
     assert_eq!(got.len(), 1, "{got:?}");
     assert!((got[0] - expected).abs() < 1e-3, "{got:?} for {expected}");

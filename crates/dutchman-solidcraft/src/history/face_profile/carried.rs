@@ -17,6 +17,8 @@
 //! here. [`queue_owner`] finds that body the same way, by the faces' complete boundaries. So does
 //! [`stored_body`] for one of several bodies a step made together.
 
+use std::collections::BTreeSet;
+
 use super::super::blend::Carrier;
 use super::*;
 
@@ -370,66 +372,195 @@ pub(in super::super) fn stored_body<'r>(
     id: &str,
     replay: &'r Replay,
 ) -> Option<&'r String> {
-    if replay.faces.len() != replay.bodies.len() {
-        return None;
+    match look_up(state, id, replay) {
+        Lookup::Found(body) => replay.bodies.get(body).map(|(name, _)| name),
+        Lookup::Lost | Lookup::Unclear => None,
     }
-    let faces = flat_faces(state, id, BODY_FACES);
-    let mut candidates: Option<std::collections::BTreeSet<usize>> = None;
-    let (mut kept, mut lost) = (0usize, 0usize);
+}
+
+/// What the first flat faces of a stored body say of where it is on a replay.
+enum Lookup {
+    /// It is the rebuilt body at this index.
+    Found(usize),
+    /// Too many of the faces are not rebuilt to say.
+    Lost,
+    /// It has no such face, or they are on several bodies.
+    Unclear,
+}
+
+fn look_up(state: &Value, id: &str, replay: &Replay) -> Lookup {
+    if replay.faces.len() != replay.bodies.len() {
+        return Lookup::Unclear;
+    }
+    match seek(&flat_faces(state, id, BODY_FACES, &|_| true), replay) {
+        Some(sought) if !sought.enough() => Lookup::Lost,
+        Some(sought) => sought.only().map_or(Lookup::Unclear, Lookup::Found),
+        None => Lookup::Unclear,
+    }
+}
+
+/// Whether [`stored_body`] does not find the body `id` because too many of its faces are lost.
+pub(in super::super) fn faces_lost(state: &Value, id: &str, replay: &Replay) -> bool {
+    matches!(look_up(state, id, replay), Lookup::Lost)
+}
+
+/// What looking for some faces of one stored body on a replay found.
+struct Sought {
+    /// The rebuilt bodies that have every face that is found. `None` when none is.
+    bodies: Option<BTreeSet<usize>>,
+    kept: usize,
+    lost: usize,
+}
+
+impl Sought {
+    /// Whether enough of the faces are found for those that are not.
+    fn enough(&self) -> bool {
+        self.kept >= self.lost.saturating_mul(FOUND_FOR_EACH_LOST)
+    }
+
+    /// The one rebuilt body that has every face that is found.
+    fn only(&self) -> Option<usize> {
+        let mut bodies = self.bodies.iter().flatten();
+        match (bodies.next(), bodies.next()) {
+            (Some(body), None) => Some(*body),
+            _ => None,
+        }
+    }
+}
+
+/// Looks for each of `faces` on `replay`. `None` when one can't be compared.
+fn seek(faces: &[Proof], replay: &Replay) -> Option<Sought> {
+    let mut sought = Sought {
+        bodies: None,
+        kept: 0,
+        lost: 0,
+    };
     for proof in faces {
         let normal = unit(cross(proof.x, proof.y))?;
-        let (found, _) = found_faces(&proof, proof.faces.first()?, normal, replay).ok()?;
+        let (found, _) = found_faces(proof, proof.faces.first()?, normal, replay).ok()?;
         // Bodies that touch can have the same face, so one face may leave several.
-        let with: std::collections::BTreeSet<usize> =
-            found.iter().map(|(_, (body, _))| *body).collect();
+        let with: BTreeSet<usize> = found.iter().map(|(_, (body, _))| *body).collect();
         if with.is_empty() {
-            lost = lost.saturating_add(1);
+            sought.lost = sought.lost.saturating_add(1);
             continue;
         }
-        kept = kept.saturating_add(1);
-        candidates = Some(match candidates {
+        sought.kept = sought.kept.saturating_add(1);
+        sought.bodies = Some(match sought.bodies {
             Some(known) => known.intersection(&with).copied().collect(),
             None => with,
         });
     }
-    if kept < lost.saturating_mul(FOUND_FOR_EACH_LOST) {
-        return None;
+    Some(sought)
+}
+
+/// Most flat faces of one stored body that are compared with the state before its cut.
+const COMPARED_FACES: usize = 64;
+
+/// The ids of the first flat faces of the body `id` of the stored `state`.
+pub(in super::super) fn flat_face_ids<'s>(state: &'s Value, id: &str) -> Vec<&'s str> {
+    flat_ids(state, id).take(COMPARED_FACES).collect()
+}
+
+/// A body that a cut divided, as a stored state and a replay hold its pieces.
+pub(in super::super) struct Divided<'a> {
+    /// The state right after the cut.
+    pub(in super::super) state: &'a Value,
+    /// The ids of all of its pieces there.
+    pub(in super::super) pieces: &'a [&'a str],
+    /// The faces of these pieces that the cut left as they were.
+    pub(in super::super) untouched: &'a BTreeSet<String>,
+    /// The names its pieces can have on the replay.
+    pub(in super::super) names: &'a [&'a String],
+}
+
+impl Divided<'_> {
+    /// The name of the rebuilt body that the piece `id` is, by the faces the cut left as they were.
+    /// The faces a cut makes or trims can come back divided where several areas of its sketch meet,
+    /// and a small piece can have little else. The others were there before it, whole.
+    ///
+    /// A body the cut did not reach can have the same faces, where it touches the piece or stands at
+    /// the same place. So every piece has to be found, each on a rebuilt body of its own that has a
+    /// name only these pieces can have. That also fails where the rebuilt cut divided nothing.
+    pub(in super::super) fn piece<'r>(&self, id: &str, replay: &'r Replay) -> Option<&'r String> {
+        let name = |at: usize| {
+            let (name, _) = replay.bodies.get(at)?;
+            self.names.contains(&name).then_some(name)
+        };
+        let own = self.by_untouched(id, replay)?;
+        let found = name(own)?;
+        let mut taken = BTreeSet::from([own]);
+        for other in self.pieces.iter().filter(|piece| **piece != id) {
+            let at = match look_up(self.state, other, replay) {
+                Lookup::Found(at) => at,
+                Lookup::Lost => self.by_untouched(other, replay)?,
+                Lookup::Unclear => return None,
+            };
+            name(at)?;
+            if !taken.insert(at) {
+                return None;
+            }
+        }
+        Some(found)
     }
-    let mut candidates = candidates?.into_iter();
-    let (Some(body), None) = (candidates.next(), candidates.next()) else {
-        return None;
-    };
-    replay.bodies.get(body).map(|(name, _)| name)
+
+    /// The one rebuilt body that has the untouched flat faces of the piece `id`: at least
+    /// [`FOUND_FOR_EACH_LOST`] of them, and that many for each that is not rebuilt.
+    fn by_untouched(&self, id: &str, replay: &Replay) -> Option<usize> {
+        if replay.faces.len() != replay.bodies.len() {
+            return None;
+        }
+        let left = |face: &str| self.untouched.contains(face);
+        let sought = seek(&flat_faces(self.state, id, BODY_FACES, &left), replay)?;
+        if sought.kept < FOUND_FOR_EACH_LOST || !sought.enough() {
+            return None;
+        }
+        let at = sought.only()?;
+        // None of its other faces may be found on another body.
+        let first = seek(&flat_faces(self.state, id, BODY_FACES, &|_| true), replay)?;
+        first
+            .bodies
+            .is_none_or(|bodies| bodies.contains(&at))
+            .then_some(at)
+    }
 }
 
 /// Whether [`stored_body`] has a face to find the body `id` of the stored `state` by.
 pub(in super::super) fn can_be_found(state: &Value, id: &str) -> bool {
-    !flat_faces(state, id, 1).is_empty()
+    !flat_faces(state, id, 1, &|_| true).is_empty()
 }
 
 /// The first flat faces of the body `id` of the stored `state` whose whole boundary can be read,
-/// `most` at most.
-fn flat_faces(state: &Value, id: &str, most: usize) -> Vec<Proof> {
+/// `most` at most, and only those that are `wanted`.
+fn flat_faces(state: &Value, id: &str, most: usize, wanted: &dyn Fn(&str) -> bool) -> Vec<Proof> {
+    let edges = state.get("edge_geometry").and_then(Value::as_array);
+    let edges = edges.map_or(&[][..], Vec::as_slice);
+    flat_ids(state, id)
+        .filter(|face| wanted(face))
+        .filter_map(|face| whole_face(face, edges))
+        .take(most)
+        .collect()
+}
+
+/// The ids of the flat faces of the body `id` of the stored `state`, in its order.
+fn flat_ids<'s>(state: &'s Value, id: &str) -> impl Iterator<Item = &'s str> {
     let rows = |key: &str| {
         state
             .get(key)
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice)
     };
-    let edges = rows("edge_geometry");
-    let flat: std::collections::BTreeSet<&str> = rows("face_geometry")
+    let flat: BTreeSet<&str> = rows("face_geometry")
         .iter()
         .filter(|row| row.pointer("/surface/kind").and_then(Value::as_str) == Some("plane"))
         .filter_map(|row| row.get("face")?.as_str())
         .collect();
-    rows("face_owners")
+    let owned: Vec<&str> = rows("face_owners")
         .iter()
         .filter(|row| row.get("body").and_then(Value::as_str) == Some(id))
         .filter_map(|row| row.get("face")?.as_str())
         .filter(|face| flat.contains(face))
-        .filter_map(|face| whole_face(face, edges))
-        .take(most)
-        .collect()
+        .collect();
+    owned.into_iter()
 }
 
 /// The stored flat face `id` with its whole boundary, or `None` when an edge of it can't be read.

@@ -125,6 +125,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "history/profile-area-unsettled",
+        "Other curves lie in the part of a sketch a feature uses, and Dutchman may have used only some of it; compare the feature with the original.",
+        Shown::Yes,
+    ),
+    coded(
         "history/modeled-thread-retained",
         "A modeled thread was kept in the shape but is not an editable thread feature yet.",
         Shown::Yes,

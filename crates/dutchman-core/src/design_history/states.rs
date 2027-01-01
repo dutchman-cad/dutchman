@@ -146,6 +146,17 @@ pub struct StateBody {
     pub state_of: Option<String>,
 }
 
+/// A face that a step left as it was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UntouchedFace {
+    /// The face's id in the states on both sides of the step.
+    pub face: String,
+    /// The body that has it right after the step.
+    pub body: String,
+    /// The body that had it right before.
+    pub from: String,
+}
+
 /// What the stored states say of a body as it stood right after a step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettledBody {
@@ -212,6 +223,9 @@ pub(super) struct Touched {
 const REWRITTEN_BODIES: usize = 10_000;
 const REWRITTEN_FACES: usize = 100_000;
 const REWRITTEN_EDGES: usize = 1_000_000;
+
+/// The most faces [`StateIndex::untouched_faces`] compares.
+pub const UNTOUCHED_FACES: usize = 512;
 
 /// The bodies a step replaces, see [`StateIndex::rewritten`].
 #[derive(Debug)]
@@ -2681,6 +2695,75 @@ impl<'a> StateIndex<'a> {
         Some(sampled)
     }
 
+    /// Those of `asked` that `feature` left as they were: the states right before and right after it
+    /// hold the same face, with the same edges at the same places. Both have to be the only ones
+    /// there, current, and evidence of the bodies that have the face. Empty when they are not, or
+    /// for more than [`UNTOUCHED_FACES`].
+    pub fn untouched_faces(&self, feature: &str, asked: &BTreeSet<&str>) -> Vec<UntouchedFace> {
+        let read = || -> Option<Vec<UntouchedFace>> {
+            if asked.len() > UNTOUCHED_FACES {
+                return None;
+            }
+            let (Some(_), _) = self.around(feature)? else {
+                return None;
+            };
+            let place = self.outputs.places.get(feature)?;
+            let (at_before, _, before) = self.bodies_before(place)?;
+            let (at_after, _, after) = bodies(self, place.scope, &place.after)?;
+            let (before, after) = (before.state.records(), after.state.records());
+            let large = |records: &Topology| {
+                records.bodies.len() > REWRITTEN_BODIES
+                    || records.faces.len() > REWRITTEN_FACES
+                    || records.edges.len() > REWRITTEN_EDGES
+            };
+            if large(before) || large(after) {
+                return None;
+            }
+            let sure = |evaluation: &String, body: &str| {
+                !self.may_hold_early(feature, body)
+                    && self.is_evidence(&StateBody {
+                        id: body.to_owned(),
+                        name: None,
+                        evaluation: evaluation.clone(),
+                        state_of: None,
+                    })
+            };
+            let placed = |records: &Topology, id: &str| -> Option<Value> {
+                let body = records.bodies.iter().find(|body| body.id.as_str() == id)?;
+                Some(json!(body.transform))
+            };
+            let (from, to) = (faces_bodies(before), faces_bodies(after));
+            let mut pairs: BTreeMap<(&str, &str), Vec<&str>> = BTreeMap::new();
+            for face in asked {
+                if let (Some(from), Some(to)) = (from.get(face), to.get(face)) {
+                    pairs.entry((*from, *to)).or_default().push(*face);
+                }
+            }
+            pairs.retain(|(from, to), _| {
+                sure(&at_before, from)
+                    && sure(&at_after, to)
+                    && placed(before, from).is_some_and(|at| Some(at) == placed(after, to))
+            });
+            let faces: BTreeSet<&str> = pairs.values().flatten().copied().collect();
+            let (old, new) = (face_shapes(before, &faces)?, face_shapes(after, &faces)?);
+            let mut found = Vec::new();
+            for ((from, body), faces) in &pairs {
+                for face in faces {
+                    let shape = new.get(*face);
+                    if shape.is_some() && shape == old.get(*face) {
+                        found.push(UntouchedFace {
+                            face: (*face).to_owned(),
+                            body: (*body).to_owned(),
+                            from: (*from).to_owned(),
+                        });
+                    }
+                }
+            }
+            Some(found)
+        };
+        read().unwrap_or_default()
+    }
+
     /// The states stored right before and right after `feature`, each the only one there and
     /// built on current states alone. No state before is stated as `None`, and only where
     /// nothing earlier in the feature's scope can have made a body.
@@ -4710,6 +4793,74 @@ fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
         fields
             .into_iter()
             .map(|(key, value)| (key.to_owned(), value))
+            .collect(),
+    )
+}
+
+/// The shape of each of `faces` in `records`: its surface, and every edge it runs along with the
+/// curve and the places of its ends. A face with a part that isn't there is left out.
+fn face_shapes(records: &Topology, faces: &BTreeSet<&str>) -> Option<BTreeMap<String, Value>> {
+    /// The rows of an arena that `ids` name.
+    fn rows<T: serde::Serialize>(
+        arena: &[T],
+        id: impl Fn(&T) -> &str,
+        ids: &BTreeSet<String>,
+    ) -> Option<BTreeMap<String, Value>> {
+        let named: Vec<&T> = arena.iter().filter(|row| ids.contains(id(row))).collect();
+        by_id(&named, Some)
+    }
+    /// The ids that any of `rows` names.
+    fn named(rows: &BTreeMap<String, Value>) -> BTreeSet<String> {
+        let mut out = Vec::new();
+        for row in rows.values() {
+            crate::assembly::strings(row, &mut out);
+        }
+        out.into_iter().map(str::to_owned).collect()
+    }
+    let wanted: BTreeSet<String> = faces.iter().map(|id| (*id).to_owned()).collect();
+    let faces = rows(&records.faces, |row| row.id.as_str(), &wanted)?;
+    let ids = named(&faces);
+    let surfaces = rows(&records.surfaces, |row| row.id.as_str(), &ids)?;
+    let loops = rows(&records.loops, |row| row.id.as_str(), &ids)?;
+    let coedges = rows(&records.coedges, |row| row.id.as_str(), &named(&loops))?;
+    let edges = rows(&records.edges, |row| row.id.as_str(), &named(&coedges))?;
+    let ids = named(&edges);
+    let curves = rows(&records.curves, |row| row.id.as_str(), &ids)?;
+    let vertices = rows(&records.vertices, |row| row.id.as_str(), &ids)?;
+    let points = rows(&records.points, |row| row.id.as_str(), &named(&vertices))?;
+    // The edges of each face, by way of its loops.
+    let mut around: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for row in coedges.values() {
+        let owner = text(row, "owner_loop").and_then(|id| text(loops.get(&id)?, "face"));
+        if let (Some(face), Some(edge)) = (owner, text(row, "edge")) {
+            around.entry(face).or_default().insert(edge);
+        }
+    }
+    let point = |edge: &Value, end: &str| -> Option<Value> {
+        let vertex = edge.pointer(end)?.as_str()?;
+        let point = vertices.get(vertex)?.get("point")?.as_str()?;
+        points.get(point).cloned()
+    };
+    let shape = |id: &String, face: &Value| -> Option<Value> {
+        let mut bounds = Vec::new();
+        for edge in around.get(id)? {
+            let row = edges.get(edge)?;
+            let curve = curves.get(row.pointer("/carrier/curve")?.as_str()?)?;
+            let ends = [point(row, "/ends/start")?, point(row, "/ends/end")?];
+            bounds.push(json!([row, curve, ends]));
+        }
+        let surface = surfaces.get(face.get("surface")?.as_str()?)?;
+        Some(json!([
+            surface,
+            face.get("sense"),
+            face.get("loops"),
+            bounds
+        ]))
+    };
+    let shapes = faces.iter();
+    Some(
+        shapes
+            .filter_map(|(id, face)| Some((id.clone(), shape(id, face)?)))
             .collect(),
     )
 }

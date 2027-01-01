@@ -3509,6 +3509,74 @@ fn a_step_leaves_a_body_alone_only_when_both_states_hold_the_same_records() {
     assert!(!super::StateIndex::of_model(&given).unchanged_by(&feature_id(2), CUBE));
 }
 
+#[test]
+fn a_face_is_untouched_only_where_all_of_its_edges_stay() {
+    let geometry = serde_json::to_value(&history(|_, _| Vec::new()).geometry).unwrap();
+    let faces: Vec<String> = geometry["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|face| face["id"].as_str().unwrap().to_owned())
+        .collect();
+    let among = |states: Vec<Value>, losses: &[cadmpeg_ir::report::loss::LossNote], more: usize| {
+        let ir = with_losses(&history(|_, _| states), losses);
+        let more: Vec<String> = (0..more).map(|n| format!("none#{n}")).collect();
+        let asked = faces.iter().chain(&more).map(String::as_str).collect();
+        super::StateIndex::of_model(&ir).untouched_faces(&feature_id(2), &asked)
+    };
+    let untouched = |before: &Value, after: &Value| {
+        among(vec![state(1, 1, before), state(2, 2, after)], &[], 0)
+    };
+    let all = untouched(&geometry, &geometry);
+    assert_eq!(all.len(), 6);
+    assert!(all.iter().all(|row| row.body == CUBE && row.from == CUBE));
+    // Three faces of a cube meet at a corner. The others keep every edge.
+    let mut moved = geometry.clone();
+    moved["points"][0]["position"] = geometry["points"][1]["position"].clone();
+    assert_eq!(untouched(&geometry, &moved).len(), 3);
+    // The faces went to a body of another id.
+    let other = geometry.to_string().replace(CUBE, "synthetic:cube:body#9");
+    let other: Value = serde_json::from_str(&other).unwrap();
+    let went = untouched(&geometry, &other);
+    assert_eq!(went.len(), 6);
+    assert!(went
+        .iter()
+        .all(|row| row.from == CUBE && row.body == "synthetic:cube:body#9"));
+    // At another place no face is where it was.
+    let mut placed = geometry.clone();
+    placed["bodies"][0]["transform"] = json!([
+        [1.0, 0.0, 0.0, 7.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0]
+    ]);
+    assert!(untouched(&geometry, &placed).is_empty());
+
+    let both = || vec![state(1, 1, &geometry), state(2, 2, &geometry)];
+    // As many as may be asked for, and one more.
+    let most = super::UNTOUCHED_FACES - faces.len();
+    assert_eq!(among(both(), &[], most).len(), 6);
+    assert!(among(both(), &[], most + 1).is_empty());
+    // A missing, stale or second state before the step.
+    assert!(among(vec![state(2, 2, &geometry)], &[], 0).is_empty());
+    let mut stale = both();
+    stale[0]["status"] = json!("stale");
+    assert!(among(stale, &[], 0).is_empty());
+    let mut twice = both();
+    twice.push(state(3, 1, &geometry));
+    assert!(among(twice, &[], 0).is_empty());
+    // A state the reader inferred, and bodies it gave to every state.
+    let inferred = loss_of(
+        "history.state-inferred",
+        format!("scope {SCOPE}: the state after feature {} is taken to be state 7 of Asset[Active]/Breps.BlobParts/BREP.1.smbh: its parameter scope binds none of them.", feature_id(1)),
+    );
+    assert!(among(both(), &[inferred], 0).is_empty());
+    let given = loss_of(
+        "history.state-body-inherited",
+        format!("scope {SCOPE}: the states after its timeline items hold the current bodies {CUBE} as the current geometry does, also before the item that makes them."),
+    );
+    assert!(among(both(), &[given], 0).is_empty());
+}
+
 /// A body the source gave to every state shows nothing of any step.
 #[test]
 fn a_body_given_to_every_state_is_no_evidence() {

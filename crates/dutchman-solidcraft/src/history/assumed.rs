@@ -75,6 +75,7 @@ const NEIGHBORS_LEFT_OUT: &str = "neighbors_left_out";
 const LINK_LENGTH: &str = "/geometry.body-link-length-assumed";
 const RULE_VALUES: &str = "/feature.sheet-metal-rule-values-assumed";
 const OWNER_POSITION: &str = "/scope.owner-position-assumed";
+const ISLAND_ABSENCE: &str = "/feature.profile-island-absence-assumed";
 
 type IsNew = fn(&Said) -> bool;
 
@@ -296,7 +297,7 @@ pub(super) struct Losses<'a>(Vec<&'a Loss>);
 
 impl<'a> Losses<'a> {
     pub(super) fn of(losses: &'a [Loss]) -> Self {
-        let other = [LINK_LENGTH, RULE_VALUES, OWNER_POSITION];
+        let other = [LINK_LENGTH, RULE_VALUES, OWNER_POSITION, ISLAND_ABSENCE];
         let known = |loss: &&Loss| {
             NAMED
                 .iter()
@@ -376,6 +377,28 @@ pub(super) fn owner(feature: &Value, design: &Value, losses: &Losses<'_>) -> boo
     losses.any(|loss| coded(loss, OWNER_POSITION))
         && stated(feature, design)
             .is_some_and(|row| losses.any(|loss| coded(loss, OWNER_POSITION) && about(loss, row)))
+}
+
+/// Whether the decoder can have left a hole out of a region that `feature` picks: it took the
+/// region although a curve it could not place may lie inside. Older releases only count such
+/// picks, and newer ones name the first few, so any step is meant that the loss does not rule out.
+pub(super) fn holes_left_out(feature: &Value, design: &Value, losses: &Losses<'_>) -> bool {
+    let rules_out = |loss: &Loss| -> bool {
+        let Some((_, records)) = loss.detail.split_once(" Records: ") else {
+            return false;
+        };
+        let Some(row) = stated(feature, design) else {
+            return false;
+        };
+        let mut records = records.trim_end_matches('.').split(", ");
+        records.all(|record| {
+            // "Profile group …", and the last of more than it names, could be of any step.
+            record.strip_prefix("Feature ").is_some_and(|id| {
+                !id.ends_with(" more") && stated(&serde_json::json!({"id": id}), design).is_some()
+            })
+        }) && !about(loss, row)
+    };
+    losses.any(|loss| coded(loss, ISLAND_ABSENCE) && !rules_out(loss))
 }
 
 /// Whether the decoder assumed the K-factor of the sheet `feature` makes or bends. It changes
