@@ -76,6 +76,7 @@ mod profile_reference;
 #[cfg(feature = "onshape")]
 mod reference;
 pub(crate) mod references;
+mod refilled;
 pub mod retention;
 mod shape_binder;
 mod sheet;
@@ -969,6 +970,9 @@ struct Plan<'a> {
     /// to a feature that is neither earlier in its scope nor later in its timeline.
     pinned_faces: BTreeMap<(String, String), states::PinnedState>,
     proven_joins: BTreeMap<String, String>,
+    /// The joins whose only target held no shape before them, as the stored states show, with
+    /// that body: each makes the whole body anew.
+    refilled: BTreeMap<String, String>,
     /// The bodies each step that removes bodies took out of the model, as the states around it
     /// show, for the steps that pick a body the source does not resolve.
     removed_bodies: BTreeMap<String, Vec<String>>,
@@ -1428,6 +1432,7 @@ impl<'a> Plan<'a> {
             input_topologies_by_feature: BTreeMap::new(),
             pinned_faces: BTreeMap::new(),
             proven_joins: BTreeMap::new(),
+            refilled: BTreeMap::new(),
             removed_bodies: BTreeMap::new(),
             touched_bodies: BTreeMap::new(),
             pastes: BTreeMap::new(),

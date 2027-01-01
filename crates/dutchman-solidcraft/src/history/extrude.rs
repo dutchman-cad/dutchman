@@ -3332,11 +3332,39 @@ pub(super) fn body_names(
     if operation != "new_body" {
         return None;
     }
+    if let Some(body) = feature
+        .pointer("/definition/value/value/refills")
+        .and_then(Value::as_str)
+    {
+        release_emptied(body, ctx);
+    }
     let names = new_body_names(feature, ctx);
     if names.is_none() {
         ctx.unnamed_bodies = true;
     }
     names
+}
+
+/// Takes the id `body` from the written body that had it, which an earlier cut left empty: the
+/// source gives the id to what the next step makes. The empty body keeps its name in the written
+/// design, so the name stays taken.
+fn release_emptied(body: &str, ctx: &mut Context) {
+    let emptied = format!("{body}:emptied");
+    for ((_, local), _) in &mut ctx.generated_bodies {
+        if local == body {
+            local.clone_from(&emptied);
+        }
+    }
+    let (gone, live): (Vec<_>, Vec<_>) = std::mem::take(&mut ctx.named_bodies)
+        .into_iter()
+        .partition(|(id, _)| id == body);
+    ctx.named_bodies = live;
+    for (_, name) in gone {
+        if !ctx.generated_bodies.iter().any(|(_, known)| *known == name) {
+            ctx.generated_bodies
+                .push(((String::new(), emptied.clone()), name));
+        }
+    }
 }
 
 fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
@@ -3687,6 +3715,33 @@ mod tests {
         ctx.generated_bodies
             .push((("other".into(), made[1].into()), "Body 2".into()));
         assert!(boolean_targets(&consumer, &targets(&made[1..]), &ctx).is_err());
+    }
+
+    #[test]
+    fn a_body_made_anew_after_a_cut_emptied_it_is_the_one_later_steps_pick() {
+        let id = "test:brep:body#1";
+        let made = |step: &str| {
+            json!({"id": format!("r:{step}"), "output_of": step,
+                "members": [{"kind": "body", "id": id}]})
+        };
+        let model = json!({"bodies": [{"id": id}],
+            "feature_result_topologies": [made("first"), made("again")]});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+        let again = json!({"id": "again", "definition": {"kind": "extrude",
+            "value": {"kind": "extrude", "value": {"op": "new_body", "refills": id}}}});
+        let first = body_names(&json!({"id": "first"}), &mut ctx, "new_body");
+        assert_eq!(first, Some(vec!["Body 1".to_owned()]));
+        let second = body_names(&again, &mut ctx, "new_body");
+        assert_eq!(second, Some(vec!["Body 2".to_owned()]));
+        let picked = super::super::modify::body_names(
+            &json!({"id": "consumer", "ordinal": 3}),
+            &json!({"kind": "bodies", "value": [id]}),
+            &ctx,
+        );
+        assert_eq!(picked, Ok(vec!["Body 2".to_owned()]));
+        // The empty body is still in the written design.
+        assert!(ctx.body_name_taken("Body 1"));
     }
 
     #[test]

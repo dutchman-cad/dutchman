@@ -348,3 +348,97 @@ fn a_state_too_large_to_read_whole_still_shows_the_bodies_asked_for() {
     bodies[4]["coedges"][0]["edge"] = bodies[3]["coedges"][0]["edge"].clone();
     assert_eq!(after(&bodies, Some(third)), None);
 }
+
+#[test]
+fn a_join_to_a_body_that_a_cut_left_empty_makes_the_body_anew() {
+    let part = block("part", [0.; 3], [10., 10., 5.]);
+    let again = block("part", [0.; 3], [10., 10., 3.]);
+    let post = block("post", [20., 0., 0.], [22., 2., 5.]);
+    let body = part["bodies"][0]["id"].clone();
+    let mut empty = part.clone();
+    for (arena, rows) in empty.as_object_mut().unwrap() {
+        if arena == "bodies" {
+            rows[0]["kind"] = json!("wire");
+        } else {
+            *rows = json!([]);
+        }
+    }
+    // The row of the join, with the bodies stored before and after it.
+    let joined = |before: &[&Value], after: &[&Value], reader: &str| -> (Value, Value) {
+        let side =
+            |side: usize| json!({"entity": format!("test:design:sketch-entity#{}", 100 + side)});
+        let mut join = extrude(
+            1,
+            Some(blind(3.)),
+            json!({"kind": "apply", "op": {"kind": "join"}, "targets": {"kind": "selected",
+                "at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+                    "target": {"kind": "native", "value": {}},
+                    "native": {"codec": "f3d", "value": {"kind": "integers", "value": [1]}},
+                    "resolved": [{"kind": "body", "value": body.clone()}]}]}}}),
+        );
+        join["value"]["profile"]["picks"] = json!({"kind": "named", "value": [
+            {"target": {"kind": "sketch_region", "value": {"sketch": sketch_id(1),
+                "region": {"outer": [side(0), side(1), side(2), side(3)], "holes": []}}}}]});
+        let ir = design_only(
+            vec![
+                feature(1, "Base", extrude(2, Some(blind(5.)), new_body())),
+                feature(2, "Cut", extrude(2, Some(blind(9.)), cut())),
+                feature(3, "Join", join),
+            ],
+            vec![square_sketch(2, 1), rectangles(3, &[[0., 0., 10., 10.]])],
+            None,
+        );
+        let owned = |bodies: &[&Value]| -> Vec<Value> {
+            bodies.iter().map(|body| (*body).clone()).collect()
+        };
+        let states = [
+            state(1, 1, &[part.clone()]),
+            state(2, 2, &owned(before)),
+            state(3, 3, &owned(after)),
+        ];
+        let ir = stored(&ir, states.into_iter());
+        let wire = crate::ir_wire::to_value(&ir).unwrap().to_string();
+        let wire = wire.replace("test:design:feature#", &format!("{reader}:design:feature#"));
+        let ir = crate::ir_wire::from_str(&wire).unwrap();
+        let (model, _) = project(&ir, &mut Report::default()).unwrap();
+        let rows = model["features"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["name"] == "Join").unwrap();
+        let results = model["feature_result_topologies"].as_array().unwrap();
+        let made = results.iter().find(|made| made["output_of"] == row["id"]);
+        (
+            row["definition"]["value"]["value"].clone(),
+            made.map_or(Value::Null, |made| made["members"].clone()),
+        )
+    };
+    let (row, made) = joined(&[&empty], &[&again], "f3d");
+    assert_eq!(row["op"], "new_body", "{row}");
+    assert_eq!(row["refills"], body);
+    assert_eq!(row.get("targets"), None);
+    assert_eq!(row.get("every_input_body"), None);
+    // Later steps find the body as this step's result.
+    assert_eq!(made, json!([{"kind": "body", "id": body}]));
+    // Another body beside it that the step leaves alone changes nothing.
+    let (row, _) = joined(&[&empty, &post], &[&again, &post], "f3d");
+    assert_eq!(row["op"], "new_body", "{row}");
+
+    // A body with a shape is joined as before.
+    let (row, _) = joined(&[&part], &[&again], "f3d");
+    assert_eq!(row["op"], "join", "{row}");
+    assert_eq!(row.get("refills"), None);
+    // The source could not read all of the body, a region of it is left, the step made another
+    // body as well, or the file is not Fusion's.
+    let mut unread = empty.clone();
+    unread["bodies"][0]["unstated"] = json!("members");
+    let mut region = empty.clone();
+    region["regions"] = json!([part["regions"][0].clone()]);
+    region["regions"][0]["shells"] = json!([]);
+    for (before, after, reader) in [
+        (&unread, &[&again][..], "f3d"),
+        (&region, &[&again][..], "f3d"),
+        (&empty, &[&again, &post][..], "f3d"),
+        (&empty, &[&again][..], "test"),
+    ] {
+        let (row, _) = joined(&[before], after, reader);
+        assert_ne!(row["op"], "new_body", "{row}");
+    }
+}

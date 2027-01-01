@@ -1768,6 +1768,40 @@ impl<'a> StateIndex<'a> {
             .collect();
         held.len() == edges.len()
     }
+    /// Whether the join `feature` gave `body`, which stood there without any shape, one solid and
+    /// did nothing else. `false` when the stored states on either side of it do not say, or when
+    /// the source says that it could not read all of the body.
+    pub(super) fn refills(&self, feature: &str, body: &str) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        let (Ok(before), Ok(after)) = (self.step_state(place, false), self.step_state(place, true))
+        else {
+            return false;
+        };
+        // The regions of `body`, when the state holds it as `kind` with nothing left unread.
+        let regions = |records: &Topology, kind: cadmpeg_ir::topology::BodyKind| {
+            records
+                .bodies
+                .iter()
+                .any(|row| row.id.as_str() == body && row.kind == kind && row.unstated.is_none())
+                .then(|| {
+                    records
+                        .regions
+                        .iter()
+                        .filter(|region| region.body.as_str() == body)
+                        .count()
+                })
+        };
+        regions(before.records(), cadmpeg_ir::topology::BodyKind::Wire) == Some(0)
+            && regions(after.records(), cadmpeg_ir::topology::BodyKind::Solid) == Some(1)
+            && !self.rests_on_assumed(feature)
+            && self.touched_bodies(feature).is_ok_and(|touched| {
+                touched.made.is_empty()
+                    && touched.gone.is_empty()
+                    && touched.changed.iter().all(|id| id == body)
+            })
+    }
     /// Records held by a historical body.
     pub fn topology(&self, body: &StateBody) -> Option<Topology> {
         let evaluation = self.evaluations.ids.get(body.evaluation.as_str())?;

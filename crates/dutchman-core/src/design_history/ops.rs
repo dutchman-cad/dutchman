@@ -2927,6 +2927,12 @@ pub(super) fn extrude(
             row.insert("direction".to_owned(), json!({"kind": "unresolved"}));
         }
     }
+    // The body the join names holds no shape, so the step makes the whole of it.
+    let refilled = plan.refilled.get(feature).map(|body| {
+        row.insert("refills".to_owned(), json!(body));
+        json!({"body":{"kind":"solid"},"boolean":{"kind":"new_body"}})
+    });
+    let output = refilled.as_ref().unwrap_or(output);
     let by_writer = without_writer_targets(output, feature, plan);
     let output = by_writer.as_ref().unwrap_or(output);
     row.insert("op".to_owned(), json!(extrude_op(output, feature, plan)?));

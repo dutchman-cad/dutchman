@@ -17,7 +17,7 @@ use super::json::{kind, payload, state_input_after, text};
 use super::states::{Paste, StateIndex, Touched};
 use super::{
     body, construction, consumed_picks, extent, hole, imported, loft, ops, pattern,
-    pinned_selections, Plan, EXTRUDE_FACE_SELECTIONS,
+    pinned_selections, refilled, Plan, EXTRUDE_FACE_SELECTIONS,
 };
 
 /// What the states around one step say of it.
@@ -205,6 +205,7 @@ pub(super) fn read(
     let mut steps = BTreeMap::new();
     let mut stored_inputs = BTreeSet::new();
     let mut proven_joins = BTreeMap::new();
+    let mut refilled = BTreeMap::new();
     let mut removed_bodies = BTreeMap::new();
     let mut touched_bodies = BTreeMap::new();
     let mut pastes = BTreeMap::new();
@@ -434,7 +435,15 @@ pub(super) fn read(
                 if plan.named_targets(id).next().is_some() {
                     step_changes.insert(id.clone(), index.changed_bodies(id));
                 }
-                let (step, bodies) = step(index, id, may_be_empty.contains(id));
+                let (step, mut bodies) = step(index, id, may_be_empty.contains(id));
+                // The body was there before, only without a shape, so no comparison of the two
+                // lists shows that this step made what it now holds.
+                if let Some(body) =
+                    refilled::target(plan, id).filter(|body| index.refills(id, body))
+                {
+                    bodies = vec![body.to_owned()];
+                    refilled.insert(id.clone(), body.to_owned());
+                }
                 result_bodies.insert(at, bodies);
                 steps.insert(id.clone(), step);
             }
@@ -509,6 +518,7 @@ pub(super) fn read(
     }
     plan.stored_inputs = stored_inputs;
     plan.proven_joins = proven_joins;
+    plan.refilled = refilled;
     plan.removed_bodies = removed_bodies;
     plan.touched_bodies = touched_bodies;
     place_pastes(plan, &pastes);
