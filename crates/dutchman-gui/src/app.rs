@@ -4591,8 +4591,7 @@ impl App {
                 worker::pick(Pick::Models(None), self.sender.clone(), ui.ctx().clone());
             }
             if let Some(path) = &self.options.models_dir {
-                ui.add(egui::Label::new(path.display().to_string()).truncate())
-                    .on_hover_text(path.display().to_string());
+                platform::path_line(ui, &display(path), RichText::new);
             }
         });
         ui.end_row();
@@ -5106,28 +5105,29 @@ impl App {
             });
             ui.end_row();
             ui.label("");
-            let checker = match &self.checker {
-                Ok(cli) => crate::i18n::format(
-                    crate::i18n::current_locale(),
-                    crate::i18n::Text::LeftChecker,
-                    &[("path", &display(cli))],
-                ),
-                Err(dutchman_solidcraft::NoCli::Blocked(why)) => why.clone(),
-                Err(dutchman_solidcraft::NoCli::TooOld(why)) => {
-                    format!("History is written unchecked: {why}.")
+            let small = |text: String| RichText::new(text).small().color(p.tide);
+            let locale = crate::i18n::current_locale();
+            let unchecked = match &self.checker {
+                Ok(cli) => {
+                    platform::path_line(ui, &display(cli), |path| {
+                        let words = crate::i18n::Text::LeftChecker;
+                        small(crate::i18n::format(locale, words, &[("path", path)]))
+                    });
+                    None
                 }
-                Err(dutchman_solidcraft::NoCli::NotFound(_)) => crate::i18n::format(
-                    crate::i18n::current_locale(),
+                Err(dutchman_solidcraft::NoCli::Blocked(why)) => Some(why.clone()),
+                Err(dutchman_solidcraft::NoCli::TooOld(why)) => {
+                    Some(format!("History is written unchecked: {why}."))
+                }
+                Err(dutchman_solidcraft::NoCli::NotFound(_)) => Some(crate::i18n::format(
+                    locale,
                     crate::i18n::Text::LeftNoChecker,
                     &[("env", dutchman_solidcraft::CLI_ENV)],
-                ),
+                )),
             };
-            let label = egui::Label::new(RichText::new(&checker).small().color(p.tide));
-            if matches!(self.checker, Err(dutchman_solidcraft::NoCli::Blocked(_))) {
-                ui.add(label.wrap());
-            } else {
-                // Keep paths on one line; the whole path is on hover.
-                ui.add(label.truncate()).on_hover_text(checker);
+            if let Some(why) = unchecked {
+                // It says what to do, so all of it has to be readable.
+                ui.add(egui::Label::new(small(why)).wrap());
             }
             ui.end_row();
             ui.label("");
@@ -7202,15 +7202,9 @@ fn row_ui(
     }
     if row.status == Status::Converted && row.report.is_some() {
         if let Some(output) = row.output.as_deref().map(display) {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(format!("→ {output}"))
-                        .monospace()
-                        .color(p.tide),
-                )
-                .truncate(),
-            )
-            .on_hover_text(output);
+            platform::path_line(ui, &output, |path| {
+                RichText::new(format!("→ {path}")).monospace().color(p.tide)
+            });
         }
         let outcome_text = row
             .report

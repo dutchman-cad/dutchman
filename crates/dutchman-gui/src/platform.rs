@@ -321,6 +321,46 @@ pub fn save_log(source: PathBuf) {
     });
 }
 
+/// `path` and its shorter forms, each without one more folder at the front: the file name is
+/// what tells two paths apart, so it goes last.
+fn path_ends(path: &str) -> impl Iterator<Item = String> + '_ {
+    let folders = path
+        .char_indices()
+        .filter(|&(at, c)| at > 0 && matches!(c, '/' | '\\'))
+        .filter_map(|(at, _)| path.get(at..))
+        .filter(|end| end.len() > 1)
+        .map(|end| format!("…{end}"));
+    std::iter::once(path.to_owned()).chain(folders)
+}
+
+/// One line with a path in it that always shows the path's end. The whole path is on hover and
+/// in what a screen reader says. `line` puts the words and the style around the path.
+pub fn path_line(
+    ui: &mut eframe::egui::Ui,
+    path: &str,
+    line: impl Fn(&str) -> eframe::egui::RichText,
+) -> eframe::egui::Response {
+    use eframe::egui::{Label, TextStyle, TextWrapMode, WidgetInfo, WidgetText, WidgetType};
+    let width = ui.available_width();
+    let mut shown = line(path);
+    for end in path_ends(path) {
+        shown = line(&end);
+        let galley = WidgetText::from(shown.clone()).into_galley(
+            ui,
+            Some(TextWrapMode::Extend),
+            f32::INFINITY,
+            TextStyle::Body,
+        );
+        if galley.size().x <= width {
+            break;
+        }
+    }
+    let response = ui.add(Label::new(shown).truncate());
+    let whole = line(path).text().to_owned();
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &whole));
+    response.on_hover_text(path)
+}
+
 /// Shared by result and report cards: always acts on their own run's log.
 pub fn log_controls(ui: &mut eframe::egui::Ui, path: &Path, ready: bool) -> Result<(), String> {
     log_controls_with(ui, path, ready, |_| {})
@@ -344,20 +384,16 @@ fn log_controls_in(
     ready: bool,
     more: impl FnOnce(&mut eframe::egui::Ui),
 ) -> Result<(), String> {
-    // Named as the run log, so the path doesn't read as stray text; long paths are cut and
-    // shown whole on hover.
+    // Named as the run log, so the path doesn't read as stray text; long paths are cut
+    // at the front and shown whole on hover.
     let locale = Locale::default();
     let t = |text| i18n::text(locale, text);
     let shown = display_path(path);
-    ui.add(
-        eframe::egui::Label::new(
-            eframe::egui::RichText::new(run_log_line(locale, &shown))
-                .small()
-                .weak(),
-        )
-        .truncate(),
-    )
-    .on_hover_text(&shown);
+    path_line(ui, &shown, |path| {
+        eframe::egui::RichText::new(run_log_line(locale, path))
+            .small()
+            .weak()
+    });
     // The first row is immutable. A batch can show hundreds of cards without rereading it
     // on every frame (a start row may list thousands of members).
     let key = eframe::egui::Id::new(("diagnostic version", path));
@@ -396,6 +432,61 @@ fn log_controls_in(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_long_path_loses_folders_from_the_front() {
+        let ends = |path| super::path_ends(path).collect::<Vec<_>>();
+        assert_eq!(
+            ends("/home/ada/part.sc"),
+            ["/home/ada/part.sc", "…/ada/part.sc", "…/part.sc"]
+        );
+        assert_eq!(
+            ends("C:\\Entwürfe\\part.sc"),
+            [
+                "C:\\Entwürfe\\part.sc",
+                "…\\Entwürfe\\part.sc",
+                "…\\part.sc"
+            ]
+        );
+        assert_eq!(ends("part.sc"), ["part.sc"]);
+        assert_eq!(ends("folder/"), ["folder/"]);
+    }
+
+    #[test]
+    fn a_line_shows_the_end_of_a_path_and_reads_all_of_it() {
+        use eframe::egui::{self, accesskit};
+        let path = format!("/home/{}/part.sc", "folder/".repeat(40));
+        let drawn = |width: f32| {
+            let context = egui::Context::default();
+            context.enable_accesskit();
+            let output = context.run(egui::RawInput::default(), |context| {
+                egui::CentralPanel::default().show(context, |ui| {
+                    ui.set_max_width(width);
+                    super::path_line(ui, &path, |path| {
+                        egui::RichText::new(format!("Saved to {path}"))
+                    });
+                });
+            });
+            let text = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            });
+            let read = output.platform_output.accesskit_update.map(|update| {
+                let whole = format!("Saved to {path}");
+                update.nodes.iter().any(|(_, node)| {
+                    node.role() == accesskit::Role::Label
+                        && (node.value() == Some(whole.as_str())
+                            || node.label() == Some(whole.as_str()))
+                })
+            });
+            (text.unwrap(), read)
+        };
+        let (text, read) = drawn(300.0);
+        assert!(text.starts_with("Saved to …/folder/"), "{text}");
+        assert!(text.ends_with("/part.sc"), "{text}");
+        assert_eq!(read, Some(true));
+        assert_eq!(drawn(9000.0).0, format!("Saved to {path}"));
+    }
+
     #[test]
     fn reveal_commands_select_on_mac_and_open_parent_on_linux() {
         let path = std::path::Path::new("/tmp/a folder/design;name.sc");
