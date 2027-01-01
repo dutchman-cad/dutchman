@@ -1,7 +1,7 @@
 //! Whether the stored states prove that a step changed no body at all.
 //!
-//! A cut, join or intersection can miss every body, for example after an earlier step was edited.
-//! Fusion still stores the state after it, and adds the edges it saves for a sketch. Those are
+//! A cut can miss every body after an earlier step was edited, and Fusion keeps a step that fails.
+//! It can still store the state after such a step, and add the edges it saves for a sketch. Those are
 //! left out of the comparison; everything else has to be equal, and both states have to be ones
 //! the file stores.
 

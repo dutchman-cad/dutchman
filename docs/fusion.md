@@ -1928,7 +1928,7 @@ after it to be the one before it, unless a stored state is left over that only t
 account for. If that state changes a body, the history stops at the removal. A removal with no state
 at all is skipped as an unidentified operation, and later history goes on.
 
-A cut, a join, or an intersection can miss every body, for example after an earlier step was edited.
+A cut can miss every body after an earlier step was edited, and a step can fail in Fusion.
 Dutchman rebuilds such a step like any other when it can. When it can't, it leaves the step out and
 the history goes on, if the file proves that the step changes no body: the states before and after
 it hold the same bodies with the same faces, edges, names, owners, and placements. Only sketches and
@@ -1937,7 +1937,9 @@ saves for a sketch may differ. A wire of several edges may not, because someone 
 A state that is missing, out of date, stored twice, or only inferred by cadmpeg proves nothing, and
 neither do states that leave bodies out. The history also stops as before when anything else in the
 design refers to the step or to an edge saved with it. The report doesn't count the step as rebuilt,
-and says that SolidCraft won't bring it back when you edit an earlier step.
+and says that SolidCraft won't bring it back when you edit an earlier step. This holds for every step
+that works on bodies only. A thread isn't one: it can state a thread on a face that stays the same.
+Nor is the placement of a component: the component would be missing without a word.
 
 A box, cylinder, cone, sphere, or torus can also go to a part that sits elsewhere or is placed
 several times. Every face of the one body it made must then lie exactly where the step's own

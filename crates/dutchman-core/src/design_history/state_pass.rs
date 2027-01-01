@@ -435,7 +435,7 @@ pub(super) fn read(
                 if plan.named_targets(id).next().is_some() {
                     step_changes.insert(id.clone(), index.changed_bodies(id));
                 }
-                if plan.may_miss_every_body(id) {
+                if plan.only_works_on_bodies(id) {
                     if let Some(added) = index.idle(id) {
                         idle_steps.insert(id.clone(), added);
                     }

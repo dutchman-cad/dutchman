@@ -966,8 +966,8 @@ struct Plan<'a> {
     idle_meshes: BTreeSet<String>,
     /// The Removes of a component whose states show that they changed no body.
     idle_removes: BTreeSet<String>,
-    /// The cuts, joins and intersections whose states show that they changed no body, and of
-    /// which nothing else in the design uses anything.
+    /// The steps on bodies whose states show that they changed none, and of which nothing else in
+    /// the design uses anything.
     idle_steps: BTreeSet<String>,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
@@ -1193,29 +1193,53 @@ impl<'a> Plan<'a> {
         })
     }
 
-    /// Whether the Fusion feature `id` cuts, joins or intersects bodies, so that it can miss all
-    /// of them. One that was not read counts when its family can do so.
-    fn may_miss_every_body(&self, id: &str) -> bool {
-        let Some(operation) = self
+    /// Whether the Fusion feature `id` works on bodies and on nothing else, so that it does
+    /// nothing at all where every body stays as it was. One that was not read counts by its
+    /// family. A thread is none: it can state a thread on a face that stays the same.
+    fn only_works_on_bodies(&self, id: &str) -> bool {
+        let operation = self
             .features
             .get(id)
             .filter(|_| id.starts_with("f3d:"))
-            .and_then(|feature| feature.pointer("/definition/operation"))
-        else {
-            return false;
+            .and_then(|feature| feature.pointer("/definition/operation"));
+        let stated = match operation.and_then(kind) {
+            Some("unresolved") => operation.and_then(|step| text(payload(step), "family")),
+            stated => stated,
         };
-        if kind(operation) == Some("unresolved") {
-            return matches!(
-                text(payload(operation), "family"),
-                Some("extrude" | "revolve" | "sweep" | "loft")
-            );
-        }
-        let boolean = payload(operation).pointer("/output/boolean");
-        boolean.and_then(kind) == Some("apply")
-            && matches!(
-                boolean.and_then(|boolean| boolean.get("op")).and_then(kind),
-                Some("join" | "cut" | "intersect")
+        matches!(
+            stated,
+            Some(
+                "extrude"
+                    | "revolve"
+                    | "sweep"
+                    | "helical_sweep"
+                    | "rib"
+                    | "primitive"
+                    | "loft"
+                    | "fillet"
+                    | "chamfer"
+                    | "shell"
+                    | "draft"
+                    | "thicken"
+                    | "offset"
+                    | "hole"
+                    | "emboss"
+                    | "pattern"
+                    | "combine"
+                    | "split"
+                    | "delete_bodies"
+                    | "transform_bodies"
+                    | "move_faces"
+                    | "delete_faces"
+                    | "replace_faces"
+                    | "patch"
+                    | "knit"
+                    | "unsew"
+                    | "extend"
+                    | "boundary_fill"
+                    | "sheet_metal"
             )
+        )
     }
 
     /// Those of `idle`, steps with the records each added, of which nothing else in the design

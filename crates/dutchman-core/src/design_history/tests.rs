@@ -5327,10 +5327,21 @@ fn a_fusion_step_that_changes_no_body_is_marked_and_still_projected() {
         assert!(marked_idle(&row), "{row}");
         assert_eq!(operation(&row)["kind"], "extrude");
     }
-    // A new body can't be one that changes nothing, whatever the states say.
-    let step = extrude(2, Some(blind(2.0)), new_body());
-    let (row, _) = missed_row(&with_missed_step(step, true, |_| {}));
-    assert!(!marked_idle(&row), "{row}");
+    // A step can fail in Fusion, whatever it was to do. Its state is then the one before it.
+    for (family, marked) in [
+        ("fillet", true),
+        ("shell", true),
+        ("combine", true),
+        ("move_faces", true),
+        // These do something that no body shows.
+        ("thread", false),
+        ("place", false),
+    ] {
+        let step = json!({"kind":"unresolved","value":{"family":family,"native_options":{},
+            "source_settings":{}}});
+        let (row, _) = missed_row(&with_missed_step(step, true, |_| {}));
+        assert_eq!(marked_idle(&row), marked, "{family}: {row}");
+    }
 }
 
 #[test]
