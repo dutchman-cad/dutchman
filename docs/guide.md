@@ -860,6 +860,7 @@ what can be read; **Converts** describes what the output can keep.
 | Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; fastened, revolute, and slider mates as joints |
 | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
 | OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
+| SketchUp model | `.skp`, `.skb` | Recognized, not read yet | – | Not yet |
 | Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 4 to 10 boards, Eagle `.brd` (also from Fusion Electronics), IPC-2581 `.xml`, and ODB++ ZIPs; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
 | Unidentified part (Creo or NX) | `.prt` | Recognized, not read yet | – | Not yet |
 | Inventor drawing | `.idw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
@@ -884,6 +885,7 @@ Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro
 - [The desktop app](desktop.md): presets, estimates, the SolidCraft version, and updates.
 - [The command line](command-line.md): options, `inspect`, `contents`, whole folders, watching a folder.
 - [Choosing what to keep](presets.md): Fast, Standard, Full, and the memory and time estimate.
+- [SketchUp](sketchup.md): what comes over from a SketchUp model, in a build that reads them.
 - [Formats](formats.md): what converts from each program. The bundled electronics module reads
   Altium `.PcbDoc` / `.PrjPcb`, KiCad 4 to 10, Eagle XML `.brd` (also from Fusion Electronics),
   IPC-2581 `.xml` (revisions B to C), ODB++ ZIPs, and Gerber sets as a ZIP.
@@ -2360,11 +2362,14 @@ edit. A flat-sided cavity less than
 
 A solid shows that nothing else is gone by closing. A surface body can't, so we compare the
 faces of the surface bodies on their own, and count how many neighboring faces lie on one
-surface and can be merged. Where all of them are flat with straight edges, we also compare their
-area and the number of faces SolidCraft holds before it merges any: neighbors that are almost in
-one plane may then be shown as one, and a small face that is gone is still reported. When more faces than that are gone, the rest are reported as
-missing. A surface face the STEP writer recorded as left out is always missing, even when other
-faces could merge. We count each omitted face once, including when several losses name it.
+surface and can be merged. Where all of them are flat faces, cylinders, or round cones with
+straight edges and arcs, we also compare their area and the number of faces SolidCraft holds
+before it merges any: neighbors that are almost on one surface may then be shown as one, and a
+small face that is gone is still reported. Where the area matches and only a tiny face can be
+gone, we report no more faces than SolidCraft holds too few, and at least one. When more faces than that are gone, the rest are
+reported as missing. A surface face the STEP writer recorded as left out is always missing, even
+when other faces could merge. We count each omitted face once, including when several losses name
+it.
 When we can't compare the remaining faces, a note says so. In an assembly we count the surface
 faces of all placed parts together first, and open the parts with surfaces one by one only when too
 few are there. If each of those is whole on its own, we report that the assembly has too few

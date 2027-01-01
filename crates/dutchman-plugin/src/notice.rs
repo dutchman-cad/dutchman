@@ -176,6 +176,8 @@ pub(crate) fn plain(text: &str) -> String {
                             ".psm",
                             ".asm",
                             ".fcstd",
+                            ".skp",
+                            ".skb",
                             ".onshape-bundle",
                             ".onshapebundle",
                         ]
@@ -214,6 +216,7 @@ pub(crate) fn failure(error: &Error) -> String {
     let reason = match error {
         Error::MemoryBudget(reason) | Error::EmptyExport(reason) => reason.clone(),
         Error::Decode(reason)
+        | Error::SketchUp(reason)
         | Error::Encode(reason)
         | Error::Assembly(reason)
         | Error::Restate(reason) => plain(reason),

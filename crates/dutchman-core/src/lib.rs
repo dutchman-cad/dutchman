@@ -83,6 +83,7 @@ pub mod parallel;
 mod part_positions;
 pub mod parts;
 pub mod placement;
+mod plain_model;
 mod plain_notes;
 pub mod preflight;
 mod preview;
@@ -93,10 +94,16 @@ pub mod progress_words;
 pub use program_start::spawn_retrying;
 mod refusal;
 pub mod safe_output;
+#[cfg(feature = "import-skp")]
+pub mod sketchup;
+pub mod sketchup_notes;
+mod skp_header;
 pub mod source;
 mod source_errors;
 mod source_shape;
 mod source_version;
+mod stated_accuracy;
+pub use stated_accuracy::stated_accuracy;
 pub mod state_parts;
 #[cfg(test)]
 mod test_products;
@@ -262,8 +269,8 @@ pub use report::{
     AppearanceLoss, Area, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput,
     FeatureStatus, Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingBody,
     MissingCopies, MissingGeometry, MissingReason, Mode, OpenSurfaces, Outcome, OutputMatch,
-    PartHistory, PreviewArea, PreviewSize, Report, RestImported, Severity, Size, SourceError,
-    Stage, VolumeDifference, HISTORY_CUT,
+    PartHistory, PreviewArea, PreviewSize, Report, RestImported, Severity, Size, SketchUpContents,
+    SourceError, Stage, VolumeDifference, HISTORY_CUT,
 };
 pub use source_shape::{ShapeSource, SourceShape, SourceSolid};
 
@@ -571,6 +578,9 @@ pub fn read_with_progress(
     let finder = locate::Finder::new(search);
     let decode_design =
         |format: Format, path: &Path, report: &mut Report| -> Result<Model, Error> {
+            if search.worked_out_history {
+                report.ask_for_worked_out_history();
+            }
             let model = decode_file(
                 format,
                 path,
@@ -858,6 +868,9 @@ fn missing_linked_component_names(
 /// The part of `model` holding only `bodies` (CADIR body ids) and what they are made of, named
 /// `name`; why it cannot stand alone, else.
 pub fn with_bodies(model: &Model, bodies: &[&str], name: String) -> Result<Model, String> {
+    if let Some(split) = plain_model::Split::of(&model.ir) {
+        return Ok(assembly::plain_only(model, &split, bodies, name));
+    }
     let document = crate::ir_wire::shapes_to_value(&model.ir).map_err(|err| err.to_string())?;
     assembly::geometry_only(model, &document, bodies, name)
 }
@@ -873,6 +886,11 @@ pub fn with_body_parts<T>(
     model: &Model,
     each: impl FnOnce(&TakePart<'_>) -> T,
 ) -> Result<T, String> {
+    if let Some(split) = plain_model::Split::of(&model.ir) {
+        return Ok(each(&|bodies, name| {
+            Ok(assembly::plain_only(model, &split, bodies, name))
+        }));
+    }
     let document = crate::ir_wire::shapes_to_value(&model.ir).map_err(|err| err.to_string())?;
     assembly::geometry_parts(model, &document, each)
 }

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # Namespaces used by Dutchman's mapping/writing losses. Reader namespaces are
 # checked too when Dutchman defines a mapping loss in one of them.
 CODE = re.compile(
-    r'"((?:history|geometry|project|design|openscad|camtools)/[a-z][a-z0-9.{}_-]*'
+    r'"((?:history|geometry|project|design|openscad|sketchup|camtools)/[a-z][a-z0-9.{}_-]*'
     r'|(?:dutchman|onshape|alibre)/[a-z][a-z0-9_-]*\.[a-z0-9.{}_-]+)"'
 )
 

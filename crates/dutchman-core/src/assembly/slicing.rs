@@ -18,6 +18,8 @@ pub(super) struct Source {
     geometry: Map<String, Value>,
     model: Map<String, Value>,
     history: Arc<History>,
+    /// How to take a part out of a plain model, whose rows are then not all here.
+    plain: Option<crate::plain_model::Split>,
 }
 
 impl Source {
@@ -25,6 +27,12 @@ impl Source {
     /// they read and the native placement records. Extracted parts retain every header field
     /// and omit native records.
     pub fn of(ir: &ModelIr) -> Result<(Self, Value), String> {
+        let plain = crate::plain_model::Split::of(ir);
+        let outline = plain
+            .as_ref()
+            .and_then(|_| crate::plain_model::outline(ir))
+            .map(ModelIr::from);
+        let ir = outline.as_ref().unwrap_or(ir);
         let history = ir.keep_history();
         // The history rows stay out of the view, so that they are not copied into it.
         let view = crate::ir_wire::without_states(ir, None).map_err(|err| err.to_string())?;
@@ -39,6 +47,7 @@ impl Source {
             geometry: home("geometry")?,
             model: home("model")?,
             history,
+            plain,
         };
         let native = fields.remove("native");
         let mut model = Map::new();
@@ -167,6 +176,8 @@ pub(super) struct Index<'a> {
     pub document: &'a Value,
     /// A model holding only the entries the topology rows share, for reading a row whole.
     shared: Value,
+    /// How to take a part out of a plain model, whose rows are then not all here.
+    pub plain: Option<&'a crate::plain_model::Split>,
     pub rows: BTreeMap<String, Entry<'a>>,
     /// Where the components sit, for every slice that asks.
     pub worlds: super::worlds::Worlds<'a>,
@@ -226,6 +237,7 @@ impl<'a> Index<'a> {
             document,
             shared: Value::Null,
             worlds: super::worlds::Worlds::of_document(document),
+            plain: None,
             rows: BTreeMap::new(),
             children: BTreeMap::new(),
             bindings,
@@ -283,6 +295,7 @@ impl<'a> Index<'a> {
     /// assembly preparation may restore decoded sketch selections before slicing.
     pub fn new(source: &'a Source, document: &'a Value) -> Self {
         let mut index = Self::empty(document);
+        index.plain = source.plain.as_ref();
         if let Some(entries) = source.model_arena(crate::state_parts::ARENA) {
             index.share(entries.to_vec());
         }

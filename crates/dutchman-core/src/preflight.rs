@@ -392,7 +392,9 @@ pub fn prepare(path: &Path, budget: Budget, started: Instant) -> Prepared {
         ..Default::default()
     };
     let finder = crate::locate::Finder::new(&search);
-    let source_hint = hint(path);
+    // A SketchUp file under another name is known only by its first bytes.
+    let source_hint =
+        hint(path).or_else(|| crate::skp_header::begins(path).then_some(Format::SketchUp));
     let format = source_hint.and_then(|format| {
         if format == Format::UnclassifiedPart {
             scan.detected_codec

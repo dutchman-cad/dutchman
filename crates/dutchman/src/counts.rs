@@ -37,6 +37,7 @@ words!(SourceFormat {
     Step => "step",
     Iges => "iges",
     Openscad => "openscad",
+    Sketchup => "sketchup",
     ModuleBoard => "module_board",
     OnshapeBundle => "onshape_bundle",
     UnclassifiedPart => "unclassified_part",

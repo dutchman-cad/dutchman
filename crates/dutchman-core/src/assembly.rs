@@ -417,7 +417,7 @@ pub(crate) fn leave_out_solidworks_suppressed(
             || row
                 .pointer("/prototype/document/path")
                 .and_then(Value::as_str)
-                .and_then(|path| Format::from_path(Path::new(path)))
+                .and_then(|path| Format::from_ending(Path::new(path)))
                 .is_some_and(|format| {
                     matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly)
                 })
@@ -870,7 +870,7 @@ pub(crate) fn resolve(
             continue;
         };
         let file = file_name(stored);
-        let format = match Format::from_path(Path::new(file)) {
+        let format = match Format::from_ending(Path::new(file)) {
             Some(format @ (Format::InventorPart | Format::InventorAssembly)) if !solid_edge => {
                 format
             }
@@ -1755,7 +1755,7 @@ fn local_components_in_document(
         .iter()
         .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
         .collect();
-    let owned: Vec<&str> = definitions
+    let owned: BTreeSet<&str> = definitions
         .values()
         // The root definition owns the document's loose bodies, rather than a
         // separately placed child. Keep those on the root as before.
@@ -2086,14 +2086,14 @@ fn local_components_in_document(
             ),
         );
     }
-    fn bindings(assembly: &Assembly, kept: &mut BTreeSet<String>) {
+    fn bindings<'a>(assembly: &'a Assembly, kept: &mut BTreeSet<&'a str>) {
         for part in &assembly.parts {
             kept.extend(
                 part.ir
                     .model
                     .appearance_bindings
                     .iter()
-                    .map(|b| b.id.to_string()),
+                    .map(|b| b.id.as_str()),
             );
             if let Some(sub) = &part.assembly {
                 bindings(sub, kept);
@@ -4979,9 +4979,21 @@ impl<'a> Tree<'a> {
         occurrences: &[&'a Value],
         shared: Option<usize>,
     ) -> Result<Vec<Placement>, String> {
-        let definition = |row: &Value| definition_key(row).map(str::to_owned);
+        let look = |row: &'a Value| {
+            let layout = row
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| self.layouts.of.get(id))
+                .copied();
+            (definition_key(row), layout)
+        };
+        let looks: Vec<_> = occurrences.iter().map(|&row| look(row)).collect();
+        let mut copies = BTreeMap::<_, usize>::new();
+        for look in &looks {
+            *copies.entry(*look).or_default() += 1;
+        }
         let mut placements = Vec::with_capacity(occurrences.len());
-        for occurrence in occurrences {
+        for (occurrence, look) in occurrences.iter().zip(&looks) {
             let id = occurrence.get("id").and_then(Value::as_str).unwrap_or("");
             if let Some(Err(left)) = self.external.get(id) {
                 self.left_out.push(left.clone());
@@ -4989,19 +5001,7 @@ impl<'a> Tree<'a> {
                 continue;
             }
             let index = placements.len();
-            let layout = |row: &Value| {
-                row.get("id")
-                    .and_then(Value::as_str)
-                    .and_then(|id| self.layouts.of.get(id))
-                    .copied()
-            };
-            let copies = occurrences
-                .iter()
-                .filter(|other| {
-                    definition(other) == definition(occurrence)
-                        && layout(other) == layout(occurrence)
-                })
-                .count();
+            let copied = copies.get(look).is_some_and(|&count| count > 1);
             self.path.push(index);
             if let Some(id) = occurrence.get("id").and_then(Value::as_str) {
                 let located = Located {
@@ -5013,7 +5013,7 @@ impl<'a> Tree<'a> {
             }
             // A placement is its own occurrence however many copies sit beside it; what it
             // holds is shared between those copies.
-            let inner = if copies > 1 {
+            let inner = if copied {
                 shared.or(Some(self.path.len()))
             } else {
                 shared
@@ -5601,6 +5601,9 @@ fn slice(
     name: String,
     history: bool,
 ) -> Result<Model, String> {
+    if let Some(split) = slices.plain {
+        return Ok(plain_only(model, split, bodies, name));
+    }
     let document = slices.document;
     // Whom the notes are about, by id.
     let about = match owner {
@@ -7166,22 +7169,50 @@ fn slice(
     #[cfg(feature = "onshape")]
     ir.take_linked_bodies_of(&model.ir);
     Ok(Model {
+        configuration_geometry,
+        linked_copies: if history {
+            model.linked_copies.clone()
+        } else {
+            Default::default()
+        },
+        ..sliced(model, ir, name)
+    })
+}
+
+fn sliced(model: &Model, ir: crate::ModelIr, name: String) -> Model {
+    Model {
         ir,
         fidelity: None,
         name,
         source_file: model.source_file.clone(),
         assembly: None,
         source_step: None,
-        configuration_geometry,
+        configuration_geometry: BTreeMap::new(),
         preview: None,
-        linked_copies: if history {
-            model.linked_copies.clone()
-        } else {
-            Default::default()
-        },
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
-    })
+    }
+}
+
+pub(crate) fn plain_only(
+    model: &Model,
+    split: &crate::plain_model::Split,
+    bodies: &[&str],
+    name: String,
+) -> Model {
+    let mut ir = empty_part(&model.ir);
+    (ir.geometry, ir.model) = split.part(&model.ir, bodies);
+    sliced(model, ir.into(), name)
+}
+
+fn empty_part(source: &cadmpeg_ir::CadIr) -> cadmpeg_ir::CadIr {
+    let mut ir = cadmpeg_ir::CadIr::empty();
+    ir.fragment = true;
+    ir.source.clone_from(&source.source);
+    ir.tolerances = source.tolerances;
+    ir.set_scope(source.scope());
+    ir
 }
 
 /// The design's sketches without a model row in `rows` that a feature in `keep` builds: one it
@@ -7271,11 +7302,7 @@ fn typed_part(
 ) -> Result<cadmpeg_ir::CadIr, String> {
     let kept = |id: &str| keep.contains_key(id);
     let source = &model.ir;
-    let mut ir = cadmpeg_ir::CadIr::empty();
-    // A component slice is a fragment: its document root can lie outside it.
-    ir.fragment = true;
-    ir.source.clone_from(&source.source);
-    ir.tolerances = source.tolerances;
+    let mut ir = empty_part(source);
     // The design records of the rows kept: every other record of the design stays with the
     // design it came from, rather than being copied into each of its components.
     ir.design = crate::ir_retain::design(&source.design, &kept);

@@ -1837,6 +1837,7 @@ dependencies = [
  "cadmpeg-measure",
  "cadmpeg-registry",
  "dutchman-launcher",
+ "dutchman-skp",
  "flate2",
  "icu_normalizer",
  "roxmltree 0.21.3",
@@ -1972,6 +1973,14 @@ dependencies = [
  "base64 0.23.1",
  "rustix 1.1.7",
  "zip",
+]
+
+[[package]]
+name = "dutchman-skp"
+version = "0.0.1"
+source = "git+https://github.com/dutchman-cad/skp?rev=d064a476d73402bbe58ce9c5724304e9450dd6f4#d064a476d73402bbe58ce9c5724304e9450dd6f4"
+dependencies = [
+ "openskp",
 ]
 
 [[package]]
@@ -4097,6 +4106,11 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "openskp"
+version = "1.11.0"
+source = "git+https://github.com/iamahsanmehmood/openskp?rev=0cfa52d319db9899eb9632371bfea07938b4c9a6#0cfa52d319db9899eb9632371bfea07938b4c9a6"
 
 [[package]]
 name = "orbclient"

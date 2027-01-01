@@ -808,6 +808,10 @@ The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs
 private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
 and dimensions are invented in code; no additional native file is stored.
 
+`sketchup_box_group.skp` is our own file, released as CC0: a 100 x 60 x 40 mm box in a group
+moved by 10, 20, 30 mm. It is written in code by `tests/make_fixtures.rs` in
+[dutchman-cad/skp](https://github.com/dutchman-cad/skp).
+
 The unread split option tests in `dutchman-solidcraft/tests/all/history.rs` build 10 mm boxes
 from `cadmpeg_ir::examples::unit_cube()`, halved in height by body transforms, with synthetic
 design operations and recorded states. No external CAD files are used or stored.

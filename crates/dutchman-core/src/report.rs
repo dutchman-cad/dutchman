@@ -270,6 +270,23 @@ pub struct BoardInput {
 /// The most names one report records: enough for any real design, bounded for a hostile one.
 const MAX_NAMES: usize = 100_000;
 
+/// What a SketchUp file holds, as `dutchman inspect` lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SketchUpContents {
+    /// The unit the file shows lengths in, in words, when it was read.
+    pub unit: Option<&'static str>,
+    /// The components and groups that are placed, one for each size a component is placed at.
+    pub parts: usize,
+    /// How often they are placed, those inside each placed copy of another one included.
+    pub placements: usize,
+    /// Bodies whose faces close, counted once for each part.
+    pub closed_bodies: usize,
+    /// Bodies whose faces do not close, counted the same way.
+    pub open_bodies: usize,
+    /// Drawn lines that no face uses, counted the same way. Edges that join end to end are one.
+    pub drawn_lines: usize,
+}
+
 /// The one part chosen from a design, and what was reported until then.
 #[derive(Clone, Debug)]
 struct Chosen {
@@ -288,6 +305,9 @@ pub struct Report {
     /// The writer was asked for no history (`--import-only`): a history the decoder left out
     /// is then not a stop.
     history_not_asked: bool,
+    /// The reader was asked to work sketches and extrusions out from the shape of a file that
+    /// holds no history.
+    worked_out_history: bool,
     /// Part files an assembly places that were not there to read, where no other record of
     /// the assembly says so: its placement was kept empty.
     missing_parts: std::collections::BTreeSet<String>,
@@ -310,6 +330,8 @@ pub struct Report {
     pub board_source_inputs_incomplete: bool,
     /// The version of the program that saved the input file, as `major.minor.revision`.
     source_version: Option<String>,
+    /// What the input holds, when it is a SketchUp file.
+    sketchup: Option<SketchUpContents>,
     threads: Option<(usize, usize)>,
     part_positions: Option<(crate::PartPositions, crate::PartPositionCounts)>,
     placement_assumptions: Vec<(String, crate::PlacementAssumption)>,
@@ -1467,7 +1489,8 @@ impl Report {
     }
 
     /// The version of the program that saved the input file, as `major.minor.revision`, when
-    /// the file states it as numbers (an Inventor file does). Never read from a name or message.
+    /// the file states it as numbers (Inventor and SketchUp files do). Never read from a name or
+    /// message.
     pub fn source_version(&self) -> Option<&str> {
         self.source_version.as_deref()
     }
@@ -1475,6 +1498,16 @@ impl Report {
     /// Records the saving program's version once; the first one recorded is kept.
     pub fn record_source_version(&mut self, version: String) {
         self.source_version.get_or_insert(version);
+    }
+
+    /// What the input holds, when it is a SketchUp file.
+    pub fn sketchup(&self) -> Option<&SketchUpContents> {
+        self.sketchup.as_ref()
+    }
+
+    /// Records what a SketchUp file holds.
+    pub fn record_sketchup(&mut self, contents: SketchUpContents) {
+        self.sketchup = Some(contents);
     }
 
     /// What the source states about its up axis and what the writer did about it.
@@ -1603,6 +1636,33 @@ impl Report {
     /// Records the note about the result; the first one recorded is kept.
     pub fn set_result_note(&mut self, note: &str) {
         self.result_note.get_or_insert_with(|| note.to_owned());
+    }
+
+    /// Takes back every loss with this code, for something that turned out not to be written.
+    #[cfg(feature = "import-skp")]
+    pub(crate) fn withdraw_code(&mut self, code: &str) {
+        self.losses
+            .retain(|loss| loss.code.as_deref() != Some(code));
+    }
+
+    /// Asks the reader to work sketches and extrusions out from the shape of a file that holds no
+    /// history. Only SketchUp files are read this way.
+    pub fn ask_for_worked_out_history(&mut self) {
+        self.worked_out_history = true;
+    }
+
+    /// Whether [`Self::ask_for_worked_out_history`] was called.
+    pub fn asks_for_worked_out_history(&self) -> bool {
+        self.worked_out_history
+    }
+
+    /// Takes back every loss without a code that says `detail`, and returns how many there were.
+    #[cfg(feature = "import-skp")]
+    pub(crate) fn withdraw_uncoded(&mut self, detail: &str) -> usize {
+        let before = self.losses.len();
+        self.losses
+            .retain(|loss| loss.code.is_some() || loss.detail != detail);
+        before - self.losses.len()
     }
 
     /// Records that the writer was asked for no history (`--import-only`).
@@ -2045,6 +2105,9 @@ impl Report {
         }
         if let Some(version) = other.source_version {
             self.record_source_version(version);
+        }
+        if let Some(contents) = other.sketchup {
+            self.record_sketchup(contents);
         }
         self.merge_threads(other.threads);
         if let Some((mode, counts)) = other.part_positions {

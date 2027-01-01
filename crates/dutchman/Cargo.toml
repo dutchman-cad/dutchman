@@ -26,6 +26,8 @@ default = ["freecad", "pilot"]
 pilot = ["dep:dutchman-pilot"]
 # FreeCAD documents (.FCStd); see dutchman-core's feature of the same name.
 freecad = ["dutchman-core/freecad"]
+# SketchUp files (.skp). Off by default while the reader is new.
+import-skp = ["dutchman-core/import-skp"]
 
 [dependencies]
 log = "0.4"

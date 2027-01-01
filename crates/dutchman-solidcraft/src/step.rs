@@ -1,5 +1,6 @@
 //! The model's geometry restated as STEP text, the form a SolidCraft Import keeps.
 
+mod accuracy;
 mod bounds;
 mod exterior;
 mod split;
@@ -693,10 +694,7 @@ fn restate_with_limit(
     split: bool,
 ) -> Result<String, Error> {
     let plan = plan(model)?;
-    let endpoints_unstated = serde_json::to_value(&model.ir.geometry)
-        .ok()
-        .and_then(|geometry| bounds::endpoints_unstated(&geometry))
-        .unwrap_or(0);
+    let endpoints_unstated = bounds::endpoints_unstated(&model.ir.geometry);
     if endpoints_unstated > 0 {
         report.push_at(
             Stage::Write,
@@ -776,6 +774,7 @@ fn restate_with_limit(
         );
     }
     let text = component_product_name(text, &model.name);
+    let text = accuracy::state(text, dutchman_core::stated_accuracy(&model.ir));
     if text.len() > limit {
         if !splittable {
             return Err(step_too_large(model, text.len(), limit));

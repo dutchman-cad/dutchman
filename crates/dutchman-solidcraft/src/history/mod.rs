@@ -1454,9 +1454,18 @@ pub(crate) fn imported_restated(
     {
         return Ok(History::default());
     }
-    let mut wire = dutchman_core::ir_wire::shapes_to_value(&model.ir)
+    let mut wire = dutchman_core::ir_wire::colors_to_value(&model.ir)
         .map_err(|err| dutchman_core::Error::Encode(format!("cannot map appearances: {err}")))?;
     body_names::settle(&mut wire);
+    imported_colors(model, step, report, &wire)
+}
+
+fn imported_colors(
+    model: &Model,
+    step: &str,
+    report: &mut Report,
+    wire: &Value,
+) -> Result<History, dutchman_core::Error> {
     let mut ctx = Context::new(wire.get("model").unwrap_or(&Value::Null))
         .with_geometry(wire.get("geometry").unwrap_or(&Value::Null));
     ctx.reading_only = Some(wire::IMPORT_ARENAS);
@@ -12553,5 +12562,116 @@ mod release_reason_tests {
         );
         let earlier = "requires SolidCraft 0.52 or newer".to_owned();
         assert_eq!(release_reason(earlier.clone(), Ok(())), earlier);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod import_memory_tests {
+    use super::*;
+    use cadmpeg_ir::appearance::{Appearance, AppearanceBinding, AppearanceTarget};
+    use cadmpeg_ir::ids::{AppearanceBindingId, AppearanceId, BodyId};
+    use cadmpeg_ir::references::InstanceTarget;
+    use cadmpeg_ir::topology::Color;
+
+    fn model() -> Model {
+        let mut ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        ir.native = Default::default();
+        ir.design = Default::default();
+        ir.model = Default::default();
+        let body = BodyId::mint("skp:model:body#0").unwrap();
+        ir.geometry.bodies[0].id = body.clone();
+        for region in &mut ir.geometry.regions {
+            region.body = body.clone();
+        }
+        for face in &mut ir.geometry.faces {
+            face.name = None;
+        }
+        Model {
+            ir: ir.into(),
+            preview: None,
+            linked_copies: Default::default(),
+            fidelity: None,
+            name: "Block".into(),
+            source_file: Some("Block.skp".into()),
+            assembly: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            merge_bodies: false,
+            openscad: None,
+        }
+    }
+
+    #[test]
+    fn color_projection_preserves_written_design_bytes() {
+        for mixed in [false, true] {
+            for hidden in [false, true] {
+                let mut model = model();
+                let ir: &mut cadmpeg_ir::CadIr = &mut model.ir;
+                ir.geometry.bodies[0].visible = Some(!hidden);
+                for (number, rgba) in [[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]]
+                    .into_iter()
+                    .enumerate()
+                {
+                    ir.model.appearances.push(Appearance {
+                        id: AppearanceId::mint(format!("skp:model:appearance#{number}")).unwrap(),
+                        name: None,
+                        asset_guid: None,
+                        library_id: None,
+                        visual_guid: None,
+                        physical_token: None,
+                        schema: None,
+                        category: None,
+                        base_color: Color::new(rgba[0], rgba[1], rgba[2], rgba[3]),
+                        properties: Default::default(),
+                        textures: Vec::new(),
+                    });
+                }
+                for (number, face) in ir.geometry.faces.iter().enumerate() {
+                    ir.model.appearance_bindings.push(AppearanceBinding {
+                        id: AppearanceBindingId::mint(format!(
+                            "skp:model:appearance-binding#{number}"
+                        ))
+                        .unwrap(),
+                        target: InstanceTarget::new(AppearanceTarget::Face(face.id.clone())),
+                        appearance: ir.model.appearances[usize::from(mixed && number == 0)]
+                            .id
+                            .clone(),
+                        precedence: None,
+                        source_entity_id: None,
+                        visible: None,
+                        channels: Default::default(),
+                        native_ref: None,
+                    });
+                }
+                let whole = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+                let colors = dutchman_core::ir_wire::colors_to_value(&model.ir).unwrap();
+                if mixed {
+                    assert!(!colors["geometry"]["points"].as_array().unwrap().is_empty());
+                } else {
+                    assert!(colors["geometry"]["points"].as_array().unwrap().is_empty());
+                }
+                let step = crate::step::restate(&model, &mut Report::default()).unwrap();
+                let write = |wire: &Value| {
+                    let mut report = Report::default();
+                    let history = imported_colors(&model, &step, &mut report, wire).unwrap();
+                    let mut doc = crate::document::import_design(&model, &step, false);
+                    crate::document::import_looks(&mut doc, &history);
+                    (serde_json::to_vec(&doc).unwrap(), format!("{report:?}"))
+                };
+                assert_eq!(write(&colors), write(&whole));
+                // Oversized imports use one typed split for all bodies; each body's bytes agree.
+                let id = [model.ir.geometry.bodies[0].id.as_str()];
+                let part =
+                    dutchman_core::with_body_parts(&model, |take| take(&id, model.name.clone()))
+                        .unwrap()
+                        .unwrap();
+                let ordinary = dutchman_core::with_bodies(&model, &id, model.name.clone()).unwrap();
+                assert_eq!(
+                    crate::step::restate(&part, &mut Report::default()).unwrap(),
+                    crate::step::restate(&ordinary, &mut Report::default()).unwrap()
+                );
+            }
+        }
     }
 }

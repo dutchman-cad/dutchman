@@ -3337,8 +3337,8 @@ pub(crate) struct Opened {
     /// The faces of the bodies that are open surfaces (neither closed nor with a volume);
     /// `None` when SolidCraft doesn't count them for every such body.
     pub open_faces: Option<u64>,
-    /// Those bodies' faces before merging, and their area; `None` when one has a face that isn't
-    /// flat, or SolidCraft doesn't say.
+    /// Those bodies' faces before merging, and their area; `None` when one has a face that is
+    /// not flat, a cylinder, or a cone, or SolidCraft doesn't say.
     pub open_flat: Option<crate::missing::flat::Opened>,
     /// The bodies with faces that SolidCraft measured and calls open.
     pub open_surfaces: u64,
@@ -4908,7 +4908,12 @@ fn parse(value: &Value) -> Result<Eval, String> {
                 flat: body
                     .get("face_types")
                     .and_then(Value::as_object)
-                    .filter(|types| !types.is_empty() && types.keys().all(|kind| kind == "plane"))
+                    .filter(|types| {
+                        !types.is_empty()
+                            && types
+                                .keys()
+                                .all(|kind| matches!(&**kind, "plane" | "cylinder" | "cone"))
+                    })
                     .and_then(|_| {
                         Some(crate::missing::flat::Opened {
                             held: body.pointer("/kernel/faces")?.as_u64()?,
@@ -7212,7 +7217,8 @@ mod cli_tests {
             split(serde_json::json!({"volume_mm3": 1.0, "faces": 6})),
             None
         );
-        // Faces and area of open surfaces count together only when all their faces are flat.
+        // Faces and area of open surfaces count together only when all their faces are flat,
+        // cylinders, or cones.
         let flat = |types: serde_json::Value| {
             let open = |types| {
                 serde_json::json!({"volume_mm3": null, "closed": false, "faces": 47,
@@ -7233,7 +7239,8 @@ mod cli_tests {
                 area: 60.0,
             })
         );
-        assert_eq!(flat(serde_json::json!({"plane": 46, "cylinder": 1})), None);
+        assert!(flat(serde_json::json!({"plane": 46, "cylinder": 1, "cone": 1})).is_some());
+        assert_eq!(flat(serde_json::json!({"plane": 46, "sphere": 1})), None);
         assert_eq!(flat(serde_json::Value::Null), None);
     }
 
