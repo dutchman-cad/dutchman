@@ -190,6 +190,35 @@ fn a_free_form_face_with_a_flat_boundary_needs_its_result_compared() {
     }
 }
 
+#[test]
+fn a_face_without_a_stated_surface_needs_its_result_compared() {
+    let patch = |kind: &str| {
+        input(
+            rectangle("patch", [0.0, 0.0], [10.0, 10.0], 5.0),
+            &[("patch", kind)],
+        )
+    };
+    let mut silent = patch("plane");
+    silent["feature_input_topologies"][0]["face_geometry"] = json!([]);
+    for (model, compared) in [
+        (patch("plane"), false),
+        (patch("unknown"), true),
+        (silent, true),
+    ] {
+        let found = offset_on(&model, &["patch"], None, "0.69.0").unwrap();
+        assert_eq!((found.points.len(), found.compared), (1, compared));
+        assert!(found.proofs.is_empty());
+    }
+    // One such face among flat ones is enough.
+    let mut model = plate();
+    model["feature_input_topologies"][0]["face_geometry"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| row["face"] != "right");
+    let found = offset_on(&model, &["left", "right"], None, "0.69.0").unwrap();
+    assert_eq!((found.points.len(), found.compared), (2, true));
+}
+
 /// A quarter of a cone about Z, from radius 8 at z = 0 to radius 6 at z = 10.
 fn quarter_cone() -> Value {
     let at = |radius: f64, degrees: f64, z: f64| {

@@ -20,8 +20,8 @@ pub(in super::super) struct Offset {
     pub(in super::super) points: Vec<V3>,
     /// The cylindrical faces to find with their whole boundary on the body before the step.
     pub(in super::super) proofs: Vec<Proof>,
-    /// Whether the step needs its result compared: a face is round, or it is stated as a
-    /// free-form one and only its boundary is flat.
+    /// Whether the step needs its result compared: a face is round, or only its boundary is flat
+    /// and the source doesn't state a plane.
     pub(in super::super) compared: bool,
 }
 
@@ -88,7 +88,7 @@ pub(in super::super) fn offset(
             Ok(points) => {
                 out.points.extend(points);
                 // A bulge can have a flat boundary too, and then the point is not on it.
-                out.compared |= free;
+                out.compared |= surface != Some("plane");
                 continue;
             }
             Err(reason) => reason,
