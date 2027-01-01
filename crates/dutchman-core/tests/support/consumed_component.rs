@@ -19,12 +19,12 @@ pub fn wire() -> Value {
     )
     .unwrap();
     box_shape["bodies"][0]["name"] = json!("Box");
-    // A thin box, overlapping the box tool at the same origin. The final geometry is
+    // A box that overlaps the box tool in its upper half. The final geometry is
     // stored independently; no geometry or ownership is inferred from this placement.
     wire["geometry"]["bodies"][0]["transform"] = json!([
         [1.0, 0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 0.25, 0.0]
+        [0.0, 0.0, 1.0, 0.5]
     ]);
     wire["geometry"]["bodies"][0]["name"] = json!("Plate result");
     wire["source"] = json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});

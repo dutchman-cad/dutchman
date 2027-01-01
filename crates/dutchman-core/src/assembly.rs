@@ -10305,7 +10305,9 @@ mod tests {
             let mut wire = fixture::wire();
             let states = wire["design"]["evaluations"].as_array_mut().unwrap();
             match problem {
-                "missing" => states[1]["content"] = Value::Null,
+                "missing" => {
+                    states[1].as_object_mut().unwrap().remove("content");
+                }
                 "duplicate" => {
                     let mut duplicate = states[1].clone();
                     duplicate["id"] = json!("synthetic:consumed:evaluation#duplicate");
