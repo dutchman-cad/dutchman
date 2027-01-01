@@ -3621,7 +3621,8 @@ fn chain_square(edge: &ReplayedEdge, edges: &[ReplayedEdge], faces: &[ReplayedFa
 }
 
 /// The directions, square to a straight `edge`, in which its two faces run away from it: those
-/// of the other edges at each of its ends. Both ends must give the same two.
+/// of the other edges at each of its ends. Both ends must give the same two. A face that goes on
+/// around the ends can run the other way beside the edge.
 fn sides(edge: &ReplayedEdge, edges: &[ReplayedEdge]) -> Option<[V3; 2]> {
     let along = unit(sub(edge.end, edge.start))?;
     let at = |vertex: V3| -> Option<[V3; 2]> {
@@ -3678,12 +3679,24 @@ impl Unequal {
         faces: &[SourceFace],
         circles: &[CutCircle],
     ) -> Result<Cut, String> {
-        let mut orders: Vec<Cut> = [(a, b), (b, a)]
-            .into_iter()
-            .filter(|(first, second)| self.follows_reference(input, *first, *second))
-            .filter_map(|(first, second)| self.cut(input, body, first, second))
-            .filter(|cut| cut.shown(faces, circles))
-            .collect();
+        let shown = |a: V3, b: V3| {
+            [(a, b), (b, a)]
+                .into_iter()
+                .filter(|(first, second)| self.follows_reference(input, *first, *second))
+                .filter_map(|(first, second)| self.cut(input, body, first, second))
+                .filter(|cut| cut.shown(faces, circles))
+                .collect::<Vec<Cut>>()
+        };
+        let mut orders = shown(a, b);
+        // A face that goes on around an end of the edge can have its next edge there run the other
+        // way than the face does beside the edge ([`sides`]). Only the source tells then.
+        if orders.is_empty() && !self.fillet && input.circle.is_none() {
+            let (back_a, back_b) = (scale(a, -1.0), scale(b, -1.0));
+            orders = [(back_a, b), (a, back_b), (back_a, back_b)]
+                .into_iter()
+                .flat_map(|(a, b)| shown(a, b))
+                .collect();
+        }
         // Equal offsets put the same lines on the faces either way round.
         let equal = self.fillet
             && matches!(self.second, Second::Distance(second)
@@ -8280,6 +8293,43 @@ mod tests {
             &[],
         );
         assert!(error.unwrap_err().contains("cannot be told apart"));
+    }
+
+    /// A wall goes on below a tab that ends in it. The wall's next edge at either end of the
+    /// edge between them runs down, and beside the edge the wall runs up.
+    #[test]
+    fn an_unequal_chamfer_is_also_found_where_a_face_runs_the_other_way_than_its_next_edge() {
+        let input = top_front(0.0);
+        let cuts = |faces| {
+            super::cuts(
+                &unequal(super::Second::Distance(3.0), faces),
+                std::slice::from_ref(&input),
+                &vec![cube("A", 0.0)],
+                &[],
+            )
+        };
+        let (tab_first, wall_first) = (
+            face([1.0, 10.0], [0.0, 13.0], 0.0),
+            face([0.0, 11.0], [3.0, 10.0], 0.0),
+        );
+        for (shown, points) in [
+            (&tab_first, [[5.0, 1.0, 10.0], [5.0, 0.0, 13.0]]),
+            (&wall_first, [[5.0, 0.0, 11.0], [5.0, 3.0, 10.0]]),
+        ] {
+            let found = cuts(vec![shown.clone()]).unwrap();
+            for (found, point) in found[0].points.iter().zip(points) {
+                assert!(super::near(*found, point), "{found:?}");
+            }
+        }
+        // What the next edges say comes first.
+        let found = cuts(vec![tab_first.clone(), top_first(0.0)]).unwrap();
+        assert!(
+            super::near(found[0].points[1], [5.0, 0.0, 7.0]),
+            "{found:?}"
+        );
+        // Two such faces leave the sides open.
+        let error = cuts(vec![tab_first, wall_first]).unwrap_err();
+        assert!(error.contains("both ways round"), "{error}");
     }
 
     /// A final body that shows the chamfer both ways round leaves the order open; the source's
