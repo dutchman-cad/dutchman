@@ -7,10 +7,20 @@
 //! the step confirm it. The extended end is taken only when it matches them and the plain one
 //! does not. Without such bodies the plain end stays, and a note says so.
 
+//!
+//! The end is settled as soon as the step is mapped, before anything is named or measured on its
+//! shape. Only where the history can't be replayed yet, because an earlier step waits for a proof
+//! or the step's own face does, is it settled among those proofs. What was measured for later
+//! steps in the meantime, such as their profiles, was measured on the plain end.
+
+use std::cell::{Cell, RefCell};
+use std::time::Duration;
+
+use dutchman_core::time::Instant;
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
-use super::{infer::Fit, History, ResultCheck};
+use super::{infer::Fit, History};
 
 /// Marks an extent, and then its extrude, whose end face the source extends. The history mapper
 /// takes it off. Never written.
@@ -18,10 +28,12 @@ pub(super) const EXTENDED_END: &str = "_extended_end";
 
 const CODE: &str = "history/extended-end-not-kept";
 const KEPT: &str = "In the source this extrude ends at its end face extended past the edges. The converted one ends at the face as it is, which can differ where the profile reaches past the face";
-const NO_STATE: &str =
-    "there were no measured bodies right after this step to compare the two ends with";
+const NOT_COMPARED: &str = "the bodies stored after this step could not be compared";
 const TAPER: &str = "extending the face of a tapered extrude is not supported yet";
 const NEWER: &str = "extending the face needs SolidCraft 0.68 or newer; choose a newer target";
+/// Why an end stays after its step's bodies were told apart on it.
+pub(super) const NAMED: &str =
+    "a later step picks a body that this one makes, and which one it is was found with this end";
 
 /// The mark of an extrude with the extent `extent`: why SolidCraft can't extend its end face, or
 /// null. `None` when it doesn't end at a picked face after all.
@@ -41,27 +53,36 @@ pub(super) fn mark(extent: Option<&Value>, target: crate::SolidCraftVersion) -> 
     Some(json!(why))
 }
 
-/// Moves the marks of `rows`, the features written for one source step, to the last of them: the
-/// source stores its bodies only after the whole step. False when none has one.
-pub(super) fn collect(rows: &mut [Value]) -> bool {
-    let mut ids = Vec::new();
-    let mut why = Value::Null;
+/// The extrudes of one source step whose end face the source extends, by feature id.
+#[derive(Debug)]
+pub(super) struct Extended {
+    pub(super) ids: Vec<u64>,
+    /// Why SolidCraft can't extend them.
+    why: Option<String>,
+}
+
+/// Takes the marks off `rows`, the features written for one source step. `None` when none has one.
+pub(super) fn take(rows: &mut [Value]) -> Option<Extended> {
+    let (mut ids, mut why) = (Vec::new(), None);
     for row in rows.iter_mut().filter_map(Value::as_object_mut) {
         if let Some(mark) = row.remove(EXTENDED_END) {
             ids.extend(row.get("id").and_then(Value::as_u64));
-            if why.is_null() {
-                why = mark;
-            }
+            why = why.or_else(|| mark.as_str().map(str::to_owned));
         }
     }
-    let Some(last) = rows.last_mut().and_then(Value::as_object_mut) else {
-        return false;
-    };
-    if ids.is_empty() {
-        return false;
+    (!ids.is_empty()).then_some(Extended { ids, why })
+}
+
+impl Extended {
+    /// Whether SolidCraft could extend them.
+    pub(super) fn possible(&self) -> bool {
+        self.why.is_none()
     }
-    last.insert(EXTENDED_END.to_owned(), json!({"ends": ids, "why": why}));
-    true
+
+    /// The ends that [`History::extended_ends`] holds for a later proof.
+    pub(super) fn waiting(ids: Vec<u64>) -> Self {
+        Self { ids, why: None }
+    }
 }
 
 /// Writes the extrudes `ids` to end at the whole surface of their end face, or at the face.
@@ -81,61 +102,146 @@ fn extend(history: &mut History, ids: &[u64], on: bool) {
     }
 }
 
-/// Settles the marked extrude at `at` by the bodies stored right after its step. True when it
-/// was changed to end at the extended face, so that later proofs need a new replay.
-pub(super) fn settle(
+/// What the bodies stored after a step say of its extended ends.
+#[derive(Debug, PartialEq)]
+pub(super) enum Judged {
+    /// The ends at the faces as they are match.
+    Plain,
+    /// Only the extended ends match, and the history has them now.
+    Extended,
+    /// Neither is shown, so the ends stay as they are.
+    Neither {
+        why: String,
+        /// The plain ends could not be replayed.
+        unplayed: bool,
+    },
+}
+
+/// Settles `ends` in `history` by `compare`, which holds the history against the bodies stored
+/// right after the step.
+pub(super) fn judge(
     history: &mut History,
-    at: usize,
-    subject: &str,
-    notes: &mut Report,
-    result: &mut impl FnMut(&mut History, u64, bool, ResultCheck) -> Result<Fit, String>,
-) -> bool {
-    let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut) else {
-        return false;
+    ends: &Extended,
+    mut compare: impl FnMut(&mut History) -> Result<Fit, String>,
+) -> Judged {
+    let neither = |why: &str, unplayed| Judged::Neither {
+        why: why.to_owned(),
+        unplayed,
     };
-    let id = fields.get("id").and_then(Value::as_u64);
-    let Some((mark, id)) = fields.remove(EXTENDED_END).zip(id) else {
-        return false;
-    };
-    let ids: Vec<u64> = mark
-        .get("ends")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_u64)
-        .collect();
-    let refused = mark.get("why").and_then(Value::as_str);
-    let plain = match result(history, id, false, ResultCheck::OwnState) {
-        Ok(Fit::Matches(_)) => return false,
+    if let Some(why) = &ends.why {
+        return neither(why, false);
+    }
+    let unplayed = match compare(history) {
+        Ok(Fit::Matches(_)) => return Judged::Plain,
         // Nothing to compare with, or no time: the extended end can't be proven either.
-        Ok(Fit::Unknown) => Err(NO_STATE.to_owned()),
-        Ok(Fit::Exhausted(why)) => Err(why),
+        Ok(Fit::Unknown) => return neither(NOT_COMPARED, false),
+        Ok(Fit::Exhausted(why)) => return neither(&format!("{NOT_COMPARED}: {why}"), false),
+        Ok(Fit::Differs(_)) => false,
         // SolidCraft can also refuse the plain end.
-        Ok(Fit::Differs(_)) | Err(_) => Ok(()),
+        Err(_) => true,
     };
-    let why = match (refused, plain) {
-        (Some(why), _) => why.to_owned(),
-        (None, Err(why)) => why,
-        (None, Ok(())) => {
-            extend(history, &ids, true);
-            let extended = result(history, id, false, ResultCheck::OwnState);
-            if matches!(extended, Ok(Fit::Matches(_))) {
-                return true;
-            }
-            extend(history, &ids, false);
-            match extended {
-                Ok(Fit::Differs(why)) => format!(
-                    "the extended end does not match the bodies the source stores after this step either: {why}"
-                ),
-                Ok(Fit::Exhausted(why)) | Err(why) => {
-                    format!("the extended end could not be compared with the source: {why}")
-                }
-                _ => NO_STATE.to_owned(),
-            }
+    extend(history, &ends.ids, true);
+    let extended = compare(history);
+    if matches!(extended, Ok(Fit::Matches(_))) {
+        return Judged::Extended;
+    }
+    extend(history, &ends.ids, false);
+    let why = match extended {
+        Ok(Fit::Differs(why)) => format!(
+            "the extended end does not match the bodies the source stores after this step either: {why}"
+        ),
+        Ok(Fit::Exhausted(why)) | Err(why) => format!("{NOT_COMPARED}: {why}"),
+        _ => NOT_COMPARED.to_owned(),
+    };
+    Judged::Neither { why, unplayed }
+}
+
+/// Says that the step in source row `row` keeps its end at the face, and why. The note goes when
+/// the step is not written after all.
+pub(super) fn note(
+    (row, subject): (usize, &str),
+    why: &str,
+    notes: &mut Report,
+    references: &mut History,
+) {
+    let detail = format!("{KEPT}: {why}");
+    notes.push_coded(Severity::Info, subject, CODE, detail.clone());
+    let kept = (row, subject.to_owned(), detail);
+    references.paste_notes.push(kept);
+}
+
+/// The comparisons of extended ends with the stored bodies, with an allowance of time of their
+/// own. A design is mapped and proven several times, mostly with the same steps, so each answer
+/// is kept. It uses up the allowance each time as it did at first: every pass over the same steps
+/// ends the same.
+#[derive(Default)]
+pub(crate) struct Comparisons {
+    limit: Duration,
+    left: Cell<Duration>,
+    known: RefCell<Vec<Compared>>,
+}
+
+struct Compared {
+    features: Vec<Value>,
+    params: Vec<Value>,
+    sheet_rules: Vec<Value>,
+    fit: Result<Fit, String>,
+    took: Duration,
+}
+
+impl Comparisons {
+    pub(crate) fn new(limit: Duration) -> Self {
+        Self {
+            limit,
+            left: Cell::new(limit),
+            known: RefCell::default(),
         }
-    };
-    notes.push_coded(Severity::Info, subject, CODE, format!("{KEPT}: {why}"));
-    false
+    }
+
+    /// Gives the next pass the whole allowance.
+    pub(crate) fn start(&self) {
+        self.left.set(self.limit);
+    }
+
+    /// The answer for `history` up to the feature `id`, from `run` unless it is known. `run` gets
+    /// the time left, and takes off what it uses.
+    pub(crate) fn of(
+        &self,
+        history: &History,
+        id: u64,
+        run: impl FnOnce(&Cell<Duration>) -> Result<Fit, String>,
+    ) -> Result<Fit, String> {
+        let is = |feature: &Value| feature.get("id").and_then(Value::as_u64) == Some(id);
+        let end = history.features.iter().position(is);
+        let features = end
+            .and_then(|end| history.features.get(..=end))
+            .unwrap_or(&history.features);
+        let before = self.left.get();
+        let known = self.known.borrow().iter().find_map(|known| {
+            (known.features == features
+                && known.params == history.params
+                && known.sheet_rules == history.sheet_rules)
+                .then(|| (known.fit.clone(), known.took))
+        });
+        if let Some((fit, took)) = known {
+            self.left.set(before.saturating_sub(took));
+            return fit;
+        }
+        let started = Instant::now();
+        let fit = run(&self.left);
+        let took = started.elapsed();
+        // What ran out of time says nothing of the same step with more time left.
+        if !matches!(fit, Ok(Fit::Exhausted(_))) {
+            self.known.borrow_mut().push(Compared {
+                features: features.to_vec(),
+                params: history.params.clone(),
+                sheet_rules: history.sheet_rules.clone(),
+                fit: fit.clone(),
+                took,
+            });
+        }
+        fit
+    }
 }
 
 #[cfg(test)]

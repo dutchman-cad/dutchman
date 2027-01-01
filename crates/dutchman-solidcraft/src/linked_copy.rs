@@ -66,6 +66,7 @@ impl SolidCraftWriter {
                 step,
                 progress,
                 stored,
+                ends: crate::history::extended_end::Comparisons::new(self.timeout),
                 search: None,
                 rejected: None,
                 choices: Default::default(),
@@ -85,7 +86,14 @@ impl SolidCraftWriter {
         if let Some(why) = unfinished(&mapping) {
             return Ok(Trial::Refused(why));
         }
-        self.prove_blends(model, &mut mapping, step, progress, (readings, stored))?;
+        let ends = crate::history::extended_end::Comparisons::new(self.timeout);
+        self.prove_blends(
+            model,
+            &mut mapping,
+            step,
+            progress,
+            (readings, &ends, stored),
+        )?;
         if let Some(why) = unfinished(&mapping) {
             return Ok(Trial::Refused(why));
         }

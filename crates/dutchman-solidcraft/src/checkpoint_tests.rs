@@ -1596,6 +1596,7 @@ fn a_flange_search_evaluates_the_original_once() {
         step: &step,
         progress: None,
         stored: &stored,
+        ends: Default::default(),
         search: None,
         rejected: None,
         choices: Default::default(),

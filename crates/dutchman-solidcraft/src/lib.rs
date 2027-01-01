@@ -882,7 +882,11 @@ impl SolidCraftWriter {
         mapping: &mut history::Mapping,
         step: &str,
         progress: Option<&dutchman_core::Progress<'_>>,
-        (readings, stored): (&ReadingTime, &DesignStates<'_>),
+        (readings, ends, stored): (
+            &ReadingTime,
+            &history::extended_end::Comparisons,
+            &DesignStates<'_>,
+        ),
     ) -> Result<(), Error> {
         let remaining = self.timeout;
         let work = work::Budget::calls(self.timeout, "blend proofs");
@@ -920,6 +924,11 @@ impl SolidCraftWriter {
                 return self.next_witness(model, history, id, step);
             }
             let states = || history::stored_states::around(history, stored, model, &rows, id);
+            if check == history::ResultCheck::End {
+                return ends.of(history, id, |left| {
+                    self.own_state_fit(model, history, (id, true), step, states, left)
+                });
+            }
             if check == history::ResultCheck::OwnState {
                 return self.own_state_fit(model, history, (id, true), step, states, readings);
             }
@@ -1462,6 +1471,7 @@ impl SolidCraftWriter {
             step: &step,
             progress,
             stored: &stored,
+            ends: Default::default(),
             search: None,
             rejected: None,
             choices: Default::default(),
@@ -3538,7 +3548,7 @@ impl SolidCraftWriter {
             &mut mapping,
             step,
             progress,
-            (&host.readings, host.stored),
+            (&host.readings, &host.ends, host.stored),
         )?;
         let Ok(history) = &mapping.result else {
             return Ok(None);
@@ -3697,6 +3707,7 @@ impl SolidCraftWriter {
             step,
             progress,
             stored,
+            ends: history::extended_end::Comparisons::new(self.timeout),
             search: None,
             rejected: None,
             choices: Default::default(),
@@ -3783,7 +3794,7 @@ impl SolidCraftWriter {
                 &mut mapping,
                 step,
                 progress,
-                (&host.readings, stored),
+                (&host.readings, &host.ends, stored),
             )?;
             (mapping, notes)
         };
@@ -4072,6 +4083,8 @@ pub(crate) struct Measuring<'a, 'p> {
     pub(crate) progress: Option<&'a dutchman_core::Progress<'p>>,
     /// The states the design stores, `model`'s own or those of the design it is a slice of.
     pub(crate) stored: &'a DesignStates<'a>,
+    /// The comparisons that settle extended end faces.
+    ends: history::extended_end::Comparisons,
     /// The search under way: a writer whose evaluator counts its calls and evaluates the
     /// original once, and that count.
     pub(crate) search: Option<(SolidCraftWriter, std::sync::Arc<evaluator::Budgeted>)>,
@@ -4163,7 +4176,30 @@ impl history::infer::Host for Measuring<'_, '_> {
         }
     }
 
+    fn end_fit(
+        &mut self,
+        prefix: &history::History,
+        rows: &[Option<String>],
+        id: u64,
+    ) -> Result<history::infer::Fit, String> {
+        let (writer, model, step, stored) = (self.writer, self.model, self.step, self.stored);
+        if let Some(why) = writer.memory_refusal() {
+            return Err(why);
+        }
+        let progress = self.progress;
+        self.ends.of(prefix, id, |left| {
+            let _measuring = progress.map(|p| p.measuring());
+            // Imported steps are still without their shapes while the timeline is mapped.
+            let mut prefix = prefix.clone();
+            history::base::restate(&mut prefix, model)
+                .map_err(|_| "an earlier imported body could not be written for it".to_owned())?;
+            let states = || history::stored_states::around(&prefix, stored, model, rows, id);
+            writer.own_state_fit(model, &prefix, (id, true), step, states, left)
+        })
+    }
+
     fn start_history(&mut self) {
+        self.ends.start();
         self.rebuilds.start();
     }
 

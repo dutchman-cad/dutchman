@@ -28,7 +28,7 @@ mod draft;
 mod edge_path;
 mod emboss;
 pub(crate) use emboss::{naming_script, picked_name};
-mod extended_end;
+pub(crate) mod extended_end;
 mod extrude;
 mod face_profile;
 pub(crate) mod faces;
@@ -234,8 +234,12 @@ pub(crate) struct History {
     /// What was reported about the frozen steps, as (source row, subject, detail), so it can be
     /// taken back when such a step is not written after all. Kept in [`Mapping::references`].
     pub(crate) frozen_losses: Vec<(usize, String, String)>,
-    /// The same of the pastes that hold their copies as the source stores them.
+    /// The same of the pastes that hold their copies as the source stores them, and of extrudes
+    /// that end at a face as it is ([`extended_end::note`]).
     pub(crate) paste_notes: Vec<(usize, String, String)>,
+    /// The extrudes that wait for a proof of their extended end faces, by the last feature of
+    /// their step.
+    pub(crate) extended_ends: BTreeMap<u64, Vec<u64>>,
     /// The row of the last source feature that builds the geometry the source ends with, whose
     /// result is therefore the source's final shape. `None` when no feature is known to be it.
     pub(crate) last_builder: Option<usize>,
@@ -3290,6 +3294,13 @@ impl KnownBodies {
     }
 }
 
+/// The names of the bodies made so far.
+type Names = (Vec<(String, String)>, Vec<((String, String), String)>);
+
+fn known_names(ctx: &Context) -> Names {
+    (ctx.named_bodies.clone(), ctx.generated_bodies.clone())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn map_into(
     model: &Model,
@@ -4227,17 +4238,56 @@ fn map_into(
                     });
                 }
 
+                // Only Fusion stores the bodies that could settle an extended end.
+                let fusion = model
+                    .ir
+                    .source
+                    .as_ref()
+                    .is_some_and(|s| s.format() == "f3d");
+                let ends =
+                    extended_end::take(history.features.get_mut(before..).unwrap_or_default())
+                        .filter(|_| fusion);
+                let row = out.len().saturating_sub(1);
+                let mut waiting = None;
+                if let Some(ends) = ends {
+                    let rows: Vec<Option<String>> =
+                        out.iter().map(|row| row.source_id.clone()).collect();
+                    let id_of = |row: &Value| row.get("id").and_then(Value::as_u64);
+                    // The step's own face can still turn to its other side.
+                    let judged = if ends.possible() && ctx.blends.len() > blends {
+                        None
+                    } else {
+                        Some(extended_end::judge(&mut history, &ends, |history| {
+                            let mut prefix = infer::prefix(history, &ctx, &params);
+                            let ids: Vec<u64> = prefix
+                                .features
+                                .iter()
+                                .skip(before)
+                                .filter_map(id_of)
+                                .collect();
+                            let last = ids.last().copied().ok_or("it wrote no feature")?;
+                            prefix.sources.extend(ids.into_iter().map(|id| (id, row)));
+                            check.end_fit(&prefix, &rows, last)
+                        }))
+                    };
+                    match judged {
+                        Some(extended_end::Judged::Plain | extended_end::Judged::Extended) => {}
+                        // An earlier step that waits for its proof can be why.
+                        Some(extended_end::Judged::Neither { why, unplayed })
+                            if !unplayed || ctx.blends.is_empty() =>
+                        {
+                            let step = (row, describe(feature));
+                            extended_end::note((step.0, &step.1), &why, report, references);
+                        }
+                        _ => waiting = Some(ends.ids),
+                    }
+                }
                 // One check of the result, after the face proofs, where a split extrude has
                 // not asked for one already.
-                let extended = history
+                if history
                     .features
-                    .get_mut(before..)
-                    .is_some_and(extended_end::collect);
-                if (extended
-                    || history
-                        .features
-                        .get(main)
-                        .is_some_and(|built| built.get(extrude::CURVED_OFFSET_RESULT).is_some()))
+                    .get(main)
+                    .is_some_and(|built| built.get(extrude::CURVED_OFFSET_RESULT).is_some())
                     && !ctx
                         .blends
                         .iter()
@@ -4254,6 +4304,10 @@ fn map_into(
                     pending.outcome = out.len().saturating_sub(1);
                     pending.subject = describe(feature);
                 }
+                let told = waiting.as_ref().map(|_| {
+                    let written = history.features.get(before..).unwrap_or_default();
+                    (known_names(&ctx), written.to_vec())
+                });
                 // A step that waits for a proof of its own may still change its solids.
                 if ctx.blends.len() == blends && out.last().is_some_and(as_mapped) {
                     made_together::tell_apart(
@@ -4265,6 +4319,32 @@ fn map_into(
                         &params,
                         check,
                     );
+                }
+                if let Some(ids) = waiting {
+                    let written = history.features.get(before..).unwrap_or_default();
+                    let same = told.is_some_and(|(names, rows)| {
+                        names == known_names(&ctx) && rows.as_slice() == written
+                    });
+                    let last = history
+                        .features
+                        .get(main)
+                        .and_then(|row| row.get("id"))
+                        .and_then(Value::as_u64);
+                    if let Some(last) = last.filter(|_| same) {
+                        history.extended_ends.insert(last, ids);
+                        if !ctx.blends.iter().skip(blends).any(|p| p.extra.is_none()) {
+                            let mut pending = extrude::result_only();
+                            pending.feature = main;
+                            pending.outcome = row;
+                            pending.subject = describe(feature);
+                            ctx.blends.push(pending);
+                        }
+                    } else {
+                        // Another end could leave other solids than the names were found on.
+                        let step = (row, describe(feature));
+                        let why = extended_end::NAMED;
+                        extended_end::note((step.0, &step.1), why, report, references);
+                    }
                 }
             }
             // A Split Face only partitions faces; the body's shape is unchanged. When its
@@ -5166,6 +5246,9 @@ pub(crate) enum ResultCheck {
     /// As [`Self::Reading`], against the state a Fusion design stores right after the step, and
     /// with the change the step makes. `Unknown` without one that is known closely enough.
     OwnState,
+    /// As [`Self::OwnState`], for an extrude whose end face the source extends
+    /// ([`extended_end`]), with an allowance of time of its own.
+    End,
     /// That an outside cut leaves nothing beyond its region.
     Outside,
     /// That a cut to the next face, written as through all, cut nothing behind that face.
@@ -5366,11 +5449,17 @@ fn prove_blend_inputs(
                 .get(pending.feature.saturating_add(inserted))
                 .is_some_and(|feature| feature.get(key).is_some())
         };
+        let ends = history
+            .features
+            .get(pending.feature.saturating_add(inserted))
+            .and_then(|feature| feature.get("id"))
+            .and_then(Value::as_u64)
+            .filter(|id| pending.extra.is_none() && history.extended_ends.contains_key(id));
         // A face proof of a marked feature leaves the result check to the pending made for it.
         let result_marked = marked(extrude::OUTSIDE_RESULT)
             || marked(extrude::SPLIT_RESULT)
             || marked(extrude::CURVED_OFFSET_RESULT)
-            || marked(extended_end::EXTENDED_END);
+            || (ends.is_some() && pending.result_only());
         let result_only = result_marked && pending.result_only();
         let outside = result_only && marked(extrude::OUTSIDE_RESULT);
         let result_waits = result_marked && !result_only;
@@ -5807,26 +5896,35 @@ fn prove_blend_inputs(
                 fields.remove(extrude::CURVED_OFFSET_RESULT);
             }
         }
-        // Which end it has is settled before its result is compared for anything else.
-        if result_only
-            && extended_end::settle(
-                history,
-                at,
-                &pending.subject,
-                &mut mapping.notes,
-                &mut *result,
-            )
-            && index.saturating_add(1) < blends.len()
-        {
-            let remaining: Vec<u64> = after
-                .iter()
-                .skip(index.saturating_add(1))
-                .flatten()
-                .copied()
-                .collect();
-            let later = blends.get(index.saturating_add(1)..).unwrap_or_default();
-            replayed = replay_for(&mut replay, history, &remaining, later);
-            step = 0;
+        // Which end it has is settled before its result is compared for anything else. Nothing
+        // is settled for a step that the history stops at or before.
+        let ends = ends.and_then(|id| Some((id, history.extended_ends.remove(&id)?)));
+        if let Some((id, ids)) = ends.filter(|_| admitted && first.is_none()) {
+            let ends = extended_end::Extended::waiting(ids);
+            let judged = extended_end::judge(history, &ends, |history| {
+                result(history, id, false, ResultCheck::End)
+            });
+            match judged {
+                extended_end::Judged::Plain => {}
+                extended_end::Judged::Neither { why, .. } => extended_end::note(
+                    (pending.outcome, &pending.subject),
+                    &why,
+                    &mut mapping.notes,
+                    &mut mapping.references,
+                ),
+                extended_end::Judged::Extended if index.saturating_add(1) < blends.len() => {
+                    let remaining: Vec<u64> = after
+                        .iter()
+                        .skip(index.saturating_add(1))
+                        .flatten()
+                        .copied()
+                        .collect();
+                    let later = blends.get(index.saturating_add(1)..).unwrap_or_default();
+                    replayed = replay_for(&mut replay, history, &remaining, later);
+                    step = 0;
+                }
+                extended_end::Judged::Extended => {}
+            }
         }
         let shape_result = history
             .features

@@ -989,15 +989,12 @@ const FLAT: Outline = &[
     [0.0, 30.0],
 ];
 
-/// Converts a cut from the top of [`POCKET`], over x = 10 to 30 and the whole thickness, to the
-/// floor of the pocket, extended or not. The design holds `stored` after it, and states it there
-/// when `stated`. Gives the written cuts, what became of the step, and the note on its end.
-fn widened(
-    stored: Outline,
-    (extend, stated): (bool, bool),
-    writer: &SolidCraftWriter,
-) -> (Vec<Value>, dutchman_core::FeatureOutcome, Option<String>) {
-    const BODY: &str = "synthetic:block:body#0";
+/// The profile of a cut from above, over x = 10 to 30 and the whole thickness of a plate.
+const FROM_ABOVE: Outline = &[[10.0, -10.0], [30.0, -10.0], [30.0, 0.0], [10.0, 0.0]];
+
+/// The second step of a design, a cut down to the side `side` of the plate the first one makes,
+/// extended past its edges.
+fn cut_to_side(side: usize) -> Value {
     let mut cut = extrude(2);
     cut["value"]["output"]["boolean"] =
         json!({"kind": "apply", "op": {"kind": "cut"}, "targets": {"kind": "all"}});
@@ -1009,20 +1006,24 @@ fn widened(
                 {"kind": "after", "value": {"kind": "feature", "value": feature_id(1)}}},
             "picks": {"kind": "named", "value": [{
                 "target": {"kind": "native", "value": {}},
-                "native": {"codec": "f3d", "value": {"kind": "integers", "value": [4]}},
-                "resolved": [{"kind": "face", "value": "synthetic:whole:face#4"}]}]}},
-        "extend": {"kind": "literal", "value": extend},
+                "native": {"codec": "f3d", "value": {"kind": "integers", "value": [side]}},
+                "resolved": [{"kind": "face",
+                    "value": format!("synthetic:whole:face#{side}")}]}]}},
+        "extend": {"kind": "literal", "value": true},
         "far": {"kind": "literal", "value": false}}});
-    let profile: Outline = &[[10.0, -10.0], [30.0, -10.0], [30.0, 0.0], [10.0, 0.0]];
-    let states: &[usize] = if stated { &[1, 2] } else { &[1] };
-    let mut model = design_of_plates(
-        &[("Block", extrude(1)), ("Cut", cut)],
-        &[POCKET, profile],
-        (&[BODY], plate("end", BODY, "Block", stored)),
-        &[(1, plate("whole", BODY, "Block", POCKET))],
-        (2, states),
-    );
-    // The cut is drawn on the top of the block, y = 30, with its normal out of it.
+    cut
+}
+
+/// Converts `model` with its second sketch moved to the top of the plate, y = 30, with its normal
+/// out of it. Gives the written cuts, what became of each step, and the note on an extended end.
+fn cut_from_above(
+    mut model: Model,
+    writer: &SolidCraftWriter,
+) -> (
+    Vec<Value>,
+    Vec<dutchman_core::FeatureOutcome>,
+    Option<String>,
+) {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["design"]["sketches"][1]["plane"]["resolved"] = json!({
         "origin": {"x": 0.0, "y": 30.0, "z": 0.0}, "x_axis": {"x": 1.0, "y": 0.0, "z": 0.0},
@@ -1038,16 +1039,38 @@ fn widened(
         serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
     let cuts = document["features"].as_array().unwrap().iter();
     let cuts = cuts.filter(|row| row["type"] == "extrude" && row["operation"] == "cut");
-    let features = &report.outcome().unwrap().features;
-    let mut steps = features.iter();
-    let step = steps.find(|step| step.name.as_deref() == Some("Cut"));
     let mut losses = report.losses().iter();
     let note = losses.find(|loss| loss.code.as_deref() == Some("history/extended-end-not-kept"));
     (
         cuts.cloned().collect(),
-        step.unwrap().clone(),
+        report.outcome().unwrap().features.clone(),
         note.map(|note| note.detail.clone()),
     )
+}
+
+/// Converts a cut into [`POCKET`] down to its floor, extended or not. The design holds `stored`
+/// after it, and states it there when `stated`. Gives the written cuts, what became of the step,
+/// and the note on its end.
+fn widened(
+    stored: Outline,
+    (extend, stated): (bool, bool),
+    writer: &SolidCraftWriter,
+) -> (Vec<Value>, dutchman_core::FeatureOutcome, Option<String>) {
+    const BODY: &str = "synthetic:block:body#0";
+    let mut cut = cut_to_side(4);
+    cut["value"]["span"]["end"]["value"]["extend"]["value"] = json!(extend);
+    let states: &[usize] = if stated { &[1, 2] } else { &[1] };
+    let model = design_of_plates(
+        &[("Block", extrude(1)), ("Cut", cut)],
+        &[POCKET, FROM_ABOVE],
+        (&[BODY], plate("end", BODY, "Block", stored)),
+        &[(1, plate("whole", BODY, "Block", POCKET))],
+        (2, states),
+    );
+    let (cuts, features, note) = cut_from_above(model, writer);
+    let mut steps = features.into_iter();
+    let step = steps.find(|step| step.name.as_deref() == Some("Cut"));
+    (cuts, step.unwrap(), note)
 }
 
 /// Answers as SolidCraft does for [`widened`]: a cut that ends at the floor itself stops at the
@@ -1085,17 +1108,17 @@ fn assert_a_cut_to_an_extended_face_is_judged(writer: impl Fn(Outline) -> SolidC
     assert_eq!(cuts[0]["extent"]["extend_to_face"], true, "{}", cuts[0]);
     assert_eq!(note, None);
 
-    // Where neither end gives the stored body, or none is stored, nothing changes but the note.
+    // Where neither end gives the stored body, or none is stored, the cut is the one that ends
+    // at the floor as it is. A note says so only while the step is kept.
     for (stored, stated, why) in [
         (FLAT, true, "does not match the bodies"),
-        (WIDER, false, "no measured bodies"),
+        (WIDER, false, "could not be compared"),
     ] {
         let (cuts, step, note) = widened(stored, (true, stated), &writer(stored));
         let (plain, as_drawn, none) = widened(stored, (false, stated), &writer(stored));
         assert_eq!((cuts, step.status), (plain, as_drawn.status));
         assert_eq!(none, None);
-        let note = note.unwrap();
-        assert!(note.contains(why), "{note}");
+        assert!(note.is_none_or(|note| note.contains(why)));
     }
 }
 
@@ -1117,6 +1140,83 @@ fn solidcraft_widens_a_pocket_down_to_its_extended_slanted_floor() {
     assert_a_cut_to_an_extended_face_is_judged(|_| {
         SolidCraftWriter::new().verification(Verification::With(cli.clone().into()))
     });
+}
+
+/// A cut down to the extended floor of a steep pocket runs out below the block and leaves two
+/// pieces. At the floor as it is, the cut removes nothing. A later step cuts the new piece alone.
+#[test]
+fn solidcraft_cuts_a_piece_that_a_cut_to_an_extended_floor_leaves() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = std::env::var_os("SOLIDCRAFT_CLI") else {
+        eprintln!("skipped: set SOLIDCRAFT_CLI to replay the design in SolidCraft");
+        return;
+    };
+    const BODY: &str = "synthetic:block:body#0";
+    const PIECE: &str = "synthetic:piece:body#0";
+    let block: Outline = &[
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 30.0],
+        [26.0, 30.0],
+        [26.0, 16.0],
+        [20.0, 4.0],
+        [20.0, 30.0],
+        [0.0, 30.0],
+    ];
+    let right: Outline = &[
+        [18.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 30.0],
+        [30.0, 30.0],
+        [30.0, 24.0],
+    ];
+    let left: Outline = &[[0.0, 0.0], [10.0, 0.0], [10.0, 30.0], [0.0, 30.0]];
+    let notch: Outline = &[[2.0, 20.0], [6.0, 20.0], [6.0, 35.0], [2.0, 35.0]];
+    let notched: Outline = &[
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 30.0],
+        [6.0, 30.0],
+        [6.0, 20.0],
+        [2.0, 20.0],
+        [2.0, 30.0],
+        [0.0, 30.0],
+    ];
+    let mut later = extrude(3);
+    later["value"]["output"]["boolean"] = json!({"kind": "apply", "op": {"kind": "cut"},
+        "targets": {"kind": "selected", "at": {"kind": "input"}, "picks": {"kind": "named",
+            "value": [{"target": {"kind": "native", "value": {}},
+                "native": {"codec": "f3d", "value": {"kind": "integers", "value": [1]}},
+                "resolved": [{"kind": "body", "value": PIECE}]}]}}});
+    let kept = plate("rest", BODY, "Block", right);
+    let divided = together(&[&kept, &plate("left", PIECE, "Piece", left)]);
+    let ends = together(&[&kept, &plate("notched", PIECE, "Piece", notched)]);
+    let model = design_of_plates(
+        &[
+            ("Block", extrude(1)),
+            ("Cut", cut_to_side(4)),
+            ("Notch", later),
+        ],
+        &[block, FROM_ABOVE, notch],
+        (&[BODY, PIECE], ends),
+        &[(1, plate("whole", BODY, "Block", block)), (2, divided)],
+        (3, &[1, 2, 3]),
+    );
+    let writer = SolidCraftWriter::new().verification(Verification::With(cli.into()));
+    let (cuts, features, note) = cut_from_above(model, &writer);
+    for name in ["Cut", "Notch"] {
+        let mut steps = features.iter();
+        let step = steps.find(|step| step.name.as_deref() == Some(name));
+        let step = step.unwrap();
+        assert_eq!(
+            step.status,
+            FeatureStatus::Mapped,
+            "{name}: {:?}",
+            step.reason
+        );
+    }
+    assert_eq!(cuts[0]["extent"]["extend_to_face"], true, "{}", cuts[0]);
+    assert_eq!(note, None);
 }
 
 /// Answers as SolidCraft does for an [`AssumedCut`].

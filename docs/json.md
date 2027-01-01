@@ -3388,7 +3388,7 @@ with the source's bodies confirmed the same shape. The link to the next face is 
 material added behind the cut later is cut too. The report fields are unchanged.
 
 The Info code `history/extended-end-not-kept`, with the feature name as subject, says that an
-extrude ends at a face extended past its edges in the source, and that the converted one ends at
+extrude of a Fusion design ends at a slanted or curved face extended past its edges, and that the converted one ends at
 the face as it is. The text says why the extended end was not used. The report fields are
 unchanged.
 
