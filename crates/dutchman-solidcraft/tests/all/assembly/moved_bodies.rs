@@ -22,7 +22,7 @@ fn moved_part(wrong: bool) -> Model {
                         child["y"] = json!(30.0 + x);
                     } else if matches!(
                         key.as_str(),
-                        "direction" | "normal" | "x_axis" | "y_axis" | "z_axis"
+                        "direction" | "normal" | "u_axis" | "x_axis" | "y_axis" | "z_axis"
                     ) && child.get("x").is_some()
                     {
                         let x = child["x"].as_f64().unwrap();
