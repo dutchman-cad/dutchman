@@ -301,15 +301,15 @@ not say that it leaves earlier bodies in place, as `Sweep` does and a custom fea
 | Measure | Allowed difference |
 |---|---|
 | Both corners of each body's box | 0.5 mm, or 1% of the replayed box diagonal if larger. A source box known only between two bounds allows anything between them. |
-| Volume of each solid | 1e-4 of the volume, or the replayed area times SolidCraft's mesh chord if larger. The error stated for the source's volume is added. |
+| Volume of each solid | 1e-4 of the volume. Where SolidCraft doesn't say that it measured the body exactly, as 0.40 and newer do, the replayed area times its mesh chord if larger. The error stated for the source's volume is added. |
 | Center of mass of each solid | 0.01 mm, or 2e-4 of the replayed box diagonal if larger, plus what the allowed difference in volume can shift it. The error stated for the source's center is added. |
 | Face count, with adjacent pieces of one surface counted once | A different count alone is no difference, because two kernels can cut one shape into faces in their own ways. The step then isn't confirmed. Not compared when either body has a face that isn't a plane, cylinder, cone, or sphere. |
 
 A step is confirmed when the list of stored bodies is known to be complete, every one of them has
 a replayed one that agrees in its box and face count (where both are known), and the replay has no
 other body. Volumes then have to agree within 1e-4 and centers of mass within 0.01 mm, or 2e-4 of
-the box diagonal if larger: on a thin part, the wider allowances of the table could hide a hole in
-the wrong place. An extra body in the replay is no difference, because the source's list can leave
+the box diagonal if larger: on a thin part, the wider allowances that the table gives a body
+measured from a mesh could hide a hole in the wrong place. An extra body in the replay is no difference, because the source's list can leave
 one out. A stored body of several separate pieces can't show a difference: STEP brings each piece
 in as a body of its own.
 

@@ -21,6 +21,8 @@ pub(crate) struct Replayed {
     pub(crate) centroid: Option<[f64; 3]>,
     /// It has flat faces only, which SolidCraft's mesh follows exactly.
     pub(crate) flat: bool,
+    /// SolidCraft says that it measured the exact surfaces, not a mesh of them.
+    pub(crate) exact: bool,
 }
 
 /// What comparing a step with the source's own state says.
@@ -154,6 +156,10 @@ pub(crate) fn search(
     found
 }
 
+/// What SolidCraft 0.40 and newer name as `measured_by` for a body whose volume, area and center
+/// of mass they integrate on its exact surfaces, to 1e-8. Older ones name nothing.
+const EXACTLY: &str = "smlib";
+
 /// The bodies of an evaluated replay. `None` when any of them could not be measured, or a
 /// feature failed.
 pub(super) fn read(eval: &Eval) -> Option<Vec<Replayed>> {
@@ -195,6 +201,7 @@ pub(super) fn read(eval: &Eval) -> Option<Vec<Replayed>> {
                                 .iter()
                                 .all(|(kind, count)| kind == "plane" || count.as_u64() == Some(0))
                     }),
+                exact: row.get("measured_by").and_then(Value::as_str) == Some(EXACTLY),
             })
         })
         .collect()
@@ -306,11 +313,12 @@ fn conflict(want: &MeasuredBody, got: &Replayed) -> Option<Conflict> {
     None
 }
 
-/// How far two volumes of one shape may differ. SolidCraft's mesh misses at most its area times
-/// a chord.
+/// How far two volumes of one shape may differ. Where SolidCraft doesn't say that it measured the
+/// body exactly, it may have measured a mesh, which misses at most its area times a chord.
 fn volume_allowance(volume: f64, got: &Replayed) -> f64 {
     let chord = (MESH_CHORD * diagonal(got.bounds)).max(MESH_CHORD_FLOOR);
-    let mesh = got.area.map_or(0.0, |area| area.abs() * chord);
+    let meshed = got.area.filter(|_| !got.exact);
+    let mesh = meshed.map_or(0.0, |area| area.abs() * chord);
     (VOLUME_TOLERANCE * volume.abs().max(got.volume.abs())).max(mesh)
 }
 
@@ -1019,6 +1027,7 @@ mod tests {
                 area: None,
                 centroid: Some([center(x), 150.0, 130.0]),
                 flat: true,
+                exact: false,
             }]
         };
         let (before, after) = (step(block(whole, 150.0)), step(block(left, center(50.0))));
@@ -1164,6 +1173,7 @@ mod tests {
                 area: Some(600.0),
                 centroid: Some([x + 5.0, 5.0, 5.0]),
                 flat: true,
+                exact: false,
             },
         )
     }
@@ -1348,6 +1358,7 @@ mod tests {
             area: Some(1200.0),
             centroid: Some([30.0, 5.0, 5.0]),
             flat: true,
+            exact: false,
         };
         let stored = [first.clone(), second.clone()];
         let together = |stored: &[MeasuredBody], replayed: &[Replayed]| {
@@ -1412,6 +1423,7 @@ mod tests {
             area: Some(1200.0),
             centroid: Some([30.0, 5.0, 5.0]),
             flat: true,
+            exact: false,
         };
         let with = |change: fn(&mut MeasuredBody)| {
             let mut second = second.clone();
@@ -1463,6 +1475,7 @@ mod tests {
             area: Some(1200.0),
             centroid: Some([30.0, 5.0, 5.0]),
             flat: true,
+            exact: false,
         };
         let mut step = StoredStep {
             bodies: vec![first, second],
@@ -1559,6 +1572,67 @@ mod tests {
     }
 
     #[test]
+    fn a_body_measured_exactly_gets_no_allowance_for_a_mesh() {
+        // The plate of 400 x 200 x 10 mm with a round hole of 400 mm³ that the replay lacks, or has
+        // in another place. Area times chord is 3800 mm³.
+        let round = |(_, got): (MeasuredBody, Replayed), exact: bool| Replayed {
+            flat: false,
+            exact,
+            ..got
+        };
+        let (want, _) = pocketed(400.0, 100.0);
+        let with = |got: Replayed| against(std::slice::from_ref(&want), &[got]);
+        for exact in [false, true] {
+            assert_eq!(with(round(pocketed(400.0, 100.0), exact)), SHAPE);
+        }
+        let missing = pocketed(0.0, 0.0);
+        assert_eq!(with(round(missing.clone(), false)), PLACE);
+        assert!(why(with(round(missing, true)))
+            .contains("volume is 800000.000000 mm³, the source's 799600.000000 mm³"));
+        let moved = pocketed(400.0, 390.0);
+        assert_eq!(with(round(moved.clone(), false)), PLACE);
+        assert!(why(with(round(moved, true))).contains("center of mass is 0.15 mm off"));
+        // The error stated for the source's volume still counts.
+        let mut open = want.clone();
+        open.volume = open.volume.map(|(volume, _)| (volume, 400.0));
+        let got = round(pocketed(0.0, 0.0), true);
+        assert_eq!(against(&[open], &[got]), PLACE);
+
+        // Several stored bodies taken together are held to the same.
+        let stored = [cube_at(0.0).0, cube_at(50.0).0];
+        let joined = |exact: bool| Replayed {
+            bounds: ([0.0; 3], [60.0, 10.0, 10.0]),
+            volume: 1998.0,
+            area: Some(1200.0),
+            centroid: Some([30.0, 5.0, 5.0]),
+            exact,
+            ..cube_at(0.0).1
+        };
+        assert!(matches!(
+            against(&stored, &[joined(false)]),
+            Agreement::Together { .. }
+        ));
+        assert!(why(against(&stored, &[joined(true)])).contains("1 body where"));
+    }
+
+    #[test]
+    fn only_a_body_solidcraft_names_as_measured_exactly_counts_as_such() {
+        let exact = |by: Option<&str>| {
+            let mut body = serde_json::json!({"name": "Cube", "volume_mm3": 1000.0,
+                "area_mm2": 600.0, "faces": 6, "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}});
+            if let Some(by) = by {
+                body["measured_by"] = serde_json::json!(by);
+            }
+            let value = serde_json::json!({"bodies": [body], "timeline": []});
+            read(&parse(&value).unwrap()).unwrap()[0].exact
+        };
+        assert!(exact(Some("smlib")));
+        for other in [None, Some("mesh"), Some("another kernel")] {
+            assert!(!exact(other), "{other:?}");
+        }
+    }
+
+    #[test]
     fn a_little_that_the_file_leaves_open_does_not_keep_a_shape_from_being_confirmed() {
         // A 0.6 x 0.6 x 6 mm pin: moving its faces by 5e-5 mm changes the volume by 3e-4 of it.
         let (mut want, mut got) = cube_at(0.0);
@@ -1648,6 +1722,7 @@ mod tests {
             area: Some(1200.0),
             centroid: Some([30.0, 5.0, 5.0]),
             flat: true,
+            exact: false,
         };
         // Far too small a change for the allowances of a volume.
         let mut cut = first.clone();

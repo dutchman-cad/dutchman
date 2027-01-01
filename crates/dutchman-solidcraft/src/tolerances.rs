@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 /// when SolidCraft gives no area and box to bound its meshes' error by.
 pub(crate) const VOLUME_RELATIVE: f64 = 1e-4;
 
-/// SolidCraft measures a body from a mesh whose chords keep within this fraction of the body's
-/// box diagonal from its faces.
+/// A SolidCraft that measures a body from a mesh keeps its chords within this fraction of the
+/// body's box diagonal from its faces. 0.40 and newer measure the exact surfaces.
 pub(crate) const MESH_CHORD_RELATIVE: f64 = 5e-5;
 
 /// The closest, in millimeters, SolidCraft's measuring mesh keeps to a body's faces.
@@ -168,7 +168,7 @@ pub fn report() -> Value {
             "sampled_box_diagonal_relative": STORED_SAMPLED.1,
             "step_box": "both corners of each body's box, by the exact box numbers",
             "step_volume_relative": VOLUME_RELATIVE,
-            "step_volume": "the measuring mesh's allowance applies where it is larger, and the error stated for the stored volume is added",
+            "step_volume": "where SolidCraft does not say that it measured the body exactly, the measuring mesh's allowance applies if it is larger, and the error stated for the stored volume is added",
             "step_idle_volume_relative": STEP_IDLE.0,
             "step_idle_box_mm": STEP_IDLE.1,
             "step_change_volume_relative": STEP_CHANGE_RELATIVE,
