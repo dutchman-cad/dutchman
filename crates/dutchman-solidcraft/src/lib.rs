@@ -4342,7 +4342,7 @@ impl SolidCraftWriter {
 
     /// The source rows of the fillets that match the body the source stores after them only when
     /// they end on the far edge of a narrower face. `before` is the history before its check cut
-    /// it to `left`. Only a history that now ends at such a fillet is looked at, and only fillets
+    /// it to `left`. Only a history that such a fillet stopped is looked at, and only fillets
     /// with a stored body: each costs at most two comparisons, and [`MAX_KEPT_EDGES`] are tried.
     fn edges_to_keep(
         &self,
@@ -4352,10 +4352,14 @@ impl SolidCraftWriter {
         step: &str,
     ) -> std::collections::BTreeSet<usize> {
         let mut found = std::collections::BTreeSet::new();
+        // The step that differs is the first one given up that has a stored body: the history is
+        // cut before it already at the steps that nothing checked. They count as checked here,
+        // since the whole body after the fillet has to match.
         let first = history::stored_states::steps(before)
             .into_iter()
             .map(|(_, row)| row)
-            .find(|row| !left.is_some_and(|left| left.keeps(*row)));
+            .filter(|row| !left.is_some_and(|left| left.keeps(*row)))
+            .find(|row| before.stored_states.contains_key(row));
         let rounds = Self::lone_rounds(model, before);
         let Some(first) = first.filter(|first| rounds.contains(first)) else {
             return found;

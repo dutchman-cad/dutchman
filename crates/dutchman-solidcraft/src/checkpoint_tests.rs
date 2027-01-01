@@ -1786,6 +1786,12 @@ fn a_round_keeps_the_far_edge_only_when_the_stored_body_then_matches() {
     let mut neither = rounded_fixture(&[4]);
     set_volume(&mut neither.2, 2, Some(950.0));
     assert_eq!(edges_kept(&neither, 900.0, 3), (vec![], 2));
+    // The steps before the fillet have no stored body, so the history was cut before them.
+    let mut unchecked = rounded_fixture(&[4]);
+    unchecked.2.stored_states.remove(&1);
+    assert_eq!(edges_kept(&unchecked, 900.0, 2), (vec![2], 2));
+    unchecked.2.stored_states.remove(&0);
+    assert_eq!(edges_kept(&unchecked, 900.0, 0), (vec![2], 2));
     // No stored body to compare with.
     let mut unstated = rounded_fixture(&[4]);
     unstated.2.stored_states.remove(&2);
