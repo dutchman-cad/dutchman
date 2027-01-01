@@ -360,7 +360,8 @@ fn parts(
     })
 }
 
-/// Whether a curve runs along the boundaries all the way.
+/// Whether a curve runs along the boundaries all the way. One long step of it can leave them and
+/// come back, so each stretch between the places where a boundary meets the step counts.
 fn rides(
     curve: &Drawn,
     outer: &[P2],
@@ -370,12 +371,37 @@ fn rides(
 ) -> Option<bool> {
     let rings = || std::iter::once(outer).chain(holes.iter().map(Vec::as_slice));
     let size: usize = rings().map(<[P2]>::len).sum();
-    let work = size.checked_mul(curve.points.len())?.checked_mul(2)?;
-    *left = left.checked_sub(work)?;
-    let middles = curve.points.iter().zip(curve.points.iter().skip(1));
-    let middles = middles.map(|(a, b)| super::along(*a, *b, 0.5));
-    let mut along = curve.points.iter().copied().chain(middles);
-    Some(along.all(|p| near(p, rings(), reach)))
+    *left = left.checked_sub(size.checked_mul(curve.points.len())?)?;
+    if !curve.points.iter().all(|p| near(*p, rings(), reach)) {
+        return Some(false);
+    }
+    for (&a, &b) in curve.points.iter().zip(curve.points.iter().skip(1)) {
+        *left = left.checked_sub(size)?;
+        let step = Piece {
+            a,
+            b,
+            drawn: true,
+            cuts: Vec::new(),
+        };
+        let mut cuts = vec![0.0, 1.0];
+        for (c, d) in rings().flat_map(edges) {
+            // Every corner of a boundary starts one of its edges.
+            let t = step.nearest(c);
+            if distance(step.at(t), c) <= reach {
+                cuts.push(t);
+            }
+            if let Ok(Some((t, _))) = intersection(a, b, c, d) {
+                cuts.push(t.clamp(0.0, 1.0));
+            }
+        }
+        cuts.sort_by(f64::total_cmp);
+        *left = left.checked_sub(size.checked_mul(cuts.len())?)?;
+        let mut stretches = cuts.iter().zip(cuts.iter().skip(1));
+        if !stretches.all(|(from, to)| near(step.at((from + to) / 2.0), rings(), reach)) {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 /// A point in each part of the region inside `outer` and outside `holes`, when `curves` divide
@@ -787,6 +813,49 @@ mod tests {
         ] {
             assert_eq!(divided(&[], &curves).0, [0.0; 0]);
         }
+    }
+
+    #[test]
+    fn a_side_that_runs_on_through_a_bulge_divides_it() {
+        // The upper side of a strip runs on through a circle, and the outline goes around that.
+        // The ends and the middle of the side lie on the outline.
+        let round = || circle(5.0, 2.0 + 1.5 * std::f64::consts::FRAC_1_SQRT_2, 1.5);
+        let side = || line(&[[20.0, 2.0], [0.0, 2.0]]);
+        let samples = round().points;
+        let mut outline = vec![[0.0, 0.0], [20.0, 0.0], [20.0, 2.0]];
+        outline.extend(&samples[56..64]);
+        outline.extend(&samples[..=40]);
+        outline.push([0.0, 2.0]);
+        let found = parts(&outline, &[], &[side(), round()], 0.0, &mut 100_000_000);
+        let Parts::Divided { parts: found, .. } = found.unwrap() else {
+            panic!("the side and the circle divide the strip");
+        };
+        let mut areas: Vec<f64> = found.iter().map(|p| super::super::ring_area(p)).collect();
+        areas.sort_by(f64::total_cmp);
+        // What the circle cuts off the strip, the rest of its disc, and the rest of the strip.
+        let cut = 2.25 * (std::f64::consts::FRAC_PI_4 - 0.5);
+        let expected = [cut, 2.25 * std::f64::consts::PI - cut, 40.0 - cut];
+        assert_eq!(areas.len(), 3, "{areas:?}");
+        for (area, expected) in areas.iter().zip(expected) {
+            assert!((area - expected).abs() < 0.05, "{areas:?}");
+        }
+        let curves = [side(), round()];
+        let points = points_in_parts(&outline, &[], &curves, (0.0, 0.0), &mut 100_000_000);
+        let points = points.unwrap();
+        let disc = |p: &P2| (p[0] - 5.0).hypot(p[1] - 2.0 - 1.5 * std::f64::consts::FRAC_1_SQRT_2);
+        let held = |above: bool, in_disc: bool| {
+            let fits = |p: &&P2| (p[1] > 2.0) == above && (disc(p) < 1.5) == in_disc;
+            points.iter().filter(fits).count()
+        };
+        assert_eq!(points.len(), 3);
+        assert_eq!(
+            (held(false, true), held(true, true), held(false, false)),
+            (1, 1, 1)
+        );
+        // The side without the circle runs along the strip all the way.
+        let strip = [[0.0, 0.0], [20.0, 0.0], [20.0, 2.0], [0.0, 2.0]];
+        let found = parts(&strip, &[], &[side()], 0.0, &mut 100_000_000).unwrap();
+        assert!(matches!(found, Parts::Whole));
     }
 
     #[test]
