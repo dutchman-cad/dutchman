@@ -914,7 +914,11 @@ component that only a motion link moves gets no note. When the position isn't ce
   only when the part or the other component is placed more than once and none of the places fits.
 - **When the two components are at one place now but can have been apart,** the position is used,
   and the report says that it isn't certain.
-- **For a sketch,** see [the rules for each component's history](#components).
+- **For a sketch,** see [the rules for each component's history](#components). When a stored result
+  shows the sketch for one step and a joint or captured position stands between that step and
+  another one that uses it, the report names the other step (`history/foreign-plane-unsure`).
+  It also names a step whose sketch the part holds at the sketch's own coordinates, as it can with
+  one of the design's root, while the two components aren't at one place now.
 
 ## Sketch text
 
