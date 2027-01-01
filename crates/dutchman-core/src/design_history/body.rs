@@ -2400,7 +2400,7 @@ fn extended_sketch_line<'a>(
     picks: &'a [Value],
 ) -> Result<&'a str, String> {
     let [pick] = picks else {
-        return Err("splitting a body by sketch curves is not supported yet, only by one straight line, planes and flat faces; the final shape is kept".into());
+        return Err("splitting a body by sketch curves is not supported yet, only by one straight line, planes, and flat faces; the final shape is kept".into());
     };
     super::ops::refuse_stated(pick, &["target", "native"], &[])?;
     if selection.get("at") != Some(&json!({"kind":"input"})) {
