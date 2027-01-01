@@ -137,13 +137,19 @@ fn side(row: &BodyMeasures) -> Option<Side> {
                     if stated == Side::Speck {
                         return Some(stated);
                     }
-                    let (other, other_size) = side(Reading::Complement)?;
-                    (other == stated || size * TIMES_LARGER < other_size).then_some(stated)
+                    told((stated, size), side(Reading::Complement)?)
                 }
                 _ => None,
             }
         }
     }
+}
+
+/// The side a shell states, when the one that the other pieces of its surfaces make doesn't speak
+/// against it: that one lies on the same side, is too small to matter on any side, or is by far
+/// the larger.
+pub(super) fn told((stated, size): (Side, f64), (other, other_size): (Side, f64)) -> Option<Side> {
+    (other == stated || other == Side::Speck || size * TIMES_LARGER < other_size).then_some(stated)
 }
 
 fn sign(volume: f64, error: f64) -> Option<Side> {

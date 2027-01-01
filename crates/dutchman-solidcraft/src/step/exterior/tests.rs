@@ -505,3 +505,17 @@ fn a_speck_does_not_hold_up_the_order() {
     let piece = ("piece", 15.5, 0.2, false);
     assert!(first(&solid(&[SMALL, piece, OUTER])).is_none());
 }
+
+#[test]
+fn other_pieces_too_small_to_matter_leave_a_small_hollow_a_hollow() {
+    use super::sides::told;
+
+    let hollow = (Side::Cavity, 0.004);
+    // The other pieces make hardly anything: whichever is meant, no material lies here.
+    assert_eq!(told(hollow, (Side::Speck, 0.0006)), Some(Side::Cavity));
+    assert_eq!(told(hollow, (Side::Cavity, 0.002)), Some(Side::Cavity));
+    // A piece of material of about the same size leaves it open.
+    assert_eq!(told(hollow, (Side::Material, 0.002)), None);
+    assert_eq!(told(hollow, (Side::Material, 0.02)), None);
+    assert_eq!(told(hollow, (Side::Material, 0.04)), Some(Side::Cavity));
+}
