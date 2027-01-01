@@ -12280,6 +12280,9 @@ mod tests {
             }
             let root = json!("synthetic:fixture:definition#file");
             wire["design"]["scopes"][0]["definition"] = root.clone();
+            // Every design that was read states its source, which carries the answer to the parts.
+            wire["source"] =
+                json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
             let mut before = cube.clone();
             before["points"][0]["position"]["x"] = json!(-4.0);
             let state = |n: u32, records: &Value| {
@@ -12306,6 +12309,13 @@ mod tests {
                 );
                 model.ir.read_doubts(report.losses());
             }
+            let marked = |ir: &crate::ModelIr| {
+                let history = ir.history();
+                let rows = history.rows().unwrap()["features"].as_array().unwrap();
+                let row = rows.iter().find(|row| row["name"] == "Missed").unwrap();
+                crate::design_history::idle_steps::is_marked(row)
+            };
+            assert_eq!(marked(&model.ir), idle, "whole, inferred {inferred}");
             let (assembly, _) = local_components_with_threads(
                 &model,
                 &BTreeMap::new(),
@@ -12320,11 +12330,7 @@ mod tests {
                 .iter()
                 .find(|part| part.name == "Block")
                 .unwrap();
-            let history = part.ir.history();
-            let rows = history.rows().unwrap()["features"].as_array().unwrap();
-            let row = rows.iter().find(|row| row["name"] == "Missed").unwrap();
-            let marked = crate::design_history::idle_steps::is_marked(row);
-            assert_eq!(marked, idle, "inferred {inferred}: {row}");
+            assert_eq!(marked(&part.ir), idle, "part, inferred {inferred}");
         }
     }
 
