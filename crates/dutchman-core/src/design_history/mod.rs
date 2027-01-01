@@ -121,8 +121,8 @@ pub(crate) use split::{
 };
 pub use stated::StatedFeature;
 
-/// Why no step of the part `ir` makes the body `body` that one of its steps uses, when a step of
-/// another component makes it. `None` for any other body, and where the design doesn't show that.
+/// Why no step of the part `ir` makes the body `body` that one of its steps names, when the stored
+/// states prove that a step of another component made it. `None` for any other body.
 pub fn made_elsewhere(ir: &CadIr, body: &str) -> Option<String> {
     left_out::reasons(ir).remove(body)
 }

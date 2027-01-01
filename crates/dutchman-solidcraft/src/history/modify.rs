@@ -389,8 +389,8 @@ fn made_together(source: &Value, selection: &Value, ctx: &Context) -> Option<Str
         if ctx.generated_bodies.iter().any(|((_, id), _)| id == body) {
             return None;
         }
-        // The first step of this part with a stored state after the body was made seems to have
-        // made it, so this comes first.
+        // This is proven on the states of the whole design. Those of the part alone can only show
+        // the first of its own steps with a state that holds the body, so it comes first.
         let elsewhere = ctx.source.and_then(|source| {
             dutchman_core::design_history::made_elsewhere(&source.ir, body)
         });

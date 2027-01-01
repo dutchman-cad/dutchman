@@ -6057,19 +6057,28 @@ fn slice(
         }
     }
     if let (Some(index), Some(_)) = (state_index, definition) {
-        let kept = |id: &str| keep.contains_key(id);
-        let elsewhere = |id: &str| {
-            rows.get(id)
-                .and_then(|entry| feature_owner(entry.row))
-                .is_some_and(|owner| Some(owner.as_str()) != definition)
-        };
-        taken.left_out.extend(index.consumed.made_elsewhere(
-            &model.ir.design,
-            &index.feature_bodies,
-            &index.settled,
-            &kept,
-            &elsewhere,
-        )?);
+        for feature in &model.ir.design.features {
+            if !keep.contains_key(feature.id.as_str()) {
+                continue;
+            }
+            let row = serde_json::to_value(&feature.definition).map_err(|err| err.to_string())?;
+            let mut named = Vec::new();
+            strings(&row, &mut named);
+            for body in named {
+                let Some(maker) = index.maker(body) else {
+                    continue;
+                };
+                let elsewhere = rows
+                    .get(maker)
+                    .and_then(|entry| feature_owner(entry.row))
+                    .is_some_and(|owner| Some(owner.as_str()) != definition);
+                if elsewhere && !keep.contains_key(maker) {
+                    taken
+                        .made_elsewhere
+                        .insert(body.to_owned(), maker.to_owned());
+                }
+            }
+        }
     }
     taken.pasted = pastes.stored;
     taken.paste_notes = pastes.notes;
@@ -6272,8 +6281,10 @@ struct Taken {
     datums: BTreeMap<String, Value>,
     /// The sketches that keep their constraints and dimensions.
     dimensioned: BTreeSet<String>,
-    /// Why a datum, sketch or body a step needs is not in the part, by id.
+    /// Why a datum or sketch a step needs is not in the part, by id.
     left_out: BTreeMap<String, String>,
+    /// The step of another component that made each body a step of the part names.
+    made_elsewhere: BTreeMap<String, String>,
     /// The bodies of each paste from another component, which the part keeps as stored bodies.
     pasted: BTreeMap<String, Vec<String>>,
     /// What the whole design knows of the part's pastes and its own states can't show.
@@ -6319,7 +6330,26 @@ fn typed_part(
             ir.design.sketch_constraints.push(constraint.clone());
         }
     }
-    crate::design_history::left_out::record(&mut ir, &taken.left_out);
+    let mut left_out = taken.left_out.clone();
+    for (body, maker) in &taken.made_elsewhere {
+        // The part's history with the steps other components hold can have it.
+        if !kept(maker) {
+            let maker = source
+                .design
+                .features
+                .iter()
+                .find(|row| row.id.as_str() == maker);
+            let step = maker.and_then(|row| row.name.as_deref()).map_or_else(
+                || "a step of another component".to_owned(),
+                |name| format!("\"{name}\" of another component"),
+            );
+            left_out.insert(
+                body.clone(),
+                format!("{step} makes it, and using a body of another component here is not supported yet"),
+            );
+        }
+    }
+    crate::design_history::left_out::record(&mut ir, &left_out);
     let sketch_ids: BTreeSet<&str> = ir
         .design
         .sketches
@@ -10020,55 +10050,144 @@ mod tests {
         assert!(step.reason.contains("\"Last\" uses it"), "{step:?}");
     }
 
+    /// Why the part `Block` has no step that makes the tool of its cut `Last`. That cut stands in
+    /// the timeline of `Other`, where `Tool` makes the tool. With `unstored`, the step `Next`
+    /// follows, the first state is stored after it, and then `Change` changes the tool. `owner` is
+    /// the component that has `Tool`.
+    fn tool_reason(owner: &str, unstored: bool) -> Option<String> {
+        use crate::design_history::tests as design;
+        let cut = |block: &str| cut_with(block, body_pick(GONE));
+        let model = consumed_history(cut, true, 0.0);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        wire["source"] = json!({"identity": {"kind": "unclassified", "format": "f3d"},
+            "attributes": {}});
+        wire["model"]["product_definitions"][1]["bodies"] = json!(["synthetic:copy:body#copy"]);
+        let features = wire["design"]["features"].as_array_mut().unwrap();
+        for (n, component) in [(2, owner), (3, "block")] {
+            let id = design::feature_id(n);
+            let row = features.iter_mut().find(|row| row["id"] == id.as_str());
+            row.unwrap()["component"] = json!(format!("f3d:model:component#{component}"));
+        }
+        // The tool with its faces: a body without any states no shape.
+        let tool = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+        let tool = serde_json::to_string(&tool)
+            .unwrap()
+            .replace("synthetic:cube:body#0", GONE)
+            .replace("synthetic:cube:", "synthetic:tool:");
+        let tool: Value = serde_json::from_str(&tool).unwrap();
+        let mut removed = Vec::new();
+        for (arena, rows) in tool.as_object().unwrap() {
+            let kind = match arena.as_str() {
+                "bodies" => "body",
+                "vertices" => "vertex",
+                _ => arena.trim_end_matches('s'),
+            };
+            for row in rows.as_array().into_iter().flatten() {
+                removed.push(json!({"kind": kind, "value": row["id"]}));
+            }
+        }
+        let evaluations = wire["design"]["evaluations"].as_array_mut().unwrap();
+        for state in evaluations.iter_mut() {
+            if state["content"]["base"]["kind"] == "empty" {
+                state["content"]["delta"]["records"] = tool.clone();
+            } else {
+                state["content"]["delta"]["removed"] = json!(removed);
+            }
+        }
+        if unstored {
+            let after = |n: u32| {
+                json!({"kind": "state", "value": {"kind": "after",
+                    "value": {"kind": "feature", "value": design::feature_id(n)}}})
+            };
+            let first = evaluations
+                .iter_mut()
+                .find(|state| state["content"]["base"]["kind"] == "empty")
+                .unwrap();
+            first["of"] = after(4);
+            let mut change = first.clone();
+            change["id"] = json!("test:design:evaluation#5");
+            change["of"] = after(5);
+            change["content"]["base"] = json!({"kind": "evaluation", "value": first["id"]});
+            for (arena, rows) in change["content"]["delta"]["records"]
+                .as_object_mut()
+                .unwrap()
+            {
+                if arena != "bodies" {
+                    *rows = json!([]);
+                }
+            }
+            change["content"]["delta"]["records"]["bodies"][0]["name"] = json!("Changed");
+            let last = evaluations
+                .iter_mut()
+                .find(|state| state["content"]["base"]["kind"] == "evaluation")
+                .unwrap();
+            last["content"]["base"]["value"] = json!("test:design:evaluation#5");
+            evaluations.push(change);
+            let maker = design::feature_id(2);
+            let features = wire["design"]["features"].as_array_mut().unwrap();
+            let made = features.iter().find(|row| row["id"] == maker.as_str());
+            let made = made.unwrap().clone();
+            for (n, name) in [(4, "Next"), (5, "Change")] {
+                let mut row = made.clone();
+                row["id"] = json!(design::feature_id(n));
+                row["name"] = json!(name);
+                row["component"] = json!("f3d:model:component#other");
+                features.push(row);
+            }
+            for container in wire["design"]["containers"].as_array_mut().unwrap() {
+                let members = container["value"]["members"].as_array_mut().unwrap();
+                if let Some(at) = members
+                    .iter()
+                    .position(|row| row["value"] == maker.as_str())
+                {
+                    for n in [5, 4] {
+                        let member = json!({"kind": "feature", "value": design::feature_id(n)});
+                        members.insert(at + 1, member);
+                    }
+                }
+            }
+        }
+        let model = Model {
+            ir: crate::test_products::read(&wire).into(),
+            ..model
+        };
+        let document = placed_document(&model);
+        let body = document["model"]["product_definitions"][0]["bodies"][0]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let slices = slicing::Index::value(&document).unwrap();
+        let part = slice(
+            &model,
+            &slices,
+            &[body.as_str()],
+            HistoryOwner::Definition("f3d:model:component#block"),
+            "Block".to_owned(),
+            true,
+        )
+        .unwrap();
+        let last = design::feature_id(3);
+        let steps = &part.ir.design.features;
+        assert!(steps.iter().any(|row| row.id.as_str() == last));
+        crate::design_history::made_elsewhere(&part.ir, GONE)
+    }
+
     #[test]
     fn a_part_says_which_step_of_another_component_made_its_tool() {
-        use crate::design_history::tests as design;
-        // The cut is a step of Block in the timeline that makes the tool.
-        let reason = |with_body: bool| {
-            let cut = |block: &str| cut_with(block, body_pick(GONE));
-            let model = consumed_history(cut, true, 0.0);
-            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-            wire["source"] = json!({"identity": {"kind": "unclassified", "format": "f3d"},
-                "attributes": {}});
-            if with_body {
-                wire["model"]["product_definitions"][1]["bodies"] =
-                    json!(["synthetic:copy:body#copy"]);
-            }
-            let last = design::feature_id(3);
-            let features = wire["design"]["features"].as_array_mut().unwrap();
-            let row = features.iter_mut().find(|row| row["id"] == last.as_str());
-            row.unwrap()["component"] = json!("f3d:model:component#block");
-            let model = Model {
-                ir: crate::test_products::read(&wire).into(),
-                ..model
-            };
-            let document = placed_document(&model);
-            let body = document["model"]["product_definitions"][0]["bodies"][0]
-                .as_str()
-                .unwrap()
-                .to_owned();
-            let slices = slicing::Index::value(&document).unwrap();
-            let part = slice(
-                &model,
-                &slices,
-                &[body.as_str()],
-                HistoryOwner::Definition("f3d:model:component#block"),
-                "Block".to_owned(),
-                true,
-            )
-            .unwrap();
-            let steps = &part.ir.design.features;
-            assert!(steps.iter().any(|row| row.id.as_str() == last));
-            crate::design_history::made_elsewhere(&part.ir, GONE)
-        };
-        // A component with a body of its own keeps its steps.
-        let why = reason(true).unwrap();
+        let why = tool_reason("other", false).unwrap();
         assert!(
             why.starts_with("\"Tool\" of another component makes it"),
             "{why}"
         );
-        // The part takes over the step of one without bodies, at the same place.
-        assert_eq!(reason(false), None);
+        // The part's own step is no step of another component.
+        assert_eq!(tool_reason("block", false), None);
+    }
+
+    #[test]
+    fn a_part_names_no_step_that_only_changed_its_tool() {
+        // No state shows which of the first two steps made it, and the third one did not.
+        assert_eq!(tool_reason("other", true), None);
+        assert_eq!(tool_reason("block", true), None);
     }
 
     #[test]
