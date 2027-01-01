@@ -110,7 +110,11 @@ fn framed(mut content: Value, angle: f64) -> Vec<Value> {
     entities[0]["definition"]["value"]["form"]["value"]["layout"] =
         json!({"kind": "frame", "value": [side(2), side(0), side(3), side(1)]});
     for k in 0..4 {
-        let (start, end) = (&corners[k], &corners[(k + 1) % 4]);
+        let (mut start, mut end) = (&corners[k], &corners[(k + 1) % 4]);
+        // Two of the lines are drawn the other way.
+        if k % 2 == 1 {
+            std::mem::swap(&mut start, &mut end);
+        }
         let mut line = entity(
             &side(k),
             json!({"kind": "free", "value": {"kind": "line",
@@ -144,19 +148,26 @@ fn a_text_in_a_frame_stands_where_its_alignment_puts_it_there() {
             // The baseline, and not the descenders, on the lower side.
             ("start", 2.0, Value::Null),
             ("center", 6.0, json!("middle")),
-            ("end", 10.0, json!("top")),
+            // The top of the capitals, 4 mm over the baseline, on the upper side.
+            ("end", 6.0, Value::Null),
         ] {
             let (place, aligned, step) = at(horizontal, vertical, 0.0);
             assert!(
                 near(place, [x, y]) && aligned == side,
                 "{place:?} {aligned}"
             );
-            assert!(step.is_ok(), "{step:?}");
+            let refused = step.unwrap_err();
+            assert!(refused.contains("slightly to the side"), "{refused}");
         }
     }
     // Turned by a quarter, the frame runs up from (1, 2) and to the left of it.
     let (place, ..) = at("center", "center", std::f64::consts::FRAC_PI_2);
     assert!(near(place, [-3.0, 12.0]), "{place:?}");
+    let (place, ..) = at("end", "start", std::f64::consts::FRAC_PI_2);
+    assert!(near(place, [1.0, 22.0]), "{place:?}");
+    // By a half, it runs to the left and hangs down.
+    let (place, ..) = at("start", "end", std::f64::consts::PI);
+    assert!(near(place, [1.0, -2.0]), "{place:?}");
     // An alignment of another kind leaves the letters where they may not be.
     let (place, _, step) = at("center", "native", 0.0);
     assert!(near(place, [11.0, 2.0]), "{place:?}");
@@ -193,10 +204,25 @@ fn a_frame_places_its_text_without_an_anchor_and_keeps_the_anchor_when_it_is_no_
             json!({"u": 1.0, "v": 2.0})
         );
         let refused = whole(&design_with).unwrap_err();
-        assert!(refused.contains("its place in its frame"), "{refused}");
+        assert!(refused.contains("its frame is not read"), "{refused}");
         let reason = left_out(&broken(entities.clone(), short));
-        assert_eq!(reason, "stands in a frame whose sides can't be read");
+        assert_eq!(
+            reason,
+            "stands in a frame that is not read as a rectangle along it"
+        );
     }
+}
+
+#[test]
+fn a_framed_text_that_states_no_alignment_stays_at_its_anchor() {
+    let mut entities = framed(full(), 0.0);
+    // The anchor is no corner here.
+    entities[1]["definition"]["value"]["value"]["u"] = json!(4.0);
+    let design = design(entities);
+    let rows = text_rows(&design);
+    let anchor = &rows[0]["geometry"]["placement"]["anchor"];
+    assert_eq!(anchor, &json!({"u": 4.0, "v": 2.0}));
+    assert!(whole(&design).is_ok());
 }
 
 #[test]

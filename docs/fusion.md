@@ -924,14 +924,13 @@ font, bold, baseline start, angle, height, and the horizontal (left, center, rig
 anchoring (which can sit differently in SolidCraft's font box) are reported as degraded notes.
 A text in a frame stands where its alignment puts it between the frame's sides: at the left, the
 center, or the right, with its baseline on the lower side, its capitals centered in the height, or
-their top on the upper side. With several lines, or in a frame that is no rectangle along the text,
-it is kept with a degraded note, and a step that takes its letters is refused.
-Fusion starts a left-aligned text in a frame at the ink of its first letter. SolidCraft leaves that
-letter's own small margin before it, so the text can stand up to about a tenth of its height
-further right.
-A text with no stored placement, or one laid out along a curve, is left out of its sketch
-with a degraded note, and the rest of the sketch maps. For fonts whose capital height is not
-known, the font's nominal height is used with a degraded note, and a step that takes those
+their top on the upper side. It gets a degraded note, and a step that takes its letters is refused.
+Fusion aligns the ink of the letters there, and SolidCraft counts the small space beside the first
+and last letters too, so the text can stand up to about a tenth of its height to the side. Several
+lines, or a frame that is no rectangle along the text, can differ more, and the note says so.
+A text with no stored placement and no such frame, or one laid out along a curve, is left out of
+its sketch with a degraded note, and the rest of the sketch maps. For fonts whose capital height
+is not known, the font's nominal height is used with a degraded note, and a step that takes those
 letters is refused. See [Feature by feature](history.md#feature-by-feature) for the steps that
 can take letters.
 

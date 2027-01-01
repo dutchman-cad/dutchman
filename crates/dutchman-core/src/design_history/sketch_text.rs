@@ -132,36 +132,38 @@ pub(super) fn numbers(design: &Value) -> BTreeMap<&str, Option<f64>> {
 /// A text in a frame, the directions taken along the text and square to it.
 struct Framed {
     at: [f64; 2],
-    /// Why its place is not certain.
-    unsure: Option<&'static str>,
+    /// Why it can stand a little elsewhere.
+    unsure: &'static str,
 }
 
 impl Framed {
-    /// The place of a text with this `content` in the box from `low` to `high`. Fusion puts the
-    /// baseline on the lower side, the top of the capitals on the upper one, or the band between
-    /// the two in the middle, and leaves no margin. That was measured on bodies that Fusion made
-    /// from texts of one line.
-    fn new(content: &Value, letters: &str, [low, high]: [[f64; 2]; 2]) -> Self {
+    /// The place of a text with this `content` and capitals of `height` in the box from `low` to
+    /// `high`. Fusion puts the baseline on the lower side, the top of the capitals on the upper
+    /// one, or the band between the two in the middle, and leaves no margin. Sideways it aligns
+    /// the ink of the letters, and the writer only knows their widths with the space around them.
+    /// That was measured on bodies that Fusion made from texts of one line.
+    fn new(content: &Value, letters: &str, height: f64, [low, high]: [[f64; 2]; 2]) -> Self {
         let side = |key: &str| content.get(key).and_then(kind);
         let ([left, lower], [right, upper]) = (low, high);
         let (along, known) = match side("horizontal") {
             None | Some("start") => (left, true),
             Some("center") => (f64::midpoint(left, right), true),
             Some("end") => (right, true),
-            Some(_) => (left, false),
+            _ => (left, false),
         };
         let (up, sure) = match side("vertical") {
             Some("start") => (lower, true),
             Some("center") => (f64::midpoint(lower, upper), true),
-            Some("end") => (upper, true),
+            Some("end") => (upper - height, true),
             _ => (lower, false),
         };
         let unsure = if !known || !sure {
-            Some("its alignment in its frame is not certain, so it can sit differently")
+            "its alignment in its frame is not certain, so it can sit differently"
         } else if letters.contains(['\n', '\r']) {
-            Some("its lines can sit differently in its frame")
+            "its lines can sit differently in its frame"
         } else {
-            None
+            "the space beside its first and last letters counts for its place in its frame, so it \
+             can sit slightly to the side"
         };
         Self {
             at: [along, up],
@@ -291,7 +293,11 @@ impl Sketches<'_> {
         }
         let anchor = self.anchor(id, sketch);
         let layout = stated.get("layout").filter(|layout| !layout.is_null());
-        let frame = layout.filter(|layout| kind(layout) == Some("frame"));
+        let aligned = ["horizontal", "vertical"]
+            .iter()
+            .any(|key| content.get(key).is_some_and(|side| !side.is_null()));
+        // Without an alignment nothing says where in its frame the text stands, but its anchor does.
+        let frame = layout.filter(|layout| aligned && kind(layout) == Some("frame"));
         if anchor.is_none() && frame.is_none() {
             return left_out("states no position");
         }
@@ -336,22 +342,22 @@ impl Sketches<'_> {
         // The sides of the frame it stands in decide its place, not the corner that anchors it.
         let within = frame.and_then(|frame| {
             let box_of = self.frame_box(payload(frame), sketch, rotation)?;
-            Some(Framed::new(content, letters, box_of))
+            Some(Framed::new(content, letters, height, box_of))
         });
         let position = match &within {
             Some(framed) => Some(framed.position(rotation)),
             None => anchor,
         };
         let Some(position) = position else {
-            return left_out("stands in a frame whose sides can't be read");
+            return left_out("stands in a frame that is not read as a rectangle along it");
         };
         if frame.is_some() {
             let why = match &within {
-                None => Some("its place in its frame can't be read, so it can sit elsewhere"),
+                None => "its frame is not read as a rectangle along it, so it can sit elsewhere",
                 Some(framed) => framed.unsure,
             };
-            notes.extend(why);
-            differs = differs.or(why);
+            notes.push(why);
+            differs = differs.or(Some(why));
         }
         let mut geometry = json!({"kind": "text", "text": letters, "font_family": family,
             "height": height, "placement": {"anchor": position, "rotation": rotation}});
@@ -418,13 +424,8 @@ impl Sketches<'_> {
         }
         let capitals = text(content, "vertical_box") == Some("cap_height");
         let side = match align("vertical") {
-            // The place in the frame already is that of the baseline, the middle, or the top of
-            // the capitals.
-            stated if within.is_some() => match stated {
-                Some("center") => Some("middle"),
-                Some("end") => Some("top"),
-                _ => None,
-            },
+            // The place in the frame already is that of the baseline, or of the middle.
+            stated if within.is_some() => (stated == Some("center")).then_some("middle"),
             None | Some("baseline") => None,
             Some("start") if capitals => None,
             Some("center") => Some("middle"),
