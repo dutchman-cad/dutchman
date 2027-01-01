@@ -90,6 +90,20 @@ class PickRunners(unittest.TestCase):
             self.assertEqual(picked["flyer_free"], str(2 * min(4, int(online))))
             self.assertEqual(picked["flyer_spare"], "true", online)
 
+    def test_a_line_at_github_opens_one_at_ours(self):
+        # All six of ours busy and one place each: GitHub, unless jobs wait there too.
+        ours = [job("in_progress", "self-hosted", "flyer") for _ in range(6)]
+        for other, free in (
+            (job("in_progress", "ubuntu-latest"), "0"),
+            (job("queued", "macos-latest"), "0"),  # Macs have a limit of their own
+            (job("queued", "self-hosted", "flyer-light"), "0"),
+            (job("queued"), "0"),
+            (job("queued", "ubuntu-latest"), "6"),
+            (job("queued", "windows-latest"), "6"),
+        ):
+            data = {"runs": {"in_progress": [2]}, "jobs": {"2": [*ours, other]}}
+            self.assertEqual(self.pick(data, slots="6", places="1")["flyer_free"], free, other)
+
     def test_a_running_or_waiting_mac_job_sends_macos_to_github(self):
         for status in ("in_progress", "queued"):
             data = {

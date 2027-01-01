@@ -10,7 +10,8 @@
 # GITHUB_TOKEN (needs `actions: read`), and counts the jobs that hold, or wait for, our runners:
 #   mac=true    no job holds or may be about to request our Mac runner
 #   flyer_free=N  places at our heavy flyer runners: FLYER_PLACES per runner (default 2: one running, one
-#               waiting; 1 sends a job to GitHub unless a runner is free)
+#               waiting; 1 sends a job to GitHub unless a runner is free, or a Linux or Windows job
+#               already waits for a machine there: then it counts as 2)
 #               less the jobs that run on, or wait for, one of them. The runners are FLYER_SLOTS
 #               (default 4), and never more than FLYER_ONLINE, those online now, busy or not (a
 #               repo variable written every two minutes by flyer-online-sync). Unset or not a
@@ -56,6 +57,7 @@ runs=$(
 
 mac_jobs=0
 flyer_jobs=0
+hosted_waiting=0
 while IFS=$'\t' read -r run workflow; do
   [ -n "$run" ] || continue
   [ "$run" = "$self" ] && [ "${COUNT_SELF:-}" != 1 ] && continue
@@ -67,11 +69,11 @@ while IFS=$'\t' read -r run workflow; do
     [.jobs[] | select(.status == "in_progress" or .status == "queued" or .status == "waiting")
              | select((.labels // []) | index("self-hosted"))] as $ours
     | [.jobs[] | select(mac_name)] as $mac
-    | "\([$ours[] | select((.labels // []) | index("macOS"))] + [$mac[] | select(.status != "completed")] | unique | length) \([$ours[] | select(.labels | (index("flyer") or index("flyer-wasm")))] | length) \([.jobs[] | select((.name == "changes" or .name == "resolve" or .name == "runners") and .status == "completed")] | length) \($mac | length)"
+    | "\([$ours[] | select((.labels // []) | index("macOS"))] + [$mac[] | select(.status != "completed")] | unique | length) \([$ours[] | select(.labels | (index("flyer") or index("flyer-wasm")))] | length) \([.jobs[] | select((.name == "changes" or .name == "resolve" or .name == "runners") and .status == "completed")] | length) \($mac | length) \([.jobs[] | select(.status == "queued" and ((.labels // []) | length > 0 and (any(. == "self-hosted" or startswith("macos")) | not)))] | length)"
     end
   ') || pick false 0 "cannot read jobs of run $run"
-  read -r m f picked seen <<<"$counts"
-  [[ "$m" =~ ^[0-9]+$ && "$f" =~ ^[0-9]+$ && "$picked" =~ ^[0-9]+$ && "$seen" =~ ^[0-9]+$ ]] || pick false 0 "unexpected answer for run $run"
+  read -r m f picked seen h <<<"$counts"
+  [[ "$m" =~ ^[0-9]+$ && "$f" =~ ^[0-9]+$ && "$picked" =~ ^[0-9]+$ && "$seen" =~ ^[0-9]+$ && "$h" =~ ^[0-9]+$ ]] || pick false 0 "unexpected answer for run $run"
   # Job outputs are not exposed by the jobs API. A completed picker with no Mac
   # job yet is an unknown reservation: prefer GitHub until the job becomes visible.
   case "$workflow" in
@@ -82,6 +84,7 @@ while IFS=$'\t' read -r run workflow; do
   esac
   mac_jobs=$((mac_jobs + m))
   flyer_jobs=$((flyer_jobs + f))
+  hosted_waiting=$((hosted_waiting + h))
 done <<<"$runs"
 
 mac=false
@@ -90,6 +93,9 @@ online="${FLYER_ONLINE:-}"
 [[ "$online" =~ ^[0-9]+$ ]] || online=0
 runners=$((10#$slots))
 [ "$runners" -le "$((10#$online))" ] || runners=$((10#$online))
+# With a line at GitHub too, a place in ours is no worse, and a runner whose job ends is not idle
+# beside it (2027-01-01: three jobs waited there 30 minutes while two of ours were free).
+[ "$hosted_waiting" -eq 0 ] || [ "$places" -ge 2 ] || places=2
 free=$((places * runners - flyer_jobs))
 [ "$free" -ge 0 ] || free=0
-pick "$mac" "$free" "Mac jobs $mac_jobs, flyer jobs $flyer_jobs, $runners flyer runners online"
+pick "$mac" "$free" "Mac jobs $mac_jobs, flyer jobs $flyer_jobs, waiting at GitHub $hosted_waiting, $runners flyer runners online"

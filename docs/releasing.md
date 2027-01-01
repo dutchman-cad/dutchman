@@ -475,7 +475,8 @@ first-run check, the nightly Mac builds) uses our Mac runner only when no other 
 it or waiting for it. Each `flyer` runner has two places, one for a running job and one for a
 waiting job, less the jobs that hold or wait for one. The runner is chosen before a job starts, so
 without the waiting place a runner whose job ends early stands idle while jobs wait at GitHub. Set
-the repository variable `FLYER_PLACES` to 1 to drop the waiting place. The
+the repository variable `FLYER_PLACES` to 1 to drop the waiting place while GitHub has room: once a
+Linux or Windows job waits for a machine there, each runner has its waiting place again. The
 runners counted are `FLYER_SLOTS` (repository variable, default 4), and never more than those online
 now: the repository variable `FLYER_ONLINE`, kept current by the fleet, where unset counts as none,
 so an offline flyer never queues a job. The two small placement checks choose later, when their
