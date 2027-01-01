@@ -97,11 +97,16 @@ fn check(wrong: bool) {
         eprintln!("skipped: set {CLI_ENV} to replay the moved part");
         return;
     };
+    // The steps of other components are tried only for a part of an assembly.
+    let mut model = placed_twice();
+    let assembly = model.assembly.as_mut().unwrap();
+    assembly.parts = vec![moved_part(wrong)].into();
+    assembly.placements.truncate(1);
     let mut bytes = Vec::new();
     let mut report = Report::default();
     SolidCraftWriter::new()
         .verification(Verification::With(cli.clone()))
-        .write(&moved_part(wrong), &mut bytes, &mut report)
+        .write(&model, &mut bytes, &mut report)
         .unwrap();
     assert_eq!(
         report
