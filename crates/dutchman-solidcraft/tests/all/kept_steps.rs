@@ -15,9 +15,9 @@ use serde_json::{json, Value};
 use zip::ZipArchive;
 use FeatureStatus::{Blocked, Mapped};
 
-const SCOPE: &str = "test:design:product-definition#1";
+pub(crate) const SCOPE: &str = "test:design:product-definition#1";
 
-fn feature_id(n: usize) -> String {
+pub(crate) fn feature_id(n: usize) -> String {
     format!("test:design:feature#{n}")
 }
 
@@ -49,7 +49,7 @@ fn part(cuts: &[bool], state: bool) -> Model {
     fill_part(model, cuts, state)
 }
 
-fn synthetic_part() -> Model {
+pub(crate) fn synthetic_part() -> Model {
     let model = Model {
         ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
         fidelity: None,
@@ -65,8 +65,6 @@ fn synthetic_part() -> Model {
     };
     fill_part(model, &[false], false)
 }
-
-mod moved_bodies;
 
 fn fill_part(mut model: Model, cuts: &[bool], state: bool) -> Model {
     let cube = cadmpeg_ir::examples::unit_cube().unwrap();

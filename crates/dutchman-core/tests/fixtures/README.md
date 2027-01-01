@@ -837,7 +837,7 @@ shells. No CAD file or geometry from an example or private design is copied. The
 CLI, and SolidCraft tests use this generator for source-kind reporting and repeated,
 translated, and rotated assembly placements.
 
-- `dutchman-solidcraft/tests/all/kept_steps/moved_bodies.rs` builds a 10 mm cube and its
+- `dutchman-solidcraft/tests/all/assembly/moved_bodies.rs` builds a 10 mm cube and its
   sliced extrude history in code, using cadmpeg's example cube. A quarter turn
   about Z followed by a (30, 30, 0) mm shift puts its center at (25, 35, 5) mm.
   Its volume is 1000 mm³. The matching history keeps the extrude editable; a

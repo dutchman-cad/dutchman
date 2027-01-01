@@ -3,8 +3,8 @@
 #![allow(clippy::disallowed_methods)]
 
 use super::*;
-use dutchman_solidcraft::{Verification, CLI_ENV};
-use std::path::PathBuf;
+use crate::kept_steps::{feature_id, synthetic_part, SCOPE};
+use std::sync::Arc;
 
 // The slice's stored body is a 10 mm cube at [20, 30, 0]. The source sketch was
 // at the origin; its map is a quarter turn about Z followed by [30, 30, 0].
@@ -38,7 +38,7 @@ fn moved_part(wrong: bool) -> Model {
             _ => {}
         }
     }
-    let mut model = super::synthetic_part();
+    let mut model = synthetic_part();
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     dutchman_core::state_parts::unshare(&mut wire);
     shift(&mut wire["geometry"]);
@@ -123,7 +123,7 @@ fn check(wrong: bool) {
         !wrong,
         "{doc}"
     );
-    let bodies = crate::assembly::evaluate(&cli, &bytes);
+    let bodies = evaluate(&cli, &bytes);
     assert_eq!(bodies.len(), 1, "{bodies:?}");
     let body = &bodies[0];
     assert!((body["volume_mm3"].as_f64().unwrap() - 1000.0).abs() < 1e-3);

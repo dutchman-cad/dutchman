@@ -17,6 +17,8 @@ use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
 use zip::ZipArchive;
 
+mod moved_bodies;
+
 fn placed_twice() -> Model {
     let part = read(
         Format::InventorPart,
