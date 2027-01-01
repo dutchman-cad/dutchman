@@ -1,5 +1,6 @@
 //! One shared row index for component extraction. The index borrows every row: geometry from
-//! the document's JSON view, history from the projection kept with the model.
+//! the document's JSON view, where surfaces and curves state only what they name, and history
+//! from the projection kept with the model.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,7 +49,7 @@ impl Source {
     pub fn of(ir: &ModelIr) -> Result<(Self, Value), String> {
         let history = ir.keep_history();
         // The history rows stay out of the view, so that they are not copied into it.
-        let view = crate::ir_wire::without_states(ir, None).map_err(|err| err.to_string())?;
+        let view = crate::ir_wire::for_parts(ir).map_err(|err| err.to_string())?;
         let Value::Object(mut fields) = view else {
             return Err("the document is malformed".to_owned());
         };
@@ -179,6 +180,11 @@ pub(super) struct Refused {
     pub why: String,
 }
 
+/// Texts about components, each with the id of the component's definition, or an empty one for the
+/// design's own bodies. The report names the component: a job on another thread does not have the
+/// name yet.
+pub(super) type Notes = std::sync::Mutex<BTreeSet<(String, String)>>;
+
 pub(super) struct Index<'a> {
     names_only: bool,
     pub document: &'a Value,
@@ -202,9 +208,9 @@ pub(super) struct Index<'a> {
     /// What the references of the design's steps are looked up in, read when a slice asks.
     lookup: std::sync::OnceLock<Result<super::foreign::Lookup, String>>,
     /// What the report says of sketches taken over from another component.
-    pub notes: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    pub notes: Notes,
     /// What the report says of planes of other components whose place is not certain.
-    pub unsure: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    pub unsure: Notes,
     /// The components whose history could not be sliced out and which came across as geometry
     /// alone, each with why. Slicing runs on several threads, so the list is shared.
     pub refused: std::sync::Mutex<Vec<Refused>>,

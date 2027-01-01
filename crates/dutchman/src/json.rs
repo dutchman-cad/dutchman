@@ -3075,6 +3075,7 @@ mod tests {
             (Some("0.76.0"), "current", None),
             (Some("0.77.0"), "current", None),
             (Some("0.78.0"), "current", None),
+            (Some("0.79.0"), "current", None),
             (Some("0.17.9"), "too_old", Some(old_17.as_str())),
             (Some("0.18.1"), "too_old", Some(old_18.as_str())),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
@@ -4269,7 +4270,7 @@ mod compact_loss_tests {
             },
         ]));
         let writer = dutchman_solidcraft::SolidCraftWriter::new();
-        let parts = writer.verdicts(&root);
+        let parts = writer.verdicts(&root, &Report::default());
         let report = contents(&path, &Report::default(), &parts, "0.43.0", Some((2, 2)));
         assert_eq!(report["bodies"]["count"], 2);
         assert_eq!(report["features"]["count"], 4);

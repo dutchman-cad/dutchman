@@ -126,6 +126,35 @@ macro_rules! topology_arenas {
             Ok(())
         }
 
+        /// The JSON of `topology`, with the rows of [`CARRIERS`] reduced to what names something.
+        /// One row at a time is ever whole.
+        pub(crate) fn references(
+            topology: &Topology,
+        ) -> Result<serde_json::Value, serde_json::Error> {
+            let mut arenas = serde_json::to_value(Topology {
+                $($field: Vec::new()),*
+            })?;
+            if let Some(arenas) = arenas.as_object_mut() {
+                $(if !topology.$field.is_empty() {
+                    let name = stringify!($field);
+                    let carrier = CARRIERS.contains(&name);
+                    let rows: Result<Vec<_>, serde_json::Error> = topology
+                        .$field
+                        .iter()
+                        .map(|row| {
+                            let mut row = serde_json::to_value(row)?;
+                            if carrier {
+                                keep_names(&mut row);
+                            }
+                            Ok(row)
+                        })
+                        .collect();
+                    arenas.insert(name.to_owned(), serde_json::Value::Array(rows?));
+                })*
+            }
+            Ok(arenas)
+        }
+
         /// `under` with the records of `over` added, each in place of its own earlier version.
         /// The arenas come out sorted by identity, as a stored state holds them.
         pub(crate) fn overlay(under: &mut Topology, over: Topology) {
@@ -151,6 +180,33 @@ topology_arenas!(
     procedural_surfaces,
     procedural_curves,
 );
+
+/// The arenas whose rows are mostly coordinates.
+const CARRIERS: [&str; 6] = [
+    "surfaces",
+    "curves",
+    "subds",
+    "pcurves",
+    "procedural_surfaces",
+    "procedural_curves",
+];
+
+/// Takes everything out of `value` that holds no text, and says whether anything is left.
+fn keep_names(value: &mut serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(_) => true,
+        serde_json::Value::Array(values) => {
+            values.retain_mut(keep_names);
+            values.shrink_to_fit();
+            !values.is_empty()
+        }
+        serde_json::Value::Object(values) => {
+            values.retain(|_, value| keep_names(value));
+            !values.is_empty()
+        }
+        _ => false,
+    }
+}
 
 /// Every text `value` holds.
 pub(crate) fn texts(value: serde_json::Value, found: &mut Vec<String>) {
@@ -390,7 +446,39 @@ model_arenas!(
 
 #[cfg(test)]
 mod tests {
+    use super::{references, texts, CARRIERS};
     use cadmpeg_ir::document::{ArenaHome, ArenaName};
+
+    #[test]
+    fn surfaces_and_curves_keep_only_their_names_and_the_rest_keeps_all() {
+        let geometry = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+        let whole = serde_json::to_value(&geometry).unwrap();
+        let reduced = references(&geometry).unwrap();
+        let (whole, reduced) = (whole.as_object().unwrap(), reduced.as_object().unwrap());
+        assert!(!geometry.surfaces.is_empty() && !geometry.curves.is_empty());
+        assert!(whole.keys().eq(reduced.keys()));
+        for (arena, rows) in whole {
+            let left = &reduced[arena];
+            if !CARRIERS.contains(&arena.as_str()) {
+                assert_eq!(left, rows, "{arena}");
+                continue;
+            }
+            let (mut before, mut after) = (Vec::new(), Vec::new());
+            texts(rows.clone(), &mut before);
+            texts(left.clone(), &mut after);
+            assert_eq!(after, before, "{arena}");
+            assert!(!holds_number(left), "{arena}: {left}");
+        }
+    }
+
+    fn holds_number(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Number(_) => true,
+            serde_json::Value::Array(values) => values.iter().any(holds_number),
+            serde_json::Value::Object(values) => values.values().any(holds_number),
+            _ => false,
+        }
+    }
 
     /// Non-exhaustive design records still require selecting every registered arena.
     #[test]

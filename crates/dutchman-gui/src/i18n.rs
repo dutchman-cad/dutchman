@@ -116,6 +116,8 @@ texts! {
     PlainNote40 => "result.note_40",
     PlainNote41 => "result.note_41",
     PlainNote42 => "result.note_42",
+    PlainNote43 => "result.note_43",
+    PlainNote44 => "result.note_44",
     ResultReportFile => "result.reportfile",
     ResultJoinTitle => "result.jointitle",
     ResultJoinButton => "result.joinbutton",
@@ -1760,6 +1762,14 @@ pub(crate) fn result_text(source: &str) -> String {
 }
 
 fn result_text_in(locale: Locale, source: &str) -> String {
+    for id in [Text::PlainNote43, Text::PlainNote44] {
+        if let Some(subject) = source
+            .strip_suffix(text(Locale::En, id))
+            .and_then(|prefix| prefix.strip_suffix(": "))
+        {
+            return std::format!("{subject}: {}", text(locale, id));
+        }
+    }
     for (prefix, suffix, id, arg) in [
         (
             "Paste the message. Dutchy replies with a private upload link (up to ",
@@ -2104,6 +2114,8 @@ fn board_text_in(locale: Locale, source: &str) -> String {
         Text::PlainNote40,
         Text::PlainNote41,
         Text::PlainNote42,
+        Text::PlainNote43,
+        Text::PlainNote44,
         Text::ResultReportFile,
         Text::ResultJoinTitle,
         Text::ResultJoinButton,
@@ -2210,6 +2222,20 @@ mod tests {
             ),
             format(Locale::De, Text::ResultDmLink, &[("limit", "300 MB")])
         );
+    }
+
+    #[test]
+    fn hollow_notes_translate_the_sentence_and_keep_the_body_name() {
+        for id in [super::Text::PlainNote43, super::Text::PlainNote44] {
+            let source = format!(
+                "body Housing in part Block: {}",
+                super::text(super::Locale::En, id)
+            );
+            let german = super::result_text_in(super::Locale::De, &source);
+            assert!(german.starts_with("body Housing in part Block: "));
+            assert!(german.ends_with(super::text(super::Locale::De, id)));
+            assert_ne!(german, source);
+        }
     }
 
     #[test]

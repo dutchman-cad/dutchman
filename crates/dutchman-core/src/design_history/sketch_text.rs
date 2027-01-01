@@ -129,7 +129,104 @@ pub(super) fn numbers(design: &Value) -> BTreeMap<&str, Option<f64>> {
     out
 }
 
+/// A text in a frame, the directions taken along the text and square to it.
+struct Framed {
+    at: [f64; 2],
+    /// Why it can stand a little elsewhere.
+    unsure: &'static str,
+}
+
+impl Framed {
+    /// The place of a text with this `content` and capitals of `height` in the box from `low` to
+    /// `high`. Fusion puts the baseline on the lower side, the top of the capitals on the upper
+    /// one, or the band between the two in the middle, and leaves no margin. Sideways it aligns
+    /// the ink of the letters, and the writer only knows their widths with the space around them.
+    /// That was measured on bodies that Fusion made from texts of one line.
+    fn new(content: &Value, letters: &str, height: f64, [low, high]: [[f64; 2]; 2]) -> Self {
+        let side = |key: &str| content.get(key).and_then(kind);
+        let ([left, lower], [right, upper]) = (low, high);
+        let (along, known) = match side("horizontal") {
+            None | Some("start") => (left, true),
+            Some("center") => (f64::midpoint(left, right), true),
+            Some("end") => (right, true),
+            _ => (left, false),
+        };
+        let (up, sure) = match side("vertical") {
+            Some("start") => (lower, true),
+            Some("center") => (f64::midpoint(lower, upper), true),
+            Some("end") => (upper - height, true),
+            _ => (lower, false),
+        };
+        let unsure = if !known || !sure {
+            "its alignment in its frame is not certain, so it can sit differently"
+        } else if letters.contains(['\n', '\r']) {
+            "its lines can sit differently in its frame"
+        } else {
+            "the space beside its first and last letters counts for its place in its frame, so it \
+             can sit slightly to the side"
+        };
+        Self {
+            at: [along, up],
+            unsure,
+        }
+    }
+
+    /// That place in the sketch.
+    fn position(&self, rotation: f64) -> Value {
+        let (sin, cos) = rotation.sin_cos();
+        let [along, up] = self.at;
+        json!({"u": along * cos - up * sin, "v": along * sin + up * cos})
+    }
+}
+
+/// How far (mm) the sides of a frame may be off a rectangle along its text.
+const FRAME_OFF: f64 = 1e-6;
+
 impl Sketches<'_> {
+    /// The box that the four sides `frame` of a text form, as its low and high corners along the
+    /// text, which runs at `rotation`, and square to it. `None` when they are no such rectangle.
+    fn frame_box(&self, frame: &Value, sketch: &str, rotation: f64) -> Option<[[f64; 2]; 2]> {
+        let sides = frame.as_array().filter(|sides| sides.len() == 4)?;
+        let (sin, cos) = rotation.sin_cos();
+        let corner = |line: &Value, end: &str| -> Option<[f64; 2]> {
+            let at = line.get(end)?;
+            let (u, v) = (at.get("u")?.as_f64()?, at.get("v")?.as_f64()?);
+            let turned = [u * cos + v * sin, v * cos - u * sin];
+            turned.iter().all(|at| at.is_finite()).then_some(turned)
+        };
+        let mut lines = Vec::with_capacity(4);
+        for side in sides {
+            let id = side.as_str()?;
+            let members = self.members(sketch).iter();
+            let mut found = members.filter(|entity| text(entity, "id") == Some(id));
+            let line = solved(found.next()?).filter(|curve| kind(curve) == Some("line"))?;
+            let line = payload(line);
+            lines.push([corner(line, "start")?, corner(line, "end")?]);
+        }
+        let range = |of: fn(&[f64; 2]) -> f64| {
+            let all = lines.iter().flatten().map(of);
+            all.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), at| {
+                (low.min(at), high.max(at))
+            })
+        };
+        let (left, right) = range(|[u, _]| *u);
+        let (lower, upper) = range(|[_, v]| *v);
+        // Each side of the box is one of the lines, from corner to corner.
+        let near = |a: f64, b: f64| (a - b).abs() <= FRAME_OFF;
+        let joins = |[a, b]: [f64; 2], [c, d]: [f64; 2]| near(a, c) && near(b, d);
+        let drawn = |from: [f64; 2], to: [f64; 2]| {
+            lines.iter().any(|[start, end]| {
+                joins(*start, from) && joins(*end, to) || joins(*start, to) && joins(*end, from)
+            })
+        };
+        let whole = drawn([left, lower], [right, lower])
+            && drawn([right, lower], [right, upper])
+            && drawn([right, upper], [left, upper])
+            && drawn([left, upper], [left, lower]);
+        let open = right - left > FRAME_OFF && upper - lower > FRAME_OFF;
+        (whole && open).then_some([[left, lower], [right, upper]])
+    }
+
     fn dimension(&self, value: &Value) -> Option<f64> {
         match kind(value)? {
             "literal" => payload(value).as_f64().filter(|value| value.is_finite()),
@@ -194,9 +291,16 @@ impl Sketches<'_> {
         if stated.pointer("/layout/kind").and_then(Value::as_str) == Some("path") {
             return left_out("runs along a curve, which is not supported yet");
         }
-        let Some(anchor) = self.anchor(id, sketch) else {
+        let anchor = self.anchor(id, sketch);
+        let layout = stated.get("layout").filter(|layout| !layout.is_null());
+        let aligned = ["horizontal", "vertical"]
+            .iter()
+            .any(|key| content.get(key).is_some_and(|side| !side.is_null()));
+        // Without an alignment nothing says where in its frame the text stands, but its anchor does.
+        let frame = layout.filter(|layout| aligned && kind(layout) == Some("frame"));
+        if anchor.is_none() && frame.is_none() {
             return left_out("states no position");
-        };
+        }
         let Some(font) = named("font") else {
             return left_out("states no font");
         };
@@ -235,8 +339,28 @@ impl Sketches<'_> {
             };
             rotation = angle;
         }
+        // The sides of the frame it stands in decide its place, not the corner that anchors it.
+        let within = frame.and_then(|frame| {
+            let box_of = self.frame_box(payload(frame), sketch, rotation)?;
+            Some(Framed::new(content, letters, height, box_of))
+        });
+        let position = match &within {
+            Some(framed) => Some(framed.position(rotation)),
+            None => anchor,
+        };
+        let Some(position) = position else {
+            return left_out("stands in a frame that is not read as a rectangle along it");
+        };
+        if frame.is_some() {
+            let why = match &within {
+                None => "its frame is not read as a rectangle along it, so it can sit elsewhere",
+                Some(framed) => framed.unsure,
+            };
+            notes.push(why);
+            differs = differs.or(Some(why));
+        }
         let mut geometry = json!({"kind": "text", "text": letters, "font_family": family,
-            "height": height, "placement": {"anchor": anchor, "rotation": rotation}});
+            "height": height, "placement": {"anchor": position, "rotation": rotation}});
         let mut put = |key: &str, value: Value| {
             if let Some(fields) = geometry.as_object_mut() {
                 fields.insert(key.to_owned(), value);
@@ -300,6 +424,8 @@ impl Sketches<'_> {
         }
         let capitals = text(content, "vertical_box") == Some("cap_height");
         let side = match align("vertical") {
+            // The place in the frame already is that of the baseline, or of the middle.
+            stated if within.is_some() => (stated == Some("center")).then_some("middle"),
             None | Some("baseline") => None,
             Some("start") if capitals => None,
             Some("center") => Some("middle"),

@@ -7,17 +7,25 @@
 //! SolidCraft opens it as surfaces without a volume.
 //!
 //! A cavity lies within the exterior, so the exterior reaches at least as far as every other
-//! shell in all six directions. A shell that provably does not is a cavity. Only when that
-//! leaves exactly one shell is it moved to the front; otherwise the order stays as it was read.
+//! shell in all six directions. A shell that provably does not isn't the exterior. When that
+//! leaves exactly one shell, and the faces of every other one look into a cavity, it is moved to
+//! the front; otherwise the order stays as it was read. A shell too small to matter doesn't
+//! hold that up.
+//! The size of that one doesn't have to be known in full, as long as its known points already
+//! reach around every cavity.
+
+mod sides;
 
 use std::collections::{HashMap, HashSet};
 
 use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::geometry::{SolvedCurveGeometry as Curve, SolvedSurfaceGeometry as Surface};
-use cadmpeg_ir::ids::ShellId;
+use cadmpeg_ir::ids::{BodyId, ShellId};
 use cadmpeg_ir::math::{Point3, Vector3};
 use cadmpeg_ir::topology::{BodyKind, Edge, Face};
 use cadmpeg_ir::CadIr;
+
+use sides::{sides, Side};
 
 /// How much farther, in millimeters, another shell must reach before a shell is a cavity.
 const FARTHER_MM: f64 = 1e-3;
@@ -95,12 +103,34 @@ impl Extent {
         widen(&mut self.reached, span);
         widen(&mut self.within, span);
     }
+
+    /// The box that holds all of the shell, when there is one.
+    fn whole(&self) -> Option<Span> {
+        self.within.filter(|_| !self.unbounded)
+    }
 }
 
 /// The document with the exterior of each hollow solid first, or `None` when every one already
 /// has it there, or it can't be told.
 pub(super) fn first(ir: &CadIr) -> Option<CadIr> {
-    let moved = misplaced(&ir.geometry);
+    let mut moved = misplaced(&ir.geometry);
+    if moved.is_empty() {
+        return None;
+    }
+    let shells: Vec<ShellId> = moved
+        .iter()
+        .flat_map(|(_, shells)| shells)
+        .cloned()
+        .collect();
+    let sides = sides(ir, &shells);
+    moved.retain(|(_, shells)| {
+        shells.split_first().is_some_and(|(exterior, cavities)| {
+            sides.get(exterior) != Some(&Side::Cavity)
+                && cavities
+                    .iter()
+                    .all(|shell| matches!(sides.get(shell), Some(Side::Cavity | Side::Speck)))
+        })
+    });
     if moved.is_empty() {
         return None;
     }
@@ -111,7 +141,104 @@ pub(super) fn first(ir: &CadIr) -> Option<CadIr> {
     Some(ir)
 }
 
-/// The regions whose exterior is not their first shell, by position, with the shells in the
+/// Whether the shells in their written order describe hollows inside one solid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Inside {
+    Yes,
+    Unknown,
+    No,
+}
+
+/// Checks solid regions after exterior ordering. A box establishes containment only when the
+/// shell's own faces establish that it is a cavity, rather than another piece of material.
+/// Several regions of one body contribute its least certain answer.
+pub(super) fn inside(ir: &CadIr) -> HashMap<BodyId, Inside> {
+    let geometry = &ir.geometry;
+    let solids: HashSet<_> = geometry
+        .bodies
+        .iter()
+        .filter(|body| body.kind == BodyKind::Solid)
+        .map(|body| &body.id)
+        .collect();
+    let regions: Vec<_> = geometry
+        .regions
+        .iter()
+        .filter(|region| solids.contains(&region.body) && region.stated_shells().count() > 1)
+        .collect();
+    let shells: Vec<_> = regions
+        .iter()
+        .flat_map(|region| region.stated_shells())
+        .cloned()
+        .collect();
+    if shells.is_empty() {
+        return HashMap::new();
+    }
+    let extents = extents(geometry, shells.iter());
+    let sides = sides(ir, &shells);
+    let mut answers = HashMap::new();
+    for region in regions {
+        let shells: Vec<_> = region.stated_shells().collect();
+        let answer = contained(&shells, &extents, &sides);
+        let answer = if region.unstated.is_some() && answer == Inside::Yes {
+            Inside::Unknown
+        } else {
+            answer
+        };
+        answers
+            .entry(region.body.clone())
+            .and_modify(|known: &mut Inside| *known = (*known).max(answer))
+            .or_insert(answer);
+    }
+    answers
+}
+
+fn contained(
+    shells: &[&ShellId],
+    extents: &HashMap<&ShellId, Extent>,
+    sides: &HashMap<ShellId, Side>,
+) -> Inside {
+    let Some((first, later)) = shells.split_first() else {
+        return Inside::Unknown;
+    };
+    if sides.get(*first) == Some(&Side::Cavity)
+        || later
+            .iter()
+            .any(|shell| sides.get(*shell) == Some(&Side::Material))
+    {
+        return Inside::No;
+    }
+    let outer = extents.get(first).copied().unwrap_or_default();
+    let mut answer = Inside::Yes;
+    for shell in later {
+        // Too small to change the volume or the mass, wherever it lies.
+        if sides.get(*shell) == Some(&Side::Speck) {
+            continue;
+        }
+        let inner = extents.get(shell).copied().unwrap_or_default();
+        // A known point outside a box holding the whole exterior proves a hollow misplaced.
+        // This also catches a later shell that clearly encloses the first one's box.
+        if outer
+            .whole()
+            .zip(inner.reached)
+            .is_some_and(|(outer, inner)| inner.passes(&outer))
+        {
+            return Inside::No;
+        }
+        // A face's upper bound alone cannot prove it sticks out. Conversely, containment
+        // needs a bound on every part of the cavity, including curved faces and spline poles.
+        if sides.get(*shell) != Some(&Side::Cavity)
+            || !outer
+                .reached
+                .zip(inner.whole())
+                .is_some_and(|(outer, inner)| !inner.passes(&outer))
+        {
+            answer = Inside::Unknown;
+        }
+    }
+    answer
+}
+
+/// The regions whose exterior, by its size, is not their first shell, by position, with the shells in the
 /// order they should have. The cavities keep theirs.
 fn misplaced(geometry: &Topology) -> Vec<(usize, Vec<ShellId>)> {
     let solids: HashSet<_> = geometry
@@ -153,7 +280,8 @@ fn misplaced(geometry: &Topology) -> Vec<(usize, Vec<ShellId>)> {
         .collect()
 }
 
-/// The one shell that no other is known to pass.
+/// The one shell that no other is known to pass. When its own size isn't known in full, the
+/// points it is known to have must reach around all the others.
 fn exterior(shells: &[Extent]) -> Option<usize> {
     let mut all: Option<Span> = None;
     for shell in shells {
@@ -164,13 +292,27 @@ fn exterior(shells: &[Extent]) -> Option<usize> {
     let all = all?;
     let mut left = None;
     for (at, shell) in shells.iter().enumerate() {
-        let within = shell.within.filter(|_| !shell.unbounded)?;
-        // What a shell reaches is within its own box, so only another one can pass it.
-        if !all.passes(&within) && left.replace(at).is_some() {
+        // What a shell reaches is within its own box, so only another one can pass it. A shell
+        // without a box can't be shown to be smaller.
+        let cavity = shell.whole().is_some_and(|within| all.passes(&within));
+        if !cavity && left.replace(at).is_some() {
             return None;
         }
     }
-    left
+    let left = left?;
+    let exterior = shells.get(left)?;
+    if exterior.whole().is_none() {
+        let reached = exterior.reached?;
+        let around = shells
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| *at != left)
+            .all(|(_, shell)| shell.whole().is_some_and(|within| !within.passes(&reached)));
+        if !around {
+            return None;
+        }
+    }
+    Some(left)
 }
 
 /// How far each of `shells` reaches.

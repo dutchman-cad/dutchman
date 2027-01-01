@@ -845,6 +845,7 @@ mod history_tests {
             next_id: 3,
             pattern_replay_required: false,
             topological_replay_required: false,
+            offset_cylinders: Vec::new(),
             tool_imports: Default::default(),
             consumed: Default::default(),
             native_loft_replay_required: false,
@@ -878,6 +879,7 @@ mod history_tests {
             measured: Default::default(),
             growth: Vec::new(),
             marker: None,
+            stored_side: None,
             end_row: None,
             switched_off: false,
             last_builder: None,
@@ -1227,7 +1229,7 @@ mod history_tests {
             "0.53.0", "0.54.0", "0.55.0", "0.56.0", "0.57.0", "0.58.0", "0.59.0", "0.60.0",
             "0.61.0", "0.62.0", "0.63.0", "0.64.0", "0.65.0", "0.66.0", "0.67.0", "0.68.0",
             "0.69.0", "0.70.0", "0.71.0", "0.72.0", "0.73.0", "0.74.0", "0.75.0", "0.76.0",
-            "0.77.0", "0.78.0",
+            "0.77.0", "0.78.0", "0.79.0",
         ] {
             let version = target.parse().unwrap();
             for live in [
@@ -1282,6 +1284,7 @@ mod history_tests {
                         | "0.76.0"
                         | "0.77.0"
                         | "0.78.0"
+                        | "0.79.0"
                 ) {
                     assert_eq!(
                         doc,

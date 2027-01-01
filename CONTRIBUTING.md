@@ -136,6 +136,26 @@ The combined build needs the desktop app's platform dependencies. Its
 See [Building and packaging](docs/install.md#building-and-packaging) for dispatch names.
 Keep argument parsing in the library entry points so both kinds of executable behave alike.
 
+Documentation examples and skill option scopes are checked against clap's command tree.
+The guide checker checks command names in prose and code; the example parser checks complete
+commands in CLI help and shell blocks in `docs/command-line.md`. Linux integration tests use
+real stderr terminals to check the progress line. Web tests compare routes with `docs/web.md`.
+
+The Python script tests compare the environment variables the programs read with the table in
+`docs/command-line.md`, and require portable example and test paths. A variable that only tests
+or builds use goes into `INTERNAL` in `scripts/tests/test_environment_docs.py` instead. They also
+check external links in `README.md` and `docs/`
+offline: use HTTPS, remove `utm_*` query parameters, and review new public hosts in
+`scripts/tests/test_external_doc_links.py`. Loopback services and reserved example domains
+are allowed. Run these checks with the script tests below.
+
+Skill paragraphs mentioning long CLI options carry a hidden `cli-options` comment.
+Name the clap command path (`root`, `convert`, or `onshape fetch`); separate commands
+with ` | ` when every option applies to each. For mixed paragraphs, use groups such
+as `convert: part,json; diagnose: out,json`. Every mentioned option must be covered.
+Options belonging to SolidCraft or the electronics module use the explicit
+`external:solidcraft-cli` or `external:electronics-module` scopes.
+
 The offline help-link check (`python3 scripts/check-help-links.py`) checks docs paths
 and heading anchors in help annotations, message strings, and web templates against
 `docs/`. The CLI integration test also checks strings in the built executable. Run

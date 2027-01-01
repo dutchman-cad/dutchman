@@ -696,7 +696,7 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
 pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 
 /// The newest minor known at build time. Patch releases need no constant update.
-pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 78];
+pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 79];
 
 /// The minor targeted when no CLI or explicit target says otherwise.
 pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 69];
@@ -732,6 +732,8 @@ pub enum VersionGate {
     SketchCircleDistance,
     /// Planar face translation and rotation with a replay proof.
     TransformFace,
+    /// Offset Face of whole cylinders, proven on the replay before it.
+    OffsetCylinders,
     /// Linked Insert Design with cached bodies and a source file.
     LinkedDesign,
     /// Thin walls verified against the current SolidCraft document format.
@@ -761,6 +763,10 @@ pub enum VersionGate {
     /// Fillets and chamfers that blend only their listed edges (`tangent_chain: false`). Only
     /// Onshape and refused Solid Edge blends need it, so it does not count towards an installed release's history notice.
     BlendListedEdges,
+    /// What a fillet does at the far edge of a face narrower than its round (`overflow`).
+    /// SolidCraft has had the field since 0.62.0; the gate starts at the default target, which is
+    /// inside the support window. Older targets leave it out, as before.
+    FilletOverflow,
     /// Fillets with a setback on each face (`type: two_distance`). New work targets SolidCraft 0.68
     /// and newer; older targets retain the original geometry.
     TwoDistanceFillet,
@@ -905,6 +911,7 @@ impl VersionGate {
             Self::PathSquareCoil => SolidCraftVersion::V0_69_0,
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
+            Self::OffsetCylinders => SolidCraftVersion::V0_69_0,
             Self::MoveBody => SolidCraftVersion::V0_45_0,
             Self::Draft => SolidCraftVersion::V0_46_1,
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
@@ -955,6 +962,7 @@ impl VersionGate {
             | Self::MeasuredDimension
             | Self::FlangeSetback
             | Self::SketchCircleDistance
+            | Self::FilletOverflow
             | Self::MiteredFlangeCorner => SolidCraftVersion::V0_69_0,
             Self::Emboss => SolidCraftVersion::V0_69_0,
         }
@@ -3334,6 +3342,9 @@ pub(crate) struct Opened {
     /// The faces of the bodies that are open surfaces (neither closed nor with a volume);
     /// `None` when SolidCraft doesn't count them for every such body.
     pub open_faces: Option<u64>,
+    /// Those bodies' faces before merging, and their area; `None` when one has a face that isn't
+    /// flat, or SolidCraft doesn't say.
+    pub open_flat: Option<crate::missing::flat::Opened>,
     /// The bodies with faces that SolidCraft measured and calls open.
     pub open_surfaces: u64,
     /// The names of the bodies without a finite, positive volume, and whether SolidCraft calls
@@ -3402,6 +3413,7 @@ impl Opened {
             faces: Some(0),
             kernel_faces: Some(0),
             open_faces: Some(0),
+            open_flat: Some(Default::default()),
             omitted: eval.warnings.iter().any(|warning| omits_faces(warning)),
             refused: eval
                 .warnings
@@ -3442,6 +3454,12 @@ impl Opened {
                     .open_faces
                     .zip(body.faces)
                     .map(|(all, faces)| all.saturating_add(faces));
+                opened.open_flat = opened.open_flat.zip(body.flat).map(|(all, body)| {
+                    crate::missing::flat::Opened {
+                        held: all.held.saturating_add(body.held),
+                        area: all.area + body.area,
+                    }
+                });
             }
             opened.faces = opened
                 .faces
@@ -3854,6 +3872,8 @@ struct Measured {
     /// How many faces its shape has before SolidCraft merges those that share a surface, when it
     /// says.
     kernel_faces: Option<u64>,
+    /// Its faces before merging and its area, when SolidCraft calls every face flat.
+    flat: Option<crate::missing::flat::Opened>,
     /// Its area, when SolidCraft gives it.
     area: Option<f64>,
     /// The diagonal of its box, when SolidCraft gives it.
@@ -4890,6 +4910,16 @@ fn parse(value: &Value) -> Result<Eval, String> {
                 closed: body.get("closed").and_then(Value::as_bool),
                 faces: body.get("faces").and_then(Value::as_u64),
                 kernel_faces: body.pointer("/kernel/faces").and_then(Value::as_u64),
+                flat: body
+                    .get("face_types")
+                    .and_then(Value::as_object)
+                    .filter(|types| !types.is_empty() && types.keys().all(|kind| kind == "plane"))
+                    .and_then(|_| {
+                        Some(crate::missing::flat::Opened {
+                            held: body.pointer("/kernel/faces")?.as_u64()?,
+                            area: body.get("area_mm2")?.as_f64()?,
+                        })
+                    }),
                 area: body.get("area_mm2").and_then(Value::as_f64),
                 size: size.filter(|size| size.is_finite()),
                 center,
@@ -5750,6 +5780,7 @@ mod tests {
                 closed: None,
                 faces: None,
                 kernel_faces: None,
+                flat: None,
                 area: None,
                 size: None,
                 center: None,
@@ -5766,6 +5797,7 @@ mod tests {
             closed: None,
             faces: None,
             kernel_faces: None,
+            flat: None,
             area: Some(area),
             size: Some(size),
             center: None,
@@ -7128,6 +7160,7 @@ mod cli_tests {
                 faces: Some(15),
                 kernel_faces: None,
                 open_faces: Some(5),
+                open_flat: None,
                 open_surfaces: 1,
                 without_volume: vec![("Skin".to_owned(), true), (String::new(), false)],
                 volume: 1000.0,
@@ -7184,6 +7217,29 @@ mod cli_tests {
             split(serde_json::json!({"volume_mm3": 1.0, "faces": 6})),
             None
         );
+        // Faces and area of open surfaces count together only when all their faces are flat.
+        let flat = |types: serde_json::Value| {
+            let open = |types| {
+                serde_json::json!({"volume_mm3": null, "closed": false, "faces": 47,
+                    "face_types": types, "area_mm2": 30.0, "kernel": {"faces": 52, "shells": 1}})
+            };
+            let eval = parse(&serde_json::json!({"bodies": [
+                {"volume_mm3": 1.0, "closed": true, "faces": 6, "area_mm2": 6.0},
+                open(serde_json::json!({"plane": 47})),
+                open(types),
+            ]}))
+            .unwrap();
+            super::Opened::of(&eval).open_flat
+        };
+        assert_eq!(
+            flat(serde_json::json!({"plane": 47})),
+            Some(crate::missing::flat::Opened {
+                held: 104,
+                area: 60.0,
+            })
+        );
+        assert_eq!(flat(serde_json::json!({"plane": 46, "cylinder": 1})), None);
+        assert_eq!(flat(serde_json::Value::Null), None);
     }
 
     #[test]
@@ -7225,7 +7281,7 @@ mod cli_tests {
     #[test]
     fn target_window_bounds_and_default_are_consistent() {
         assert_eq!(WINDOW_OLDEST, [0, 69, 0]);
-        assert_eq!(NEWEST_SOLIDCRAFT, [0, 78]);
+        assert_eq!(NEWEST_SOLIDCRAFT, [0, 79]);
         assert_eq!(OLDEST_SOLIDCRAFT, [0, 18, 2]);
         assert!(OLDEST_SOLIDCRAFT <= WINDOW_OLDEST);
         assert!(SolidCraftVersion(WINDOW_OLDEST) <= SolidCraftVersion::default());
@@ -7581,6 +7637,7 @@ mod version_tests {
         assert!(target_version_notice(target, "0.76.0").is_none());
         assert!(target_version_notice(target, "0.77.0").is_none());
         assert!(target_version_notice(target, "0.78.0").is_none());
+        assert!(target_version_notice(target, "0.79.0").is_none());
         assert!(target_version_notice(target, "0.18.1").is_none());
         assert!(target_version_notice("0.61.0".parse().unwrap(), "0.60")
             .unwrap()
@@ -8337,6 +8394,7 @@ mod version_tests {
             VersionGate::SlantedPlaneExtent,
             VersionGate::FlangeMaterialOutside,
             VersionGate::DatumPointedHoleEnd,
+            VersionGate::FilletOverflow,
         ] {
             assert!(!gate.supported(older));
             assert!(gate.supported(SolidCraftVersion::V0_69_0));
@@ -8660,6 +8718,58 @@ mod version_tests {
     }
 
     #[test]
+    fn target_079_keeps_078_writer_capabilities() {
+        // The 0.79 release notes require no change to our written commands.
+        let target: SolidCraftVersion = "0.79.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.78.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::HistoricalProfileRecovery,
+            VersionGate::MultiSideTaper,
+            VersionGate::SplitTwoSidedExtrude,
+            VersionGate::MoveBody,
+            VersionGate::Draft,
+            VersionGate::PinchedRegion,
+            VersionGate::TransformFace,
+            VersionGate::LinkedDesign,
+            VersionGate::ThinExtrude,
+            VersionGate::TopologicalEdges,
+            VersionGate::EntryRecessTip,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::ConePrimitive,
+            VersionGate::HoleThreadDepth,
+            VersionGate::HoleThreadClass,
+            VersionGate::BlendListedEdges,
+            VersionGate::TwoDistanceFillet,
+            VersionGate::SquareFaceChamfer,
+            VersionGate::SignedRevolve,
+            VersionGate::SlantedFaceExtent,
+            VersionGate::CircularFaceExtent,
+            VersionGate::CurvedTerminalFace,
+            VersionGate::CylindricalTerminalFace,
+            VersionGate::RemoveBody,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::SplitFaceHistory,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::SpatialHoleLocations,
+            VersionGate::HoleSketchPointSide,
+            VersionGate::DirectedThroughHoleSide,
+            VersionGate::UnifiedThread,
+            VersionGate::WorkPlaneExtent,
+            VersionGate::CornerJoin,
+            VersionGate::HollowCoil,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
         let [major, minor] = NEWEST_SOLIDCRAFT;
         let newer = format!("{major}.{}.0", minor + 1);
@@ -8766,6 +8876,9 @@ mod version_tests {
             ("0.78.0", "current"),
             ("0.78.1", "current"),
             ("0.78.9", "current"),
+            ("0.79.0", "current"),
+            ("0.79.1", "current"),
+            ("0.79.9", "current"),
             (newer.as_str(), "newer"),
             ("0.17.99", "too_old"),
         ] {

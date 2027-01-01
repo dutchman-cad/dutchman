@@ -115,8 +115,9 @@ subset is imported.
 
 A solid with cavities is imported as one solid. Its outer shell is written first, wherever
 the source stores it: a shell is taken as a cavity only when another shell of the solid
-provably reaches farther. When the shapes don't settle which shell is the outer one, the
-stored order is kept. A sheet body in the same Base Feature stays a surface, and is not
+provably reaches farther and its own faces look into it. A second piece in the bend of an
+angled part is therefore not taken for a cavity. When the shapes don't settle which shell is
+the outer one, the stored order is kept. A sheet body in the same Base Feature stays a surface, and is not
 expected to have a volume.
 
 - When every feature in a design's history maps onto SolidCraft, the SolidCraft design keeps
@@ -166,7 +167,13 @@ expected to have a volume.
     share names neither, and the history stops there. Circular trims
     use interior candidates with clearance from both outer boundaries and holes, accounting
     for the exact curves beyond their sampled chords. Older targets keep the previous
-    point-only representation. SolidCraft 0.52 or newer also supports translation and rotation
+    point-only representation. SolidCraft 0.69 or newer also offsets whole
+    cylindrical faces, when the replayed input body has exactly those cylinders; this needs
+    `solidcraft-cli`, and a partial cylinder or any other curved face stays refused. Which way the
+    distance runs shows only in the result, so a history that stops at a later step, or whose result
+    differs, keeps such an offset only where a state the source stores confirms it, and otherwise
+    stops before it.
+    SolidCraft 0.52 or newer also supports translation and rotation
     of one planar or whole cylindrical face as Transform Face, when cadmpeg resolves the direction and distance
     or the axis, pivot, and angle. Its complete boundary must match exactly one face on the
     replayed input body. This needs `solidcraft-cli`. Older targets keep the existing motion
@@ -607,6 +614,13 @@ FreeCAD signed horizontal and vertical sketch distances convert to positive dime
 magnitudes at their solved positions. Their signed parameters and expressions remain
 available; a dependent magnitude parameter drives each negative distance in SolidCraft.
 
+When a round is wider than the face beside its edge, SolidCraft can run it on past that face
+(`overflow: "roll_past"`) or end it on the face's far edge (`overflow: "keep_edges"`). Every
+fillet written for SolidCraft 0.69 or newer, of any style and from any format, says `roll_past`,
+which is how SolidCraft built a fillet without the field until now. SolidCraft plans to read such
+a fillet as `keep_edges` from 2027-01-10, which would change the shape of a design that leaves
+the field out. Older targets get no field, as before.
+
 Constant-radius fillets and equal-setback chamfers keep editable history when their own
 feature input topology supplies edge midpoints, tangents, and endpoints, and each midpoint
 can be proven to pick exactly one edge of the pre-feature body, whatever history builds it.
@@ -655,11 +669,15 @@ newer, a plane square to its axis and a coaxial cylinder of its radius; at a str
 chamfer that also runs along a curve, or of one beside a curve,
 on 0.46.1 or newer, two square planes, with every edge SolidCraft's tangent chain carries the chamfer on to square too (older targets name the release); as SolidCraft's replay reports them. Unequal distances and other angles
 map on straight edges when the source's final body still has the chamfer's face: the face order
-that puts it there, between that face's own boundary edges along the input edge, is taken. On a
+that puts it there, between that face's own boundary edges along the input edge, is taken. Where the
+final body shows neither order, a later step may have changed it: the state a Fusion design stores
+just after the chamfer is looked at instead, unless the reader inferred it, it rests on a stale state,
+another state claims the same position, or a body in it is placed by a transform of its own. The
+final body decides wherever it shows an order. On a
 full circle between such a plane and cylinder, the order is taken that puts both of the
 chamfer's edges on circles of the source's final body. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
-face (the one facing up most) would put the cut elsewhere on that body. A chamfer face the final body lost, an edge whose faces SolidCraft
+face (the one facing up most) would put the cut elsewhere on that body. A chamfer face that neither the final body nor such a state has, or has both ways round, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
 cutting it elsewhere either way round are refused, saying which. A chamfer whose distances
 offset the faces (Onshape's offset distance) cuts differently from SolidCraft's, which run along
@@ -1881,10 +1899,10 @@ where the two touch in the source to within 0.001 mm or share an end point, for 
 target, and name the ones left out. An Extrude cut that misses one of its target bodies
 now says so.
 
-For SolidCraft 0.78 targets, we keep design format 23, the 0.18.2 floor, and every
+For SolidCraft 0.78 and 0.79 targets, we keep design format 23, the 0.18.2 floor, and every
 existing writer gate. SolidCraft 0.78 can refuse a Fillet or Chamfer that earlier versions
-built at the wrong size, so a step like that can stop there. The history check then names
-the step.
+built at the wrong size, and 0.79 also an Offset Face that would cut the crest off a spline
+wall, so a step like that can stop there. The history check then names the step.
 
 The default target moved from SolidCraft 0.60 to 0.69 when 0.60 left the 14-day window.
 No existing threshold moved. The found version is capped at the default, so an installed

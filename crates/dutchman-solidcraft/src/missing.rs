@@ -5,7 +5,8 @@
 //! surface or without a volume. Faces that SolidCraft merges are not missing, and neither are
 //! cavities too small to make or to see, which it leaves out. A solid shows that nothing else
 //! is gone by closing; a surface body can't, so the surface bodies may together open with no
-//! fewer faces than merging explains. Explicit writer omissions never count as merges.
+//! fewer faces than merging explains. Where all their faces are flat, their area must agree too.
+//! Explicit writer omissions never count as merges.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -24,6 +25,7 @@ use crate::{
     GEOMETRY,
 };
 
+pub(crate) mod flat;
 pub(crate) mod writer;
 
 /// The loss code for a part with surface bodies whose faces could not be compared.
@@ -850,7 +852,15 @@ fn lost_sheet_faces(
     }
     let merged = mergeable_written_faces(&model.ir.geometry, &omitted.faces)
         .ok_or("the edges between them could not be followed")?;
-    Ok(omitted.count.saturating_add(gone.saturating_sub(merged)))
+    let missing = flat::missing(
+        flat::written(&model.ir.geometry, &omitted.faces),
+        opened.open_flat,
+        source.sheet_faces.saturating_sub(omitted.count),
+        merged,
+    );
+    Ok(omitted
+        .count
+        .saturating_add(missing.unwrap_or_else(|| gone.saturating_sub(merged))))
 }
 
 /// Whether the opened assembly's surfaces hold fewer faces than the surface bodies of all placed
@@ -913,7 +923,26 @@ pub(crate) fn surface_shortage(
             merged = merged.saturating_add(all_placed(each, times));
         }
     }
-    let unexplained = left_out.saturating_add(gone.saturating_sub(left_out).saturating_sub(merged));
+    let written = parts
+        .iter()
+        .zip(&faces)
+        .zip(placed)
+        .zip(&omitted)
+        .filter(|(((_, &faces), _), _)| faces > 0)
+        .try_fold(
+            flat::Written::NONE,
+            |all, (((part, _), &times), omitted)| {
+                Some(all.and(flat::written(&part.ir.geometry, &omitted.faces)?, times))
+            },
+        );
+    let missing = flat::missing(
+        written,
+        opened.open_flat,
+        held.saturating_sub(left_out),
+        merged,
+    )
+    .unwrap_or_else(|| gone.saturating_sub(left_out).saturating_sub(merged));
+    let unexplained = left_out.saturating_add(missing);
     if unexplained == 0 {
         return Ok(None);
     }
@@ -1344,6 +1373,7 @@ mod tests {
             faces: Some(faces),
             kernel_faces: None,
             open_faces: Some(0),
+            open_flat: None,
             open_surfaces: 0,
             without_volume: Vec::new(),
             volume: 1000.0,
@@ -2216,6 +2246,104 @@ mod tests {
         // Only a part that today's verdict would pass states the lost faces alone.
         let one = Some("1 of 6 faces is missing from \"Cover\".".to_owned());
         assert_eq!(reported(&sheet, &surface(Some(4))), (one, false));
+    }
+
+    /// One open surface body with only flat faces: SolidCraft shows `shown`, and holds `held`
+    /// with `area` square millimeters.
+    fn flat_surface(shown: u64, held: u64, area: f64) -> Opened {
+        Opened {
+            open_flat: Some(flat::Opened { held, area }),
+            ..surface(Some(shown))
+        }
+    }
+
+    /// The cube as a surface body, `height` millimeters high: its four sides are small faces.
+    fn low_cube(height: f64) -> Model {
+        let mut sheet = cube_as(BodyKind::Sheet);
+        let mut wire = dutchman_core::ir_wire::to_value(&sheet.ir).unwrap();
+        for point in wire["geometry"]["points"].as_array_mut().unwrap() {
+            let at = point["position"]["z"].as_f64().unwrap();
+            point["position"]["z"] = json!(at * height);
+        }
+        *sheet.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        sheet
+    }
+
+    #[test]
+    fn flat_faces_that_solidcraft_holds_and_shows_as_one_are_not_missing() {
+        // Our own count finds no two faces here that may merge.
+        let sheet = cube_as(BodyKind::Sheet);
+        let area = flat::written(&sheet.ir.geometry, &HashSet::new())
+            .unwrap()
+            .area();
+        let face = area / 6.0;
+        assert_eq!(reported(&sheet, &flat_surface(3, 6, area)), (None, false));
+        // The faces SolidCraft shows are all we have when it doesn't say more.
+        let said = |n| Some(format!("{n} of 6 faces are missing from \"Cover\"."));
+        assert_eq!(reported(&sheet, &surface(Some(3))), (said(3), false));
+        // The kernel must hold the faces as well: the area alone doesn't do.
+        assert_eq!(
+            reported(&sheet, &flat_surface(3, 4, area)),
+            (said(3), false)
+        );
+        // One is really gone, and the report is incomplete.
+        let one = Some("1 of 6 faces is missing from \"Cover\".".to_owned());
+        let lost = flat_surface(5, 5, 5.0 * face);
+        assert_eq!(reported(&sheet, &lost), (one.clone(), false));
+        let mut report = Report::default();
+        opened(&sheet, &lost, &mut report);
+        assert!(report.incomplete_message().is_some());
+        // Also where others were merged for display.
+        assert_eq!(
+            reported(&sheet, &flat_surface(3, 5, 5.0 * face)),
+            (one, false)
+        );
+    }
+
+    #[test]
+    fn a_small_flat_face_gone_beside_mergeable_ones_is_missing() {
+        let mut sheet = low_cube(0.001);
+        flatten_a_neighbor(&mut sheet);
+        assert_eq!(mergeable_faces(&sheet.ir.geometry), Some(1));
+        let written = flat::written(&sheet.ir.geometry, &HashSet::new()).unwrap();
+        let (area, smallest) = (written.area(), written.smallest());
+        assert!(smallest < 0.001 * area, "{smallest} of {area}");
+        // Every face but the small one: merging could explain one fewer, but not its area.
+        let lost = flat_surface(5, 5, area - smallest);
+        let mut report = Report::default();
+        opened(&sheet, &lost, &mut report);
+        assert_eq!(
+            report.missing_geometry_message().as_deref(),
+            Some("1 of 6 faces is missing from \"Cover\".")
+        );
+        assert!(report.incomplete_message().is_some());
+        // Merged, with all of the area, it is whole.
+        assert_eq!(reported(&sheet, &flat_surface(5, 5, area)), (None, false));
+    }
+
+    #[test]
+    fn an_assembly_compares_the_area_of_its_flat_surfaces() {
+        let sheet = cube_as(BodyKind::Sheet);
+        let area = flat::written(&sheet.ir.geometry, &HashSet::new())
+            .unwrap()
+            .area();
+        let opens = |open_flat| {
+            let found = Opened {
+                open_flat: Some(open_flat),
+                ..whole_assembly(0, 2, Some(6))
+            };
+            surface_shortage(&[&sheet], &[2], &found, &Report::default()).unwrap()
+        };
+        let whole = flat::Opened {
+            held: 12,
+            area: 2.0 * area,
+        };
+        assert!(opens(whole).is_none());
+        let lost = flat::Opened {
+            held: 11,
+            area: 2.0 * area - area / 6.0,
+        };
+        assert!(opens(lost).is_some());
     }
 
     #[test]

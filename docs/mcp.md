@@ -682,6 +682,8 @@ editable history when the source's final body proves which face takes the distan
 Straight edges need a retained planar chamfer face; closed circles need a plane and a
 coaxial cylinder in the replay and both resulting circles in the source. Each body's
 chamfer is replayed in both face orders when needed and kept only where its cut matches.
+Where the final body shows neither order, the state a Fusion design stores just after the
+chamfer is looked at, when the file states it (see history.md).
 Missing evidence keeps the original geometry with a specific history reason. Existing
 history statuses, counts, and report fields are unchanged.
 
@@ -720,7 +722,7 @@ the helix with `needs SolidCraft 0.25 patch 1 or newer` and the target version, 
 original geometry. The CLI equivalent is `--solidcraft-version x.y.z` on `convert`,
 `convert-all`, and `watch` (default: found CLI version, even with `--no-verify`, else
 the default, currently 0.69). The rolling 14-day window
-is currently 0.67–0.78; older targets down to 0.18.2 get simplified features.
+is currently 0.67–0.79; older targets down to 0.18.2 get simplified features.
 Pitch/height/turn laws, handedness, axis, reversed travel, and Boolean operation carry across. Feature parameter
 bindings are retained when available, otherwise dimensions use resolved values. Conical
 sweeps report the missing SolidCraft cone-angle/radial-growth option. Flat spirals map to
@@ -1274,7 +1276,7 @@ FreeCAD TechDraw drawing output is available from the CLI:
 `part-PageName.dxf` per page; `-o` accepts an existing directory or a file base
 (an exact file path with `--page`). An existing page file is never replaced:
 the page takes the next free name (`part-Page (2).dxf`) unless `--replace` is set. Page names are FreeCAD
-object names. Pages keep neutral view curves, dimension labels, annotations, template frames, and
+object names. Pages keep neutral view curves, dimensions, annotations, template frames, and
 resolved title-block text in millimeter page space. Unsupported content is reported
 in per-page JSON `pages` results. No page is an error. See [FreeCAD coverage](freecad.md#techdraw-to-dxf).
 DXF conversion is not supported yet by convert-all, the MCP convert tool, desktop,
@@ -1310,7 +1312,7 @@ fields require no network check. See [JSON reports](json.md).
 SolidCraft version presentation uses minors: `solidcraft.target` and
 `solidcraft.known_newest` now contain `x.y` strings (for example, `"0.50"`), changing their
 previous `x.y.z` representation. `solidcraft.found` keeps the full CLI release (for example,
-`"0.44.0"`). Status comparisons use minors, so all 0.78 patches are current; 0.79 is newer
+`"0.44.0"`). Status comparisons use minors, so all 0.79 patches are current; 0.80 is newer
 and 0.17 is too old. Patch-sensitive writer gates and the internal 0.18.2 verification
 floor remain unchanged. Explicit `solidcraft_version` inputs still accept `x.y.z` for
 precise gate control.

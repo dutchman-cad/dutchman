@@ -101,6 +101,24 @@ pub fn with_rows(ir: &CadIr, rows: Option<Value>) -> Result<Value, serde_json::E
 /// # Errors
 /// Returns an error if the document cannot be serialized.
 pub fn without_states(ir: &CadIr, rows: Option<Value>) -> Result<Value, serde_json::Error> {
+    with_geometry(ir, rows, serde_json::to_value(&ir.geometry)?)
+}
+
+/// [`without_states`] for the split of an assembly into parts, which follows the references
+/// between the records and takes the shapes from `ir` itself. The rows of surfaces and curves
+/// keep only what names something: as JSON their poles take more memory than all the rest.
+///
+/// # Errors
+/// Returns an error if the document cannot be serialized.
+pub(crate) fn for_parts(ir: &CadIr) -> Result<Value, serde_json::Error> {
+    with_geometry(ir, None, crate::ir_retain::references(&ir.geometry)?)
+}
+
+fn with_geometry(
+    ir: &CadIr,
+    rows: Option<Value>,
+    geometry: Value,
+) -> Result<Value, serde_json::Error> {
     // cadmpeg writes the fields and the order of the arenas; the shapes, the largest part, are
     // added from the document itself instead of from a copy.
     let mut document = {
@@ -118,7 +136,7 @@ pub fn without_states(ir: &CadIr, rows: Option<Value>) -> Result<Value, serde_js
     };
     let evaluated = crate::design_history::evaluated(ir)?;
     if let Some(fields) = document.as_object_mut() {
-        fields.insert("geometry".to_owned(), serde_json::to_value(&ir.geometry)?);
+        fields.insert("geometry".to_owned(), geometry);
         fields.insert("model".to_owned(), serde_json::to_value(&ir.model)?);
     }
     if let Some(design) = document.get_mut("design").and_then(Value::as_object_mut) {

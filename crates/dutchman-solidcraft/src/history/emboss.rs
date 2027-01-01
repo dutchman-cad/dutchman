@@ -465,6 +465,7 @@ mod tests {
             |_, _, _, _| Ok(crate::history::infer::Fit::Unknown),
             |_, _, _| Ok(crate::history::infer::Fit::Unknown),
             name_face,
+            |_| None,
         );
     }
 
