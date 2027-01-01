@@ -2365,7 +2365,8 @@ faces of the surface bodies on their own, and count how many neighboring faces l
 surface and can be merged. Where all of them are flat faces, cylinders, or round cones with
 straight edges and arcs, we also compare their area and the number of faces SolidCraft holds
 before it merges any: neighbors that are almost on one surface may then be shown as one, and a
-small face that is gone is still reported. When more faces than that are gone, the rest are
+small face that is gone is still reported. Where the area matches and only a tiny face can be
+gone, we report no more faces than SolidCraft holds too few, and at least one. When more faces than that are gone, the rest are
 reported as missing. A surface face the STEP writer recorded as left out is always missing, even
 when other faces could merge. We count each omitted face once, including when several losses name
 it.

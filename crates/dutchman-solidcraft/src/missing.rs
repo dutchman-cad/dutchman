@@ -857,10 +857,9 @@ fn lost_sheet_faces(
         opened.open_flat,
         source.sheet_faces.saturating_sub(omitted.count),
         merged,
+        gone.saturating_sub(merged),
     );
-    Ok(omitted
-        .count
-        .saturating_add(missing.unwrap_or_else(|| gone.saturating_sub(merged))))
+    Ok(omitted.count.saturating_add(missing))
 }
 
 /// Whether the opened assembly's surfaces hold fewer faces than the surface bodies of all placed
@@ -940,8 +939,8 @@ pub(crate) fn surface_shortage(
         opened.open_flat,
         held.saturating_sub(left_out),
         merged,
-    )
-    .unwrap_or_else(|| gone.saturating_sub(left_out).saturating_sub(merged));
+        gone.saturating_sub(left_out).saturating_sub(merged),
+    );
     let unexplained = left_out.saturating_add(missing);
     if unexplained == 0 {
         return Ok(None);
@@ -2283,11 +2282,13 @@ mod tests {
         // The faces SolidCraft shows are all we have when it doesn't say more.
         let said = |n| Some(format!("{n} of 6 faces are missing from \"Cover\"."));
         assert_eq!(reported(&sheet, &surface(Some(3))), (said(3), false));
-        // The kernel must hold the faces as well: the area alone doesn't do.
-        assert_eq!(
-            reported(&sheet, &flat_surface(3, 4, area)),
-            (said(3), false)
-        );
+        // The kernel must hold the faces as well: the area alone doesn't do. Those it holds
+        // aren't counted as missing.
+        let fewer = flat_surface(3, 4, area);
+        assert_eq!(reported(&sheet, &fewer), (said(2), false));
+        let mut report = Report::default();
+        opened(&sheet, &fewer, &mut report);
+        assert!(report.incomplete_message().is_some());
         // One is really gone, and the report is incomplete.
         let one = Some("1 of 6 faces is missing from \"Cover\".".to_owned());
         let lost = flat_surface(5, 5, 5.0 * face);
