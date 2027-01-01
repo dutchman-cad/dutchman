@@ -180,7 +180,8 @@ expected to have a volume.
     refusal. On SolidCraft 0.69 or newer, an offset also takes bands of a cylinder or a
     cone, and whole cylinders together with other faces, and a translation takes a whole cone, or several flat, whole cylindrical,
     or whole conical faces that share no edge, corner, or neighboring face. Both need the body
-    after the step to match the source's. A refused translation then gives its own reason. Other
+    after the step to match the source's. So does an offset of a face whose boundary is flat when
+    the source doesn't state that the face is a plane. A refused translation then gives its own reason. Other
     curved faces, translated partial cylinders and cones, rotated partial cylinders, several
     rotated faces, and native selections are refused and stop the history there;
   - constant-radius fillets and equal-setback chamfers, on edges proven on SolidCraft's own
