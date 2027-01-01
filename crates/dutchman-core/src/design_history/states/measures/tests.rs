@@ -248,7 +248,7 @@ fn a_body_a_later_step_changes_is_measured_again_and_not_as_it_ends() {
 
 #[test]
 fn a_body_is_untouched_between_two_states_that_share_its_records() {
-    let untouched = |ir: CadIr, earlier: usize, later: usize| {
+    let untouched = |ir: CadIr, earlier: u32, later: u32| {
         let part = model(ir);
         let found = states(&part, &[]).untouched(&feature_id(earlier), &feature_id(later));
         found.into_iter().collect::<Vec<_>>()

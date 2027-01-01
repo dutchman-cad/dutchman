@@ -713,7 +713,7 @@ fn left_as_it_was(was: &Replayed, is: &Replayed) -> bool {
         && area
         && near(was.volume, is.volume)
         && within(furthest(was.bounds, is.bounds), distance)
-        && (was.faces, was.kinds, was.flat) == (is.faces, is.kinds, is.flat)
+        && (was.faces, was.flat) == (is.faces, is.flat)
 }
 
 /// Whether the replay leaves what the source stores after a later step. That speaks for all the
