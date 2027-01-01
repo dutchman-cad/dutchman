@@ -473,7 +473,7 @@
   },
   "result.sketchup_history_left_out": {
     "source": "Some parts have no sketches and extrusions. Only solids that are an outline pushed in one direction get them; the shape is complete, so there is nothing to do.",
-    "text": "Einige Bauteile haben keine Skizzen und Extrusionen, weil sie keine Volumenkörper sind oder nicht aus in eine Richtung gezogenen Umrissen bestehen; ihre Form ist vollständig, Sie müssen nichts tun."
+    "text": "Einige Bauteile haben keine Skizzen und Extrusionen. Nur Volumenkörper, die ein in eine Richtung gezogener Umriss sind, bekommen sie; die Form ist vollständig, Sie müssen nichts tun."
   },
   "result.sketchup_history_worked_out": {
     "source": "Some parts have sketches and extrusions that were worked out from their shape, because SketchUp stores no steps; check them before you change a size.",
