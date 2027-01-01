@@ -16472,6 +16472,67 @@ fn contour_flanges_keep_arc_entities_in_source_order() {
     assert_eq!(document["features"][1]["curves"], json!(["l1", "a1"]));
 }
 
+/// A contour flange of 2 mm sheet, 10 mm wide, whose one corner is drawn as an arc of radius 5
+/// between lines of 20 mm and 15 mm, while the flange states an inside radius of 2 mm.
+fn drawn_corner_flange(side: &str) -> Model {
+    let mut model = contour_flange_model(json!({"side": side, "profile": {
+        "kind": "sketch_entities", "value": {"sketch": SKETCH, "entities": [
+            "f3d:model:sketch-entity#1", "f3d:model:sketch-entity#2",
+            "f3d:model:sketch-entity#3"]}}}));
+    let mut wire = unshared_value(&model.ir).unwrap();
+    wire["model"]["sketch_entities"][1] = entity(
+        2,
+        json!({
+            "kind": "arc", "center": {"u": 20.0, "v": 5.0}, "radius": 5.0,
+            "start_angle": -std::f64::consts::FRAC_PI_2, "end_angle": 0.0,
+        }),
+    );
+    wire["model"]["sketch_entities"][2] = line(3, [25.0, 5.0], [25.0, 20.0]);
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn a_contour_flange_states_the_radius_its_corner_is_drawn_at() {
+    let _integration_test = crate::parallel_test();
+    for (side, radius) in [("right", "5 mm"), ("left", "3 mm")] {
+        let (document, report) = convert(
+            &drawn_corner_flange(side),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).starts_with("2 of 2 features rebuilt"),
+            "{report:?}"
+        );
+        assert_eq!(document["sheet"]["rules"][0]["bend_radius"], radius);
+    }
+}
+
+/// SolidCraft 0.80 bends a drawn corner at the flange's radius, earlier versions as drawn.
+#[test]
+fn solidcraft_bends_a_drawn_corner_of_a_contour_flange_as_drawn() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < dutchman_solidcraft::SolidCraftVersion::V0_69_0
+    {
+        return;
+    }
+    for (side, inner, outer) in [("right", 5.0, 7.0), ("left", 3.0, 5.0)] {
+        let dir = tempfile::tempdir().unwrap();
+        let design = dir.path().join("corner.sc");
+        std::fs::write(&design, live_design(&drawn_corner_flange(side)).0).unwrap();
+        let built = sheet_measurements(&cli, &design, &dir.path().join("corner.json"));
+        let bend = std::f64::consts::FRAC_PI_4 * (outer * outer - inner * inner);
+        let volume = 10.0 * (2.0 * (20.0 + 15.0) + bend);
+        let actual = built["volume_mm3"].as_f64().unwrap();
+        assert!(
+            (actual - volume).abs() < 1e-5 * volume,
+            "{side}: {actual} != {volume}"
+        );
+    }
+}
+
 /// The bodies of both histories match the original by volume, area, and center of mass. Whether
 /// that counts depends on whether the check could also compare their surfaces.
 #[test]

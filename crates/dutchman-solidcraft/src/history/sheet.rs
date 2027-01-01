@@ -351,6 +351,15 @@ pub(super) fn contour_flange(
     let radius = number(definition.get("inside_radius"))
         .filter(|r| *r >= 0.0)
         .ok_or("its inside bend radius is not given")?;
+    let right = definition.get("side").and_then(Value::as_str) == Some("right");
+    let radius = match drawn_bends(sketch, entities, right, thickness, radius)? {
+        DrawnBends::AsStated => radius,
+        DrawnBends::One(drawn) => drawn,
+        DrawnBends::Several if ctx.target_version >= crate::SolidCraftVersion::V0_80_0 => {
+            return Err("a contour flange whose profile draws bends of several radii is not supported yet; SolidCraft 0.80 bends them all at one radius".to_owned());
+        }
+        DrawnBends::Several => radius,
+    };
     let k_factor = number(definition.get("neutral_factor"));
     // SolidCraft sweeps two different widths only from one end, so such a flange starts from a
     // copy of the profile on the plane where the width begins.
@@ -397,6 +406,106 @@ pub(super) fn contour_flange(
         }
     }
     Ok(out)
+}
+
+/// The bends a contour flange's profile asks for, against the flange's stated inside radius.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DrawnBends {
+    /// Every bend has the stated radius, or the profile has none.
+    AsStated,
+    /// Every bend is drawn at this one inside radius.
+    One(f64),
+    /// The bends don't share one radius.
+    Several,
+}
+
+/// The widest inside radius SolidCraft reads as a bend, in sheet thicknesses (10^0.7). A
+/// larger arc is a roll and keeps its drawn radius.
+const WIDEST_DRAWN_BEND: f64 = 5.011_872_336_272_722;
+/// The most an arc turns and still is a bend for SolidCraft.
+const MOST_DRAWN_TURN: f64 = 150.0 * std::f64::consts::PI / 180.0;
+
+/// How the bends drawn in a profile compare with `stated`, the flange's inside bend radius.
+///
+/// The source keeps the radius an arc is drawn with. From 0.80 on, SolidCraft bends a small arc
+/// between two lines at the flange's radius instead, as it does a sharp corner. `right` is
+/// whether the sheet lies to the right of the travel along `entities`.
+fn drawn_bends(
+    sketch: &super::sketch::Mapped,
+    entities: &[Value],
+    right: bool,
+    thickness: f64,
+    stated: f64,
+) -> Result<DrawnBends, String> {
+    let chain = walked_chain(sketch, entities)?;
+    let at = |point: usize| {
+        sketch
+            .points
+            .get(point)
+            .map(|(_, at)| *at)
+            .ok_or("its profile uses a curve whose ends are not known")
+    };
+    let is_line = |index: Option<usize>| {
+        index
+            .and_then(|index| chain.get(index))
+            .is_some_and(|(curve, ..)| curve.kind == "line" && curve.pieces.is_empty())
+    };
+    let mut radii: Vec<f64> = Vec::new();
+    for (index, (curve, forward, from, to)) in chain.iter().enumerate() {
+        if is_line(Some(index)) {
+            // The sharp corner between this line and the next bends at the stated radius.
+            if is_line(Some(index + 1)) {
+                let (a, b) = (at(*from)?, at(*to)?);
+                let c = chain.get(index + 1).map_or(Ok(b), |next| at(next.3))?;
+                let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
+                let turn = (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]);
+                if turn.abs() > 1e-9 {
+                    radii.push(stated);
+                }
+            }
+            continue;
+        }
+        if curve.kind != "arc"
+            || !curve.pieces.is_empty()
+            || !is_line(index.checked_sub(1))
+            || !is_line(Some(index + 1))
+        {
+            continue;
+        }
+        let center = curve
+            .center
+            .ok_or("its profile uses an arc whose center is not known")?;
+        let (a, b, center) = (at(*from)?, at(*to)?, at(center)?);
+        let angle = |p: P2| (p[1] - center[1]).atan2(p[0] - center[0]);
+        // Arcs run counterclockwise, so the travel turns left along an arc it follows forward.
+        let turn = if *forward {
+            angle(b) - angle(a)
+        } else {
+            angle(a) - angle(b)
+        }
+        .rem_euclid(std::f64::consts::TAU);
+        let drawn = (a[0] - center[0]).hypot(a[1] - center[1]);
+        // The center of a left turn lies on the left, away from a sheet on the right.
+        let inside = if *forward == right {
+            drawn
+        } else {
+            drawn - thickness
+        };
+        if inside < WIDEST_DRAWN_BEND * thickness && turn <= MOST_DRAWN_TURN + 1e-9 {
+            radii.push(inside);
+        }
+    }
+    let Some(first) = radii.first().copied() else {
+        return Ok(DrawnBends::AsStated);
+    };
+    let all = |radius: f64| radii.iter().all(|other| (other - radius).abs() < 1e-6);
+    Ok(if all(stated) {
+        DrawnBends::AsStated
+    } else if first > 0.0 && all(first) {
+        DrawnBends::One(first)
+    } else {
+        DrawnBends::Several
+    })
 }
 
 /// Maps a contour flange attached to edges of the base sheet: one edge flange for each bend of
@@ -4012,6 +4121,66 @@ mod tests {
         ] {
             assert!(stored_state(&json!({"value": rows})).is_err());
         }
+    }
+
+    /// A right angle (0,0) - (20,0) - (20,20) whose corner is drawn as an arc of radius 5, then a
+    /// line to (40,20): its corner is sharp.
+    fn rounded() -> Mapped {
+        let mut out = sketch();
+        out.points = [
+            [0.0, 0.0],
+            [15.0, 0.0],
+            [20.0, 5.0],
+            [20.0, 20.0],
+            [15.0, 5.0],
+            [40.0, 20.0],
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, at)| (format!("p{index}"), at))
+        .collect();
+        let mut arc = match line(1, 1, 2) {
+            Shape::Curve(curve) => curve,
+            other => panic!("{other:?}"),
+        };
+        arc.kind = "arc";
+        arc.center = Some(4);
+        out.shapes = [
+            ("e1", line(0, 0, 1)),
+            ("e2", Shape::Curve(arc)),
+            ("e3", line(2, 2, 3)),
+            ("e4", line(3, 3, 5)),
+        ]
+        .into_iter()
+        .map(|(id, shape)| (id.to_owned(), shape))
+        .collect();
+        out
+    }
+
+    #[test]
+    fn bends_drawn_at_one_radius_are_stated_at_it() {
+        let all = |ids: &[&str]| ids.iter().map(|id| json!(id)).collect::<Vec<_>>();
+        let one = all(&["e1", "e2", "e3"]);
+        let back = all(&["e3", "e2", "e1"]);
+        let bends = |chain: &[Value], right, thickness, stated| {
+            drawn_bends(&rounded(), chain, right, thickness, stated).unwrap()
+        };
+        // The arc turns left: a sheet on the right lies outside it, one on the left inside.
+        assert_eq!(bends(&one, true, 2.0, 2.0), DrawnBends::One(5.0));
+        assert_eq!(bends(&one, false, 2.0, 2.0), DrawnBends::One(3.0));
+        // Walked from the other end, the sides change places.
+        assert_eq!(bends(&back, false, 2.0, 2.0), DrawnBends::One(5.0));
+        assert_eq!(bends(&back, true, 2.0, 2.0), DrawnBends::One(3.0));
+        // Drawn at the stated radius.
+        assert_eq!(bends(&one, true, 2.0, 5.0), DrawnBends::AsStated);
+        // Over about five thicknesses it is a roll, which keeps its own radius.
+        assert_eq!(bends(&one, true, 0.9, 2.0), DrawnBends::AsStated);
+        // An arc tighter than the sheet is thick has no inside radius to state.
+        assert_eq!(bends(&one, false, 6.0, 2.0), DrawnBends::Several);
+        // A sharp corner beside it bends at the stated radius.
+        let both = all(&["e1", "e2", "e3", "e4"]);
+        assert_eq!(bends(&both, true, 2.0, 2.0), DrawnBends::Several);
+        assert_eq!(bends(&both, true, 2.0, 5.0), DrawnBends::AsStated);
     }
 
     #[test]
