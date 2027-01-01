@@ -616,11 +616,14 @@ pub fn read_with_progress(
     }
     // A Fusion assembly from a bulk export: the designs it inserts are in the export folder.
     let inserted = if format == Format::FusionArchive {
-        if let (Some(progress), Some(Ok(listing))) = (
-            progress,
-            export_folder::inserted(input, search.project.as_deref()),
-        ) {
-            progress.designs_total(1 + listing.references.len() as u64);
+        if let Some(Ok(listing)) = export_folder::inserted(input, search.project.as_deref()) {
+            if let Some(progress) = progress {
+                progress.designs_total(1 + listing.references.len() as u64);
+            }
+            // Decoding the inserted designs needs the memory more than the rows save time.
+            if !listing.references.is_empty() {
+                model.ir.release_history();
+            }
         }
         assembly::resolve_inserted(
             &model,
@@ -1510,6 +1513,19 @@ mod tests {
         let mut report = Report::default();
         local_components(&mut model, 1, PartPositions::FirstPlaced, &mut report);
         assert!(report.completeness().is_none());
+    }
+
+    #[test]
+    fn reading_a_fusion_design_projects_its_history_once() {
+        let count = || design_history::PROJECTION_CALLS.with(std::cell::Cell::get);
+        for fixture in ["generated_unit_cube.f3d", "extrude_two_sided_signs.f3d"] {
+            let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures")
+                .join(fixture);
+            let before = count();
+            read(Format::FusionArchive, &input, &mut Report::default()).unwrap();
+            assert_eq!(count() - before, 1, "{fixture}");
+        }
     }
 
     #[test]

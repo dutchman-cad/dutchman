@@ -1813,6 +1813,10 @@ only when needed for input topology or body bindings. Tool evaluations whose res
 used are no longer resolved in a discarded preliminary pass. These performance changes keep
 the same projected history and final-body bindings.
 
+The report and the parts of a design share one projection. It is made again only when the read
+design changes after it, for example when a hidden body turns out to be shown, or when the designs
+that a bulk export inserts are read, because its rows would take memory there.
+
 Unnamed opaque Fusion operations with no stored result and no later input consumers
 are reported as left out: “an unidentified Fusion operation with no stored result was
 skipped”. Later history continues to map. Final geometry verification still decides

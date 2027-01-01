@@ -172,6 +172,8 @@ If memory really runs low, the conversion stops with exit 2 and this message:
 stopped before this computer ran out of memory: N GB left free while this conversion held M GB. Close other programs and try again, or use --preset fast
 ```
 
+With `--preset fast` already chosen, it ends with "or use a computer with more memory" instead.
+
 `--no-memory-check` turns off that stop, Standard's automatic history budget, and
 history-check skipping.
 Existing decoder input limits and batch worker memory limits still apply. Batch
