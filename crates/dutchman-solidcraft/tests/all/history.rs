@@ -31320,6 +31320,10 @@ struct RecordedEvaluator {
     reject_curve_candidate: bool,
     warning: bool,
     require_untransformed: bool,
+    /// Gives each body's center of mass.
+    centers: bool,
+    /// How far above the original the rebuilt body stands.
+    raised: f64,
 }
 
 impl dutchman_solidcraft::SolidCraftEvaluator for RecordedEvaluator {
@@ -31359,9 +31363,17 @@ impl dutchman_solidcraft::SolidCraftEvaluator for RecordedEvaluator {
                             == Some("curves")
                 });
         self.calls.lock().unwrap().push(label.to_owned());
+        let mut body = json!({"volume_mm3": if label == "history" && self.different_history {900.0} else {1000.0},
+            "area_mm2": 600.0, "faces": 6, "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}});
+        if label == "history" && self.raised != 0.0 {
+            body["bbox"] =
+                json!({"min": [0.0, 0.0, self.raised], "max": [10.0, 10.0, 10.0 + self.raised]});
+        }
+        if self.centers {
+            body["center_of_mass"] = json!([5, 5, 5]);
+        }
         Ok(json!({
-            "bodies": [{"volume_mm3": if label == "history" && self.different_history {900.0} else {1000.0},
-                "area_mm2": 600.0, "faces": 6, "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
+            "bodies": [body],
             "timeline": [{"name": "Original geometry", "error": if rejected { json!("Synthetic candidate refusal") } else { Value::Null },
                 "warning": if self.warning { "1 face could not be meshed" } else { "" }}],
             "total": {"faces": 6}
@@ -34230,6 +34242,416 @@ fn spatial_044_extrudes_use_host_measurements_without_profile_inference() {
             .unwrap()
             .iter()
             .any(|label| label == "history"));
+    }
+}
+
+/// The square of [`spatial_044_extrude`], from the origin to 10 mm along X and Y, turned over
+/// `span` about the axis through `origin` along `direction`.
+fn spatial_revolve(origin: [f64; 3], direction: [f64; 3], span: Value) -> Model {
+    let mut model = spatial_044_extrude(0.0);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let block = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["id"] == "f3d:model:feature#2")
+        .unwrap();
+    let operation = &mut block["definition"]["operation"];
+    let (profile, output) = (
+        operation["value"]["profile"].clone(),
+        operation["value"]["output"].clone(),
+    );
+    *operation = json!({"kind": "revolve", "value": {"profile": profile,
+        "axis": {"inputs": [], "after": [], "resolved_in": {},
+            "resolved": {"origin": xyz(origin), "direction": xyz(direction)}},
+        "span": span, "output": output, "native_options": {}, "source_settings": {}}});
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+/// A writer for SolidCraft 0.69 whose check finds the source cube. With `different` the rebuilt
+/// body has only another volume, and `raised` puts it that far above the source's.
+fn recorded_069_writer(different: bool, raised: f64) -> SolidCraftWriter {
+    SolidCraftWriter::new()
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0))
+        .evaluator(std::sync::Arc::new(RecordedEvaluator {
+            different_history: different,
+            centers: true,
+            raised,
+            ..RecordedEvaluator::default()
+        }))
+}
+
+/// The plane normal of the planar copy named `title` in `document`.
+fn copied_normal(document: &Value, title: &str) -> [f64; 3] {
+    let copy = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == title)
+        .unwrap();
+    let axis = |name: &str| -> [f64; 3] {
+        serde_json::from_value(copy["plane"]["plane"][name].clone()).unwrap()
+    };
+    let ([a, b, c], [d, e, f]) = (axis("x_dir"), axis("y_dir"));
+    [b * f - c * e, c * d - a * f, a * e - b * d]
+}
+
+/// Why `model`'s step of this `kind` was not rebuilt.
+fn blocked_reason(model: &Model, writer: &SolidCraftWriter, kind: &str) -> String {
+    let (_, report) = convert(model, writer);
+    let outcome = report.outcome().unwrap();
+    let step = outcome.features.iter().find(|f| f.kind == kind).unwrap();
+    assert_eq!(
+        step.status,
+        dutchman_core::FeatureStatus::Blocked,
+        "{report:?}"
+    );
+    step.reason.clone().unwrap()
+}
+
+#[test]
+fn a_revolve_of_3d_sketch_curves_turns_as_the_source_does() {
+    let _integration_test = crate::parallel_test();
+    let cli = scoped_bodies_cli();
+    let quarter = std::f64::consts::FRAC_PI_2;
+    for side in [1.0, -1.0] {
+        // By the right-hand rule about +Y, the square at +X turns toward -Z.
+        let toward = [0.0, 0.0, -side];
+        for (start, end, first, second) in [
+            (json!({"kind": "at_origin"}), quarter, 90.0_f64, None),
+            (design_amount(quarter / 2.0), quarter, 90.0, Some(45.0_f64)),
+        ] {
+            let span = design_span(start, design_amount(end));
+            let model = spatial_revolve([0.0; 3], [0.0, side, 0.0], span);
+            let (bytes, report) = written_with(&model, &recorded_069_writer(false, 0.0));
+            assert_eq!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
+            let (document, _) = convert(&model, &recorded_069_writer(false, 0.0));
+            let revolve = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["type"] == "revolve")
+                .unwrap();
+            assert_eq!(revolve["profiles"]["type"], "curves");
+            let normal = copied_normal(&document, "3D sketch revolve profile");
+            let sign: f64 = normal.iter().zip(toward).map(|(a, b)| a * b).sum();
+            assert!((sign.abs() - 1.0).abs() < 1e-9, "{normal:?}");
+            let degrees = |key: &str| -> Option<f64> {
+                let text = revolve.get(key)?.as_str()?;
+                Some(text.trim_end_matches(" deg").parse().unwrap())
+            };
+            // SolidCraft turns `angle` toward the sketch normal and `angle2` away from it.
+            let (angle, angle2) = match second {
+                None => (sign.signum() * first, None),
+                Some(second) if sign > 0.0 => (first, Some(second)),
+                Some(second) => (second, Some(first)),
+            };
+            assert!(
+                (degrees("angle").unwrap() - angle).abs() < 1e-9,
+                "{revolve}"
+            );
+            assert_eq!(degrees("angle2").is_some(), angle2.is_some(), "{revolve}");
+            if let Some((got, want)) = degrees("angle2").zip(angle2) {
+                assert!((got - want).abs() < 1e-9, "{revolve}");
+            }
+            if let Some(cli) = &cli {
+                // The square's middle turns 5 mm from the axis.
+                let turned = (first + second.unwrap_or(0.0)).to_radians();
+                let volume = volumes(cli, &bytes);
+                assert_eq!(volume.len(), 1);
+                assert!(
+                    (volume[0] / (500.0 * turned) - 1.0).abs() < 1e-3,
+                    "{volume:?}"
+                );
+                let (low, high) = bounds(cli, &bytes)[0];
+                let back = second.map_or(0.0, |second| 10.0 * second.to_radians().sin());
+                let (min, max) = if side > 0.0 {
+                    (-10.0, back)
+                } else {
+                    (-back, 10.0)
+                };
+                assert!((low[2] - min).abs() < 1e-2, "{low:?}");
+                assert!((high[2] - max).abs() < 1e-2, "{high:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_revolve_of_3d_sketch_curves_stops_where_nothing_proves_it() {
+    let _integration_test = crate::parallel_test();
+    let turn = |degrees: f64| {
+        design_span(
+            json!({"kind": "at_origin"}),
+            design_amount(degrees.to_radians()),
+        )
+    };
+    let up = [0.0, 1.0, 0.0];
+    let unchecked = |version: &str| {
+        SolidCraftWriter::new()
+            .target_version(Some(version.parse().unwrap()))
+            .verification(Verification::Off)
+    };
+    let unconfirmed = "has not been confirmed against the source body";
+    for (origin, degrees, writer, reason) in [
+        // The square lies on both sides of the axis.
+        (
+            [5.0, 0.0, 0.0],
+            90.0,
+            recorded_069_writer(false, 0.0),
+            "must lie on one side of the oriented axis",
+        ),
+        (
+            [0.0, 0.0, 1.0],
+            90.0,
+            recorded_069_writer(false, 0.0),
+            "its axis is not in the sketch plane",
+        ),
+        // In the right place with only another volume.
+        ([0.0; 3], 360.0, recorded_069_writer(true, 0.0), unconfirmed),
+        ([0.0; 3], 360.0, unchecked("0.69.0"), unconfirmed),
+        (
+            [0.0; 3],
+            360.0,
+            unchecked("0.44.0"),
+            "needs SolidCraft 0.69 or newer",
+        ),
+    ] {
+        let model = spatial_revolve(origin, up, turn(degrees));
+        let why = blocked_reason(&model, &writer, "revolve");
+        assert!(why.contains(reason), "{reason}: {why}");
+    }
+}
+
+/// [`spatial_044_extrude`] stated as cadmpeg states a Fusion extrude of 3D sketch curves: no
+/// profile plane, and the travel as a vector. `down` draws the square on top of the cube and
+/// extrudes it the other way.
+fn spatial_extrude_along(down: bool) -> Model {
+    let mut model = spatial_044_extrude(0.0);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    if down {
+        for entity in wire["design"]["spatial_sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .filter(|entity| entity["id"] != spatial_id(5))
+        {
+            *entity
+                .pointer_mut("/definition/value/value/carrier/origin/z")
+                .unwrap() = json!(10.0);
+        }
+    }
+    let block = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["id"] == "f3d:model:feature#2")
+        .unwrap();
+    let operation = &mut block["definition"]["operation"]["value"];
+    operation["origin"] = json!({"kind": "profile_plane"});
+    operation["direction"] = json!({"kind": "along", "direction": {
+        "inputs": [], "after": [], "resolved_in": {},
+        "resolved": xyz([0.0, 0.0, if down { -1.0 } else { 1.0 }])}});
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn an_extrude_of_3d_sketch_curves_along_a_vector_needs_the_source_body() {
+    let _integration_test = crate::parallel_test();
+    for down in [false, true] {
+        let (document, report) = convert(
+            &spatial_extrude_along(down),
+            &recorded_069_writer(false, 0.0),
+        );
+        let outcome = report.outcome().unwrap();
+        let extrude = outcome
+            .features
+            .iter()
+            .find(|f| f.kind == "extrude")
+            .unwrap();
+        assert_eq!(
+            extrude.status,
+            dutchman_core::FeatureStatus::Mapped,
+            "{report:?}"
+        );
+        let features = document["features"].as_array().unwrap();
+        let copy = features
+            .iter()
+            .find(|f| f["name"] == "3D sketch extrude profile")
+            .unwrap();
+        let block = features.iter().find(|f| f["type"] == "extrude").unwrap();
+        assert_eq!(block["sketch"], copy["id"]);
+        assert_eq!(block["profiles"]["type"], "curves");
+        // The copy's plane looks along the stated vector.
+        let normal = copied_normal(&document, "3D sketch extrude profile");
+        assert!((normal[2] - if down { -1.0 } else { 1.0 }).abs() < 1e-9);
+        // The start is an assumption, and the report does not call it confirmed.
+        let notes = |text: &str| {
+            report
+                .losses()
+                .iter()
+                .filter(|loss| loss.detail.contains(text))
+                .count()
+        };
+        assert_eq!(
+            notes("assumes that the extrude starts at the plane of the picked curves"),
+            1,
+            "{report:?}"
+        );
+        assert_eq!(notes("the source body check confirmed it"), 0, "{report:?}");
+    }
+    // Without a check against the source, and before SolidCraft 0.69, it stops.
+    for (target, reason) in [
+        ("0.69.0", "has not been confirmed against the source body"),
+        ("0.44.0", "needs SolidCraft 0.69 or newer"),
+    ] {
+        let (_, report) = convert(
+            &spatial_extrude_along(false),
+            &SolidCraftWriter::new()
+                .target_version(Some(target.parse().unwrap()))
+                .verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).contains(reason),
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
+/// [`spatial_extrude_along`] with `change` applied to its operation in the design.
+fn changed_along(down: bool, change: impl FnOnce(&mut Value)) -> Model {
+    let mut model = spatial_extrude_along(down);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let block = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["id"] == "f3d:model:feature#2")
+        .unwrap();
+    change(&mut block["definition"]["operation"]["value"]);
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn the_ends_of_an_extrude_along_a_vector_are_measured_along_it() {
+    let _integration_test = crate::parallel_test();
+    for down in [false, true] {
+        let extent = |change: &dyn Fn(&mut Value)| {
+            let (document, report) = convert(
+                &changed_along(down, change),
+                &recorded_069_writer(false, 0.0),
+            );
+            assert_eq!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
+            let normal = copied_normal(&document, "3D sketch extrude profile");
+            assert!((normal[2] - if down { -1.0 } else { 1.0 }).abs() < 1e-9);
+            let extent = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["type"] == "extrude")
+                .unwrap()["extent"]
+                .clone();
+            assert_eq!(extent["direction"], "positive", "{extent}");
+            extent
+        };
+        let offset = extent(&|operation: &mut Value| {
+            operation["origin"] =
+                json!({"kind": "offset", "value": {"kind": "literal", "value": 3.0}});
+        });
+        assert_eq!(offset["start_offset"], "3 mm", "{offset}");
+        // The square stands at 0 or at 10 mm, and runs to a plane whose normal points up.
+        let plane = extent(&|operation: &mut Value| {
+            operation["span"] = design_span(
+                json!({"kind": "at_origin"}),
+                json!({"kind": "to_plane", "value": {"inputs": [], "after": [],
+                    "resolved_in": {}, "resolved": {
+                        "origin": xyz([4.0, 4.0, if down { 2.0 } else { 8.0 }]),
+                        "normal": xyz([0.0, 0.0, 1.0]), "x_axis": xyz([1.0, 0.0, 0.0])}}}),
+            );
+        });
+        // The writer names the point it runs to; the distance is then not used.
+        let end = json!([4.0, 4.0, if down { 2.0 } else { 8.0 }]);
+        assert_eq!(plane["to"], end, "{plane}");
+        let both = extent(&|operation: &mut Value| {
+            operation["span"] = design_span(design_amount(4.0), design_amount(6.0));
+        });
+        assert_eq!(both["distance"], "6 mm", "{both}");
+        assert_eq!(both["distance2"], "4 mm", "{both}");
+        let taper = extent(&|operation: &mut Value| {
+            operation["draft"] = json!({"neutral": "origin", "holes": {"kind": "with_region"},
+                "end": {"kind": "literal", "value": 0.125}});
+        });
+        let degrees: f64 = taper["taper"]
+            .as_str()
+            .unwrap()
+            .trim_end_matches(" deg")
+            .parse()
+            .unwrap();
+        // The source narrows the material; SolidCraft counts outward.
+        assert!((degrees + 0.125_f64.to_degrees()).abs() < 1e-9, "{taper}");
+    }
+}
+
+#[test]
+fn an_extrude_along_a_vector_of_another_volume_or_height_is_not_kept() {
+    let _integration_test = crate::parallel_test();
+    for writer in [
+        recorded_069_writer(true, 0.0),
+        // As when the source starts at its sketch plane and not at the picked curves.
+        recorded_069_writer(false, 3.0),
+    ] {
+        let why = blocked_reason(&spatial_extrude_along(false), &writer, "extrude");
+        assert!(
+            why.contains("has not been confirmed against the source body"),
+            "{why}"
+        );
+    }
+    // The same in SolidCraft itself: the source's cube stands on 0, this one would on 3 mm.
+    if let Some(cli) = scoped_bodies_cli() {
+        let high = changed_along(false, |operation| {
+            operation["origin"] =
+                json!({"kind": "offset", "value": {"kind": "literal", "value": 3.0}});
+        });
+        let writer = SolidCraftWriter::new()
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0))
+            .verification(Verification::With(cli));
+        let why = blocked_reason(&high, &writer, "extrude");
+        assert!(
+            why.contains("has not been confirmed against the source body"),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn an_extrude_of_3d_sketch_curves_along_a_vector_replays_in_solidcraft() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = spatial_044_cli() else {
+        return;
+    };
+    let newest = dutchman_solidcraft::solidcraft_version(&Verification::With(cli.clone()))
+        .and_then(|line| dutchman_solidcraft::solidcraft_minor(&line));
+    if newest.is_none_or(|minor| {
+        format!("{minor}.0")
+            .parse::<dutchman_solidcraft::SolidCraftVersion>()
+            .is_ok_and(|version| version < "0.69.0".parse().unwrap())
+    }) {
+        eprintln!("skipped: profiles of 3D sketch curves require SolidCraft 0.69 or newer");
+        return;
+    }
+    let writer = SolidCraftWriter::new()
+        .target_version(Some("0.69.0".parse().unwrap()))
+        .verification(Verification::With(cli.clone()));
+    for down in [false, true] {
+        let (bytes, report) = written_with(&spatial_extrude_along(down), &writer);
+        let outcome = report.outcome().unwrap();
+        assert_eq!(outcome.mode, Mode::History, "{report:?}");
+        assert!(matches!(outcome.check, Check::Verified), "{report:?}");
+        assert!((volumes(&cli, &bytes)[0] - 1000.0).abs() < 1e-6);
     }
 }
 

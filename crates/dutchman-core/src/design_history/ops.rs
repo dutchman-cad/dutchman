@@ -2466,7 +2466,7 @@ pub(super) fn extrusion_direction_refusal(direction: &Value) -> String {
 }
 
 /// Normalize without overflowing or underflowing the source vector's length.
-fn extrusion_unit(v: [f64; 3]) -> Result<[f64; 3], String> {
+pub(super) fn extrusion_unit(v: [f64; 3]) -> Result<[f64; 3], String> {
     if !v.iter().all(|part| part.is_finite()) {
         return Err("its extrusion vector or profile normal is not supported yet".into());
     }
@@ -2650,8 +2650,12 @@ pub(super) fn extrude(
     // The model row cannot leave a direction or a start out; what the design does not state
     // is written as the row's own unresolved state, which the mapper refuses by name.
     row.insert("start".to_owned(), json!({"kind": "unresolved"}));
+    let spatial = plan.spatial_profiles.travel(feature);
     let mut reversed = match operation.get("direction") {
         None => None,
+        // The writer draws curves of a 3D sketch on a plane whose normal is the stated vector,
+        // and refuses them when they do not lie in one.
+        Some(_) if spatial.is_some() => Some(false),
         Some(direction) if kind(direction) == Some("profile_normal") => {
             match direction.get("reversed").map(literal) {
                 None => Some(false),
@@ -2696,16 +2700,24 @@ pub(super) fn extrude(
         Some(direction) => return Err(extrusion_direction_refusal(direction)),
     };
     // Ends that a stored plane or vertex fixes become lengths before the span is read.
-    let plane = profile(operation.get("profile"), feature, plan, sketches)
-        .ok()
-        .and_then(|(sketch, _)| {
-            Some(extent::Profile {
-                sketch,
-                origin: sketches.origin(sketch)?,
-                normal: sketches.normal(sketch)?,
-                reversed,
-            })
-        });
+    let plane = match spatial {
+        Some(spatial) => spatial.origin.map(|origin| extent::Profile {
+            sketch: spatial.sketch,
+            origin,
+            normal: spatial.direction,
+            reversed,
+        }),
+        None => profile(operation.get("profile"), feature, plan, sketches)
+            .ok()
+            .and_then(|(sketch, _)| {
+                Some(extent::Profile {
+                    sketch,
+                    origin: sketches.origin(sketch)?,
+                    normal: sketches.normal(sketch)?,
+                    reversed,
+                })
+            }),
+    };
     let frame = plane.as_ref().map(|plane| (plane.origin, plane.normal));
     // A plane stated only by what it lies on gets its position first.
     let placed = extent::place_planes(operation, plane, binder, feature, plan)?;
@@ -2805,13 +2817,18 @@ pub(super) fn extrude(
             if operation.get("draft").is_some() {
                 return Err(UNSUPPORTED.into());
             }
-            let (sketch, _) = profile(operation.get("profile"), feature, plan, sketches)?;
-            let origin = sketches
-                .origin(sketch)
-                .ok_or("its profile plane is not resolved")?;
-            let normal = sketches
-                .normal(sketch)
-                .ok_or("its profile normal is not resolved")?;
+            let (origin, normal) = if spatial.is_some() {
+                frame.ok_or("its profile plane is not resolved")?
+            } else {
+                let (sketch, _) = profile(operation.get("profile"), feature, plan, sketches)?;
+                let origin = sketches
+                    .origin(sketch)
+                    .ok_or("its profile plane is not resolved")?;
+                let normal = sketches
+                    .normal(sketch)
+                    .ok_or("its profile normal is not resolved")?;
+                (origin, normal)
+            };
             let against = reversed.ok_or("its direction is not stated")?;
             let (mapped, _) = match operation.get("origin") {
                 Some(start) if start == &json!({"kind":"profile_plane"}) => {

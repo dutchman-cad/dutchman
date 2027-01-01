@@ -76,6 +76,12 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         .filter(|reference| {
             reference.get("kind").and_then(Value::as_str) == Some("historical_faces")
         });
+    let spatial_profile = construction
+        .get("profile")
+        .map(super::profile::planar)
+        .filter(|reference| {
+            reference.get("kind").and_then(Value::as_str) == Some("spatial_sketch_profiles")
+        });
     let (sketch_id, profiles) = match (&open, face_profile) {
         (Some((sketch, _)), _) => (sketch.clone(), Value::Null),
         (None, Some(reference)) => {
@@ -106,6 +112,14 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
                 ctx,
                 None,
             )?
+        }
+        (None, None) if spatial_profile.is_some() => {
+            if surface {
+                return Err(
+                    "a surface revolve of a 3D sketch profile is not supported yet".to_owned(),
+                );
+            }
+            super::spatial::profile::map(spatial_profile.unwrap_or(&Value::Null), ctx)?
         }
         (None, None) => {
             let (sketch, mut selection) = profile(construction.get("profile"), ctx)?;
@@ -356,8 +370,7 @@ fn sweep_sign(
     let origin = vector("origin").ok_or(missing)?;
     let direction = vector("dir").ok_or(missing)?;
     let radial = cross(sketch.normal, direction);
-    let at = |point| {
-        let world = sketch.world(point);
+    let across = |world: [f64; 3]| {
         dot(
             radial,
             [
@@ -367,9 +380,15 @@ fn sweep_sign(
             ],
         )
     };
-    if profiles.get("type").and_then(Value::as_str) == Some("points") {
-        let (low, high) =
-            super::profile::trimmed_bounds(reference, ctx, sketch, at).ok_or(missing)?;
+    let at = |point| across(sketch.world(point));
+    let reach = if profiles.get("type").and_then(Value::as_str) == Some("points") {
+        Some(super::profile::trimmed_bounds(reference, ctx, sketch, at).ok_or(missing)?)
+    } else {
+        reference.and_then(|reference| {
+            super::spatial::profile::reach(super::profile::planar(reference), ctx, across)
+        })
+    };
+    if let Some((low, high)) = reach {
         return if low >= -IN_PLANE && high > IN_PLANE {
             Ok(1.0)
         } else if high <= IN_PLANE && low < -IN_PLANE {

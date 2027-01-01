@@ -1197,7 +1197,7 @@ pub(super) fn outside_selection(
 }
 
 /// A whole-boundary selection of `nesting`'s loops, each an index into the profile `table`.
-fn whole_boundaries(
+pub(super) fn whole_boundaries(
     table: &[Vec<Value>],
     nesting: Vec<(usize, Vec<usize>)>,
     mapped: &Mapped,

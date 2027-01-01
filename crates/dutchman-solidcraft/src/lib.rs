@@ -4210,6 +4210,66 @@ impl history::infer::Host for Measuring<'_, '_> {
         })
     }
 
+    fn step_fit(&mut self, prefix: &history::History, feature: &str) -> history::infer::Fit {
+        use history::infer::{Fit, Measure};
+        use verify::states::Agreement;
+        if self.writer.memory_refusal().is_some() {
+            return Fit::Unknown;
+        }
+        // A state that may lack its last changes can't confirm the step that made them.
+        let Some(stored) = self
+            .stored
+            .after(self.model, feature)
+            .filter(|stored| !stored.may_be_short)
+        else {
+            return Fit::Unknown;
+        };
+        let Ok(cli) = self.writer.selected_evaluator(&self.writer.verification) else {
+            return Fit::Unknown;
+        };
+        let _measuring = self.progress.map(|p| p.measuring());
+        let Ok(design) =
+            self.writer
+                .history_design(self.model, prefix, self.step, Live::History, false)
+        else {
+            return Fit::Unknown;
+        };
+        let Some(bodies) = verify::states::replay(cli.as_ref(), self.writer.timeout, &design)
+        else {
+            return Fit::Unknown;
+        };
+        match verify::states::compare(&stored, &bodies) {
+            Agreement::Matches { shape: true } => Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::StoredBodies,
+                deviation: None,
+            }),
+            Agreement::Differs(why) => Fit::Differs(why),
+            _ => Fit::Unknown,
+        }
+    }
+
+    fn same_centers(&mut self, prefix: &history::History) -> Option<bool> {
+        if self.writer.memory_refusal().is_some() {
+            return None;
+        }
+        let cli = self
+            .writer
+            .selected_evaluator(&self.writer.verification)
+            .ok()?;
+        let _measuring = self.progress.map(|p| p.measuring());
+        let design = |live: Live| {
+            self.writer
+                .history_design(self.model, prefix, self.step, live, false)
+                .ok()
+        };
+        verify::states::same_centers(
+            cli.as_ref(),
+            self.writer.timeout,
+            &design(Live::History)?,
+            &design(Live::Original)?,
+        )
+    }
+
     fn same_solids(&mut self, one: &history::History, other: &history::History) -> Option<bool> {
         let left = self.clock.left();
         if left.is_zero() || self.writer.memory_refusal().is_some() {

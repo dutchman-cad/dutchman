@@ -6318,6 +6318,21 @@ fn typed_part(
         .filter(|entity| sketch_ids.contains(entity.sketch.as_str()))
         .cloned()
         .collect();
+    // A 3D sketch keeps all of its curves too: a later step can pick one that the walk over the
+    // projected rows did not reach.
+    let sketch_ids: BTreeSet<&str> = ir
+        .design
+        .spatial_sketches
+        .iter()
+        .map(|sketch| sketch.id.as_str())
+        .collect();
+    ir.design.spatial_sketch_entities = source
+        .design
+        .spatial_sketch_entities
+        .iter()
+        .filter(|entity| sketch_ids.contains(entity.sketch.as_str()))
+        .cloned()
+        .collect();
     // After the sketch entities: a sketch text can take its height from a parameter.
     history_slice::parameters(&mut ir.design, &source.design)?;
     ir.geometry = crate::ir_retain::geometry(&source.geometry, &kept);
@@ -9635,6 +9650,62 @@ mod tests {
             assert_eq!(split["kind"], "native", "{split}");
             let reason = split["value"]["projection_reason"].as_str().unwrap();
             assert!(reason.contains(why), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_part_keeps_every_curve_of_its_3d_sketch() {
+        use crate::design_history::tests as design;
+        let spatial = "test:design:spatial-sketch#1";
+        let ir = design::two_scopes(
+            vec![
+                design::feature(
+                    1,
+                    "Block",
+                    design::extrude(1, Some(design::blind(5.0)), design::new_body()),
+                ),
+                design::feature(
+                    2,
+                    "Other",
+                    design::extrude(2, Some(design::blind(6.0)), design::new_body()),
+                ),
+                design::feature(
+                    3,
+                    "Path",
+                    json!({"kind": "spatial_sketch", "value": spatial}),
+                ),
+            ],
+            vec![design::square_sketch(1, 1), design::square_sketch(2, 2)],
+            &[2],
+        );
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["spatial_sketches"] = json!([{"id": spatial,
+            "owner": design::feature_id(3), "solve": {"status": "current"},
+            "native_options": {}, "source_settings": {}}]);
+        // No step picks these lines, so nothing but the sketch leads to them.
+        let line = |n: u32, direction: Value| {
+            json!({"id": format!("test:design:spatial-sketch-entity#{n}"), "sketch": spatial,
+                "roles": [], "native_options": {}, "source_settings": {},
+                "definition": {"kind": "free", "value": {"kind": "bounded", "value": {
+                    "carrier": {"kind": "line", "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                        "direction": direction},
+                    "range": [0.0, 10.0]}}}})
+        };
+        wire["design"]["spatial_sketch_entities"] = json!([
+            line(1, json!({"x": 0.0, "y": 0.0, "z": 1.0})),
+            line(2, json!({"x": 1.0, "y": 0.0, "z": 0.0})),
+        ]);
+        let ir = crate::ir_wire::from_value(wire).unwrap();
+        let (part, report) = block_of(&component_histories(ir, "other", true, 0));
+        assert!(
+            row_of(&part["design"]["spatial_sketches"], spatial).is_some(),
+            "{report:?}"
+        );
+        for home in ["design", "model"] {
+            let kept = part[home]["spatial_sketch_entities"]
+                .as_array()
+                .map_or(0, Vec::len);
+            assert_eq!(kept, 2, "{home}: {report:?}");
         }
     }
 
