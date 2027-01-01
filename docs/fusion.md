@@ -917,6 +917,8 @@ component that only a motion link moves gets no note. When the position isn't ce
 - **For a sketch,** see [the rules for each component's history](#components). When a stored result
   shows the sketch for one step and a joint or captured position stands between that step and
   another one that uses it, the report names the other step (`history/foreign-plane-unsure`).
+  A hole with a single bore never shows the sketch for another step, because the sketch can have
+  been turned about that bore.
   It also names a step whose sketch the part holds at the sketch's own coordinates, as it can with
   one of the design's root, while the two components aren't at one place now.
 
@@ -1252,9 +1254,13 @@ transform, and each component as a product definition.
   When this component moved after the feature was made, for example through a later joint, the
   sketch stays where it was drawn. The stored result of the feature decides this where it shows
   the place: the body then has faces on the sketch's plane and along the profile, or a cylinder
-  and a flat face about a revolve's axis. For a hole at points of the sketch, every point has to
-  be on the axis of a wall that the hole made, as wide as its bore, and that at one of the two
-  places only. Without that, the feature has to add material, the sketch as drawn has to put the
+  and a flat face about a revolve's axis. Where no extrude or
+  revolve shows it, a hole at points of the sketch does: every point has to be on the axis of a
+  wall that is new after the hole, as wide as its bore and square to the sketch, and that at one of
+  the two places only. Such a wall doesn't show how far along the hole the sketch lay, so the report
+  says that the place isn't certain (`history/foreign-plane-unsure`). It doesn't say so when the
+  walls also end at a bottom at the hole's stated depth, or, for a hole without a stated depth,
+  start at the sketch's plane. Without any of that, the feature has to add material, the sketch as drawn has to put the
   whole profile on the part, and the component's current place has to put it beside the part,
   seen along the sketch's normal.
   A step owned by a component without bodies goes to the part whose body it changed when the

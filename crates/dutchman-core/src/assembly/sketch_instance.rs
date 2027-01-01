@@ -1,5 +1,6 @@
 //! Resolve an assembly-context sketch against one unambiguous occurrence of its user.
 
+use super::profile_frame::Evidence;
 use super::*;
 
 fn xyz(value: &Value) -> Option<[f64; 3]> {
@@ -371,34 +372,50 @@ pub(super) enum Shown {
     Nothing,
     /// At one place, as this movement takes it into the part.
     At(Placement3x4),
+    /// The same by the walls of holes alone, which don't show the whole place.
+    Drilled(Placement3x4),
     /// One step at one place and another step at another.
     Apart,
 }
 
 /// Where `results`, what the part's own steps say of the sketch they used, show that sketch: as
 /// it was drawn, or moved by `now`, for the place the design ends with. A step that fits both or
-/// neither says nothing.
-pub(super) fn shown<'a>(
-    results: impl Iterator<Item = &'a super::profile_frame::Evidence>,
-    now: &Placement3x4,
-) -> Shown {
+/// neither says nothing. A hole is asked only when no extrude or revolve says anything, and holes
+/// that differ say nothing together.
+pub(super) fn shown<'a>(results: impl Iterator<Item = &'a Evidence>, now: &Placement3x4) -> Shown {
     if poses::close(now, &IDENTITY) {
         return Shown::Nothing;
     }
-    let (mut drawn, mut moved) = (false, false);
-    for result in results {
-        match (result.fits(&IDENTITY), result.fits(now)) {
-            (true, false) => drawn = true,
-            (false, true) => moved = true,
-            _ => {}
+    let (holes, others): (Vec<&Evidence>, Vec<&Evidence>) =
+        results.partition(|result| result.is_hole());
+    // Whether a step shows the sketch as drawn only, and whether one shows it moved only.
+    let ask = |results: &[&Evidence], shows: fn(&Evidence, &Placement3x4) -> bool| {
+        let (mut drawn, mut moved) = (false, false);
+        for result in results {
+            match (shows(result, &IDENTITY), shows(result, now)) {
+                (true, false) => drawn = true,
+                (false, true) => moved = true,
+                _ => {}
+            }
+        }
+        (drawn, moved)
+    };
+    match ask(&others, Evidence::fits) {
+        (false, false) => {}
+        (true, false) => return Shown::At(IDENTITY),
+        (false, true) => return Shown::At(*now),
+        (true, true) => return Shown::Apart,
+    }
+    // A hole that also shows how far along its axis it starts comes first.
+    for shows in [Evidence::proves, Evidence::fits] {
+        match ask(&holes, shows) {
+            (false, false) => {}
+            (true, false) => return Shown::Drilled(IDENTITY),
+            (false, true) => return Shown::Drilled(*now),
+            (true, true) => return Shown::Nothing,
         }
     }
-    match (drawn, moved) {
-        (false, false) => Shown::Nothing,
-        (true, false) => Shown::At(IDENTITY),
-        (false, true) => Shown::At(*now),
-        (true, true) => Shown::Apart,
-    }
+    Shown::Nothing
 }
 
 /// How a sketch of the design's root moves into a component that stands in one place. `now` is
@@ -485,7 +502,59 @@ pub(super) fn choose<'a>(
 mod tests {
     use serde_json::json;
 
+    use super::hole_frame::Bores;
+    use super::profile_frame::Face;
     use super::*;
+
+    /// What `results` show of a sketch that stands 30 mm along x now.
+    fn show(results: &[&Evidence]) -> &'static str {
+        let now = [
+            [1.0, 0.0, 0.0, 30.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ];
+        match shown(results.iter().copied(), &now) {
+            Shown::Nothing => "nothing",
+            Shown::At(by) if by == IDENTITY => "drawn",
+            Shown::At(_) => "now",
+            Shown::Drilled(by) if by == IDENTITY => "drilled as drawn",
+            Shown::Drilled(_) => "drilled now",
+            Shown::Apart => "apart",
+        }
+    }
+
+    #[test]
+    fn a_hole_places_a_sketch_only_where_no_extrude_does() {
+        const UP: [f64; 3] = [0.0, 0.0, 1.0];
+        let plane = |origin, normal| Face::Plane { origin, normal };
+        // A block of 4 by 2 by 2, drawn in its middle at z = 0.
+        let corners = [[0.0; 3], [4.0, 0.0, 0.0], [4.0, 2.0, 0.0], [0.0, 2.0, 0.0]];
+        let sides = vec![
+            plane([0.0, 0.0, 1.0], UP),
+            plane([0.0, 0.0, -1.0], [0.0, 0.0, -1.0]),
+            plane([0.0; 3], [0.0, -1.0, 0.0]),
+            plane([0.0; 3], [-1.0, 0.0, 0.0]),
+        ];
+        let block = Evidence::symmetric(UP, &corners, 1.0, sides);
+        // A hole at (1, 1) whose wall stands `x` further, and starts at `z`.
+        let hole = |x: f64, z: f64| {
+            let wall = ([1.0 + x, 1.0, 0.0], [z, z - 4.0]);
+            let bores = Bores::down(&[[1.0, 1.0, 0.0]], &[wall]);
+            Evidence::drilled("sketch", [0.0; 3], UP, bores)
+        };
+        assert_eq!(show(&[&block]), "drawn");
+        assert_eq!(show(&[&hole(0.0, 0.0)]), "drilled as drawn");
+        assert_eq!(show(&[&hole(30.0, 0.0)]), "drilled now");
+        // The line of the wall is enough to choose between the two places.
+        assert_eq!(show(&[&hole(30.0, 7.0)]), "drilled now");
+        assert_eq!(show(&[&hole(8.0, 0.0)]), "nothing");
+        // The extrude decides, whatever the hole fits.
+        assert_eq!(show(&[&block, &hole(30.0, 0.0)]), "drawn");
+        // Of two holes that differ, one that also starts at the sketch decides.
+        let (drawn, now) = (hole(0.0, 0.0), hole(30.0, 0.0));
+        assert_eq!(show(&[&drawn, &now]), "nothing");
+        assert_eq!(show(&[&drawn, &hole(30.0, 7.0)]), "drilled as drawn");
+    }
 
     #[test]
     fn only_a_step_that_adds_material_shows_where_its_profile_was() {

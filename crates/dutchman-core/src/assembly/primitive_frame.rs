@@ -86,16 +86,6 @@ pub(super) fn surfaces(
     records: &Topology,
     most: usize,
 ) -> Option<Vec<(String, Value)>> {
-    surfaces_of(body, records, most, &|_| true)
-}
-
-/// As [`surfaces`], of those faces of `body` alone whose ids `wanted` takes.
-pub(super) fn surfaces_of(
-    body: &str,
-    records: &Topology,
-    most: usize,
-    wanted: &dyn Fn(&str) -> bool,
-) -> Option<Vec<(String, Value)>> {
     let row = records.bodies.iter().find(|row| row.id.as_str() == body)?;
     if let Some(transform) = &row.transform {
         if serde_json::to_value(transform).ok()? != serde_json::to_value(IDENTITY).ok()? {
@@ -123,7 +113,7 @@ pub(super) fn surfaces_of(
     for face in records
         .faces
         .iter()
-        .filter(|face| shells.contains(face.shell.as_str()) && wanted(face.id.as_str()))
+        .filter(|face| shells.contains(face.shell.as_str()))
     {
         if found.len() >= most {
             return None;

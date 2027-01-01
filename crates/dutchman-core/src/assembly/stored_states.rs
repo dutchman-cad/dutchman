@@ -43,7 +43,7 @@ pub(super) struct Index {
     pub evidence: BTreeMap<String, super::profile_frame::Evidence>,
     /// The same for a step of the component that holds the body, whose sketch another component
     /// builds: that component can have been elsewhere when the step was made. Also for a hole at
-    /// points of such a sketch, by the walls it made.
+    /// points of such a sketch, by the walls it left.
     pub borrowed: BTreeMap<String, super::profile_frame::Evidence>,
     /// The circular patterns of steps that `evidence` is about, with what their body says of where
     /// they turn.
@@ -935,7 +935,7 @@ impl Index {
             };
             let at_home = changed.iter().any(home);
             // The points of another component's sketch that a hole of the part's own component is
-            // drilled at, and the faces there were before it.
+            // drilled at, and the bodies there were before it.
             let drilled = if is_hole {
                 let entities = entities.get_or_init(|| {
                     let rows = ir.design.sketch_entities.iter();
@@ -962,7 +962,7 @@ impl Index {
                 if stored.rests_on_assumed(id) {
                     continue;
                 }
-                let Some(before) = stored.faces_before(id) else {
+                let Some(before) = stored.records_before(id) else {
                     continue;
                 };
                 Some((points, before))
@@ -1017,8 +1017,7 @@ impl Index {
                     &ir.design,
                     points,
                     body.id.as_str(),
-                    records,
-                    before,
+                    (before.as_ref(), records),
                 ),
                 None => super::profile_frame::Evidence::of(
                     feature,
