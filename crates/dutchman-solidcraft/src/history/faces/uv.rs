@@ -14,13 +14,31 @@ const MAX_EDGES: usize = 128;
 
 pub(super) fn point(ctx: &Context, face: &Value, geometry: &Value) -> Option<V3> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        pick(ctx, face, geometry, 0.0).or_else(|| {
+        pick(ctx, face, geometry, 0.0, None).or_else(|| {
             if geometry.pointer("/value/kind").and_then(Value::as_str) == Some("torus") {
                 // Move the minor-angle seam away from an inner torus band.
-                pick(ctx, face, geometry, std::f64::consts::PI)
+                pick(ctx, face, geometry, std::f64::consts::PI, None)
             } else {
                 None
             }
+        })
+    }))
+    .ok()
+    .flatten()
+}
+
+/// Search the same proven interior samples, keeping only candidates accepted by the caller.
+pub(super) fn point_where(
+    ctx: &Context,
+    face: &Value,
+    geometry: &Value,
+    accept: &dyn Fn(V3) -> bool,
+) -> Option<V3> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        pick(ctx, face, geometry, 0.0, Some(accept)).or_else(|| {
+            (geometry.pointer("/value/kind").and_then(Value::as_str) == Some("torus"))
+                .then(|| pick(ctx, face, geometry, std::f64::consts::PI, Some(accept)))
+                .flatten()
         })
     }))
     .ok()
@@ -35,6 +53,13 @@ fn xyz(geometry: &SurfaceGeometry, uv: [f64; 2]) -> Option<V3> {
 }
 
 fn parameters(geometry: &SurfaceGeometry, p: V3) -> Option<([f64; 2], f64)> {
+    let (uv, residual) = projection(geometry, p)?;
+    // Native trim caches can approximate their support. The final pick must
+    // clear the boundary by at least eight times this measured deviation.
+    (residual < 0.002).then_some((uv, residual))
+}
+
+fn projection(geometry: &SurfaceGeometry, p: V3) -> Option<([f64; 2], f64)> {
     let p = Point3 {
         x: p[0],
         y: p[1],
@@ -58,9 +83,7 @@ fn parameters(geometry: &SurfaceGeometry, p: V3) -> Option<([f64; 2], f64)> {
     let uv = [uv.u, uv.v];
     let on = xyz(geometry, uv)?;
     let residual = (on[0] - p.x).hypot(on[1] - p.y).hypot(on[2] - p.z);
-    // Native trim caches can approximate their support. The final pick must
-    // clear the boundary by at least eight times this measured deviation.
-    (residual < 0.002).then_some((uv, residual))
+    residual.is_finite().then_some((uv, residual))
 }
 
 fn interval(value: Option<&Value>) -> Option<[f64; 2]> {
@@ -292,15 +315,20 @@ fn loop_ids(face: &Value) -> Option<Vec<&str>> {
     )
 }
 
-/// Whether the plane `face` can hold `p`: `false` only for a point off its surface or outside a
+/// Whether `face` can hold `p`: `false` only for a point off its surface or outside a
 /// trim that could be sampled. A surface or trim that cannot be read makes no claim.
 pub(super) fn holds(ctx: &Context, face: &Value, geometry: &Value, p: V3) -> bool {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let surface: SurfaceGeometry = serde_json::from_value(geometry.clone()).ok()?;
-        // `None` when `p` is off the surface.
-        let Some((at, _)) = parameters(&surface, p) else {
+        // An unresolved or numerically inverted free-form surface cannot prove that
+        // the candidate misses it. Analytic carriers can settle surface membership.
+        if matches!(surface.solved()?, SolvedSurfaceGeometry::Nurbs(_)) {
+            return None;
+        }
+        let (at, residual) = projection(&surface, p)?;
+        if residual >= 0.002 {
             return Some(false);
-        };
+        }
         trim_holds(ctx, face, &surface, at)
     }))
     .ok()
@@ -319,7 +347,19 @@ fn trim_holds(
     if loop_ids.is_empty() || loop_ids.len() > 16 {
         return None;
     }
-    let mut odd = false;
+    // Cylindrical/conical/spherical charts can cross their angular seam or consist of
+    // two winding rings. Test periodic copies together, as the interior picker does.
+    let periodic = matches!(
+        surface.solved()?,
+        SolvedSurfaceGeometry::Cylinder(_)
+            | SolvedSurfaceGeometry::Cone(_)
+            | SolvedSurfaceGeometry::Sphere(_)
+    );
+    if matches!(surface.solved()?, SolvedSurfaceGeometry::Torus(_)) {
+        // Doubly periodic trims need a resolved chart; do not claim an exclusion here.
+        return None;
+    }
+    let mut rings = Vec::new();
     let mut edge_count = 0usize;
     for id in loop_ids {
         let row = ctx.row("loops", id)?;
@@ -331,13 +371,29 @@ fn trim_holds(
         let mut polygon: Vec<[f64; 2]> = Vec::new();
         for id in coedges {
             let coedge = ctx.row("coedges", id.as_str()?)?;
-            polygon.extend(edge_points(ctx, coedge, surface)?.0);
+            let points = edge_points(ctx, coedge, surface)?.0;
+            if let Some(previous) = polygon.last() {
+                if !joined(*previous, *points.first()?, periodic) {
+                    return None;
+                }
+            }
+            polygon.extend(points);
+        }
+        if !joined(*polygon.first()?, *polygon.last()?, periodic) {
+            return None;
         }
         // A chord of a sampled arc can lie this far inside its arc.
         let rim = polygon
             .iter()
             .zip(polygon.iter().cycle().skip(1))
             .any(|(a, b)| {
+                let (a, mut b) = (*a, *b);
+                let mut at = at;
+                if periodic {
+                    let period = std::f64::consts::TAU;
+                    b[0] += ((a[0] - b[0]) / period).round() * period;
+                    at[0] += (((a[0] + b[0]) / 2.0 - at[0]) / period).round() * period;
+                }
                 let [x, y] = [b[0] - a[0], b[1] - a[1]];
                 let length = x.hypot(y);
                 let along = if length > 0.0 {
@@ -350,16 +406,39 @@ fn trim_holds(
         if rim {
             return Some(true);
         }
-        odd ^= inside(&polygon, at);
+        if polygon.len() < 3 {
+            return None;
+        }
+        rings.push(polygon);
     }
-    Some(odd)
+    Some(if periodic {
+        periodic_inside(&rings, at, std::f64::consts::TAU)
+    } else {
+        rings.iter().filter(|ring| inside(ring, at)).count() % 2 == 1
+    })
 }
 
-fn pick(ctx: &Context, face: &Value, geometry: &Value, phase: f64) -> Option<V3> {
+fn joined(a: [f64; 2], b: [f64; 2], periodic: bool) -> bool {
+    let mut u = a[0] - b[0];
+    if periodic {
+        u -= (u / std::f64::consts::TAU).round() * std::f64::consts::TAU;
+    }
+    u.hypot(a[1] - b[1]) <= 1e-4
+}
+
+fn pick(
+    ctx: &Context,
+    face: &Value,
+    geometry: &Value,
+    phase: f64,
+    accept: Option<&dyn Fn(V3) -> bool>,
+) -> Option<V3> {
     let surface: SurfaceGeometry = serde_json::from_value(geometry.clone()).ok()?;
     if matches!(surface.solved(), Some(SolvedSurfaceGeometry::Sphere(_))) {
         if let Some(p) = spherical_triangle(ctx, face, geometry.get("value")?) {
-            return Some(p);
+            if accept.is_none_or(|accept| accept(p)) {
+                return Some(p);
+            }
         }
     }
     if let SolvedSurfaceGeometry::Nurbs(surface) = surface.solved()? {
@@ -490,6 +569,14 @@ fn pick(ctx: &Context, face: &Value, geometry: &Value, phase: f64) -> Option<V3>
                 .collect()
         })
         .collect();
+    let boundary: Vec<Vec<V3>> = loops
+        .iter()
+        .map(|ring| {
+            ring.iter()
+                .map(|uv| xyz(&surface, [uv[0], uv[1] - phase]))
+                .collect::<Option<_>>()
+        })
+        .collect::<Option<_>>()?;
     let mut best = None;
     let mut clearance = 0.0;
     let period = std::f64::consts::TAU / scale[0];
@@ -547,6 +634,18 @@ fn pick(ctx: &Context, face: &Value, geometry: &Value, phase: f64) -> Option<V3>
                     }
                 }
                 if distance > clearance {
+                    if let Some(accept) = accept {
+                        let point = xyz(
+                            &surface,
+                            [min[0] + p[0] * scale[0], min[1] + p[1] * scale[1] - phase],
+                        )?;
+                        if distance <= 1e-8
+                            || !accept(point)
+                            || !clear_of_boundary(&boundary, maximum_deviation, point)
+                        {
+                            continue;
+                        }
+                    }
                     clearance = distance;
                     best = Some(p);
                 }
@@ -558,12 +657,12 @@ fn pick(ctx: &Context, face: &Value, geometry: &Value, phase: f64) -> Option<V3>
         &surface,
         [min[0] + p[0] * scale[0], min[1] + p[1] * scale[1] - phase],
     )?;
+    clear_of_boundary(&boundary, maximum_deviation, point).then_some(point)
+}
+
+fn clear_of_boundary(boundary: &[Vec<V3>], maximum_deviation: f64, point: V3) -> bool {
     let mut physical_clearance = f64::INFINITY;
-    for ring in &loops {
-        let boundary: Vec<_> = ring
-            .iter()
-            .map(|uv| xyz(&surface, [uv[0], uv[1] - phase]))
-            .collect::<Option<_>>()?;
+    for boundary in boundary {
         for (a, b) in boundary
             .iter()
             .zip(boundary.iter().cycle().skip(1))
@@ -585,7 +684,7 @@ fn pick(ctx: &Context, face: &Value, geometry: &Value, phase: f64) -> Option<V3>
             );
         }
     }
-    (physical_clearance > (maximum_deviation * 8.0).max(1e-7)).then_some(point)
+    physical_clearance > (maximum_deviation * 8.0).max(1e-7)
 }
 
 #[cfg(test)]
@@ -873,7 +972,7 @@ mod tests {
                             v > std::f64::consts::PI && v < 3.0 * std::f64::consts::FRAC_PI_2,
                             "{p:?}"
                         );
-                        assert!(pick(&ctx, &face, &surface, 0.0).is_none());
+                        assert!(pick(&ctx, &face, &surface, 0.0, None).is_none());
                     } else {
                         assert!(v > 0.2 && v < 0.8, "{p:?}");
                     }

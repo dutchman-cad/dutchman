@@ -1087,14 +1087,57 @@ fn cylinder_point(
         let (face, geometry) = witnessed_face(witness, ctx).ok_or(missing)?;
         // The final face is the cylinder after the thread, which a thread class may have
         // resized by up to 3 %. The pick lies on the witness cylinder, the face before it.
-        let (mut point, after, axis, radial) = band_point(ctx, face, geometry).ok_or(
+        let (point, after, axis, radial) = band_point(ctx, face, geometry).ok_or(
             "its thread face needs two resolved complete circular rims on the same cylinder",
         )?;
-        for (coordinate, direction) in point.iter_mut().zip(radial) {
-            *coordinate += direction * (radius - after);
+        let Some(body) = super::faces::owner(ctx, face) else {
+            let point = offset_point(point, radial, radius - after);
+            return Ok((point, radius, axis, radial));
+        };
+        let origin = v3(geometry.get("origin")).ok_or(missing)?;
+        let before = |p: V3| {
+            let radial = radial_at(p, origin, axis)?;
+            Some(offset_point(p, radial, radius - after))
+        };
+        let selected = super::faces::unique_mapped_point(ctx, body, face, point, &before);
+        if selected == point {
+            return placed_cylinder_point(
+                body,
+                offset_point(point, radial, radius - after),
+                radius,
+                axis,
+                radial,
+            );
         }
-        return Ok((point, radius, axis, radial));
+        let radial = radial_at(selected, origin, axis).ok_or(missing)?;
+        return placed_cylinder_point(body, before(selected).ok_or(missing)?, radius, axis, radial);
     }
+    resolved_cylinder_point(ctx, selection)
+}
+
+fn offset_point(point: V3, direction: V3, distance: f64) -> V3 {
+    [
+        point[0] + direction[0] * distance,
+        point[1] + direction[1] * distance,
+        point[2] + direction[2] * distance,
+    ]
+}
+
+fn radial_at(point: V3, origin: V3, axis: V3) -> Option<V3> {
+    let delta = [
+        point[0] - origin[0],
+        point[1] - origin[1],
+        point[2] - origin[2],
+    ];
+    let height = dot(delta, axis);
+    unit([
+        delta[0] - height * axis[0],
+        delta[1] - height * axis[1],
+        delta[2] - height * axis[2],
+    ])
+}
+
+fn resolved_cylinder_point(ctx: &Context, selection: &Value) -> Result<(V3, f64, V3, V3), String> {
     let ids = match selection.get("kind").and_then(Value::as_str) {
         Some("faces") => selection.get("value"),
         Some("resolved") => selection.pointer("/value/faces"),
@@ -1117,9 +1160,74 @@ fn cylinder_point(
     if geometry.get("kind").and_then(Value::as_str) != Some("cylinder") {
         return Err("its thread face is not cylindrical".to_owned());
     }
-    band_point(ctx, face, geometry).ok_or_else(|| {
+    let (point, radius, axis, radial) = band_point(ctx, face, geometry).ok_or_else(|| {
         "its thread face needs two resolved complete circular rims on the same cylinder".to_owned()
-    })
+    })?;
+    let Some(body) = super::faces::owner(ctx, face) else {
+        return Ok((point, radius, axis, radial));
+    };
+    let selected = super::faces::unique_point(ctx, body, face, point);
+    if selected == point {
+        return placed_cylinder_point(body, point, radius, axis, radial);
+    }
+    let point = selected;
+    // A replacement may change angle as well as height. Keep resize directions on the
+    // selected cylinder, rather than reusing today's reference direction.
+    let origin = v3(geometry.get("origin")).ok_or("its thread cylinder origin is missing")?;
+    let radial =
+        radial_at(point, origin, axis).ok_or("its thread cylinder direction is missing")?;
+    placed_cylinder_point(body, point, radius, axis, radial)
+}
+
+/// Move a cylindrical pick and its resize frame together. An affine placement that does
+/// not preserve circles cannot state the cylindrical thread SolidCraft needs.
+fn placed_cylinder_point(
+    body: &Value,
+    point: V3,
+    radius: f64,
+    axis: V3,
+    radial: V3,
+) -> Result<(V3, f64, V3, V3), String> {
+    let missing = "its thread cylinder placement is not supported yet";
+    if body.get("transform").is_none_or(Value::is_null) {
+        return Ok((point, radius, axis, radial));
+    }
+    let origin = super::faces::placed(body, [0.0; 3]).ok_or(missing)?;
+    let direction = |p| {
+        let p = super::faces::placed(body, p)?;
+        Some([p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]])
+    };
+    let along = direction(axis).ok_or(missing)?;
+    let across = direction(radial).ok_or(missing)?;
+    let around = direction(super::sketch::cross(axis, radial)).ok_or(missing)?;
+    let axial2 = dot(along, along);
+    let scale2 = dot(across, across);
+    let around2 = dot(around, around);
+    if !axial2.is_finite()
+        || axial2 <= 0.0
+        || !scale2.is_finite()
+        || scale2 <= 0.0
+        || !around2.is_finite()
+        || (around2 / scale2 - 1.0).abs() > 1e-9
+        || (dot(across, around) / scale2).abs() > 1e-9
+    {
+        return Err(missing.to_owned());
+    }
+    let placed_axis = unit(along).ok_or(missing)?;
+    let placed_radial = unit(across).ok_or(missing)?;
+    if dot(placed_axis, placed_radial).abs() > 1e-9
+        || dot(placed_axis, unit(around).ok_or(missing)?).abs() > 1e-9
+        || !(radius * scale2.sqrt()).is_finite()
+    {
+        return Err(missing.to_owned());
+    }
+
+    Ok((
+        super::faces::placed(body, point).ok_or(missing)?,
+        radius * scale2.sqrt(),
+        placed_axis,
+        placed_radial,
+    ))
 }
 
 // The input carrier identifies the unchanged cosmetic face on the one live body.
@@ -1182,6 +1290,22 @@ fn historical_cylinder_point(
             + axis.get(i).copied().unwrap_or_default() * along
             + radial.get(i).copied().unwrap_or_default() * radius
     });
+    let point = wall_bounds(state, id, geometry).map_or(point, |[low, high]| {
+        super::face_profile::unique_historical_point(
+            feature,
+            selection.get("value").unwrap_or(&Value::Null),
+            ctx,
+            point,
+            |accept| {
+                (1..32)
+                    .map(|n| {
+                        let height = low + (high - low) * f64::from(n) / 32.0;
+                        offset_point(offset_point(origin, axis, height), radial, radius)
+                    })
+                    .find(|p| accept(*p))
+            },
+        )
+    });
     Ok((point, radius, axis, radial))
 }
 
@@ -1212,6 +1336,11 @@ fn picked_on_rim(face: &Value, ctx: &Context) -> bool {
 /// point at that height is inside the wall.
 fn wall_middle(state: &Value, id: &Value, cylinder: &Value) -> Option<f64> {
     wall_ends(state, id, cylinder).map(|(a, b)| (a + b) * 0.5)
+}
+
+/// The two rims of `wall_ends`, the lower one first.
+fn wall_bounds(state: &Value, id: &Value, cylinder: &Value) -> Option<[f64; 2]> {
+    wall_ends(state, id, cylinder).map(|(a, b)| [a.min(b), a.max(b)])
 }
 
 /// How far along its axis, from its origin, the two rims of the cylindrical wall `id` of a
@@ -1579,6 +1708,89 @@ pub(super) mod tests {
     fn definition() -> Value {
         json!({"modeled": false, "face": {"kind": "faces", "value": ["f"]}, "diameter": 3.0,
             "pitch": 0.5, "extent": {"kind": "blind", "length": 6.0}})
+    }
+
+    #[test]
+    fn own_face_point_for_a_thread_avoids_a_coincident_half_cylinder() {
+        use super::super::faces::pick_tests::{cylinder, known, model};
+        for placed in [false, true] {
+            let mut m = model();
+            cylinder(&mut m, "own", 0.0, 8.0);
+            cylinder(&mut m, "other", 0.0, 4.0);
+            if placed {
+                // Rotate the axis onto X, then translate. Both faces are compared in
+                // this frame, and the emitted pick and resize directions follow it.
+                let t = json!([[0, 0, 1, 20], [0, 1, 0, 30], [-1, 0, 0, 40]]);
+                m["bodies"][0]["transform"] = t.clone();
+                m["bodies"][1]["transform"] = t;
+            }
+            let mut ctx = known(&m);
+            let mut d = definition();
+            d["face"]["value"] = json!(["own"]);
+            let out = map(
+                &json!({"id":"thread"}),
+                &d,
+                &mut ctx,
+                &mut Report::default(),
+            )
+            .unwrap();
+            let p: V3 = serde_json::from_value(out["face"].clone()).unwrap();
+            if placed {
+                assert!(p[0] > 24.0 && p[0] < 28.0, "{p:?}");
+                assert!(((p[1] - 30.0).hypot(p[2] - 40.0) - 1.5).abs() < 1e-9);
+            } else {
+                assert!(p[2] > 4.0 && p[2] < 8.0, "{p:?}");
+                assert!((p[0].hypot(p[1]) - 1.5).abs() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn own_face_point_for_a_historical_thread_avoids_a_coincident_half_cylinder() {
+        use super::super::faces::pick_tests::{cylinder, known, model};
+        let mut m = model();
+        cylinder(&mut m, "own", 0.0, 8.0);
+        cylinder(&mut m, "other", 0.0, 4.0);
+        m["faces"][1]["shell"] = json!("own");
+        let surface = m["surfaces"][0]["geometry"]["value"].clone();
+        let rims: Vec<_> = m["curves"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .take(2)
+            .map(|curve| {
+                json!({"faces":["own"],"carrier":{"range":[0,std::f64::consts::TAU],
+                "curve":curve["geometry"]["value"]}})
+            })
+            .collect();
+        m["feature_input_topologies"] = json!([{"id":"st","input_of":"thread",
+            "faces":["own"],"face_geometry":[{"face":"own","surface":surface}],"edge_geometry":rims}]);
+        let mut ctx = known(&m);
+        ctx.named_bodies.truncate(1);
+        let selection = json!({"kind":"historical","value":{"state":"st","faces":["own"]}});
+        let (p, r, axis, radial) =
+            cylinder_point(&json!({"id":"thread"}), &ctx, &selection).unwrap();
+        assert!(p[2] > 4.0 && p[2] < 8.0, "{p:?}");
+        assert_eq!(
+            (p[0], p[1], r, axis, radial),
+            (1.5, 0.0, 1.5, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+        );
+    }
+
+    #[test]
+    fn own_face_point_for_a_thread_keeps_unique_and_fully_overlapped_picks() {
+        use super::super::faces::pick_tests::{cylinder, known, model};
+        for (low, high) in [(6.0, 8.0), (0.0, 8.0)] {
+            let mut m = model();
+            cylinder(&mut m, "own", 0.0, 8.0);
+            cylinder(&mut m, "other", low, high);
+            let ctx = known(&m);
+            let selection = json!({"kind":"faces","value":["own"]});
+            assert_eq!(
+                cylinder_point(&json!({}), &ctx, &selection).unwrap(),
+                ([1.5, 0.0, 4.0], 1.5, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+            );
+        }
     }
 
     #[test]

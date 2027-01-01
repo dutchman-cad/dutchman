@@ -3818,6 +3818,75 @@ mod tests {
     }
 
     #[test]
+    fn own_face_point_for_to_object_and_face_start_avoids_a_touching_plate() {
+        use super::super::faces::pick_tests::{known, model, plate};
+        let mut m = model();
+        plate(&mut m, "own", &[[0.0, 0.0, 20.0, 20.0]]);
+        plate(&mut m, "other", &[[5.0, 5.0, 15.0, 15.0]]);
+        let entities: Vec<_> = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]
+            .into_iter()
+            .enumerate()
+            .map(|(n, p)| {
+                let q = [[2.0, 0.0], [2.0, 2.0], [0.0, 2.0], [0.0, 0.0]][n];
+                json!({"id":format!("line{n}"),"sketch":"sketch","construction":false,
+                    "geometry":{"kind":"line","start":{"u":p[0],"v":p[1]},
+                        "end":{"u":q[0],"v":q[1]}}})
+            })
+            .collect();
+        m["sketches"] = json!([{"id":"sketch"}]);
+        m["sketch_entities"] = json!(entities);
+        for start in [false, true] {
+            let mut ctx = known(&m);
+            let frame = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+            let (_, sketch) =
+                super::super::sketch::synthesized(1, "Profile", frame, &entities).unwrap();
+            ctx.sketches.insert("sketch".into(), sketch);
+            let selection = json!({"kind":"faces","value":["own"]});
+            let mut d = json!({"profile":{"kind":"planar","value":{"kind":"sketch","value":"sketch"}},
+                "direction":{"kind":"profile_normal"},"op":"new_body",
+                "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":2.0}}}});
+            if start {
+                d["start"] = json!({"kind":"from_face","face":selection});
+            } else {
+                d["extent"]["side"]["termination"] = json!({"kind":"to_face","face":selection});
+            }
+            let out = map(&json!({"id":"extrude"}), &d, &mut ctx, &[]).unwrap();
+            let p: [f64; 3] =
+                serde_json::from_value(out["extent"][if start { "from" } else { "to" }].clone())
+                    .unwrap();
+            assert_eq!(p[2], 5.0);
+            assert!(
+                p[0] > 0.0 && p[0] < 20.0 && p[1] > 0.0 && p[1] < 20.0,
+                "{p:?}"
+            );
+            assert!(
+                p[0] < 5.0 || p[0] > 15.0 || p[1] < 5.0 || p[1] > 15.0,
+                "{p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn own_face_point_for_a_curved_object_avoids_a_coincident_half_cylinder() {
+        use super::super::faces::pick_tests::{cylinder, known, model};
+        let mut m = model();
+        cylinder(&mut m, "own", 0.0, 8.0);
+        cylinder(&mut m, "other", 0.0, 4.0);
+        let mut ctx = known(&m);
+        let end = json!({"termination":{"kind":"to_face","face":{"kind":"faces","value":["own"]},
+            "offset_kind":"translated","offset":1.0}});
+        let up = [0.0, 0.0, 1.0];
+        let Side::ToCurvedObject(p, offset, _) =
+            side(&json!({}), Some(&end), &mut ctx, up, up).unwrap()
+        else {
+            panic!("expected a curved object end")
+        };
+        assert_eq!(offset, 1.0);
+        assert!(p[2] > 4.0 && p[2] < 8.0, "{p:?}");
+        assert!((p[0].hypot(p[1]) - 1.5).abs() < 1e-9);
+    }
+
+    #[test]
     fn the_first_sides_parameter_stays_with_the_first_side() {
         // Unequal sides, then equal ones: those look right until the parameter is edited.
         for second in [2.0, 7.0] {
