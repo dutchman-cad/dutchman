@@ -1,0 +1,110 @@
+{
+  "schema": "dutchman.history/1", "source": {"format": "handwritten_example", "name": "sketch-3d"},
+  "units": {"length": "mm", "angle": "rad"}, "state": "read",
+  "notes": [
+    {
+      "severity": "info", "code": "example/written-by-hand",
+      "message": "This example is written by hand for the module guide. It is not exported from a design file."
+    }
+  ],
+  "parameters": [{"id": "rise", "name": "rise", "value": 30.0, "unit": "mm"}], "sketches": [],
+  "sketches_3d": [
+    {
+      "id": "sketch-3d-1", "name": "Frame path", "step": "step-1",
+      "curves": [
+        {
+          "id": "along-x", "construction": false, "kind": "line", "start": [0.0, 0.0, 0.0],
+          "end": [10.0, 0.0, 0.0]
+        },
+        {
+          "id": "along-y", "construction": false, "kind": "line", "start": [10.0, 0.0, 0.0],
+          "end": [10.0, 20.0, 0.0]
+        },
+        {
+          "id": "bend", "construction": false, "kind": "arc", "center": [0.0, 20.0, 0.0],
+          "axis": [0.0, 0.0, 1.0], "x_axis": [1.0, 0.0, 0.0], "radius": 10.0, "from": 0.0,
+          "to": 1.5707963267948966
+        },
+        {"id": "up", "construction": false, "kind": "line", "start": [0.0, 30.0, 0.0], "end": [0.0, 30.0, 30.0]},
+        {
+          "id": "corner", "construction": false, "kind": "point", "at": [10.0, 0.0, 0.0],
+          "roles": [{"curve": "along-x", "as": "end"}, {"curve": "along-y", "as": "start"}]
+        },
+        {
+          "id": "bend-center", "construction": false, "kind": "point", "at": [0.0, 20.0, 0.0],
+          "roles": [{"curve": "bend", "as": "center"}]
+        },
+        {
+          "id": "top", "construction": false, "kind": "point", "at": [0.0, 30.0, 30.0],
+          "roles": [{"curve": "up", "as": "end"}]
+        },
+        {
+          "id": "foot", "construction": false, "kind": "point", "at": [0.0, 30.0, 0.0],
+          "roles": [{"curve": "up", "as": "start"}]
+        },
+        {"id": "loose", "construction": false, "kind": "point", "at": [10.0, 0.0, 0.0]},
+        {
+          "id": "beside", "construction": true, "kind": "line", "start": [0.0, 0.0, 5.0],
+          "end": [10.0, 0.0, 5.0]
+        },
+        {
+          "id": "further", "construction": true, "kind": "line", "start": [20.0, 0.0, 0.0],
+          "end": [30.0, 0.0, 0.0]
+        },
+        {
+          "id": "circle", "construction": false, "kind": "circle", "center": [0.0, 30.0, 30.0],
+          "axis": [0.0, 0.0, 1.0], "radius": 5.0
+        },
+        {
+          "id": "circle-with-start", "construction": false, "kind": "circle", "center": [0.0, 30.0, 30.0],
+          "axis": [0.0, 0.0, 1.0], "x_axis": [0.0, 1.0, 0.0], "radius": 8.0
+        },
+        {
+          "id": "spline", "construction": false, "kind": "spline", "degree": 3,
+          "knots": [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+          "poles": [[0.0, 0.0, 0.0], [0.0, -10.0, 0.0], [0.0, -10.0, 10.0], [0.0, 0.0, 10.0]],
+          "periodic": false
+        },
+        {
+          "id": "included", "construction": null, "kind": "line", "start": [0.0, 0.0, 0.0],
+          "end": [0.0, 0.0, 10.0], "derived": "include"
+        },
+        {
+          "id": "unread-curve", "construction": true, "kind": "unread", "source_kind": "ellipse",
+          "reason": "ellipses in a 3D sketch are not read yet"
+        }
+      ],
+      "constraints": [
+        {"id": "constraint-1", "kind": "coincident", "on": [{"curve": "corner"}, {"curve": "loose"}]},
+        {"id": "constraint-2", "kind": "parallel", "on": [{"curve": "along-x"}, {"curve": "beside"}]},
+        {"id": "constraint-3", "kind": "perpendicular", "on": [{"curve": "along-x"}, {"curve": "along-y"}]},
+        {"id": "constraint-4", "kind": "collinear", "on": [{"curve": "along-x"}, {"curve": "further"}]},
+        {"id": "constraint-5", "kind": "tangent", "on": [{"curve": "along-y"}, {"curve": "bend"}]},
+        {
+          "id": "constraint-6", "kind": "length", "on": [{"curve": "up"}],
+          "value": {"value": 30.0, "unit": "mm", "parameter": "rise"}, "drives": true
+        },
+        {
+          "id": "constraint-7", "kind": "distance", "on": [{"curve": "foot"}, {"curve": "top"}],
+          "value": {"value": 30.0, "unit": "mm"}, "drives": false
+        },
+        {
+          "id": "constraint-8", "kind": "parallel_to_direction", "on": [{"curve": "up"}],
+          "direction": [0.0, 0.0, 1.0]
+        },
+        {
+          "id": "constraint-9", "kind": "parallel", "on": [{"curve": "included"}, {"curve": "up"}],
+          "active": false
+        },
+        {"id": "constraint-10", "kind": "unread", "on": [{"curve": "spline"}], "source_kind": "on_surface"}
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "id": "step-1", "name": "Frame path", "suppressed": false, "rolled_back": false,
+      "operation": {"kind": "sketch_3d", "sketch": "sketch-3d-1"}
+    }
+  ],
+  "bodies": []
+}

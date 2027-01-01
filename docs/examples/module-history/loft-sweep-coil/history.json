@@ -1,0 +1,611 @@
+{
+  "schema": "dutchman.history/1", "source": {"format": "handwritten_example", "name": "loft-sweep-coil"},
+  "units": {"length": "mm", "angle": "rad"}, "state": "read",
+  "notes": [
+    {
+      "severity": "info", "code": "example/written-by-hand",
+      "message": "This example is written by hand for the module guide. It is not exported from a design file."
+    }
+  ],
+  "parameters": [
+    {"id": "pitch", "name": "pitch", "value": 5.0, "unit": "mm"},
+    {"id": "turns", "name": "turns", "value": 4.0, "unit": "none"},
+    {"id": "wire", "name": "wire", "value": 2.0, "unit": "mm"}
+  ],
+  "sketches": [
+    {
+      "id": "sketch-1", "name": "Wide square", "step": "step-1",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [-10.0, -10.0], "end": [10.0, -10.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [10.0, -10.0], "end": [10.0, 10.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [10.0, 10.0], "end": [-10.0, 10.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [-10.0, 10.0], "end": [-10.0, -10.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-2", "name": "Narrow square", "step": "step-2",
+      "plane": {
+        "origin": [0.0, 0.0, 30.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [-5.0, -5.0], "end": [5.0, -5.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [5.0, -5.0], "end": [5.0, 5.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [5.0, 5.0], "end": [-5.0, 5.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [-5.0, 5.0], "end": [-5.0, -5.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-3", "name": "First line", "step": "step-5",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [{"id": "line-1", "construction": false, "kind": "line", "start": [50.0, 0.0], "end": [70.0, 0.0]}],
+      "constraints": []
+    },
+    {
+      "id": "sketch-4", "name": "Second line", "step": "step-6",
+      "plane": {
+        "origin": [0.0, 0.0, 10.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [{"id": "line-1", "construction": false, "kind": "line", "start": [50.0, 5.0], "end": [70.0, 5.0]}],
+      "constraints": []
+    },
+    {
+      "id": "sketch-5", "name": "Guide sketch", "step": "step-7",
+      "plane": {
+        "origin": [50.0, 0.0, 0.0], "x_axis": [0.0, 1.0, 0.0], "y_axis": [0.0, 0.0, 1.0],
+        "normal": [1.0, 0.0, 0.0]
+      },
+      "curves": [{"id": "line-1", "construction": false, "kind": "line", "start": [0.0, 0.0], "end": [5.0, 10.0]}],
+      "constraints": []
+    },
+    {
+      "id": "sketch-6", "name": "Rail path", "step": "step-9",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [0.0, 100.0], "end": [40.0, 100.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [40.0, 100.0], "end": [40.0, 140.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-7", "name": "Rail section", "step": "step-10",
+      "plane": {
+        "origin": [0.0, 100.0, 0.0], "x_axis": [0.0, 1.0, 0.0], "y_axis": [0.0, 0.0, 1.0],
+        "normal": [1.0, 0.0, 0.0]
+      },
+      "curves": [{"id": "circle-1", "construction": false, "kind": "circle", "center": [0.0, 0.0], "radius": 2.0}],
+      "constraints": []
+    },
+    {
+      "id": "sketch-8", "name": "Second path", "step": "step-12",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [0.0, 200.0], "end": [40.0, 200.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [40.0, 200.0], "end": [40.0, 240.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-9", "name": "Square section", "step": "step-13",
+      "plane": {
+        "origin": [0.0, 200.0, 0.0], "x_axis": [0.0, 1.0, 0.0], "y_axis": [0.0, 0.0, 1.0],
+        "normal": [1.0, 0.0, 0.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [-2.0, -2.0], "end": [2.0, -2.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [2.0, -2.0], "end": [2.0, 2.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [2.0, 2.0], "end": [-2.0, 2.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [-2.0, 2.0], "end": [-2.0, -2.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-10", "name": "Rail beside it", "step": "step-14",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [0.0, 210.0], "end": [30.0, 210.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [30.0, 210.0], "end": [30.0, 240.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-11", "name": "Third path", "step": "step-16",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [0.0, 300.0], "end": [40.0, 300.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [40.0, 300.0], "end": [40.0, 340.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-12", "name": "Open section", "step": "step-17",
+      "plane": {
+        "origin": [0.0, 300.0, 0.0], "x_axis": [0.0, 1.0, 0.0], "y_axis": [0.0, 0.0, 1.0],
+        "normal": [1.0, 0.0, 0.0]
+      },
+      "curves": [{"id": "line-1", "construction": false, "kind": "line", "start": [-2.0, 0.0], "end": [2.0, 0.0]}],
+      "constraints": []
+    },
+    {
+      "id": "sketch-13", "name": "Wire section", "step": "step-25",
+      "plane": {
+        "origin": [350.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 0.0, 1.0],
+        "normal": [0.0, -1.0, 0.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [20.0, 0.0], "end": [22.0, 0.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [22.0, 0.0], "end": [22.0, 2.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [22.0, 2.0], "end": [20.0, 2.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [20.0, 2.0], "end": [20.0, 0.0]}
+      ],
+      "constraints": []
+    }
+  ],
+  "steps": [
+    {
+      "id": "step-1", "name": "Wide square", "suppressed": false, "rolled_back": false,
+      "operation": {"kind": "sketch", "sketch": "sketch-1"}
+    },
+    {
+      "id": "step-2", "name": "Narrow square", "suppressed": false, "rolled_back": false,
+      "operation": {"kind": "sketch", "sketch": "sketch-2"}
+    },
+    {
+      "id": "step-3", "name": "Loft between two squares", "suppressed": false, "rolled_back": false,
+      "uses": ["step-1", "step-2"], "makes": ["body-1"],
+      "operation": {
+        "kind": "loft",
+        "sections": [
+          {
+            "kind": "profile",
+            "profile": {
+              "kind": "areas", "sketch": "sketch-1",
+              "areas": [
+                {
+                  "outer": [
+                    {
+                      "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [-10.0, -10.0],
+                      "end": [10.0, -10.0]
+                    },
+                    {
+                      "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [10.0, -10.0],
+                      "end": [10.0, 10.0]
+                    },
+                    {
+                      "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [10.0, 10.0],
+                      "end": [-10.0, 10.0]
+                    },
+                    {
+                      "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [-10.0, 10.0],
+                      "end": [-10.0, -10.0]
+                    }
+                  ],
+                  "holes": []
+                }
+              ]
+            }
+          },
+          {
+            "kind": "profile",
+            "profile": {
+              "kind": "areas", "sketch": "sketch-2",
+              "areas": [
+                {
+                  "outer": [
+                    {
+                      "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [-5.0, -5.0],
+                      "end": [5.0, -5.0]
+                    },
+                    {
+                      "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [5.0, -5.0],
+                      "end": [5.0, 5.0]
+                    },
+                    {
+                      "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [5.0, 5.0],
+                      "end": [-5.0, 5.0]
+                    },
+                    {
+                      "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [-5.0, 5.0],
+                      "end": [-5.0, -5.0]
+                    }
+                  ],
+                  "holes": []
+                }
+              ]
+            }
+          }
+        ],
+        "closed": false, "ruled": true, "max_degree": 3, "merge_tangent_faces": false,
+        "start_alignment": "not_stated", "guides": [], "solid": true, "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-4", "name": "Loft from a face to a point", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "loft",
+        "sections": [
+          {
+            "kind": "face",
+            "faces": [
+              {
+                "of": "face", "known": "stored", "id": "loft-top",
+                "face": {
+                  "id": "loft-top", "body": "body-1",
+                  "surface": {"kind": "plane", "origin": [0.0, 0.0, 30.0], "normal": [0.0, 0.0, 1.0]},
+                  "point": [0.0, 0.0, 30.0], "point_on": "inside"
+                }
+              }
+            ]
+          },
+          {"kind": "point", "at": [0.0, 0.0, 60.0]}
+        ],
+        "closed": false, "ruled": true, "max_degree": null, "merge_tangent_faces": null,
+        "start_alignment": "not_stated", "guides": [], "solid": true,
+        "effect": {"result": "join", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-5", "name": "First line", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "operation": {"kind": "sketch", "sketch": "sketch-3"}
+    },
+    {
+      "id": "step-6", "name": "Second line", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "operation": {"kind": "sketch", "sketch": "sketch-4"}
+    },
+    {
+      "id": "step-7", "name": "Guide sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "operation": {"kind": "sketch", "sketch": "sketch-5"}
+    },
+    {
+      "id": "step-8", "name": "Lofted surface with a guide", "suppressed": false, "rolled_back": false,
+      "uses": ["step-5", "step-6", "step-7"], "bodies_before": ["body-1"], "makes": ["body-2"],
+      "operation": {
+        "kind": "loft",
+        "sections": [
+          {"kind": "profile", "profile": {"kind": "curves", "sketch": "sketch-3", "curves": ["line-1"]}},
+          {"kind": "profile", "profile": {"kind": "curves", "sketch": "sketch-4", "curves": ["line-1"]}}
+        ],
+        "closed": false, "ruled": null, "max_degree": null, "merge_tangent_faces": null,
+        "start_alignment": "not_stated",
+        "guides": [
+          {
+            "path": {"kind": "curves", "sketch": "sketch-5", "curves": ["line-1"], "path_direction": "not_stated"}
+          }
+        ],
+        "solid": false, "source_options": ["example:color"], "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-9", "name": "Rail path", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2"], "operation": {"kind": "sketch", "sketch": "sketch-6"}
+    },
+    {
+      "id": "step-10", "name": "Rail section", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2"], "operation": {"kind": "sketch", "sketch": "sketch-7"}
+    },
+    {
+      "id": "step-11", "name": "Rail around a mitered corner", "suppressed": false, "rolled_back": false,
+      "uses": ["step-9", "step-10"], "bodies_before": ["body-1", "body-2"], "makes": ["body-3"],
+      "operation": {
+        "kind": "sweep",
+        "section": {
+          "kind": "profile",
+          "profile": {
+            "kind": "areas", "sketch": "sketch-7",
+            "areas": [
+              {
+                "outer": [
+                  {
+                    "curve": "circle-1", "from": 0.0, "to": 6.283185307179586, "reversed": false,
+                    "start": [2.0, 0.0], "end": [2.0, 0.0]
+                  }
+                ],
+                "holes": []
+              }
+            ]
+          }
+        },
+        "path": {"kind": "curves", "sketch": "sketch-6", "curves": ["line-1", "line-2"], "path_direction": "as_listed"},
+        "path_extent": {"along_fraction": 1.0, "against_fraction": 0.0},
+        "orientation": {"kind": "minimum_twist"}, "twist": {"value": 0.0, "unit": "rad"}, "end_scale": 1.0,
+        "transition": "mitre", "solid": true, "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-12", "name": "Second path", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3"], "operation": {"kind": "sketch", "sketch": "sketch-8"}
+    },
+    {
+      "id": "step-13", "name": "Square section", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3"], "operation": {"kind": "sketch", "sketch": "sketch-9"}
+    },
+    {
+      "id": "step-14", "name": "Rail beside it", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3"], "operation": {"kind": "sketch", "sketch": "sketch-10"}
+    },
+    {
+      "id": "step-15", "name": "Twisted and narrowed", "suppressed": false, "rolled_back": false,
+      "uses": ["step-12", "step-13", "step-14"], "bodies_before": ["body-1", "body-2", "body-3"],
+      "makes": ["body-4"],
+      "operation": {
+        "kind": "sweep",
+        "section": {
+          "kind": "profile",
+          "profile": {
+            "kind": "areas", "sketch": "sketch-9",
+            "areas": [
+              {
+                "outer": [
+                  {
+                    "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [-2.0, -2.0],
+                    "end": [2.0, -2.0]
+                  },
+                  {
+                    "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [2.0, -2.0],
+                    "end": [2.0, 2.0]
+                  },
+                  {
+                    "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [2.0, 2.0],
+                    "end": [-2.0, 2.0]
+                  },
+                  {
+                    "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [-2.0, 2.0],
+                    "end": [-2.0, -2.0]
+                  }
+                ],
+                "holes": []
+              }
+            ]
+          }
+        },
+        "path": {"kind": "curves", "sketch": "sketch-8", "curves": ["line-1", "line-2"], "path_direction": "as_listed"},
+        "path_extent": {"along_fraction": 1.0, "against_fraction": 0.0}, "orientation": {"kind": "frenet"},
+        "twist": {"value": 1.5707963267948966, "unit": "rad"}, "end_scale": 0.5, "transition": "round",
+        "guide": {
+          "path": {
+            "kind": "curves", "sketch": "sketch-10", "curves": ["line-1", "line-2"],
+            "path_direction": "as_listed"
+          },
+          "path_extent": {"along_fraction": 1.0, "against_fraction": 0.0}
+        },
+        "solid": true, "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-16", "name": "Third path", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4"],
+      "operation": {"kind": "sketch", "sketch": "sketch-11"}
+    },
+    {
+      "id": "step-17", "name": "Open section", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4"],
+      "operation": {"kind": "sketch", "sketch": "sketch-12"}
+    },
+    {
+      "id": "step-18", "name": "Swept surface, carried past the corner", "suppressed": false,
+      "rolled_back": false, "uses": ["step-16", "step-17"],
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4"], "makes": ["body-5"],
+      "operation": {
+        "kind": "sweep",
+        "section": {"kind": "profile", "profile": {"kind": "curves", "sketch": "sketch-12", "curves": ["line-1"]}},
+        "path": {"kind": "curves", "sketch": "sketch-11", "curves": ["line-1", "line-2"], "path_direction": "as_listed"},
+        "path_extent": null, "orientation": {"kind": "fixed"}, "twist": null, "end_scale": null,
+        "transition": "carried", "solid": false, "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-19", "name": "Bar", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5"], "makes": ["body-6"],
+      "operation": {
+        "kind": "box",
+        "size": [{"value": 40.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}],
+        "frame": {
+          "origin": [100.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-20", "name": "Groove given by its diameter", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6"], "makes": ["body-6"],
+      "operation": {
+        "kind": "sweep",
+        "section": {"kind": "circle", "diameter": {"value": 4.0, "unit": "mm"}, "center": "not_stated"},
+        "path": {
+          "kind": "edges",
+          "edges": [
+            {
+              "of": "edge", "known": "stored", "id": "body-6/top-front",
+              "edge": {
+                "curve": {"kind": "line", "start": [100.0, 0.0, 20.0], "end": [140.0, 0.0, 20.0]}, "from": 0.0,
+                "to": 1.0, "start": [100.0, 0.0, 20.0], "end": [140.0, 0.0, 20.0], "middle": [120.0, 0.0, 20.0],
+                "direction": [1.0, 0.0, 0.0],
+                "faces": [
+                  {
+                    "id": "body-6/top", "body": "body-6",
+                    "surface": {"kind": "plane", "origin": [140.0, 20.0, 20.0], "normal": [0.0, 0.0, 1.0]},
+                    "point": [120.0, 10.0, 20.0], "point_on": "inside"
+                  },
+                  {
+                    "id": "body-6/front", "body": "body-6",
+                    "surface": {"kind": "plane", "origin": [100.0, 0.0, 0.0], "normal": [0.0, -1.0, 0.0]},
+                    "point": [120.0, 0.0, 10.0], "point_on": "inside"
+                  }
+                ]
+              }
+            }
+          ],
+          "path_direction": "not_stated"
+        },
+        "path_extent": null, "orientation": {"kind": "follow_path"}, "twist": null, "end_scale": null,
+        "transition": null, "solid": true,
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-6"]}}
+      }
+    },
+    {
+      "id": "step-21", "name": "Spring", "suppressed": false, "rolled_back": false,
+      "uses_parameters": ["pitch", "turns", "wire"],
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6"], "makes": ["body-7"],
+      "operation": {
+        "kind": "coil", "axis": {"through": [200.0, 0.0, 0.0], "direction": [0.0, 0.0, 1.0]},
+        "start_direction": [1.0, 0.0, 0.0], "diameter": {"value": 20.0, "unit": "mm"},
+        "pitch": {"value": 5.0, "unit": "mm", "parameter": "pitch"}, "height": {"value": 20.0, "unit": "mm"},
+        "turns": {"value": 4.0, "parameter": "turns"}, "stated": ["pitch", "turns"], "hand": "right",
+        "section": {"kind": "circle", "diameter": {"value": 2.0, "unit": "mm", "parameter": "wire"}},
+        "section_plane": "not_stated", "section_placement": "center", "solid": true,
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-22", "name": "Left-hand coil of a tube", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6", "body-7"],
+      "makes": ["body-8"],
+      "operation": {
+        "kind": "coil", "axis": {"through": [250.0, 0.0, 0.0], "direction": [0.0, 0.0, 1.0]},
+        "start_direction": [1.0, 0.0, 0.0], "diameter": {"value": 20.0, "unit": "mm"},
+        "pitch": {"value": 5.0, "unit": "mm"}, "height": {"value": 20.0, "unit": "mm"}, "turns": {"value": 4.0},
+        "stated": ["pitch", "height"], "hand": "left",
+        "section": {
+          "kind": "hollow_circle", "diameter": {"value": 4.0, "unit": "mm"},
+          "inner_diameter": {"value": 2.0, "unit": "mm"}
+        },
+        "section_plane": "not_stated", "section_placement": "outside", "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-23", "name": "Shaft", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6", "body-7", "body-8"],
+      "makes": ["body-9"],
+      "operation": {
+        "kind": "cylinder", "radius": {"value": 10.0, "unit": "mm"}, "height": {"value": 30.0, "unit": "mm"},
+        "angle": {"value": 6.283185307179586, "unit": "rad"},
+        "frame": {
+          "origin": [300.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-24", "name": "Groove around the shaft", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6", "body-7", "body-8", "body-9"],
+      "makes": ["body-9"],
+      "operation": {
+        "kind": "coil", "axis": {"through": [300.0, 0.0, 0.0], "direction": [0.0, 0.0, 1.0]},
+        "start_direction": [1.0, 0.0, 0.0], "diameter": {"value": 20.0, "unit": "mm"},
+        "pitch": {"value": 5.0, "unit": "mm"}, "height": {"value": 20.0, "unit": "mm"}, "turns": {"value": 4.0},
+        "stated": ["height", "turns"], "hand": "right",
+        "section": {"kind": "triangle", "altitude": {"value": 2.0, "unit": "mm"}, "apex": "inward"},
+        "section_plane": "through_axis", "section_placement": "center", "source_options": ["example:color"],
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-9"]}}
+      }
+    },
+    {
+      "id": "step-25", "name": "Wire section", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6", "body-7", "body-8", "body-9"],
+      "operation": {"kind": "sketch", "sketch": "sketch-13"}
+    },
+    {
+      "id": "step-26", "name": "Sketch swept along a helix", "suppressed": false, "rolled_back": false,
+      "uses": ["step-25"], "uses_parameters": ["pitch", "turns"],
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6", "body-7", "body-8", "body-9"],
+      "makes": ["body-10"],
+      "operation": {
+        "kind": "helical_sweep",
+        "profile": {
+          "kind": "boundaries", "sketch": "sketch-13", "whole_sketch": true,
+          "boundaries": [
+            [
+              {
+                "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [20.0, 0.0],
+                "end": [22.0, 0.0]
+              },
+              {
+                "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [22.0, 0.0],
+                "end": [22.0, 2.0]
+              },
+              {
+                "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [22.0, 2.0],
+                "end": [20.0, 2.0]
+              },
+              {
+                "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [20.0, 2.0],
+                "end": [20.0, 0.0]
+              }
+            ]
+          ]
+        },
+        "axis": {"through": [350.0, 0.0, 0.0], "direction": [0.0, 0.0, 1.0]},
+        "pitch": {"value": 5.0, "unit": "mm", "parameter": "pitch"}, "height": {"value": 20.0, "unit": "mm"},
+        "turns": {"value": 4.0, "parameter": "turns"}, "stated": ["pitch", "turns"], "hand": "right",
+        "solid": true, "effect": {"result": "new_body"}
+      }
+    }
+  ],
+  "bodies": [
+    {
+      "id": "body-1", "kind": "solid", "step": "step-3",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-2", "kind": "surface", "step": "step-8",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-3", "kind": "solid", "step": "step-11",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-4", "kind": "solid", "step": "step-15",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-5", "kind": "surface", "step": "step-18",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-6", "kind": "solid", "step": "step-19",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-7", "kind": "solid", "step": "step-21",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-8", "kind": "solid", "step": "step-22",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-9", "kind": "solid", "step": "step-23",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-10", "kind": "solid", "step": "step-26",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    }
+  ]
+}

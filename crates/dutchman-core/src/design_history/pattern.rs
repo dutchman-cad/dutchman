@@ -130,7 +130,7 @@ fn reverses(value: &Value) -> bool {
 }
 
 /// The seeds as the row states them, and the feature rows they read.
-fn seeds(
+pub(super) fn seeds(
     seeds: Option<&Value>,
     feature: &str,
     plan: &Plan,
@@ -744,7 +744,7 @@ fn resolved(construction: Option<&Value>, key: &str, what: &str) -> Result<[f64;
 
 /// Resolve only a complete, unmodified direction constraint. Cached results above
 /// remain authoritative; no final-body geometry is used to guess historical picks.
-fn stated_direction(construction: &Value) -> Option<[f64; 3]> {
+pub(super) fn stated_direction(construction: &Value) -> Option<[f64; 3]> {
     if !construction.get("after")?.as_array()?.is_empty()
         || construction.get("solution").is_some()
         || construction.get("mode").is_some()
@@ -846,7 +846,7 @@ pub(super) fn reverses_a_pick(operation: &Value, feature: &str) -> bool {
 /// Onshape's opposite flag turns the step against the picked reference. A reader can store the
 /// direction of the reference itself or the turned one, so the two are compared: a stored
 /// direction along the reference still has to turn.
-fn turned(
+pub(super) fn turned(
     construction: Option<&Value>,
     stored: [f64; 3],
     feature: &str,

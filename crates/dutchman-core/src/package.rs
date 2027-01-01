@@ -474,6 +474,7 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
         left_out: Vec::new(),
         held: Vec::new(),
         joint_notes: Vec::new(),
+        recorded_joints: Vec::new(),
         stored_placements: Vec::new(),
     };
     let mut names = Names::default();
@@ -814,6 +815,7 @@ fn put_in_folders(assembly: &mut Assembly, groups: &BTreeMap<usize, String>, rep
                         left_out: Vec::new(),
                         held: Vec::new(),
                         joint_notes: Vec::new(),
+                        recorded_joints: Vec::new(),
                         stored_placements: Vec::new(),
                     },
                     BTreeMap::new(),

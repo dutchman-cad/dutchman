@@ -1,0 +1,218 @@
+{
+  "schema": "dutchman.history/1", "source": {"format": "handwritten_example", "name": "thin-walls"},
+  "units": {"length": "mm", "angle": "rad"}, "state": "read",
+  "notes": [
+    {
+      "severity": "info", "code": "example/written-by-hand",
+      "message": "This example is written by hand for the module guide. It is not exported from a design file."
+    }
+  ],
+  "parameters": [{"id": "wall", "name": "wall", "value": 2.0, "unit": "mm"}],
+  "sketches": [
+    {
+      "id": "sketch-1", "name": "Tube sketch", "step": "step-1",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [{"id": "circle-1", "construction": false, "kind": "circle", "center": [0.0, 0.0], "radius": 10.0}],
+      "constraints": []
+    },
+    {
+      "id": "sketch-2", "name": "Angle sketch", "step": "step-3",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [30.0, 0.0], "end": [50.0, 0.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [50.0, 0.0], "end": [50.0, 20.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-3", "name": "Frame sketch", "step": "step-5",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [70.0, 0.0], "end": [90.0, 0.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [90.0, 0.0], "end": [90.0, 20.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [90.0, 20.0], "end": [70.0, 20.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [70.0, 20.0], "end": [70.0, 0.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-4", "name": "Fence sketch", "step": "step-7",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [{"id": "line-1", "construction": false, "kind": "line", "start": [110.0, 0.0], "end": [110.0, 20.0]}],
+      "constraints": []
+    },
+    {
+      "id": "sketch-5", "name": "Sleeve sketch", "step": "step-9",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 0.0, 1.0],
+        "normal": [0.0, -1.0, 0.0]
+      },
+      "curves": [{"id": "line-1", "construction": false, "kind": "line", "start": [5.0, 0.0], "end": [5.0, 10.0]}],
+      "constraints": []
+    }
+  ],
+  "steps": [
+    {
+      "id": "step-1", "name": "Tube sketch", "suppressed": false, "rolled_back": false,
+      "operation": {"kind": "sketch", "sketch": "sketch-1"}
+    },
+    {
+      "id": "step-2", "name": "Tube", "suppressed": false, "rolled_back": false, "uses": ["step-1"],
+      "uses_parameters": ["wall"], "makes": ["body-1"],
+      "operation": {
+        "kind": "thin_extrude", "profile": {"kind": "curves", "sketch": "sketch-1", "curves": ["circle-1"]},
+        "direction": [0.0, 0.0, 1.0], "start": {"kind": "profile"},
+        "first": {"kind": "distance", "distance": {"value": 20.0, "unit": "mm"}}, "solid": true,
+        "wall": {
+          "thickness": {
+            "kind": "one_side", "side": "outside",
+            "thickness": {"value": 2.0, "unit": "mm", "parameter": "wall"}
+          },
+          "ends": null, "corners": null
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-3", "name": "Angle sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "operation": {"kind": "sketch", "sketch": "sketch-2"}
+    },
+    {
+      "id": "step-4", "name": "Angle with capped ends", "suppressed": false, "rolled_back": false,
+      "uses": ["step-3"], "uses_parameters": ["wall"], "bodies_before": ["body-1"], "makes": ["body-2"],
+      "operation": {
+        "kind": "thin_extrude",
+        "profile": {"kind": "curves", "sketch": "sketch-2", "curves": ["line-1", "line-2"]},
+        "direction": [0.0, 0.0, 1.0], "start": {"kind": "profile"},
+        "first": {"kind": "distance", "distance": {"value": 10.0, "unit": "mm"}},
+        "wall": {
+          "thickness": {"kind": "both_sides", "total": {"value": 2, "unit": "mm", "parameter": "wall"}},
+          "ends": {"kind": "capped", "thickness": {"value": 2.0, "unit": "mm"}}, "corners": {"kind": "sharp"}
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-5", "name": "Frame sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2"], "operation": {"kind": "sketch", "sketch": "sketch-3"}
+    },
+    {
+      "id": "step-6", "name": "Frame with round corners", "suppressed": false, "rolled_back": false,
+      "uses": ["step-5"], "uses_parameters": ["wall"], "bodies_before": ["body-1", "body-2"],
+      "makes": ["body-3"],
+      "operation": {
+        "kind": "thin_extrude",
+        "profile": {
+          "kind": "boundaries", "sketch": "sketch-3", "whole_sketch": true,
+          "boundaries": [
+            [
+              {
+                "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [70.0, 0.0],
+                "end": [90.0, 0.0]
+              },
+              {
+                "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [90.0, 0.0],
+                "end": [90.0, 20.0]
+              },
+              {
+                "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [90.0, 20.0],
+                "end": [70.0, 20.0]
+              },
+              {
+                "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [70.0, 20.0],
+                "end": [70.0, 0.0]
+              }
+            ]
+          ]
+        },
+        "direction": [0.0, 0.0, 1.0], "start": {"kind": "profile"},
+        "first": {"kind": "distance", "distance": {"value": 10.0, "unit": "mm"}},
+        "wall": {
+          "thickness": {
+            "kind": "two_sides", "outside": {"value": 2.0, "unit": "mm", "parameter": "wall"},
+            "inside": {"value": 1.0, "unit": "mm", "parameter": "wall", "factor": 0.5}
+          },
+          "ends": null, "corners": {"kind": "round", "radius": {"value": 1.0, "unit": "mm"}}
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-7", "name": "Fence sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3"], "operation": {"kind": "sketch", "sketch": "sketch-4"}
+    },
+    {
+      "id": "step-8", "name": "Fence on one side of a line", "suppressed": false, "rolled_back": false,
+      "uses": ["step-7"], "uses_parameters": ["wall"], "bodies_before": ["body-1", "body-2", "body-3"],
+      "makes": ["body-4"],
+      "operation": {
+        "kind": "thin_extrude", "profile": {"kind": "curves", "sketch": "sketch-4", "curves": ["line-1"]},
+        "direction": [0.0, 0.0, 1.0], "start": {"kind": "profile"},
+        "first": {"kind": "distance", "distance": {"value": 5.0, "unit": "mm"}},
+        "second": {"kind": "distance", "distance": {"value": 5.0, "unit": "mm"}}, "symmetric": true,
+        "wall": {
+          "thickness": {
+            "kind": "one_side", "side": "left", "thickness": {"value": 2.0, "unit": "mm", "parameter": "wall"},
+            "walk": "not_stated"
+          },
+          "ends": {"kind": "merged"}, "corners": null
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-9", "name": "Sleeve sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4"],
+      "operation": {"kind": "sketch", "sketch": "sketch-5"}
+    },
+    {
+      "id": "step-10", "name": "Sleeve", "suppressed": false, "rolled_back": false, "uses": ["step-9"],
+      "uses_parameters": ["wall"], "bodies_before": ["body-1", "body-2", "body-3", "body-4"],
+      "makes": ["body-5"],
+      "operation": {
+        "kind": "thin_revolve", "profile": {"kind": "curves", "sketch": "sketch-5", "curves": ["line-1"]},
+        "axis": {"through": [0.0, 0.0, 0.0], "direction": [0.0, 0.0, 1.0]},
+        "first": {"kind": "angle", "angle": {"value": 6.283185307179586, "unit": "rad"}}, "solid": true,
+        "wall": {
+          "thickness": {"kind": "both_sides", "total": {"value": 1, "unit": "mm", "parameter": "wall", "factor": 0.5}},
+          "ends": null, "corners": null
+        },
+        "effect": {"result": "new_body"}
+      }
+    }
+  ],
+  "bodies": [
+    {
+      "id": "body-1", "kind": "solid", "step": "step-2",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-2", "kind": "solid", "step": "step-4",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-3", "kind": "solid", "step": "step-6",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-4", "kind": "solid", "step": "step-8",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-5", "kind": "solid", "step": "step-10",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    }
+  ]
+}

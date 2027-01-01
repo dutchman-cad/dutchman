@@ -1,0 +1,12 @@
+{
+  "schema": "dutchman.history/1",
+  "source": {"format": "handwritten_example", "name": "assembly-joints-and-nulls"},
+  "units": {"length": "mm", "angle": "rad"}, "state": "none",
+  "notes": [
+    {
+      "severity": "info", "code": "example/written-by-hand",
+      "message": "This example is written by hand for the module guide. It is not exported from a design file."
+    }
+  ],
+  "parameters": [], "sketches": [], "steps": [], "bodies": [], "reason": "the file holds no feature history"
+}

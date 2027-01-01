@@ -1,0 +1,770 @@
+{
+  "schema": "dutchman.history/1", "source": {"format": "handwritten_example", "name": "sheet-metal"},
+  "units": {"length": "mm", "angle": "rad"}, "state": "read",
+  "notes": [
+    {
+      "severity": "info", "code": "example/written-by-hand",
+      "message": "This example is written by hand for the module guide. It is not exported from a design file."
+    }
+  ],
+  "parameters": [
+    {"id": "thickness", "name": "thickness", "value": 2.0, "unit": "mm"},
+    {"id": "bend", "name": "bend", "value": 2.0, "unit": "mm"}
+  ],
+  "sketches": [
+    {
+      "id": "sketch-1", "name": "Base sketch", "step": "step-1",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [0.0, 0.0], "end": [100.0, 0.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [100.0, 0.0], "end": [100.0, 60.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [100.0, 60.0], "end": [0.0, 60.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [0.0, 60.0], "end": [0.0, 0.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-2", "name": "Plate sketch", "step": "step-5",
+      "plane": {
+        "origin": [-10.0, 0.0, 0.0], "x_axis": [0.0, 1.0, 0.0], "y_axis": [0.0, 0.0, 1.0],
+        "normal": [1.0, 0.0, 0.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [0.0, 10.0], "end": [60.0, 10.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [60.0, 10.0], "end": [60.0, 40.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [60.0, 40.0], "end": [0.0, 40.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [0.0, 40.0], "end": [0.0, 10.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-3", "name": "Contour sketch", "step": "step-9",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 0.0, 1.0],
+        "normal": [0.0, -1.0, 0.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [200.0, 0.0], "end": [220.0, 0.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [220.0, 0.0], "end": [220.0, 15.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [220.0, 15.0], "end": [240.0, 15.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-4", "name": "Sheet 1 sketch", "step": "step-11",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [300.0, 0.0], "end": [350.0, 0.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [350.0, 0.0], "end": [350.0, 40.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [350.0, 40.0], "end": [300.0, 40.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [300.0, 40.0], "end": [300.0, 0.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-5", "name": "Sheet 2 sketch", "step": "step-14",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [400.0, 0.0], "end": [450.0, 0.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [450.0, 0.0], "end": [450.0, 40.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [450.0, 40.0], "end": [400.0, 40.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [400.0, 40.0], "end": [400.0, 0.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-6", "name": "Sheet 3 sketch", "step": "step-17",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [500.0, 0.0], "end": [550.0, 0.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [550.0, 0.0], "end": [550.0, 40.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [550.0, 40.0], "end": [500.0, 40.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [500.0, 40.0], "end": [500.0, 0.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-7", "name": "Sheet 4 sketch", "step": "step-20",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [600.0, 0.0], "end": [650.0, 0.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [650.0, 0.0], "end": [650.0, 40.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [650.0, 40.0], "end": [600.0, 40.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [600.0, 40.0], "end": [600.0, 0.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-8", "name": "Sheet 5 sketch", "step": "step-23",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [700.0, 0.0], "end": [750.0, 0.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [750.0, 0.0], "end": [750.0, 40.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [750.0, 40.0], "end": [700.0, 40.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [700.0, 40.0], "end": [700.0, 0.0]}
+      ],
+      "constraints": []
+    }
+  ],
+  "sheet_rules": [
+    {
+      "id": "rule-1", "name": "Steel, 2 mm",
+      "thickness": {"value": 2.0, "unit": "mm", "parameter": "thickness"},
+      "bend_radius": {"value": 2.0, "unit": "mm", "parameter": "bend"}, "bend_radius_side": "inside",
+      "bend_allowance": "k_factor", "k_factor": 0.44,
+      "relief": {
+        "shape": "obround", "width": {"value": 2.0, "unit": "mm"}, "width_in_thicknesses": 1.0,
+        "depth": {"value": 3.0, "unit": "mm"}
+      }
+    },
+    {
+      "id": "rule-2", "name": "By table", "thickness": {"value": 2.0, "unit": "mm"},
+      "bend_radius": {"value": 4.0, "unit": "mm"}, "bend_radius_side": "outside",
+      "bend_allowance": "not_described", "k_factor": null, "relief": null, "source_options": ["example:table"]
+    }
+  ],
+  "steps": [
+    {
+      "id": "step-1", "name": "Base sketch", "suppressed": false, "rolled_back": false,
+      "operation": {"kind": "sketch", "sketch": "sketch-1"}
+    },
+    {
+      "id": "step-2", "name": "Base", "suppressed": false, "rolled_back": false, "uses": ["step-1"],
+      "uses_parameters": ["bend", "thickness"], "makes": ["body-1"],
+      "operation": {
+        "kind": "sheet_base",
+        "profile": {
+          "kind": "areas", "sketch": "sketch-1",
+          "areas": [
+            {
+              "outer": [
+                {
+                  "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [0.0, 0.0],
+                  "end": [100.0, 0.0]
+                },
+                {
+                  "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [100.0, 0.0],
+                  "end": [100.0, 60.0]
+                },
+                {
+                  "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [100.0, 60.0],
+                  "end": [0.0, 60.0]
+                },
+                {
+                  "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [0.0, 60.0],
+                  "end": [0.0, 0.0]
+                }
+              ],
+              "holes": []
+            }
+          ]
+        },
+        "normal": [0.0, 0.0, 1.0], "thickness": {"value": 2.0, "unit": "mm", "parameter": "thickness"},
+        "side": "along_normal", "bend_radius": {"value": 2.0, "unit": "mm", "parameter": "bend"},
+        "k_factor": 0.44, "rule": "rule-1"
+      }
+    },
+    {
+      "id": "step-3", "name": "Edge flange on an edge given by its ends", "suppressed": false,
+      "rolled_back": false, "uses_parameters": ["bend", "thickness"], "makes": ["body-1"],
+      "operation": {
+        "kind": "sheet_edge_flange",
+        "edges": [
+          {
+            "of": "edge", "known": "described",
+            "reason": "the file gives its two ends and no stored shape to find it on",
+            "edge": {
+              "start": [0.0, 60.0, 2.0], "end": [100.0, 60.0, 2.0],
+              "curve": {"kind": "line", "start": [0.0, 60.0, 2.0], "end": [100.0, 60.0, 2.0]}, "from": 0.0,
+              "to": 1.0
+            }
+          }
+        ],
+        "height": {"value": 20.0, "unit": "mm"}, "height_from": "inner_sharp",
+        "angle": {"value": 0.7853981633974483, "unit": "rad"},
+        "bend_radius": {"value": 2.0, "unit": "mm", "parameter": "bend"}, "bend_position": "at_edge",
+        "thickness": {"value": 2.0, "unit": "mm", "parameter": "thickness"}, "k_factor": 0.44
+      }
+    },
+    {
+      "id": "step-4", "name": "Edge flange", "suppressed": false, "rolled_back": false,
+      "uses_parameters": ["bend", "thickness"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "sheet_edge_flange",
+        "edges": [
+          {
+            "of": "edge", "known": "stored", "id": "base/top-right",
+            "edge": {
+              "curve": {"kind": "line", "start": [100.0, 0.0, 2.0], "end": [100.0, 60.0, 2.0]}, "from": 0.0,
+              "to": 1.0, "start": [100.0, 0.0, 2.0], "end": [100.0, 60.0, 2.0], "middle": [100.0, 30.0, 2.0],
+              "direction": [0.0, 1.0, 0.0],
+              "faces": [
+                {
+                  "id": "body-1/top", "body": "body-1",
+                  "surface": {"kind": "plane", "origin": [100.0, 60.0, 2.0], "normal": [0.0, 0.0, 1.0]},
+                  "point": [50.0, 30.0, 2.0], "point_on": "inside"
+                },
+                {
+                  "id": "body-1/right", "body": "body-1",
+                  "surface": {"kind": "plane", "origin": [100.0, 60.0, 2.0], "normal": [1.0, 0.0, 0.0]},
+                  "point": [100.0, 30.0, 1.0], "point_on": "inside"
+                }
+              ]
+            }
+          }
+        ],
+        "height": {"value": 20.0, "unit": "mm"}, "height_from": "outer_sharp",
+        "angle": {"value": 1.5707963267948966, "unit": "rad"},
+        "bend_radius": {"value": 2.0, "unit": "mm", "parameter": "bend"}, "bend_position": "material_inside",
+        "thickness": {"value": 2.0, "unit": "mm", "parameter": "thickness"}, "k_factor": 0.44, "rule": "rule-1"
+      }
+    },
+    {
+      "id": "step-5", "name": "Plate sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "operation": {"kind": "sketch", "sketch": "sketch-2"}
+    },
+    {
+      "id": "step-6", "name": "Attached plate", "suppressed": false, "rolled_back": false, "uses": ["step-5"],
+      "uses_parameters": ["thickness"], "bodies_before": ["body-1"], "makes": ["body-2"],
+      "operation": {
+        "kind": "sheet_attached_plate",
+        "profile": {
+          "kind": "areas", "sketch": "sketch-2",
+          "areas": [
+            {
+              "outer": [
+                {
+                  "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [0.0, 10.0],
+                  "end": [60.0, 10.0]
+                },
+                {
+                  "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [60.0, 10.0],
+                  "end": [60.0, 40.0]
+                },
+                {
+                  "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [60.0, 40.0],
+                  "end": [0.0, 40.0]
+                },
+                {
+                  "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [0.0, 40.0],
+                  "end": [0.0, 10.0]
+                }
+              ],
+              "holes": []
+            }
+          ]
+        },
+        "normal": [1.0, 0.0, 0.0], "thickness": {"value": 2.0, "unit": "mm", "parameter": "thickness"},
+        "side": "against_normal",
+        "edges": [
+          {
+            "of": "edge", "known": "stored", "id": "base/top-left",
+            "edge": {
+              "curve": {"kind": "line", "start": [0.0, 0.0, 2.0], "end": [0.0, 60.0, 2.0]}, "from": 0.0,
+              "to": 1.0, "start": [0.0, 0.0, 2.0], "end": [0.0, 60.0, 2.0], "middle": [0.0, 30.0, 2.0],
+              "direction": [0.0, 1.0, 0.0],
+              "faces": [
+                {
+                  "id": "body-1/top", "body": "body-1",
+                  "surface": {"kind": "plane", "origin": [100.0, 60.0, 2.0], "normal": [0.0, 0.0, 1.0]},
+                  "point": [50.0, 30.0, 2.0], "point_on": "inside"
+                },
+                {
+                  "id": "body-1/left", "body": "body-1",
+                  "surface": {"kind": "plane", "origin": [0.0, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0]},
+                  "point": [0.0, 30.0, 1.0], "point_on": "inside"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "step-7", "name": "Bend", "suppressed": false, "rolled_back": false, "uses": ["step-6"],
+      "uses_parameters": ["bend"], "bodies_before": ["body-1", "body-2"], "makes": ["body-1"],
+      "operation": {
+        "kind": "sheet_bend", "plate": "step-6",
+        "edges": [
+          {
+            "of": "edge", "known": "stored", "id": "base/top-left",
+            "edge": {
+              "curve": {"kind": "line", "start": [0.0, 0.0, 2.0], "end": [0.0, 60.0, 2.0]}, "from": 0.0,
+              "to": 1.0, "start": [0.0, 0.0, 2.0], "end": [0.0, 60.0, 2.0], "middle": [0.0, 30.0, 2.0],
+              "direction": [0.0, 1.0, 0.0],
+              "faces": [
+                {
+                  "id": "body-1/top", "body": "body-1",
+                  "surface": {"kind": "plane", "origin": [100.0, 60.0, 2.0], "normal": [0.0, 0.0, 1.0]},
+                  "point": [50.0, 30.0, 2.0], "point_on": "inside"
+                },
+                {
+                  "id": "body-1/left", "body": "body-1",
+                  "surface": {"kind": "plane", "origin": [0.0, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0]},
+                  "point": [0.0, 30.0, 1.0], "point_on": "inside"
+                }
+              ]
+            }
+          }
+        ],
+        "inside_radius": {"value": 2.0, "unit": "mm", "parameter": "bend"},
+        "relief": {
+          "form": "style_default", "width": {"value": 2.0, "unit": "mm"}, "depth": {"value": 3.0, "unit": "mm"},
+          "minimum_remnant": {"value": 1.0, "unit": "mm"}, "seam_gap": {"value": 0.5, "unit": "mm"}
+        },
+        "transition": {"form": "style_default", "radius": {"value": 1.0, "unit": "mm"}}
+      }
+    },
+    {
+      "id": "step-8", "name": "Corner that changes nothing", "suppressed": false, "rolled_back": false,
+      "uses": ["step-7"], "bodies_before": ["body-1"],
+      "operation": {"kind": "sheet_corner", "bend": "step-7", "changes_shape": false}
+    },
+    {
+      "id": "step-9", "name": "Contour sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "operation": {"kind": "sketch", "sketch": "sketch-3"}
+    },
+    {
+      "id": "step-10", "name": "Contour flange", "suppressed": false, "rolled_back": false, "uses": ["step-9"],
+      "uses_parameters": ["bend", "thickness"], "bodies_before": ["body-1"], "makes": ["body-3"],
+      "operation": {
+        "kind": "sheet_contour_flange",
+        "profile": {"kind": "curves", "sketch": "sketch-3", "curves": ["line-1", "line-2", "line-3"]},
+        "normal": [0.0, -1.0, 0.0], "direction": [0.0, -1.0, 0.0],
+        "first": {"kind": "distance", "distance": {"value": 25.0, "unit": "mm"}},
+        "second": {"kind": "distance", "distance": {"value": 25.0, "unit": "mm"}}, "symmetric": true,
+        "thickness": {"value": 2.0, "unit": "mm", "parameter": "thickness"},
+        "side": {"side": "left", "walk": "as_listed"},
+        "bend_radius": {"value": 2.0, "unit": "mm", "parameter": "bend"}, "k_factor": 0.44, "rule": "rule-1"
+      }
+    },
+    {
+      "id": "step-11", "name": "Sheet 1 sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3"], "operation": {"kind": "sketch", "sketch": "sketch-4"}
+    },
+    {
+      "id": "step-12", "name": "Sheet 1", "suppressed": false, "rolled_back": false, "uses": ["step-11"],
+      "uses_parameters": ["bend", "thickness"], "bodies_before": ["body-1", "body-3"], "makes": ["body-4"],
+      "operation": {
+        "kind": "sheet_base",
+        "profile": {
+          "kind": "areas", "sketch": "sketch-4",
+          "areas": [
+            {
+              "outer": [
+                {
+                  "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [300.0, 0.0],
+                  "end": [350.0, 0.0]
+                },
+                {
+                  "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [350.0, 0.0],
+                  "end": [350.0, 40.0]
+                },
+                {
+                  "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [350.0, 40.0],
+                  "end": [300.0, 40.0]
+                },
+                {
+                  "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [300.0, 40.0],
+                  "end": [300.0, 0.0]
+                }
+              ],
+              "holes": []
+            }
+          ]
+        },
+        "normal": [0.0, 0.0, 1.0], "thickness": {"value": 2.0, "unit": "mm", "parameter": "thickness"},
+        "side": "along_normal", "bend_radius": {"value": 2.0, "unit": "mm", "parameter": "bend"},
+        "k_factor": 0.44
+      }
+    },
+    {
+      "id": "step-13", "name": "Hem: flat", "suppressed": false, "rolled_back": false,
+      "uses_parameters": ["bend"], "bodies_before": ["body-1", "body-3", "body-4"], "makes": ["body-4"],
+      "operation": {
+        "kind": "sheet_hem",
+        "edges": [
+          {
+            "of": "edge", "known": "stored", "id": "body-4/top-front",
+            "edge": {
+              "curve": {"kind": "line", "start": [300.0, 0.0, 2.0], "end": [350.0, 0.0, 2.0]}, "from": 0.0,
+              "to": 1.0, "start": [300.0, 0.0, 2.0], "end": [350.0, 0.0, 2.0], "middle": [325.0, 0.0, 2.0],
+              "direction": [1.0, 0.0, 0.0],
+              "faces": [
+                {
+                  "id": "body-4/top", "body": "body-4",
+                  "surface": {"kind": "plane", "origin": [350.0, 40.0, 2.0], "normal": [0.0, 0.0, 1.0]},
+                  "point": [325.0, 20.0, 2.0], "point_on": "inside"
+                },
+                {
+                  "id": "body-4/front", "body": "body-4",
+                  "surface": {"kind": "plane", "origin": [300.0, 0.0, 0.0], "normal": [0.0, -1.0, 0.0]},
+                  "point": [325.0, 0.0, 1.0], "point_on": "inside"
+                }
+              ]
+            }
+          }
+        ],
+        "form": {
+          "kind": "flat", "length": {"value": 8.0, "unit": "mm"}, "length_from": "outer_apex",
+          "gap": {"value": 0.5, "unit": "mm"}
+        },
+        "over": "face_of_picked_edge", "fold_position": "at_edge",
+        "rule_bend_radius": {"value": 2.0, "unit": "mm", "parameter": "bend"}, "rule": "rule-1"
+      }
+    },
+    {
+      "id": "step-14", "name": "Sheet 2 sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3", "body-4"], "operation": {"kind": "sketch", "sketch": "sketch-5"}
+    },
+    {
+      "id": "step-15", "name": "Sheet 2", "suppressed": false, "rolled_back": false, "uses": ["step-14"],
+      "uses_parameters": ["bend", "thickness"], "bodies_before": ["body-1", "body-3", "body-4"],
+      "makes": ["body-5"],
+      "operation": {
+        "kind": "sheet_base",
+        "profile": {
+          "kind": "areas", "sketch": "sketch-5",
+          "areas": [
+            {
+              "outer": [
+                {
+                  "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [400.0, 0.0],
+                  "end": [450.0, 0.0]
+                },
+                {
+                  "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [450.0, 0.0],
+                  "end": [450.0, 40.0]
+                },
+                {
+                  "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [450.0, 40.0],
+                  "end": [400.0, 40.0]
+                },
+                {
+                  "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [400.0, 40.0],
+                  "end": [400.0, 0.0]
+                }
+              ],
+              "holes": []
+            }
+          ]
+        },
+        "normal": [0.0, 0.0, 1.0], "thickness": {"value": 2.0, "unit": "mm", "parameter": "thickness"},
+        "side": "along_normal", "bend_radius": {"value": 2.0, "unit": "mm", "parameter": "bend"},
+        "k_factor": 0.44
+      }
+    },
+    {
+      "id": "step-16", "name": "Hem: open", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3", "body-4", "body-5"], "makes": ["body-5"],
+      "operation": {
+        "kind": "sheet_hem",
+        "edges": [
+          {
+            "of": "edge", "known": "stored", "id": "body-5/top-front",
+            "edge": {
+              "curve": {"kind": "line", "start": [400.0, 0.0, 2.0], "end": [450.0, 0.0, 2.0]}, "from": 0.0,
+              "to": 1.0, "start": [400.0, 0.0, 2.0], "end": [450.0, 0.0, 2.0], "middle": [425.0, 0.0, 2.0],
+              "direction": [1.0, 0.0, 0.0],
+              "faces": [
+                {
+                  "id": "body-5/top", "body": "body-5",
+                  "surface": {"kind": "plane", "origin": [450.0, 40.0, 2.0], "normal": [0.0, 0.0, 1.0]},
+                  "point": [425.0, 20.0, 2.0], "point_on": "inside"
+                },
+                {
+                  "id": "body-5/front", "body": "body-5",
+                  "surface": {"kind": "plane", "origin": [400.0, 0.0, 0.0], "normal": [0.0, -1.0, 0.0]},
+                  "point": [425.0, 0.0, 1.0], "point_on": "inside"
+                }
+              ]
+            }
+          }
+        ],
+        "form": {
+          "kind": "open", "length": {"value": 8.0, "unit": "mm"}, "length_from": "developed",
+          "gap": {"value": 2.0, "unit": "mm"}
+        },
+        "over": "opposite_face", "fold_position": "tangent_to_side"
+      }
+    },
+    {
+      "id": "step-17", "name": "Sheet 3 sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3", "body-4", "body-5"],
+      "operation": {"kind": "sketch", "sketch": "sketch-6"}
+    },
+    {
+      "id": "step-18", "name": "Sheet 3", "suppressed": false, "rolled_back": false, "uses": ["step-17"],
+      "uses_parameters": ["bend", "thickness"], "bodies_before": ["body-1", "body-3", "body-4", "body-5"],
+      "makes": ["body-6"],
+      "operation": {
+        "kind": "sheet_base",
+        "profile": {
+          "kind": "areas", "sketch": "sketch-6",
+          "areas": [
+            {
+              "outer": [
+                {
+                  "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [500.0, 0.0],
+                  "end": [550.0, 0.0]
+                },
+                {
+                  "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [550.0, 0.0],
+                  "end": [550.0, 40.0]
+                },
+                {
+                  "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [550.0, 40.0],
+                  "end": [500.0, 40.0]
+                },
+                {
+                  "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [500.0, 40.0],
+                  "end": [500.0, 0.0]
+                }
+              ],
+              "holes": []
+            }
+          ]
+        },
+        "normal": [0.0, 0.0, 1.0], "thickness": {"value": 2.0, "unit": "mm", "parameter": "thickness"},
+        "side": "along_normal", "bend_radius": {"value": 2.0, "unit": "mm", "parameter": "bend"},
+        "k_factor": 0.44
+      }
+    },
+    {
+      "id": "step-19", "name": "Hem: flat or open", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3", "body-4", "body-5", "body-6"], "makes": ["body-6"],
+      "operation": {
+        "kind": "sheet_hem",
+        "edges": [
+          {
+            "of": "edge", "known": "stored", "id": "body-6/top-front",
+            "edge": {
+              "curve": {"kind": "line", "start": [500.0, 0.0, 2.0], "end": [550.0, 0.0, 2.0]}, "from": 0.0,
+              "to": 1.0, "start": [500.0, 0.0, 2.0], "end": [550.0, 0.0, 2.0], "middle": [525.0, 0.0, 2.0],
+              "direction": [1.0, 0.0, 0.0],
+              "faces": [
+                {
+                  "id": "body-6/top", "body": "body-6",
+                  "surface": {"kind": "plane", "origin": [550.0, 40.0, 2.0], "normal": [0.0, 0.0, 1.0]},
+                  "point": [525.0, 20.0, 2.0], "point_on": "inside"
+                },
+                {
+                  "id": "body-6/front", "body": "body-6",
+                  "surface": {"kind": "plane", "origin": [500.0, 0.0, 0.0], "normal": [0.0, -1.0, 0.0]},
+                  "point": [525.0, 0.0, 1.0], "point_on": "inside"
+                }
+              ]
+            }
+          }
+        ],
+        "form": {
+          "kind": "flat_or_open", "length": {"value": 8.0, "unit": "mm"}, "length_from": "not_stated",
+          "gap": {"value": 1.0, "unit": "mm"}
+        },
+        "over": "not_stated", "fold_position": "not_stated"
+      }
+    },
+    {
+      "id": "step-20", "name": "Sheet 4 sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3", "body-4", "body-5", "body-6"],
+      "operation": {"kind": "sketch", "sketch": "sketch-7"}
+    },
+    {
+      "id": "step-21", "name": "Sheet 4", "suppressed": false, "rolled_back": false, "uses": ["step-20"],
+      "uses_parameters": ["bend", "thickness"],
+      "bodies_before": ["body-1", "body-3", "body-4", "body-5", "body-6"], "makes": ["body-7"],
+      "operation": {
+        "kind": "sheet_base",
+        "profile": {
+          "kind": "areas", "sketch": "sketch-7",
+          "areas": [
+            {
+              "outer": [
+                {
+                  "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [600.0, 0.0],
+                  "end": [650.0, 0.0]
+                },
+                {
+                  "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [650.0, 0.0],
+                  "end": [650.0, 40.0]
+                },
+                {
+                  "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [650.0, 40.0],
+                  "end": [600.0, 40.0]
+                },
+                {
+                  "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [600.0, 40.0],
+                  "end": [600.0, 0.0]
+                }
+              ],
+              "holes": []
+            }
+          ]
+        },
+        "normal": [0.0, 0.0, 1.0], "thickness": {"value": 2.0, "unit": "mm", "parameter": "thickness"},
+        "side": "along_normal", "bend_radius": {"value": 2.0, "unit": "mm", "parameter": "bend"},
+        "k_factor": 0.44
+      }
+    },
+    {
+      "id": "step-22", "name": "Hem: teardrop", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3", "body-4", "body-5", "body-6", "body-7"], "makes": ["body-7"],
+      "operation": {
+        "kind": "sheet_hem",
+        "edges": [
+          {
+            "of": "edge", "known": "stored", "id": "body-7/top-front",
+            "edge": {
+              "curve": {"kind": "line", "start": [600.0, 0.0, 2.0], "end": [650.0, 0.0, 2.0]}, "from": 0.0,
+              "to": 1.0, "start": [600.0, 0.0, 2.0], "end": [650.0, 0.0, 2.0], "middle": [625.0, 0.0, 2.0],
+              "direction": [1.0, 0.0, 0.0],
+              "faces": [
+                {
+                  "id": "body-7/top", "body": "body-7",
+                  "surface": {"kind": "plane", "origin": [650.0, 40.0, 2.0], "normal": [0.0, 0.0, 1.0]},
+                  "point": [625.0, 20.0, 2.0], "point_on": "inside"
+                },
+                {
+                  "id": "body-7/front", "body": "body-7",
+                  "surface": {"kind": "plane", "origin": [600.0, 0.0, 0.0], "normal": [0.0, -1.0, 0.0]},
+                  "point": [625.0, 0.0, 1.0], "point_on": "inside"
+                }
+              ]
+            }
+          }
+        ],
+        "form": {
+          "kind": "teardrop", "inside_radius": {"value": 2.0, "unit": "mm"},
+          "length": {"value": 10.0, "unit": "mm"}, "length_from": "outer_apex",
+          "gap": {"value": 1.0, "unit": "mm"}
+        },
+        "over": "face_of_picked_edge", "fold_position": "at_edge"
+      }
+    },
+    {
+      "id": "step-23", "name": "Sheet 5 sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3", "body-4", "body-5", "body-6", "body-7"],
+      "operation": {"kind": "sketch", "sketch": "sketch-8"}
+    },
+    {
+      "id": "step-24", "name": "Sheet 5", "suppressed": false, "rolled_back": false, "uses": ["step-23"],
+      "uses_parameters": ["bend", "thickness"],
+      "bodies_before": ["body-1", "body-3", "body-4", "body-5", "body-6", "body-7"], "makes": ["body-8"],
+      "operation": {
+        "kind": "sheet_base",
+        "profile": {
+          "kind": "areas", "sketch": "sketch-8",
+          "areas": [
+            {
+              "outer": [
+                {
+                  "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [700.0, 0.0],
+                  "end": [750.0, 0.0]
+                },
+                {
+                  "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [750.0, 0.0],
+                  "end": [750.0, 40.0]
+                },
+                {
+                  "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [750.0, 40.0],
+                  "end": [700.0, 40.0]
+                },
+                {
+                  "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [700.0, 40.0],
+                  "end": [700.0, 0.0]
+                }
+              ],
+              "holes": []
+            }
+          ]
+        },
+        "normal": [0.0, 0.0, 1.0], "thickness": {"value": 2.0, "unit": "mm", "parameter": "thickness"},
+        "side": "along_normal", "bend_radius": {"value": 2.0, "unit": "mm", "parameter": "bend"},
+        "k_factor": 0.44
+      }
+    },
+    {
+      "id": "step-25", "name": "Hem: rolled", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3", "body-4", "body-5", "body-6", "body-7", "body-8"],
+      "makes": ["body-8"],
+      "operation": {
+        "kind": "sheet_hem",
+        "edges": [
+          {
+            "of": "edge", "known": "stored", "id": "body-8/top-front",
+            "edge": {
+              "curve": {"kind": "line", "start": [700.0, 0.0, 2.0], "end": [750.0, 0.0, 2.0]}, "from": 0.0,
+              "to": 1.0, "start": [700.0, 0.0, 2.0], "end": [750.0, 0.0, 2.0], "middle": [725.0, 0.0, 2.0],
+              "direction": [1.0, 0.0, 0.0],
+              "faces": [
+                {
+                  "id": "body-8/top", "body": "body-8",
+                  "surface": {"kind": "plane", "origin": [750.0, 40.0, 2.0], "normal": [0.0, 0.0, 1.0]},
+                  "point": [725.0, 20.0, 2.0], "point_on": "inside"
+                },
+                {
+                  "id": "body-8/front", "body": "body-8",
+                  "surface": {"kind": "plane", "origin": [700.0, 0.0, 0.0], "normal": [0.0, -1.0, 0.0]},
+                  "point": [725.0, 0.0, 1.0], "point_on": "inside"
+                }
+              ]
+            }
+          }
+        ],
+        "form": {
+          "kind": "rolled", "inside_radius": {"value": 3.0, "unit": "mm"},
+          "angle": {"value": 4.71238898038469, "unit": "rad"}
+        },
+        "over": "face_of_picked_edge", "fold_position": "at_edge"
+      }
+    }
+  ],
+  "bodies": [
+    {
+      "id": "body-1", "kind": "solid", "step": "step-2",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-3", "kind": "solid", "step": "step-10",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-4", "kind": "solid", "step": "step-12",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-5", "kind": "solid", "step": "step-15",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-6", "kind": "solid", "step": "step-18",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-7", "kind": "solid", "step": "step-21",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-8", "kind": "solid", "step": "step-24",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    }
+  ]
+}

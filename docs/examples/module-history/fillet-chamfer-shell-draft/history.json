@@ -1,0 +1,606 @@
+{
+  "schema": "dutchman.history/1",
+  "source": {"format": "handwritten_example", "name": "fillet-chamfer-shell-draft"},
+  "units": {"length": "mm", "angle": "rad"}, "state": "read",
+  "notes": [
+    {
+      "severity": "info", "code": "example/written-by-hand",
+      "message": "This example is written by hand for the module guide. It is not exported from a design file."
+    }
+  ],
+  "parameters": [
+    {"id": "round", "name": "round", "value": 3.0, "unit": "mm"},
+    {"id": "tilt", "name": "tilt", "value": 0.1, "unit": "rad", "expression": "0.1 rad"}
+  ],
+  "sketches": [],
+  "steps": [
+    {
+      "id": "step-1", "name": "Block", "suppressed": false, "rolled_back": false, "makes": ["body-1"],
+      "operation": {
+        "kind": "box",
+        "size": [{"value": 40.0, "unit": "mm"}, {"value": 30.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}],
+        "frame": {
+          "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-2", "name": "Second block", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "makes": ["body-2"],
+      "operation": {
+        "kind": "box",
+        "size": [{"value": 20.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}],
+        "frame": {
+          "origin": [60.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-3", "name": "Pin", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2"], "makes": ["body-3"],
+      "operation": {
+        "kind": "cylinder", "radius": {"value": 10.0, "unit": "mm"}, "height": {"value": 20.0, "unit": "mm"},
+        "angle": {"value": 6.283185307179586, "unit": "rad"},
+        "frame": {
+          "origin": [100.0, 10.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-4", "name": "Third block", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3"], "makes": ["body-4"],
+      "operation": {
+        "kind": "box",
+        "size": [{"value": 20.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}, {"value": 10.0, "unit": "mm"}],
+        "frame": {
+          "origin": [120.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-5", "name": "Fourth block", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4"], "makes": ["body-5"],
+      "operation": {
+        "kind": "box",
+        "size": [{"value": 20.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}, {"value": 10.0, "unit": "mm"}],
+        "frame": {
+          "origin": [160.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-6", "name": "Fillet with three sizes", "suppressed": false, "rolled_back": false,
+      "uses_parameters": ["round"], "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5"],
+      "makes": ["body-1", "body-3"],
+      "operation": {
+        "kind": "fillet",
+        "sets": [
+          {
+            "edges": [
+              {
+                "of": "edge", "known": "stored", "id": "body-1/front-left",
+                "edge": {
+                  "curve": {"kind": "line", "start": [0.0, 0.0, 0.0], "end": [0.0, 0.0, 20.0]}, "from": 0.0,
+                  "to": 1.0, "start": [0.0, 0.0, 0.0], "end": [0.0, 0.0, 20.0], "middle": [0.0, 0.0, 10.0],
+                  "direction": [0.0, 0.0, 1.0],
+                  "faces": [
+                    {
+                      "id": "body-1/front", "body": "body-1",
+                      "surface": {"kind": "plane", "origin": [0.0, 0.0, 0.0], "normal": [0.0, -1.0, 0.0]},
+                      "point": [20.0, 0.0, 10.0], "point_on": "inside"
+                    },
+                    {
+                      "id": "body-1/left", "body": "body-1",
+                      "surface": {"kind": "plane", "origin": [0.0, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0]},
+                      "point": [0.0, 15.0, 10.0], "point_on": "inside"
+                    }
+                  ]
+                }
+              }
+            ],
+            "along_tangent_edges": false,
+            "size": {"kind": "radius", "radius": {"value": 3.0, "unit": "mm", "parameter": "round"}}
+          },
+          {
+            "edges": [
+              {
+                "of": "edge", "known": "stored", "id": "body-1/back-right",
+                "edge": {
+                  "curve": {"kind": "line", "start": [40.0, 30.0, 0.0], "end": [40.0, 30.0, 20.0]}, "from": 0.0,
+                  "to": 1.0, "start": [40.0, 30.0, 0.0], "end": [40.0, 30.0, 20.0],
+                  "middle": [40.0, 30.0, 10.0], "direction": [0.0, 0.0, 1.0],
+                  "faces": [
+                    {
+                      "id": "body-1/back", "body": "body-1",
+                      "surface": {"kind": "plane", "origin": [40.0, 30.0, 20.0], "normal": [0.0, 1.0, 0.0]},
+                      "point": [20.0, 30.0, 10.0], "point_on": "inside"
+                    },
+                    {
+                      "id": "body-1/right", "body": "body-1",
+                      "surface": {"kind": "plane", "origin": [40.0, 30.0, 20.0], "normal": [1.0, 0.0, 0.0]},
+                      "point": [40.0, 15.0, 10.0], "point_on": "inside"
+                    }
+                  ]
+                }
+              }
+            ],
+            "along_tangent_edges": false, "size": {"kind": "chord", "length": {"value": 2.0, "unit": "mm"}}
+          },
+          {
+            "edges": [
+              {
+                "of": "edge", "known": "stored", "id": "body-3/rim",
+                "edge": {
+                  "curve": {
+                    "kind": "circle", "center": [100.0, 10.0, 20.0], "axis": [0.0, 0.0, 1.0],
+                    "x_axis": [1.0, 0.0, 0.0], "radius": 10.0
+                  },
+                  "from": 0.0, "to": 6.283185307179586, "start": [110.0, 10.0, 20.0],
+                  "end": [110.0, 10.0, 20.0], "middle": [90.0, 10.0, 20.0], "direction": [0.0, -1.0, 0.0],
+                  "faces": [
+                    {
+                      "id": "body-3/side", "body": "body-3",
+                      "surface": {
+                        "kind": "cylinder", "origin": [100.0, 10.0, 0.0], "axis": [0.0, 0.0, 1.0],
+                        "radius": 10.0, "material": "inside"
+                      },
+                      "point": [110.0, 10.0, 0.0], "point_on": "border"
+                    },
+                    {
+                      "id": "body-3/top", "body": "body-3",
+                      "surface": {"kind": "plane", "origin": [100.0, 10.0, 20.0], "normal": [0.0, 0.0, 1.0]},
+                      "point": [100.0, 10.0, 20.0], "point_on": "inside"
+                    }
+                  ]
+                }
+              }
+            ],
+            "along_tangent_edges": true, "size": {"kind": "radius", "radius": {"value": 1.0, "unit": "mm"}}
+          }
+        ]
+      }
+    },
+    {
+      "id": "step-7", "name": "Chamfer in three forms", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5"], "makes": ["body-1", "body-3"],
+      "operation": {
+        "kind": "chamfer",
+        "sets": [
+          {
+            "edges": [
+              {
+                "of": "edge", "known": "stored", "id": "body-1/front-right",
+                "edge": {
+                  "curve": {"kind": "line", "start": [40.0, 0.0, 0.0], "end": [40.0, 0.0, 20.0]}, "from": 0.0,
+                  "to": 1.0, "start": [40.0, 0.0, 0.0], "end": [40.0, 0.0, 20.0], "middle": [40.0, 0.0, 10.0],
+                  "direction": [0.0, 0.0, 1.0],
+                  "faces": [
+                    {
+                      "id": "body-1/front", "body": "body-1",
+                      "surface": {"kind": "plane", "origin": [0.0, 0.0, 0.0], "normal": [0.0, -1.0, 0.0]},
+                      "point": [20.0, 0.0, 10.0], "point_on": "inside"
+                    },
+                    {
+                      "id": "body-1/right", "body": "body-1",
+                      "surface": {"kind": "plane", "origin": [40.0, 30.0, 20.0], "normal": [1.0, 0.0, 0.0]},
+                      "point": [40.0, 15.0, 10.0], "point_on": "inside"
+                    }
+                  ]
+                }
+              }
+            ],
+            "along_tangent_edges": false,
+            "size": {"kind": "distance", "distance": {"value": 1.0, "unit": "mm"}}
+          },
+          {
+            "edges": [
+              {
+                "of": "edge", "known": "stored", "id": "body-1/back-left",
+                "edge": {
+                  "curve": {"kind": "line", "start": [0.0, 30.0, 0.0], "end": [0.0, 30.0, 20.0]}, "from": 0.0,
+                  "to": 1.0, "start": [0.0, 30.0, 0.0], "end": [0.0, 30.0, 20.0], "middle": [0.0, 30.0, 10.0],
+                  "direction": [0.0, 0.0, 1.0],
+                  "faces": [
+                    {
+                      "id": "body-1/back", "body": "body-1",
+                      "surface": {"kind": "plane", "origin": [40.0, 30.0, 20.0], "normal": [0.0, 1.0, 0.0]},
+                      "point": [20.0, 30.0, 10.0], "point_on": "inside"
+                    },
+                    {
+                      "id": "body-1/left", "body": "body-1",
+                      "surface": {"kind": "plane", "origin": [0.0, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0]},
+                      "point": [0.0, 15.0, 10.0], "point_on": "inside"
+                    }
+                  ]
+                }
+              }
+            ],
+            "along_tangent_edges": false,
+            "size": {
+              "kind": "two_distances", "first": {"value": 1.0, "unit": "mm"},
+              "second": {"value": 2.0, "unit": "mm"}
+            },
+            "flipped": true
+          },
+          {
+            "edges": [
+              {
+                "of": "edge", "known": "stored", "id": "body-3/bottom-rim",
+                "edge": {
+                  "curve": {
+                    "kind": "circle", "center": [100.0, 10.0, 0.0], "axis": [0.0, 0.0, 1.0],
+                    "x_axis": [1.0, 0.0, 0.0], "radius": 10.0
+                  },
+                  "from": 0.0, "to": 6.283185307179586, "start": [110.0, 10.0, 0.0], "end": [110.0, 10.0, 0.0],
+                  "middle": [90.0, 10.0, 0.0], "direction": [0.0, -1.0, 0.0],
+                  "faces": [
+                    {
+                      "id": "body-3/side", "body": "body-3",
+                      "surface": {
+                        "kind": "cylinder", "origin": [100.0, 10.0, 0.0], "axis": [0.0, 0.0, 1.0], "radius": 10.0,
+                        "material": "inside"
+                      },
+                      "point": [110.0, 10.0, 0.0], "point_on": "border"
+                    },
+                    {
+                      "id": "body-3/bottom", "body": "body-3",
+                      "surface": {"kind": "plane", "origin": [100.0, 10.0, 0.0], "normal": [0.0, 0.0, -1.0]},
+                      "point": [100.0, 10.0, 0.0], "point_on": "inside"
+                    }
+                  ]
+                }
+              }
+            ],
+            "along_tangent_edges": false,
+            "size": {
+              "kind": "distance_and_angle", "distance": {"value": 2.0, "unit": "mm"},
+              "angle": {"value": 0.5235987755982988, "unit": "rad"}
+            },
+            "flipped": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "step-8", "name": "Fillet on edges that are only described", "suppressed": false,
+      "rolled_back": false, "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "fillet",
+        "sets": [
+          {
+            "edges": [
+              {
+                "of": "edge", "known": "described",
+                "edge": {"curve": {"kind": "infinite_line", "through": [0.0, 0.0, 20.0], "direction": [1.0, 0.0, 0.0]}},
+                "reason": "the edge isn't on the shape the file stores from before this step"
+              },
+              {
+                "of": "edge", "known": "described",
+                "edge": {
+                  "curve": {
+                    "kind": "ellipse", "center": [20.0, 15.0, 20.0], "axis": [0.0, 0.0, 1.0],
+                    "x_axis": [1.0, 0.0, 0.0], "major_radius": 10.0, "minor_radius": 5.0
+                  }
+                },
+                "reason": "the edge isn't on the shape the file stores from before this step"
+              },
+              {
+                "of": "edge", "known": "described",
+                "edge": {
+                  "start": [10.0, 0.0, 20.0], "end": [30.0, 0.0, 20.0],
+                  "curve": {
+                    "kind": "spline", "degree": 3, "knots": [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                    "poles": [[10.0, 0.0, 20.0], [15.0, 5.0, 20.0], [25.0, 5.0, 20.0], [30.0, 0.0, 20.0]],
+                    "periodic": false
+                  },
+                  "from": 0.0, "to": 1.0
+                },
+                "reason": "the edge isn't on the shape the file stores from before this step"
+              },
+              {
+                "of": "edge", "known": "described",
+                "edge": {
+                  "start": [0.0, 0.0, 20.0], "end": [0.0, 30.0, 20.0],
+                  "curve": {"kind": "unread", "source_kind": "intersection_curve"}
+                },
+                "reason": "the edge isn't on the shape the file stores from before this step"
+              },
+              {"of": "edge", "known": "no", "reason": "the file names an edge we can't find"}
+            ],
+            "along_tangent_edges": false, "size": {"kind": "radius", "radius": {"value": 1.0, "unit": "mm"}}
+          }
+        ]
+      }
+    },
+    {
+      "id": "step-9", "name": "Fillet with a changing radius", "suppressed": false, "rolled_back": false,
+      "uses_parameters": ["round"], "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5"],
+      "makes": ["body-2"],
+      "operation": {
+        "kind": "variable_fillet",
+        "sets": [
+          {
+            "edges": [
+              {
+                "of": "edge", "known": "stored", "id": "body-2/top-front",
+                "edge": {
+                  "curve": {"kind": "line", "start": [60.0, 0.0, 20.0], "end": [80.0, 0.0, 20.0]}, "from": 0.0,
+                  "to": 1.0, "start": [60.0, 0.0, 20.0], "end": [80.0, 0.0, 20.0], "middle": [70.0, 0.0, 20.0],
+                  "direction": [1.0, 0.0, 0.0],
+                  "faces": [
+                    {
+                      "id": "body-2/top", "body": "body-2",
+                      "surface": {"kind": "plane", "origin": [80.0, 20.0, 20.0], "normal": [0.0, 0.0, 1.0]},
+                      "point": [70.0, 10.0, 20.0], "point_on": "inside"
+                    },
+                    {
+                      "id": "body-2/front", "body": "body-2",
+                      "surface": {"kind": "plane", "origin": [60.0, 0.0, 0.0], "normal": [0.0, -1.0, 0.0]},
+                      "point": [70.0, 0.0, 10.0], "point_on": "inside"
+                    }
+                  ]
+                }
+              },
+              {
+                "of": "edge", "known": "stored", "id": "body-2/top-right",
+                "edge": {
+                  "curve": {"kind": "line", "start": [80.0, 0.0, 20.0], "end": [80.0, 20.0, 20.0]}, "from": 0.0,
+                  "to": 1.0, "start": [80.0, 0.0, 20.0], "end": [80.0, 20.0, 20.0],
+                  "middle": [80.0, 10.0, 20.0], "direction": [0.0, 1.0, 0.0],
+                  "faces": [
+                    {
+                      "id": "body-2/top", "body": "body-2",
+                      "surface": {"kind": "plane", "origin": [80.0, 20.0, 20.0], "normal": [0.0, 0.0, 1.0]},
+                      "point": [70.0, 10.0, 20.0], "point_on": "inside"
+                    },
+                    {
+                      "id": "body-2/right", "body": "body-2",
+                      "surface": {"kind": "plane", "origin": [80.0, 20.0, 20.0], "normal": [1.0, 0.0, 0.0]},
+                      "point": [80.0, 10.0, 10.0], "point_on": "inside"
+                    }
+                  ]
+                }
+              }
+            ],
+            "along_tangent_edges": false,
+            "size": {
+              "kind": "variable",
+              "stations": [
+                {"at": {"along": "chain", "fraction": 0.0}, "radius": {"value": 2.0, "unit": "mm"}},
+                {
+                  "at": {"along": "chain", "fraction": 1.0},
+                  "radius": {"value": 3.0, "unit": "mm", "parameter": "round"}
+                }
+              ],
+              "between": "linear", "start": {"kind": "first_edge_start"}
+            }
+          },
+          {
+            "edges": [
+              {
+                "of": "edge", "known": "stored", "id": "body-2/back-left",
+                "edge": {
+                  "curve": {"kind": "line", "start": [60.0, 20.0, 0.0], "end": [60.0, 20.0, 20.0]}, "from": 0.0,
+                  "to": 1.0, "start": [60.0, 20.0, 0.0], "end": [60.0, 20.0, 20.0],
+                  "middle": [60.0, 20.0, 10.0], "direction": [0.0, 0.0, 1.0],
+                  "faces": [
+                    {
+                      "id": "body-2/back", "body": "body-2",
+                      "surface": {"kind": "plane", "origin": [80.0, 20.0, 20.0], "normal": [0.0, 1.0, 0.0]},
+                      "point": [70.0, 20.0, 10.0], "point_on": "inside"
+                    },
+                    {
+                      "id": "body-2/left", "body": "body-2",
+                      "surface": {"kind": "plane", "origin": [60.0, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0]},
+                      "point": [60.0, 10.0, 10.0], "point_on": "inside"
+                    }
+                  ]
+                }
+              }
+            ],
+            "along_tangent_edges": false,
+            "size": {
+              "kind": "variable",
+              "stations": [
+                {
+                  "at": {
+                    "along": "edge", "fraction": 0.0,
+                    "edge": {
+                      "of": "edge", "known": "stored", "id": "body-2/back-left",
+                      "edge": {
+                        "curve": {"kind": "line", "start": [60.0, 20.0, 0.0], "end": [60.0, 20.0, 20.0]},
+                        "from": 0.0, "to": 1.0, "start": [60.0, 20.0, 0.0], "end": [60.0, 20.0, 20.0],
+                        "middle": [60.0, 20.0, 10.0], "direction": [0.0, 0.0, 1.0],
+                        "faces": [
+                          {
+                            "id": "body-2/back", "body": "body-2",
+                            "surface": {"kind": "plane", "origin": [80.0, 20.0, 20.0], "normal": [0.0, 1.0, 0.0]},
+                            "point": [70.0, 20.0, 10.0], "point_on": "inside"
+                          },
+                          {
+                            "id": "body-2/left", "body": "body-2",
+                            "surface": {"kind": "plane", "origin": [60.0, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0]},
+                            "point": [60.0, 10.0, 10.0], "point_on": "inside"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "radius": {"value": 1.0, "unit": "mm"}
+                },
+                {
+                  "at": {
+                    "along": "edge", "fraction": 0.5,
+                    "edge": {
+                      "of": "edge", "known": "stored", "id": "body-2/back-left",
+                      "edge": {
+                        "curve": {"kind": "line", "start": [60.0, 20.0, 0.0], "end": [60.0, 20.0, 20.0]},
+                        "from": 0.0, "to": 1.0, "start": [60.0, 20.0, 0.0], "end": [60.0, 20.0, 20.0],
+                        "middle": [60.0, 20.0, 10.0], "direction": [0.0, 0.0, 1.0],
+                        "faces": [
+                          {
+                            "id": "body-2/back", "body": "body-2",
+                            "surface": {"kind": "plane", "origin": [80.0, 20.0, 20.0], "normal": [0.0, 1.0, 0.0]},
+                            "point": [70.0, 20.0, 10.0], "point_on": "inside"
+                          },
+                          {
+                            "id": "body-2/left", "body": "body-2",
+                            "surface": {"kind": "plane", "origin": [60.0, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0]},
+                            "point": [60.0, 10.0, 10.0], "point_on": "inside"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "radius": {"value": 2.0, "unit": "mm"}
+                },
+                {
+                  "at": {
+                    "along": "edge", "fraction": 1.0,
+                    "edge": {
+                      "of": "edge", "known": "stored", "id": "body-2/back-left",
+                      "edge": {
+                        "curve": {"kind": "line", "start": [60.0, 20.0, 0.0], "end": [60.0, 20.0, 20.0]},
+                        "from": 0.0, "to": 1.0, "start": [60.0, 20.0, 0.0], "end": [60.0, 20.0, 20.0],
+                        "middle": [60.0, 20.0, 10.0], "direction": [0.0, 0.0, 1.0],
+                        "faces": [
+                          {
+                            "id": "body-2/back", "body": "body-2",
+                            "surface": {"kind": "plane", "origin": [80.0, 20.0, 20.0], "normal": [0.0, 1.0, 0.0]},
+                            "point": [70.0, 20.0, 10.0], "point_on": "inside"
+                          },
+                          {
+                            "id": "body-2/left", "body": "body-2",
+                            "surface": {"kind": "plane", "origin": [60.0, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0]},
+                            "point": [60.0, 10.0, 10.0], "point_on": "inside"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "radius": {"value": 1.0, "unit": "mm"}
+                }
+              ],
+              "between": "smooth", "start": {"kind": "vertex", "at": [60.0, 20.0, 20.0]}
+            }
+          },
+          {
+            "edges": [
+              {
+                "of": "edge", "known": "stored", "id": "body-2/bottom-front",
+                "edge": {
+                  "curve": {"kind": "line", "start": [60.0, 0.0, 0.0], "end": [80.0, 0.0, 0.0]}, "from": 0.0,
+                  "to": 1.0, "start": [60.0, 0.0, 0.0], "end": [80.0, 0.0, 0.0], "middle": [70.0, 0.0, 0.0],
+                  "direction": [1.0, 0.0, 0.0],
+                  "faces": [
+                    {
+                      "id": "body-2/bottom", "body": "body-2",
+                      "surface": {"kind": "plane", "origin": [60.0, 0.0, 0.0], "normal": [0.0, 0.0, -1.0]},
+                      "point": [70.0, 10.0, 0.0], "point_on": "inside"
+                    },
+                    {
+                      "id": "body-2/front", "body": "body-2",
+                      "surface": {"kind": "plane", "origin": [60.0, 0.0, 0.0], "normal": [0.0, -1.0, 0.0]},
+                      "point": [70.0, 0.0, 10.0], "point_on": "inside"
+                    }
+                  ]
+                }
+              }
+            ],
+            "along_tangent_edges": false, "size": {"kind": "radius", "radius": {"value": 1.0, "unit": "mm"}}
+          }
+        ]
+      }
+    },
+    {
+      "id": "step-10", "name": "Draft", "suppressed": false, "rolled_back": false, "uses_parameters": ["tilt"],
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5"], "makes": ["body-4"],
+      "operation": {
+        "kind": "draft",
+        "faces": [
+          {
+            "of": "face", "known": "stored", "id": "body-4/front",
+            "face": {
+              "id": "body-4/front", "body": "body-4",
+              "surface": {"kind": "plane", "origin": [120.0, 0.0, 0.0], "normal": [0.0, -1.0, 0.0]},
+              "point": [130.0, 0.0, 5.0], "point_on": "inside"
+            }
+          },
+          {
+            "of": "face", "known": "stored", "id": "body-4/back",
+            "face": {
+              "id": "body-4/back", "body": "body-4",
+              "surface": {"kind": "plane", "origin": [140.0, 20.0, 10.0], "normal": [0.0, 1.0, 0.0]},
+              "point": [130.0, 20.0, 5.0], "point_on": "inside"
+            }
+          }
+        ],
+        "neutral": {
+          "kind": "plane",
+          "faces": [
+            {
+              "of": "face", "known": "stored", "id": "body-4/bottom",
+              "face": {
+                "id": "body-4/bottom", "body": "body-4",
+                "surface": {"kind": "plane", "origin": [120.0, 0.0, 0.0], "normal": [0.0, 0.0, -1.0]},
+                "point": [130.0, 10.0, 0.0], "point_on": "inside"
+              }
+            }
+          ]
+        },
+        "pull": [0.0, 0.0, 1.0], "angle": {"value": 0.1, "unit": "rad", "parameter": "tilt"}
+      }
+    },
+    {
+      "id": "step-11", "name": "Shell", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5"], "makes": ["body-5"],
+      "operation": {
+        "kind": "shell", "thickness": {"value": 2.0, "unit": "mm"}, "outward": false,
+        "open_faces": [
+          {
+            "of": "face", "known": "stored", "id": "body-5/top",
+            "face": {
+              "id": "body-5/top", "body": "body-5",
+              "surface": {"kind": "plane", "origin": [180.0, 20.0, 10.0], "normal": [0.0, 0.0, 1.0]},
+              "point": [170.0, 10.0, 10.0], "point_on": "inside"
+            }
+          }
+        ],
+        "corners": "sharp"
+      }
+    }
+  ],
+  "bodies": [
+    {
+      "id": "body-1", "kind": "solid", "step": "step-1",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-2", "kind": "solid", "step": "step-2",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-3", "kind": "solid", "step": "step-3",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-4", "kind": "solid", "step": "step-4",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-5", "kind": "solid", "step": "step-5",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    }
+  ]
+}

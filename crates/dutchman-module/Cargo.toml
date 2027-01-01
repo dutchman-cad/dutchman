@@ -1,0 +1,15 @@
+[package]
+name = "dutchman-module"
+description = "Types, a folder reader, geometry helpers, and the command line for Dutchman modules written in Rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

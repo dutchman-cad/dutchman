@@ -1221,6 +1221,7 @@ fn an_assembly_that_opens_empty_names_the_parts_it_should_show() {
             left_out: Vec::new(),
             held: Vec::new(),
             joint_notes: Vec::new(),
+            recorded_joints: Vec::new(),
             stored_placements: Vec::new(),
             parts: parts.into_iter().map(|(part, _)| part).collect(),
         });

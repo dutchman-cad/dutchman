@@ -1,0 +1,288 @@
+{
+  "schema": "dutchman.history/1",
+  "source": {"format": "handwritten_example", "name": "revolves-and-primitives"},
+  "units": {"length": "mm", "angle": "rad"}, "state": "read",
+  "notes": [
+    {
+      "severity": "info", "code": "example/written-by-hand",
+      "message": "This example is written by hand for the module guide. It is not exported from a design file."
+    }
+  ],
+  "parameters": [
+    {"id": "sweep", "name": "sweep", "value": 1.5707963267948966, "unit": "rad", "expression": "90 deg"},
+    {"id": "side", "name": "side", "value": 10.0, "unit": "mm"}
+  ],
+  "sketches": [
+    {
+      "id": "sketch-1", "name": "Ring sketch", "step": "step-1",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 0.0, 1.0],
+        "normal": [0.0, -1.0, 0.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [5.0, 0.0], "end": [10.0, 0.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [10.0, 0.0], "end": [10.0, 20.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [10.0, 20.0], "end": [5.0, 20.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [5.0, 20.0], "end": [5.0, 0.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-2", "name": "Notch sketch", "step": "step-3",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 0.0, 1.0],
+        "normal": [0.0, -1.0, 0.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [8.0, 15.0], "end": [10.0, 15.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [10.0, 15.0], "end": [10.0, 20.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [10.0, 20.0], "end": [8.0, 20.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [8.0, 20.0], "end": [8.0, 15.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-3", "name": "Lip sketch", "step": "step-6",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 0.0, 1.0],
+        "normal": [0.0, -1.0, 0.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [10.0, 0.0], "end": [12.0, 0.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [12.0, 0.0], "end": [12.0, 5.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [12.0, 5.0], "end": [10.0, 5.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [10.0, 5.0], "end": [10.0, 0.0]}
+      ],
+      "constraints": []
+    }
+  ],
+  "steps": [
+    {
+      "id": "step-1", "name": "Ring sketch", "suppressed": false, "rolled_back": false,
+      "operation": {"kind": "sketch", "sketch": "sketch-1"}
+    },
+    {
+      "id": "step-2", "name": "Ring", "suppressed": false, "rolled_back": false, "uses": ["step-1"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "revolve",
+        "profile": {
+          "kind": "areas", "sketch": "sketch-1",
+          "areas": [
+            {
+              "outer": [
+                {
+                  "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [5.0, 0.0],
+                  "end": [10.0, 0.0]
+                },
+                {
+                  "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [10.0, 0.0],
+                  "end": [10.0, 20.0]
+                },
+                {
+                  "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [10.0, 20.0],
+                  "end": [5.0, 20.0]
+                },
+                {
+                  "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [5.0, 20.0],
+                  "end": [5.0, 0.0]
+                }
+              ],
+              "holes": []
+            }
+          ]
+        },
+        "axis": {"through": [0.0, 0.0, 0.0], "direction": [0.0, 0.0, 1.0]},
+        "first": {"kind": "angle", "angle": {"value": 6.283185307179586, "unit": "rad"}},
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-3", "name": "Notch sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "operation": {"kind": "sketch", "sketch": "sketch-2"}
+    },
+    {
+      "id": "step-4", "name": "Notch, half to each side", "suppressed": false, "rolled_back": false,
+      "uses": ["step-3"], "uses_parameters": ["sweep"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "revolve",
+        "profile": {
+          "kind": "areas", "sketch": "sketch-2",
+          "areas": [
+            {
+              "outer": [
+                {
+                  "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [8.0, 15.0],
+                  "end": [10.0, 15.0]
+                },
+                {
+                  "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [10.0, 15.0],
+                  "end": [10.0, 20.0]
+                },
+                {
+                  "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [10.0, 20.0],
+                  "end": [8.0, 20.0]
+                },
+                {
+                  "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [8.0, 20.0],
+                  "end": [8.0, 15.0]
+                }
+              ],
+              "holes": []
+            }
+          ]
+        },
+        "axis": {"through": [0.0, 0.0, 0.0], "direction": [0.0, 0.0, 1.0]},
+        "first": {
+          "kind": "angle",
+          "angle": {"value": 0.7853981633974483, "unit": "rad", "parameter": "sweep", "factor": 0.5}
+        },
+        "second": {
+          "kind": "angle",
+          "angle": {"value": 0.7853981633974483, "unit": "rad", "parameter": "sweep", "factor": 0.5}
+        },
+        "symmetric": true, "solid": true,
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-5", "name": "Stop", "suppressed": false, "rolled_back": false, "bodies_before": ["body-1"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "box",
+        "size": [{"value": 4.0, "unit": "mm"}, {"value": 6.0, "unit": "mm"}, {"value": 5.0, "unit": "mm"}],
+        "frame": {
+          "origin": [-2.0, 9.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "join", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-6", "name": "Lip sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "operation": {"kind": "sketch", "sketch": "sketch-3"}
+    },
+    {
+      "id": "step-7", "name": "Lip, up to the next face", "suppressed": false, "rolled_back": false,
+      "uses": ["step-6"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "revolve",
+        "profile": {
+          "kind": "areas", "sketch": "sketch-3",
+          "areas": [
+            {
+              "outer": [
+                {
+                  "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [10.0, 0.0],
+                  "end": [12.0, 0.0]
+                },
+                {
+                  "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [12.0, 0.0],
+                  "end": [12.0, 5.0]
+                },
+                {
+                  "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [12.0, 5.0],
+                  "end": [10.0, 5.0]
+                },
+                {
+                  "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [10.0, 5.0],
+                  "end": [10.0, 0.0]
+                }
+              ],
+              "holes": []
+            }
+          ]
+        },
+        "axis": {"through": [0.0, 0.0, 0.0], "direction": [0.0, 0.0, 1.0]}, "first": {"kind": "next"},
+        "effect": {"result": "join", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-8", "name": "Box", "suppressed": false, "rolled_back": false, "uses_parameters": ["side"],
+      "bodies_before": ["body-1"], "makes": ["body-2"],
+      "operation": {
+        "kind": "box",
+        "size": [
+          {"value": 10.0, "unit": "mm", "parameter": "side"},
+          {"value": 20.0, "unit": "mm"},
+          {"value": 30.0, "unit": "mm"}
+        ],
+        "frame": {
+          "origin": [30.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-9", "name": "Half a cylinder", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2"], "makes": ["body-3"],
+      "operation": {
+        "kind": "cylinder", "radius": {"value": 5.0, "unit": "mm"}, "height": {"value": 20.0, "unit": "mm"},
+        "angle": {"value": 3.141592653589793, "unit": "rad"},
+        "frame": {
+          "origin": [60.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-10", "name": "Cone", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3"], "makes": ["body-4"],
+      "operation": {
+        "kind": "cone", "bottom_radius": {"value": 10.0, "unit": "mm"},
+        "top_radius": {"value": 5.0, "unit": "mm"}, "height": {"value": 12.0, "unit": "mm"},
+        "angle": {"value": 6.283185307179586, "unit": "rad"},
+        "frame": {
+          "origin": [90.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-11", "name": "Sphere", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4"], "makes": ["body-5"],
+      "operation": {
+        "kind": "sphere", "center": [120.0, 0.0, 0.0], "radius": {"value": 6.0, "unit": "mm"},
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-12", "name": "Torus", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5"], "makes": ["body-6"],
+      "operation": {
+        "kind": "torus", "center": [170.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0],
+        "major_radius": {"value": 20.0, "unit": "mm"}, "minor_radius": {"value": 5.0, "unit": "mm"},
+        "effect": {"result": "new_body"}
+      }
+    }
+  ],
+  "bodies": [
+    {
+      "id": "body-1", "kind": "solid", "step": "step-2",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-2", "kind": "solid", "step": "step-8",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-3", "kind": "solid", "step": "step-9",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-4", "kind": "solid", "step": "step-10",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-5", "kind": "solid", "step": "step-11",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-6", "kind": "solid", "step": "step-12",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    }
+  ]
+}

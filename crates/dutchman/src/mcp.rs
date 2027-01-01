@@ -10,6 +10,7 @@ use std::num::NonZeroUsize;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Map, Value};
@@ -31,13 +32,28 @@ const INTERNAL_ERROR: i64 = -32603;
 
 /// Answers every message on `input` on `output` until `input` ends.
 pub fn serve(input: impl BufRead, output: impl Write + Send) -> io::Result<()> {
-    serve_with(input, output, handle_with_cancel)
+    let served = serve_with(input, output, handle_with_cancel);
+    assembly_tools::forget();
+    served
+}
+
+/// The next request, or `None` when no more can come. What the assembly tools keep is removed when
+/// its time is up, also while no request comes.
+fn next_request<T>(receive: &Receiver<T>) -> Option<T> {
+    while let Some(left) = assembly_tools::expire() {
+        match receive.recv_timeout(left) {
+            Ok(request) => return Some(request),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+    receive.recv().ok()
 }
 
 fn serve_with(
     mut input: impl BufRead,
     mut output: impl Write + Send,
-    handle: impl Fn(&str, &AtomicBool) -> Option<Value> + Send,
+    handle: impl Fn(&str, &Arc<AtomicBool>) -> Option<Value> + Send,
 ) -> io::Result<()> {
     // Keep reading notifications while the sequential executor waits for a converter.
     // Register before enqueueing so cancellation also reaches a queued request.
@@ -46,7 +62,7 @@ fn serve_with(
         let (send, receive) = std::sync::mpsc::sync_channel::<(String, Arc<AtomicBool>)>(32);
         let pending = &pending;
         let executor = scope.spawn(move || -> io::Result<()> {
-            for (text, cancelled) in receive {
+            while let Some((text, cancelled)) = next_request(&receive) {
                 if let Some(reply) = handle(&text, &cancelled) {
                     writeln!(output, "{reply}")?;
                     output.flush()?;
@@ -136,10 +152,10 @@ fn skip_line(input: &mut impl BufRead) -> io::Result<()> {
 
 /// The reply to one message, or `None` for a notification.
 pub fn handle(message: &str) -> Option<Value> {
-    handle_with_cancel(message, &AtomicBool::new(false))
+    handle_with_cancel(message, &Arc::new(AtomicBool::new(false)))
 }
 
-fn handle_with_cancel(message: &str, cancelled: &AtomicBool) -> Option<Value> {
+fn handle_with_cancel(message: &str, cancelled: &Arc<AtomicBool>) -> Option<Value> {
     if message.len() > MAX_MESSAGE && !message.ends_with('\n') {
         return Some(error(
             Value::Null,
@@ -185,7 +201,11 @@ fn error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-fn answer(method: &str, params: &Value, cancelled: &AtomicBool) -> Result<Value, (i64, String)> {
+fn answer(
+    method: &str,
+    params: &Value,
+    cancelled: &Arc<AtomicBool>,
+) -> Result<Value, (i64, String)> {
     match method {
         "initialize" => {
             let asked = params.get("protocolVersion").and_then(Value::as_str);
@@ -205,7 +225,7 @@ fn answer(method: &str, params: &Value, cancelled: &AtomicBool) -> Result<Value,
                      inspect to see what a file would carry across, contents to list its \
                      bodies, features, and parameters with what maps, convert for one file, \
                      convert_all for many. Paths are on the machine running this server; give \
-                     absolute paths. Use diagnose_narrow for anonymous local failure narrowing and rebuild recipes; no diagnostic tool sends files.",
+                     absolute paths. Use list_modules and design_history to see the installed modules and a design's feature history, assembly_structure for the parts, instances, and joints of an assembly, assembly_part_history for the history of one of its parts, and module_write to write a design with an installed module. Use diagnose_narrow for anonymous local failure narrowing and rebuild recipes; no diagnostic tool sends files.",
                     dutchman_core::Format::supported_names()
                 ),
             }))
@@ -250,6 +270,26 @@ fn answer(method: &str, params: &Value, cancelled: &AtomicBool) -> Result<Value,
                 }
                 "compare_step" => (compare_step(arguments), "dutchman.compare-step/1"),
                 "doctor" => (doctor_tool(arguments), crate::doctor::SCHEMA),
+                "list_modules" => (
+                    module_tools::list_modules(arguments),
+                    module_tools::MODULES_SCHEMA,
+                ),
+                "design_history" => (
+                    module_tools::design_history(arguments),
+                    "dutchman.history/1",
+                ),
+                "assembly_structure" => (
+                    assembly_tools::assembly_structure(arguments, cancelled),
+                    "dutchman.assembly/1",
+                ),
+                "assembly_part_history" => (
+                    assembly_tools::assembly_part_history(arguments, cancelled),
+                    "dutchman.history/1",
+                ),
+                "module_write" => (
+                    module_tools::module_write(arguments, cancelled),
+                    crate::modules::WRITE_SCHEMA,
+                ),
 
                 "extract_repro" => (extract_repro(arguments), crate::diagnose::bundle::SCHEMA),
                 "verify_repro" => (verify_repro(arguments), crate::diagnose::bundle::SCHEMA),
@@ -675,6 +715,8 @@ fn tools() -> Value {
     ]);
     if let Some(list) = listed.as_array_mut() {
         list.extend(diagnostic_tools());
+        list.extend(module_tools::tools());
+        list.extend(assembly_tools::tools());
     }
     listed
 }
@@ -988,6 +1030,8 @@ fn part_search(arguments: &Arguments) -> Result<PartSearch, String> {
             Some(_) => return Err("board_mask must be conformal or flat".to_owned()),
         },
         models_dir: None,
+        with_module: None,
+        module_sha256: None,
         board_variant: arguments
             .get("board_variant")
             .map(|v| {
@@ -1103,6 +1147,9 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         board_mask: search.board_mask,
         board_variant: search.board_variant.clone(),
         models_dir: search.models_dir.clone(),
+        with_module: None,
+        folder_module: None,
+        module_sha256: None,
         part: None,
     })
 }
@@ -2149,6 +2196,12 @@ mod pace_options_tests {
     }
 }
 
+#[path = "mcp_modules.rs"]
+mod module_tools;
+
+#[path = "mcp_assembly.rs"]
+mod assembly_tools;
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 #[path = "mcp_docs_tests.rs"]
@@ -2160,6 +2213,17 @@ mod cancellation_tests {
     use std::io::BufReader;
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
+
+    #[test]
+    fn requests_come_in_order_until_the_client_is_gone() {
+        let (send, receive) = std::sync::mpsc::sync_channel(2);
+        send.send(1).unwrap();
+        send.send(2).unwrap();
+        drop(send);
+        assert_eq!(next_request(&receive), Some(1));
+        assert_eq!(next_request(&receive), Some(2));
+        assert_eq!(next_request(&receive), None);
+    }
 
     #[test]
     fn client_cancellation_stops_conversion_and_serves_next_request() {

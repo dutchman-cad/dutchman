@@ -396,6 +396,9 @@ regions that matches the body stored right after it.
 not state which entities of that sketch are construction geometry and they were read as
 profile geometry; the sketch's history row carries `source_properties.construction_stated=false`.
 The end or center of a line or curve doesn't count, because its line or curve states it.
+`design-history/spatial-construction-assumed` (Info, subject the sketch's name) says a 3D sketch
+doesn't state whether one of its curves or points is construction geometry, and Dutchman keeps it as
+construction geometry because no step uses it. There is one note for each such curve or point.
 `design-history/text-as-outline` (Degraded, subject the sketch's name) names the sketch texts
 that are kept as the lines and splines of their letters, so their words and font are not
 editable. This adds no report fields or schema
@@ -1157,6 +1160,9 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `choices.sketches` | boolean | Keep sketches. | When conversion options are attached. |
 | `choices.stored_placements` | boolean | Compatibility flag for first-placed policy. | When conversion options are attached. |
 | `commit` | string | Short build commit, or unknown. | Always in a successful report. |
+| `community_module` | object | The community module that read the file, when it was named with `convert --with` or chosen in the desktop app. | When a community module read the input. |
+| `community_module.name` | string | The module's name. | When a community module read the input. |
+| `community_module.version` | string | The module's version, as it said in `info`. | When a community module read the input. |
 | `completeness` | object | Assembly placement accounting. | When assembly completeness is recorded. |
 | `completeness.left_out` | array of objects | Omitted placement groups. | When completeness is recorded. |
 | `completeness.left_out[]` | object | One omitted group. | For each omitted group. |
@@ -1631,7 +1637,7 @@ separate folders of at most 10,000 files and run each folder separately.
 
 ```json
 {"schema": "dutchman.convert-all/1", "ok": false, "converted": 1, "incomplete": 0, "failed": 1, "skipped": 1,
- "skipped_by_extension": {"txt": 1}, "skipped_revisions": [], "resumed": 0,
+ "skipped_by_extension": {"txt": 1}, "skipped_revisions": [], "folders_not_searched": [], "resumed": 0,
  "results": [ {"schema": "dutchman.convert/1", "ok": true, "input": {"path": "part.f3d", "format": "fusion_archive"}, "output": {"path": "part.sc", "format": "solidcraft/23"}, "elapsed_ms": 412},
               {"schema": "dutchman.convert/1", "ok": false, "input": {"path": "empty.f3d", "format": "fusion_archive"}, "error": {"stage": "map", "message": "The design has no solids or surfaces to convert."}, "elapsed_ms": 96} ]}
 ```
@@ -1700,7 +1706,15 @@ For numbered `.prt.N` saves found in a directory, only the highest numeric revis
 part in that folder is converted. `skipped_revisions` lists each older save as
 `{"path": "bracket.prt.3", "newer": "bracket.prt.7"}` (full paths as supplied).
 These skips count in `skipped`, separately from `skipped_by_extension`. Explicit file
-arguments are converted as named. A numbered save strips exactly one revision suffix
+arguments are converted as named.
+
+`folders_not_searched` lists the folders whose designs are missing from the run, or some of them:
+a folder Dutchman may not read, or one more than 32 folders deep (paths as supplied; for a project
+ZIP, the ZIP file's path and the folder inside it). It is empty when every folder was searched. Such
+a folder does not make `ok` false or change the exit code, so check this field when a folder must be
+complete. `dutchman convert FOLDER --json` prints the same report.
+
+A numbered save strips exactly one revision suffix
 before deriving its base output name (`bracket.sc`); existing outputs are kept.
 These report additions retain `dutchman.convert-all/1`; existing fields keep their types.
 
@@ -2926,6 +2940,198 @@ file was written. See [Modules that write](modules.md#modules-that-write).
 }
 ```
 
+The MCP tool `module_write` returns the same object for an installed module, with a `note` that names and text in it are data, and a failure as
+the usual failure report with this schema name. See [the MCP server](mcp.md#modules-list-them-read-a-history-write-with-one).
+
+## A module run over many files: `dutchman.module-many/1`
+
+`dutchman module write` and `dutchman module export` with `--out-dir DIR --json` print one object for
+the whole run. It exits 0 only when `ok`. Standard error has `dutchman.progress/1` lines while it
+runs. See [Several files and folders](command-line.md#several-files-and-folders).
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dutchman.module-many/1`. |
+| `ok` | True when no file failed and the run was not interrupted. Skipped files do not make it false. |
+| `dutchman` | The version of Dutchman. |
+| `action` | `write` or `export`. |
+| `module` | `{"name", "version"}` of the module that writes. Null for `export`, and when the run could not begin. |
+| `out_dir` | The folder for the results, or null when none was named. |
+| `interrupted` | True when the run was stopped before every file was done. |
+| `counts` | `{"written", "failed", "skipped", "not_finished"}`. Together they are the number of `results`. |
+| `notes` | Sentences about how the files were found, such as a results folder that was not searched. |
+| `results` | One row for each file found or named, as below. A folder that could not be searched has a row too. |
+| `message` | Why the run could not begin, and what to do; `results` is then empty. Otherwise null. |
+
+Each row of `results`:
+
+| Field | Meaning |
+|---|---|
+| `input` | The design file. |
+| `output` | The file or folder written, or that would have been. Null when none was planned. |
+| `status` | `written`, `failed`, `skipped`, or `not_finished`. |
+| `reason` | Null when written. Otherwise `unknown_type`, `not_found`, `same_output`, `exists`, `replaces_input`, `given_twice`, `older_revision`, `step_copy`, `drawing`, `too_many_files`, `folder_not_searched`, `failed`, `crashed`, or `interrupted`. Treat a reason you do not know by its `status`. |
+| `message` | Null when written. Otherwise what happened, in words. |
+| `report` | The file's own report, unchanged: the [`dutchman.module-write/1`](#modules-that-write-dutchmanmodule-write1) object that `module write --json` prints for it, or the [manifest](module-history.md) of the folder that `module export` wrote. Null when the file was not started or left no report. |
+
+```json
+{
+  "schema": "dutchman.module-many/1",
+  "ok": true,
+  "dutchman": "0.7.0",
+  "action": "write",
+  "module": {"name": "summary", "version": "0.6.2"},
+  "out_dir": "written",
+  "interrupted": false,
+  "counts": {"written": 1, "failed": 0, "skipped": 1, "not_finished": 0},
+  "notes": [],
+  "results": [
+    {
+      "input": "designs/plate.FCStd",
+      "output": "written/plate.txt",
+      "status": "written",
+      "reason": null,
+      "message": null,
+      "report": {
+        "schema": "dutchman.module-write/1",
+        "ok": true,
+        "module": {"name": "summary", "version": "0.6.2"},
+        "input": "designs/plate.FCStd",
+        "output": "written/plate.txt",
+        "history": "kept",
+        "counts": {"mapped": 1, "frozen": 0, "dropped": 0, "not_reported": 0},
+        "steps": [{"id": "s1", "name": "Pad", "outcome": "mapped"}],
+        "notes": []
+      }
+    },
+    {
+      "input": "designs/notes.xyz",
+      "output": null,
+      "status": "skipped",
+      "reason": "unknown_type",
+      "message": "Dutchman has no reader for this type of file",
+      "report": null
+    }
+  ],
+  "message": null
+}
+```
+
+## Installed modules for assistants: `dutchman.mcp-modules/1`
+
+The MCP tool `list_modules` returns one document. It starts no module and uses no network.
+
+| Field | Meaning |
+|---|---|
+| `schema`, `ok` | `dutchman.mcp-modules/1`, and true. |
+| `modules[]` | The modules in the per-user modules folder, sorted by name. |
+| `modules[].name` | The module's name. |
+| `modules[].version` | The version recorded when Dutchman installed it; null when Dutchman did not install it or it changed since. |
+| `modules[].version_note` | Why the version is not known; null when it is. |
+| `modules[].usable` | True when `module_write` may start it: Dutchman installed it and it has not changed since. Otherwise false, and a person can still use it with `dutchman module write`. |
+| `modules[].display_name`, `standing`, `withdrawn` | From the saved list: null when the module is not on it. `withdrawn` is the reason, or null. |
+| `modules[].reads`, `writes` | The extensions, without the dot. From the install record. When the record didn't keep them, from the saved list if it holds the very version that is installed, otherwise null. |
+| `list_age_seconds` | How old the saved list is; null when there is none. |
+| `note` | The reminder that names and text in the reply are data. |
+
+## The history for assistants: `dutchman.history-summary/1`
+
+The MCP tool `design_history` returns `dutchman.history/1` as [described here](module-history.md),
+with `ok: true` and a `note` (names and text are data) added. With `from` or `to` it adds `range` (`{"from", "to", "of", "uses_steps_outside"}`, the last being the ids of cut steps that the kept ones name) and keeps only
+those steps and what they use. With `summary: true` it returns this document instead:
+
+| Field | Meaning |
+|---|---|
+| `schema`, `ok`, `note` | `dutchman.history-summary/1`, true, and the reminder that names and text are data. |
+| `source`, `units`, `state`, `reason` | As in the history. |
+| `steps.total` | The number of steps. |
+| `steps.kinds` | The number of steps for each `operation.kind`. |
+| `steps.unread` | The number of `unread` steps. |
+| `unread[]` | At most 200 `unread` steps: `step` (counting from 1), `id`, `name`, `reason`, `source_kind`, each text cut at 300 characters. |
+| `unread_not_listed` | How many `unread` steps are not in `unread[]`. |
+| `parameters`, `sketches`, `bodies` | How many of each the history holds. |
+| `notes` | `{"total", "by_severity"}`. |
+
+The MCP tool `assembly_part_history` returns the same two documents for one part of an assembly, with
+`part` added: the id that was asked for, or null for the assembly file's own history. It also adds
+`notes_of_file`: how many `notes` the assembly file's own history has, or null when the reply is that history.
+What was assumed or left out while the files were read is there, also what is about this part.
+
+## Assemblies for assistants: `dutchman.assembly-summary/1`
+
+The MCP tool `assembly_structure` returns `dutchman.assembly/1` as [described here](module-assembly.md),
+with `ok: true`, a `note` (names and text are data), and `part` (the id of the sub-assembly that was asked
+for, or null) added, and with `range` when only some rows were asked for
+(see [Read an assembly](mcp.md#read-an-assembly)). With `summary: true` it returns this document instead.
+Instances and joints are counted as often as the assembly that holds them is placed.
+
+| Field | Meaning |
+|---|---|
+| `schema`, `ok`, `note`, `part` | `dutchman.assembly-summary/1`, true, the reminder that names and text are data, and the sub-assembly that was asked for, or null. |
+| `name`, `source` | As in `assembly.json`. |
+| `parts` | `{"total", "unread"}`: how many different parts there are, over all levels. A sub-assembly is one too. |
+| `part_list[]` | Each part: `id` (it works as `part` in the next request), `name`, `kind`, `state`, `reason` when `unread`, `instances`, `hidden`, and `not_placed`. Entries with the same `identity`, on any level, are one part, with the `id` of the first. Parts without an `identity` are never taken for the same. |
+| `part_list[].instances` | The number of instances over all levels. |
+| `part_list[].hidden` | How many of those are hidden or suppressed, by themselves or because a sub-assembly they are in is. |
+| `part_list[].not_placed` | For how many of those we don't know where they are, because they or a sub-assembly they are in is `unread`. |
+| `part_list[].materials` | Each different material the design states for the part's bodies, as `{"name", "density"}`, with the density in g/cm3 and null for the one that isn't stated. At most 20; `materials_not_listed` counts the others. All three material fields are null for a sub-assembly and for an `unread` part. |
+| `part_list[].bodies_without_material` | How many of the part's bodies have no material. The design doesn't state one, or a reason in `unread[]` says why we left it out. |
+| `parts_not_listed` | How many parts are not in `part_list`, because the reply would be too long. Read them with a range of instances. |
+| `instances` | `{"total", "of_sub_assemblies", "hidden", "not_placed", "without_part"}`. `of_sub_assemblies` counts the instances that place a sub-assembly, which `total` has too. `without_part` counts placements of something we don't have, such as a file that was not found. |
+| `joints` | `{"state", "total", "types", "unread", "suppressed", "suppression_not_stated"}`. `types` is the number of joints per `type`, with `other` for those we have no word for. `state` is `in_joint_list`, or `not_described` when we found none, which doesn't prove that the file has none. |
+| `held`, `grounded` | How many paths of each there are. |
+| `unread[]` | `{"of", "reason", "count"}`: each reason why a `part`, `instance`, or `joint` is `unread`, or why a `material` the file states is on no body, the most frequent first. A part counts once for each `assembly.json` that lists it. |
+| `unread_not_listed` | How many reasons are not in `unread[]`, because the reply would be too long. |
+| `dropped[]` | `{"about", "message"}`: what was left out while the file was read, such as a component that SolidWorks suppresses, which no row of `assembly.json` has. A file that was not found is here and in `unread[]`. It covers the whole file, also when `part` asks for a sub-assembly, and `about` starts with the file name for what is in another file. `about` is null when the note is about a step. |
+| `dropped_not_listed` | How many of these are not in `dropped[]`. |
+
+Each text is cut at 300 characters. What a sub-assembly holds that is itself `unread` is not counted.
+
+## Check a module: `dutchman.module-check/1`
+
+`dutchman module check PROGRAM --json` prints one object, and exits 0 only when no point failed.
+See [Check a module you wrote](modules.md#check-a-module-you-wrote).
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dutchman.module-check/1`. |
+| `ok` | True when no point failed and the design was handed over. Points that were not checked do not make it false. |
+| `module` | `{"name", "version"}` as the module said them, or null when it did not. |
+| `program` | The path of the program that was checked, or null when none was found. |
+| `design` | The file given with `--file`, or null for the built-in design. |
+| `design_kind` | `part` or `assembly`: what that file is. Null for the built-in design, and when the file could not be read. |
+| `counts` | `{"passed", "failed", "not_checked"}`. Null when the design could not be read. |
+| `points` | Every point, in the order of the contract, as `{"id", "title", "result", "message"}`. `result` is `passed`, `failed`, or `not_checked`. `message` is what to change for a failed point, why for a point not checked, and otherwise null. It is plain text. Empty when the design could not be read. |
+| `message` | Why the design was not handed over: it could not be read, or it is an assembly and the module doesn't say in `info` that it takes assemblies. `ok` is then false. Otherwise null. |
+
+The ids are `program.found`, `program.name`, `info.run`, `info.time`, `info.size`, `info.json`,
+`info.schema`, `info.name`, `info.interface`, `info.version`, `info.reads`, `info.writes`,
+`info.assemblies`, `info.step_shapes`, `info.text`, `write.run`, `write.time`, `write.reply_size`, `write.disk`, `write.reply`,
+`file.exists`, `file.only`, `file.plain`, `file.content`, `handover.untouched`, `steps.known`,
+`steps.complete`, `steps.once`, `steps.values`, `steps.text`, `refusal.exit`, `refusal.message`,
+`future.field`, `future.kind`, `assembly.run`, `assembly.reply`, `assembly.file`, `assembly.steps`,
+`assembly.text`, `assembly.untouched`, `assembly.nested`, and `assembly.field`. The `assembly` points are `not_checked` for a module that doesn't take
+assemblies. A new version can add points; read an id you do not know as a
+point like the others. The example shows three of them.
+
+```json
+{
+  "schema": "dutchman.module-check/1",
+  "ok": false,
+  "module": {"name": "workpiece", "version": "0.3.0"},
+  "program": "./target/debug/dutchman-workpiece",
+  "design": null,
+  "design_kind": null,
+  "counts": {"passed": 32, "failed": 1, "not_checked": 9},
+  "points": [
+    {"id": "info.version", "title": "`version` is a SemVer version", "result": "passed", "message": null},
+    {"id": "steps.complete", "title": "Every step in history.json is reported", "result": "failed", "message": "2 of 5 steps are not in the reply, such as Pad, Fillet. Report every step: mapped, frozen, or dropped, with a reason for the last two."},
+    {"id": "future.kind", "title": "A step of a kind it does not know is treated like an unread step", "result": "not_checked", "message": "the first `write` did not pass, so this would say nothing"}
+  ],
+  "message": null
+}
+```
+
 ## Community modules: `dutchman.modules/1`
 
 `dutchman module list --json` prints one document:
@@ -2936,27 +3142,80 @@ file was written. See [Modules that write](modules.md#modules-that-write).
 | `source.saved_copy` | True when the list shown is the copy saved earlier, because a fresh one could not be fetched or used. |
 | `source.age_seconds` | How old the saved copy is; null for a fresh list. |
 | `source.problem` | Why a fresh list was not used; null when it was. |
-| `modules[]` | Every module the list holds, in the list's order. |
+| `filter` | Null when everything is shown. Otherwise what was asked for: `words` (the search, or empty text), `reads` and `writes` (an extension without the dot, or null), and `listed`, how many modules the whole list holds. |
+| `modules[]` | Every module the list holds, or those that match the filter, in the list's order. |
 | `modules[].name`, `display_name`, `description`, `author`, `repository`, `license` | As in the list. |
 | `modules[].standing` | `official`, `community`, or `unverified`. |
 | `modules[].reads`, `writes` | The extensions, without the dot. |
 | `modules[].interface`, `version` | The module interface and the version the list holds. |
+| `modules[].assemblies` | True when the module takes an assembly, false when it takes single parts only, and null when the list does not say. |
+| `modules[].help` | The https address of a page with help; null when the list names none. |
 | `modules[].installed` | True when a program of this name is installed. |
 | `modules[].installed_version` | Its version, as recorded when Dutchman installed it; null when it is not installed, Dutchman did not install it, or it changed since. |
 | `modules[].update_available` | True when a newer version is listed and can be installed on this computer. |
 | `modules[].available_here` | True when the list has a download for this computer and this Dutchman's interface. |
 | `modules[].withdrawn` | `{"reason"}` when the module was withdrawn; otherwise null. |
-| `installed_not_listed[]` | Installed modules the list does not hold: `name`, `version` (null when unknown), `path`, `problem` (null, or why the version is not known). |
-| `withdrawn_installed[]` | Installed modules the list withdrew: `name`, `reason`. |
+| `installed_not_listed[]` | Installed modules the list does not hold (with a filter, those with the searched text in the name, and without the ones we know do not read or write the file type): `name`, `version` (null when unknown), `path`, `problem` (null, or why the version is not known). |
+| `withdrawn_installed[]` | Installed modules the list withdrew: `name`, `reason`. A filter does not change it. |
 | `notes[]` | One sentence for each entry that was left out of the list, and why. |
 
 The list itself is `dutchman.module-list/1`, described by
 [dutchman.module-list-1.schema.json](schemas/dutchman.module-list-1.schema.json). What
 `dutchman module install` installed is recorded in `modules-installed.json` in the per-user
 modules folder as `dutchman.modules-installed/1`: `modules[]` with `name`, `version`, `sha256` (of
-the installed program), `repository`, and `time` (UTC, `YYYY-MM-DDTHH:MM:SSZ`). Dutchman keeps
+the installed program), `repository`, `time` (UTC, `YYYY-MM-DDTHH:MM:SSZ`), and `author` (who the
+list named when it was installed; missing in a record made before it was kept), and `reads` and
+`writes` (the extensions the list gave for the module when it was installed). A `null` or missing
+`reads` or `writes` means the record was made before they were kept, so they are not known; an
+empty list means the module reads or writes none. Dutchman keeps
 the last good list in its cache folder as `module-list.json` (`dutchman.module-list-cache/1`) for
 use without a connection.
+
+## One community module: `dutchman.module-details/1`
+
+`dutchman module info NAME --json` prints one document. It is also printed when the command fails,
+with exit status 1: then `ok` is false, `message` says why, and only `schema`, `ok`, `message`,
+and `name` are there.
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dutchman.module-details/1`. |
+| `ok`, `message` | True and null when the module is on the list or installed; otherwise false and why. |
+| `name` | The module's name. |
+| `source` | Where the list came from, as in `dutchman.modules/1`. When there is no list at all, neither fresh nor saved, `problem` says why, and only what is installed is described. |
+| `listed` | What the list says; null when it has no usable entry or there is no list. |
+| `listed.display_name`, `description`, `author`, `repository`, `license`, `standing`, `reads`, `writes`, `interface`, `version`, `assemblies`, `help`, `withdrawn` | As in `dutchman.modules/1`. |
+| `listed.files[]` | The downloads: `platform`, `url`, `sha256`, `size` in bytes, and `this_computer` (true for the one that fits this computer). Platforms this Dutchman does not know are not shown. |
+| `left_out` | Why the list's entry for this name was left out; null when it was not. |
+| `runs_here` | `yes`, `other_interface` (made for another module interface), `no_download` (nothing for this computer), `unknown_computer` (no module downloads for this kind of computer), `not_listed`, or `not_known` (there is no list to look in). |
+| `this_computer` | `platform` (null when there are no module downloads for it) and the module `interface` this Dutchman uses. |
+| `installed` | The installed program; null when there is none. |
+| `installed.version`, `problem` | Its version, or null and why it is not known. |
+| `installed.path` | Where the program is. |
+| `installed.repository`, `author`, `time` | Where it came from, who the list named, and when it was installed, as recorded then; null when that is not known. |
+| `look_alikes[]` | Other names on the list, or of Dutchman's own programs, that look like this one, such as `widget` for `w1dget`. |
+| `next.step` | `install`, `update`, `update_changed` (the repository or author changed, so `update` asks about it apart), `current`, `replace` (a program of this name that Dutchman did not install, or that changed since), `remove` (withdrawn and installed), `remove_other` (the list withdrew a module of this name, and the program is one that Dutchman did not install, or that changed since), `withdrawn`, `other_interface`, `no_download`, `unknown_computer`, `not_listed`, or `no_list` (there is no list to look in). |
+| `next.message`, `command` | The same in a sentence, and the command for it; null when there is nothing to run. |
+
+## Updating community modules: `dutchman.module-update/1`
+
+`dutchman module update --json` prints one document on stdout (the table and questions go to
+stderr). It is also printed when the command fails, with exit status 1.
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dutchman.module-update/1`. |
+| `ok` | True when no module failed and nothing stopped the command. |
+| `message` | The last line the text form prints: what was done, or why the command stopped. |
+| `updated[]` | Modules that were updated: `name`, `from` (the version before), `to`, and `recorded` (false when the program is in place but our record of it could not be saved, so removing it later needs `--force`). `differs` is null when the program says of itself what the list says; otherwise it holds `reads`, `writes`, and `assemblies`, each what the program says, or null where the two agree or the list does not say. |
+| `failed[]` | Modules that were not updated and should have been: `name`, `reason`. A module whose repository or author changed and that could not be asked about (no terminal) is here. |
+| `declined[]` | Names of modules you said no to. |
+| `withdrawn[]` | Installed modules the list withdrew, never updated: `name`, `reason`, `remove` (the command that removes it). |
+| `left_out[]` | Modules Dutchman installed whose entry was left out of the list, so whether there is a newer version is not known: `name`, `reason`. Only when no module was named; a named one is in `failed`. |
+
+When the command stops before it starts (no connection, downloads turned off, or no terminal and
+no `--yes`), `ok` is false, `message` says why, and the five lists are empty. Nothing to update is
+`ok: true` with empty lists.
 
 ## Preflight
 
@@ -3223,6 +3482,8 @@ the available list is empty.
 Circuit board results say **Converted** in green and describe the layers and part count listed by the electronics module. They do not offer **Add matching STEP** or a feature-history warning.
 
 Successful board reports may include `board_summary`, a plain description of the board, overlay kinds, and component count listed in the module manifest (excluding the board substrate).
+
+When a file was read by a community module named with `convert --with`, or chosen in the desktop app, the report has `community_module`, an object with the module's `name` and `version`, and an `Info` loss that says so. The electronics module never sets it.
 
 When checkpoint replay locates a partial-history difference, the existing
 `history/body-mismatch` loss and feature reason say

@@ -320,6 +320,13 @@ fn a_start_face_the_pick_resolved_is_carried_as_faces() {
         row["value"]["face"],
         json!({"kind": "faces", "value": ["synthetic:cube:face#top"]})
     );
+    // A picked plane has its own place. The module export and the writer read it there.
+    let plane = json!({"kind": "datum", "value": {"feature": feature_id(1)}});
+    let pick = json!({"at": {"kind": "input"}, "picks": {"kind": "named",
+        "value": [{"target": plane}]}});
+    let row = hole_row(hole(bore(4.0), |hole| hole["start"] = pick));
+    assert_eq!(row["value"]["start"], plane);
+    assert!(row["value"].get("face").is_none());
     // A start the design neither resolves nor holds in its input topology is refused.
     let unresolved = json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
         "target": {"kind": "feature_result", "value": feature_id(1)}}]}});

@@ -1,0 +1,135 @@
+# An example: builds a module written in Rust for the four platforms Dutchman knows, and attaches
+# the files to a draft release. Copy it to .github/workflows/release.yml in your module's own
+# repository, set MODULE, and push a tag such as v1.0.0. Then look at the draft and publish it.
+#
+# Every file it makes is what the list of community modules asks for: a .zip or .tar.gz with only
+# the program in it. Each action is pinned to a commit, so nobody can change what runs here by
+# moving a tag. Only the last job may write to your repository, and it runs none of your code.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+# Nothing by default: each job below says what it needs.
+permissions: {}
+
+env:
+  # The module's name. The program is dutchman-<name>, and so is the binary in your Cargo.toml.
+  MODULE: example-module
+
+jobs:
+  build:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: x86_64-pc-windows-msvc
+            os: windows-latest
+            targets: x86_64-pc-windows-msvc
+          - platform: macos-universal
+            os: macos-latest
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+          # The older Ubuntu, so the program also starts on older Linux systems.
+          - platform: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+            targets: x86_64-unknown-linux-gnu
+          - platform: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+            targets: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      TARGETS: ${{ matrix.targets }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          for target in $TARGETS; do
+            rustup target add "$target"
+            cargo build --release --locked --bin "dutchman-$MODULE" --target "$target"
+          done
+
+      - name: Collect the program
+        run: |
+          set -euo pipefail
+          mkdir program files
+          case "$PLATFORM" in
+            *windows*)
+              cp "target/$TARGETS/release/dutchman-$MODULE.exe" program/ ;;
+            macos-universal)
+              lipo -create -output "program/dutchman-$MODULE" \
+                "target/aarch64-apple-darwin/release/dutchman-$MODULE" \
+                "target/x86_64-apple-darwin/release/dutchman-$MODULE" ;;
+            *)
+              cp "target/$TARGETS/release/dutchman-$MODULE" program/ ;;
+          esac
+
+      # Dutchman refuses a module whose own answer is not what the list says, so find out now.
+      - name: Check what the program says about itself
+        run: |
+          set -euo pipefail
+          "program/dutchman-$MODULE" info --json > info.json
+          if ! jq -e --arg name "$MODULE" --arg version "${TAG#v}" \
+            '.schema == "dutchman.module-info/1" and .name == $name and .version == $version and .interface == 1' \
+            info.json; then
+            cat info.json
+            echo "::error::info must give the name $MODULE, the version ${TAG#v}, and interface 1."
+            exit 1
+          fi
+
+      # The program alone in the archive: no folder, no ./ before the name, no hidden Mac files.
+      - name: Pack
+        run: |
+          set -euo pipefail
+          file="dutchman-$MODULE-${TAG#v}-$PLATFORM"
+          case "$PLATFORM" in
+            *windows*)
+              (cd program && 7z a -tzip "../files/$file.zip" "dutchman-$MODULE.exe") ;;
+            *)
+              chmod 755 "program/dutchman-$MODULE"
+              COPYFILE_DISABLE=1 tar --format ustar -czf "files/$file.tar.gz" -C program "dutchman-$MODULE" ;;
+          esac
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.platform }}
+          path: files/*
+          if-no-files-found: error
+          retention-days: 5
+
+  attach:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # To make the draft release and attach the files. No other job has this.
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: files
+          merge-multiple: true
+
+      # It stops when the release is there already: an entry on the list holds the checksums of
+      # the files, so a published file must never change.
+      - name: Attach the files to a draft release
+        run: |
+          set -euo pipefail
+          test "$(ls files | wc -l)" -eq 4
+          (cd files && sha256sum -- *) | tee checksums.txt
+          gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes-file checksums.txt files/*

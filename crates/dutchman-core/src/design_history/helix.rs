@@ -16,6 +16,31 @@ pub(super) fn curve(operation: &Value) -> Result<(Value, Vec<String>), String> {
 }
 
 fn validate_curve(operation: &Value, binder: &Binder<'_>) -> Result<(), String> {
+    let helix = validate_place(operation, binder)?;
+    let law = helix
+        .pointer("/shape/value/law")
+        .ok_or("its helix law values are missing")?;
+    let fields = match kind(law) {
+        Some("pitch_height") => ["pitch", "height"],
+        Some("pitch_turns") => ["pitch", "turns"],
+        Some("height_turns") => ["height", "turns"],
+        _ => return Err("its helix law is not supported yet".into()),
+    };
+    for key in fields {
+        let value = payload(law)
+            .get(key)
+            .ok_or_else(|| format!("its helix {key} is missing"))?;
+        let read = match key {
+            "turns" => binder.plain(value),
+            _ => binder.number(value),
+        };
+        read.map_err(|e| format!("its helix {key} is unresolved: {e}"))?;
+    }
+    Ok(())
+}
+
+/// The helix of a curve step whose axis and start are completely read.
+fn validate_place<'a>(operation: &'a Value, binder: &Binder<'_>) -> Result<&'a Value, String> {
     let definition = operation
         .get("definition")
         .ok_or("its curve definition is missing")?;
@@ -39,26 +64,7 @@ fn validate_curve(operation: &Value, binder: &Binder<'_>) -> Result<(), String> 
         }
     }
     start_values(helix, binder)?;
-    let law = helix
-        .pointer("/shape/value/law")
-        .ok_or("its helix law values are missing")?;
-    let fields = match kind(law) {
-        Some("pitch_height") => ["pitch", "height"],
-        Some("pitch_turns") => ["pitch", "turns"],
-        Some("height_turns") => ["height", "turns"],
-        _ => return Err("its helix law is not supported yet".into()),
-    };
-    for key in fields {
-        let value = payload(law)
-            .get(key)
-            .ok_or_else(|| format!("its helix {key} is missing"))?;
-        let read = match key {
-            "turns" => binder.plain(value),
-            _ => binder.number(value),
-        };
-        read.map_err(|e| format!("its helix {key} is unresolved: {e}"))?;
-    }
-    Ok(())
+    Ok(helix)
 }
 
 /// `HelixStart::Radius` is internally tagged; its radial dimension is adjacently tagged.
@@ -117,6 +123,40 @@ pub(super) fn sweep(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> SweepProjection {
+    let joined = joined(operation, feature, plan, binder, false)?;
+    Some(joined.and_then(|joined| {
+        let (mut row, mut dependencies) =
+            project(&joined.operation, feature, plan, sketches, binder)?;
+        if let Some(fields) = row
+            .pointer_mut("/value/construction")
+            .and_then(Value::as_object_mut)
+        {
+            fields.insert("require_axis_plane".into(), joined.start);
+        }
+        dependencies.push(joined.path);
+        Ok((row, dependencies))
+    }))
+}
+
+/// A sweep along the whole curve of an earlier helix step, as one helical sweep.
+pub(super) struct Joined {
+    /// The helical sweep, whose helix no longer states its start.
+    pub(super) operation: Value,
+    /// The step that makes the helix.
+    pub(super) path: String,
+    /// Where the helix starts.
+    pub(super) start: Value,
+}
+
+/// [`Joined`] for a sweep whose path is a helix, `None` for every other sweep. With `spirals`, the
+/// path may be a flat spiral as well, whose law the caller reads.
+pub(super) fn joined(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+    binder: &Binder<'_>,
+    spirals: bool,
+) -> Option<Result<Joined, String>> {
     let (path_id, curve) = sweep_path(operation, plan)?;
     Some((|| {
         if plan
@@ -172,7 +212,16 @@ pub(super) fn sweep(
         {
             return Err("helix sweep placement is not supported yet".into());
         }
-        validate_curve(curve, binder)?;
+        if spirals
+            && curve
+                .pointer("/definition/value/shape/kind")
+                .and_then(Value::as_str)
+                == Some("spiral")
+        {
+            validate_place(curve, binder)?;
+        } else {
+            validate_curve(curve, binder)?;
+        }
         let mut helix = payload(
             curve
                 .get("definition")
@@ -204,16 +253,11 @@ pub(super) fn sweep(
         if let Some(fields) = helix.as_object_mut() {
             fields.remove("start");
         }
-        let combined = json!({"helix":helix,"section":operation.get("section"),"output":operation.get("output"),"native_options":{},"source_settings":{}});
-        let (mut row, mut dependencies) = project(&combined, feature, plan, sketches, binder)?;
-        if let Some(fields) = row
-            .pointer_mut("/value/construction")
-            .and_then(Value::as_object_mut)
-        {
-            fields.insert("require_axis_plane".into(), json!(center));
-        }
-        dependencies.push(path_id.to_owned());
-        Ok((row, dependencies))
+        Ok(Joined {
+            operation: json!({"helix":helix,"section":operation.get("section"),"output":operation.get("output"),"native_options":{},"source_settings":{}}),
+            path: path_id.to_owned(),
+            start: center,
+        })
     })())
 }
 
@@ -296,20 +340,40 @@ pub(super) fn project(
     }
     if let Some(helix) = operation.get("helix").filter(|h| h.get("start").is_some()) {
         let start = start_point(helix, binder)?;
-        let sketch = row
-            .pointer("/construction/profile/value")
+        // A spiral's later turns lie further from the axis, not further along it.
+        if row
+            .pointer("/construction/travel/kind")
             .and_then(Value::as_str)
-            .ok_or("its helix section sketch is missing")?;
-        let (placed, entities, _) = sketches.build(sketch)?;
-        let mut picked = Vec::new();
-        if let Some(section) = section {
-            crate::assembly::strings(section, &mut picked);
+            == Some("radial")
+        {
+            return Err("a spiral that states its start is not supported yet".into());
         }
-        proven_start(start, &row, &placed, &entities, &picked)?;
+        starts_at_profile(start, operation, &row, sketches)?;
     }
     let dependencies = super::sweep::dependencies(&row, feature, plan, sketches)?;
     Ok((json!({"kind":"helical_sweep","value":row}), dependencies))
 }
+
+/// Refuses a helix that doesn't start where the profile of `operation` lies. `row` is its
+/// projected sweep.
+pub(super) fn starts_at_profile(
+    start: [f64; 3],
+    operation: &Value,
+    row: &Value,
+    sketches: &Sketches<'_>,
+) -> Result<(), String> {
+    let sketch = row
+        .pointer("/construction/profile/value")
+        .and_then(Value::as_str)
+        .ok_or("its helix section sketch is missing")?;
+    let (placed, entities, _) = sketches.build(sketch)?;
+    let mut picked = Vec::new();
+    if let Some(section) = operation.get("section") {
+        crate::assembly::strings(section.get("value").unwrap_or(section), &mut picked);
+    }
+    proven_start(start, row, &placed, &entities, &picked)
+}
+
 /// The operation without the target list its Boolean states, and that list when it names only some
 /// of the input bodies. A list form that is not read stays in place for `normalize` to refuse.
 fn scoped(operation: &Value, feature: &str, plan: &Plan) -> Result<(Value, Option<Value>), String> {
@@ -547,7 +611,7 @@ const START_TOLERANCE: f64 = 1e-6;
 /// Where a helix states that it starts: at a point, or at a radius along the placement's x axis
 /// turned about the helix axis by a stated angle (radians, by the right-hand rule, whatever the
 /// hand of the helix). A start that leaves the direction open is refused, never assumed.
-fn start_point(helix: &Value, binder: &Binder<'_>) -> Result<[f64; 3], String> {
+pub(super) fn start_point(helix: &Value, binder: &Binder<'_>) -> Result<[f64; 3], String> {
     let start = helix.get("start").unwrap_or(&Value::Null);
     match kind(start) {
         Some("point") => Some(start)
@@ -604,7 +668,8 @@ fn start_point(helix: &Value, binder: &Binder<'_>) -> Result<[f64; 3], String> {
 /// sweeps the same solid only when the profile is at that start: the point lies in the
 /// profile's plane, and the profile is on the same side of the axis, within half a pitch
 /// along it and nearer to the start than to the end, so neither the end of the helix nor
-/// another turn.
+/// another turn. On a flat spiral the turns lie apart from the axis outward, so there the two
+/// distances from the axis are compared.
 fn proven_start(
     point: [f64; 3],
     row: &Value,
@@ -615,10 +680,7 @@ fn proven_start(
     let construction = row
         .get("construction")
         .ok_or("its helical construction is not resolved")?;
-    // A spiral's later turns lie further from the axis, not further along it.
-    if construction.pointer("/travel/kind").and_then(Value::as_str) == Some("radial") {
-        return Err("a spiral that states its start is not supported yet".into());
-    }
+    let flat = construction.pointer("/travel/kind").and_then(Value::as_str) == Some("radial");
     let read = |value: Option<&Value>| value.and_then(vector);
     let (Some(base), Some(axis), Some(pitch), Some(height)) = (
         read(construction.get("axis_origin")),
@@ -696,9 +758,14 @@ fn proven_start(
             rel[2] - along * axis[2],
         ]
     };
-    if dot(sub(center, point), axis).abs() >= pitch.min(height) / 2.0
-        || dot(radial(center), radial(point)) <= 0.0
-    {
+    let (center_out, point_out) = (radial(center), radial(point));
+    let apart = if flat {
+        let size = |p: [f64; 3]| dot(p, p).sqrt();
+        size(center_out) - size(point_out)
+    } else {
+        dot(sub(center, point), axis)
+    };
+    if apart.abs() >= pitch.min(height) / 2.0 || dot(center_out, point_out) <= 0.0 {
         return Err(unproven.into());
     }
     Ok(())

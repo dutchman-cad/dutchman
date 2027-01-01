@@ -121,18 +121,23 @@ See the descriptions and examples below for required inputs, defaults, and safet
 <!-- mcp-parameters:start -->
 | Tool | Accepted parameters |
 | --- | --- |
+| `assembly_part_history` | `from`, `input`, `part`, `summary`, `to` |
+| `assembly_structure` | `input`, `instances_from`, `instances_to`, `joints_from`, `joints_of`, `joints_to`, `part`, `summary` |
 | `compare_step` | `input`, `memory_limit_mb`, `memory_mb`, `part`, `step_path`, `time_limit` |
 | `contents` | `input`, `project`, `search` |
 | `convert` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `dry_run`, `history`, `import_only`, `input`, `joints`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `no_memory_check`, `no_stand_up`, `output`, `overwrite`, `part_positions`, `preset`, `project`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `to`, `verify`, `verify_timeout` |
 | `convert_all` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `history`, `import_only`, `inputs`, `jobs`, `joints`, `journal`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `max_memory_mb`, `no_memory_check`, `no_stand_up`, `out_dir`, `overwrite`, `part_positions`, `preset`, `project`, `report_anon`, `report_counts`, `report_key`, `report_salt`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `timeout`, `to`, `verify`, `verify_timeout` |
 | `convert_part` | `input`, `memory_limit_mb`, `neighbors`, `neighbours`, `part`, `time_limit` |
+| `design_history` | `from`, `input`, `summary`, `to` |
 | `diagnose` | `input`, `memory_limit_mb`, `memory_mb`, `narrow`, `out`, `part`, `step_path`, `time_limit` |
 | `diagnose_narrow` | `input`, `memory_limit_mb`, `memory_mb`, `out`, `part`, `step_path`, `time_limit` |
 | `doctor` | `input`, `jobs`, `memory_mb`, `out`, `part`, `step_path`, `time_limit` |
 | `extract_repro` | `input`, `memory_limit_mb`, `out`, `time_limit` |
 | `formats` | none |
 | `inspect` | `input`, `project`, `search` |
+| `list_modules` | none |
 | `make_report` | `input`, `out` |
+| `module_write` | `input`, `output`, `overwrite`, `with` |
 | `onshape_fetch` | `assembly_step`, `bearer_token_file`, `document_url`, `max_calls`, `min_interval`, `out`, `version` |
 | `read_report` | `input` |
 | `report_preview` | `folder`, `report_id`, `signature`, `source_format` |
@@ -593,6 +598,7 @@ refused before decoding by `inspect`, `convert`, and `convert_all`, with `error.
 Batch results retain that refusal; IGES does not trigger the CLI or GUI fixtures invitation.
 Numbered `.prt.N` saves are identified by contents too; a directory conversion keeps only
 the highest revision per part and returns older saves in `skipped_revisions` (`path`, `newer`).
+`folders_not_searched` lists the folders `convert_all` could not search, whose designs are missing.
 Numbered saves use the part's base output name and keep existing output files.
 The CLI and desktop volunteer invitation links to <https://dutchmancad.xyz/fixtures/>
 and is absent from MCP and `--json` output.
@@ -1148,7 +1154,11 @@ parameter edits, particularly named sketch constraint expressions and object-lab
 
 - **Everything stays on your machine.** The server reads and writes local files only and
   sends nothing over the network. It runs `solidcraft-cli` locally for the history check.
-- **What it writes.** `inspect`, `contents`, and `formats` write nothing. `convert` writes only its
+- **What it writes.** `inspect`, `contents`, `formats`, `list_modules`, and `design_history` write nothing.
+  `assembly_structure` and `assembly_part_history` write into a temporary folder that only your account
+  can open. The one of the last assembly stays until 15 minutes pass without a question about it, or
+  until the server ends ([more](#read-an-assembly)). `module_write` writes only its
+  `output` file, and replaces one that is there only when `overwrite` is true. `convert` writes only its
   `output` file, matching the selected format. `convert_all` writes converted designs and
   its ordinary log inside `out_dir`. If supplied, `diagnostics`, `journal`, `report_anon`,
   and `report_key` are also written at their specified paths. `diagnostics_default` writes
@@ -1346,6 +1356,127 @@ A chat assistant can coach from anonymous content while the user looks up names 
 Follow `kit/next-steps.md` to rebuild a small design and rerun `repro` in a fresh folder.
 Send anonymous.json and the rebuilt file only if it reproduces and the user is free to
 share it. Never send the original design or local-key.json. The tool uploads nothing.
+
+## Modules: list them, read a history, write with one
+
+Five tools let an assistant use [modules that write](modules.md#modules-that-write). Installing a
+module, removing one, and running a program by its path are not offered: a person does those, with
+`dutchman module install` and `dutchman module remove` or in Settings. Text from a module and text
+from a design file reaches the assistant as data. We take control characters and text-direction
+marks out of it, and its reply says that it is data, not instructions.
+
+| Tool | Required arguments | Behavior |
+|---|---|---|
+| `list_modules` | none | The modules in the per-user modules folder, and what each reads and writes. Annotated read-only. |
+| `design_history` | `input` | A design's feature history as [`dutchman.history/1`](module-history.md), whole, by a range of steps, or as a summary. Annotated read-only. |
+| `assembly_structure` | `input` | The parts, instances, and joints of an assembly as [`dutchman.assembly/1`](module-assembly.md), whole, by a range of instances or joints, or as a summary. Annotated read-only. |
+| `assembly_part_history` | `input` | The feature history of one part of an assembly, in the forms of `design_history`. Annotated read-only. |
+| `module_write` | `input`, `with`, `output` | Write a design with an installed module. Not read-only, and it can replace a file when `overwrite` is true. |
+
+`list_modules` starts no program. It reads the record `dutchman module install` keeps and the saved
+copy of the community list, and it never uses the network. It returns `dutchman.mcp-modules/1`:
+`modules[]` with `name`, `version` (null when Dutchman did not install the module or it changed
+since), `version_note`, `display_name`, `standing`, `withdrawn`, `usable`, `reads`, and `writes`, and
+`list_age_seconds`. `reads` and `writes` come from the install record. A record made before they were
+kept has none; then the saved list is used if it describes the very version that is installed, and
+otherwise they are null. We do not start a module to ask it.
+
+`design_history` returns the history as the `module export` command writes it, with `ok: true`
+and a `note` added. A history can be long, so:
+
+- `from` and `to` count steps from 1. The reply holds those steps, the sketches and parameters they
+  use (also the parameters their sketches' dimensions use, and the ones those read), the notes about
+  them or about the whole file, and all bodies, and `range` says
+  `{"from", "to", "of", "uses_steps_outside"}`. `uses_steps_outside` lists the ids of cut steps that
+  the kept steps, sketches, and parameters name, so a step that builds on an earlier one says so.
+- `summary: true` returns `dutchman.history-summary/1`: `steps.total`, `steps.kinds` (the count per
+  `operation.kind`), and `unread[]` with each `unread` step's number, id, name, `reason`, and
+  `source_kind`. At most 200 are listed one by one, and `unread_not_listed` counts the rest. Use
+  it first, then ask for the range you need. `summary` cannot be combined with `from` or `to`.
+- A reply over 1 MiB, the size of the largest request the server reads, is refused with a message
+  that says to ask for fewer steps or the summary.
+- An assembly is refused, because it has no one history to give. The message names
+  `assembly_structure` and `assembly_part_history`. OpenSCAD scripts cannot be handed to a module yet,
+  and the tool says so.
+
+### Read an assembly
+
+`assembly_structure` answers which parts an assembly has, how many of each, and what holds them
+together. It returns what `module export` writes in `assembly.json`
+([What a module gets for an assembly](module-assembly.md)), with `ok: true`, a `note`, and `part` added.
+A file that holds one part is refused, and the message names `design_history`.
+
+- `summary: true` returns [`dutchman.assembly-summary/1`](json.md#assemblies-for-assistants-dutchmanassembly-summary1):
+  each part with its number of instances over all levels and its materials, the joints per type, each
+  reason why something is `unread` with its count, and what was dropped while the file was read. Ask for
+  it first. It always fits in a reply: what is too long is
+  cut off the lists and counted. `summary` cannot be combined with a range or `joints_of`.
+- `instances_from` and `instances_to` count instances from 1, in the order of `assembly.json`. The parts
+  they use come with them. The joints don't: `range.joints_outside` has the ids of the joints that
+  join these instances and are not in the reply.
+- `joints_from` and `joints_to` count joints from 1. The instances they join, and the parts those use,
+  come with them. Both ranges can be in one request.
+- `joints_of` names an instance, such as `instance-3`, and returns only the joints that join it or
+  something inside it, with the instances they join. `joints_from` and `joints_to` then count these joints.
+  An `unread` joint doesn't say what it joins, so it is never among them, and never in `joints_outside`.
+  `range.joints_unread_in_all` says how many there are.
+- With a range, `held` and `grounded` keep the paths that start at an instance in the reply. `range` says
+  `{"instances", "joints", "joints_of", "joints_outside", "joints_in_all", "joints_unread_in_all",
+  "parts_in_all", "held_in_all", "grounded_in_all"}`, and `instances` and `joints` are `{"from", "to", "of"}`, with null for a range you didn't ask for.
+- `part` names a sub-assembly to read instead of the whole one. An id is the part's `id`. For a part
+  inside a sub-assembly, join the ids from the top down with `/`, such as `part-1/part-2`. The summary
+  has the ids in this form. `folder` in the reply names a folder that `module export` writes. The tool
+  gives no path to one, so use `part`.
+
+`assembly_part_history` returns the history of the part that `part` names, with `summary`, `from`, and
+`to` as in `design_history`, and `part` added to the reply. Without `part`, or for a sub-assembly, it is
+the history of that assembly file itself. Some files keep one history for the whole design. A part of
+such a file has `"state": "none"` with the reason, and the steps are in the history you get without
+`part`. A part we could not read is refused with its reason. What was assumed or left out while the files
+were read is in the `notes` of the history without `part`, also for a part from a file of its own.
+`notes_of_file` in the reply says how many notes are there.
+
+The first question about a file reads it with all its part files, and exports every part, also when you
+ask for a range. That can take minutes for a large assembly, and the server answers nothing else
+meanwhile. The export goes into a temporary folder that only your account can open. The next question
+about the same file, from either tool, is answered from that folder, with the same reply as a new export
+would give.
+
+- **When it is used again.** Before each answer, the server looks at every file it read, and searches for
+  the part files again. When a file changed, is gone, or has appeared, it reads everything again.
+- **How long it stays.** There is one folder, for the last assembly. It is removed when you ask about
+  another assembly, after 15 minutes without a question, and when the server ends.
+- **When nothing is kept.** The folder is removed right after the answer when it is over 512 MiB, when a
+  part could not be read or exported, when a file changed in the 3 seconds before it was read, and for
+  formats whose reader we can't follow. We follow Inventor, SolidWorks, and Solid Edge assemblies, and
+  FreeCAD, Fusion, and STEP files. Then the next question reads the file again.
+
+On macOS and Linux, the server also removes the folder when it is stopped with Ctrl+C or a request to end.
+When the server is killed, or stopped that way on Windows, the folder can stay in the system's temporary
+folder. Its name starts with `dutchman-assembly-`, and you can delete it.
+
+A canceled request stops before the file is read, or before the next part is written into the folder.
+Reading the file together with its part files is not stopped halfway, so a cancel during that takes
+effect when the reading is done. The unfinished folder is removed. Neither tool starts a program. A reply over 1 MiB is refused with
+the smaller forms to ask for. `input` follows `DUTCHMAN_MCP_ROOT` like the other tools' paths, and as with
+them, that root doesn't limit the part files that the assembly names.
+
+`module_write` takes the name of an installed module in `with`. An assembly goes only to a module
+whose `info` says `"assemblies": true` ([What a module gets for an assembly](module-assembly.md));
+for any other it is refused before the module starts. It starts only a module that
+Dutchman installed and that has not changed since: the module's record must hold the SHA-256 of
+the program (`usable: true` in `list_modules`). A path, a module that is not in the per-user
+modules folder, a program somebody put there, and one that changed are refused before anything
+starts, and the message says a person can use it with `dutchman module write`. Dutchman checks the
+program again right before each time it starts it, so a program swapped while the design is read
+is not run. It cannot close the last instant between that check and the start. `output` must have an extension the
+module writes. A file that is already there is kept and the call fails, unless `overwrite` is true.
+The result is `dutchman.module-write/1` (see [JSON reports](json.md#modules-that-write-dutchmanmodule-write1)):
+it names the module and its version, and says what became of each step. A failure is the usual
+failure report with the same schema name. The module is a full program that runs with the account's
+rights, for up to 10 minutes, and the server answers nothing else meanwhile. `input` and `output`
+follow `DUTCHMAN_MCP_ROOT` like the other tools' paths, but that root does not limit what the module
+itself reads or writes.
 
 ## Anonymous diagnostic tools
 
@@ -1811,6 +1942,9 @@ number type). Dutchman stops the conversion worker and returns a tool error with
 `error.kind: "canceled"`. A stopped writer leaves no partial design at the final
 output name; an existing output is preserved. The server continues serving requests.
 Cancellation arriving after a conversion completes does not undo its output.
+
+The same notification stops a `module_write` call: the module and the programs it started are ended,
+nothing is kept, and the tool error says that the write was canceled.
 
 When running the CLI as a process, exit code `3` means **converted with unplaced
 parts**. Keep the output and report the part names and counts in

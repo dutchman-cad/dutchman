@@ -1,0 +1,458 @@
+{
+  "schema": "dutchman.history/1", "source": {"format": "handwritten_example", "name": "pattern-arms"},
+  "units": {"length": "mm", "angle": "rad"}, "state": "read",
+  "notes": [
+    {
+      "severity": "info", "code": "example/written-by-hand",
+      "message": "This example is written by hand for the module guide. It is not exported from a design file."
+    }
+  ],
+  "parameters": [
+    {"id": "gap", "name": "gap", "value": 10.0, "unit": "mm"},
+    {"id": "bore", "name": "bore", "value": 2.0, "unit": "mm"},
+    {"id": "deep", "name": "deep", "value": 5.0, "unit": "mm"}
+  ],
+  "sketches": [
+    {
+      "id": "sketch-1", "name": "Path sketch", "step": "step-10",
+      "plane": {
+        "origin": [0.0, 0.0, 5.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [-40.0, -40.0], "end": [0.0, -40.0]},
+        {
+          "id": "arc-1", "construction": false, "kind": "arc", "center": [0.0, -20.0], "radius": 20.0,
+          "from": -1.5707963267948966, "to": 0.0
+        }
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-2", "name": "Single line", "step": "step-13",
+      "plane": {
+        "origin": [0.0, 0.0, 5.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [{"id": "line-1", "construction": false, "kind": "line", "start": [-60.0, -45.0], "end": [-60.0, -15.0]}],
+      "constraints": []
+    }
+  ],
+  "steps": [
+    {
+      "id": "step-1", "name": "Plate", "suppressed": false, "rolled_back": false, "makes": ["body-1"],
+      "operation": {
+        "kind": "box",
+        "size": [{"value": 200.0, "unit": "mm"}, {"value": 100.0, "unit": "mm"}, {"value": 5.0, "unit": "mm"}],
+        "frame": {
+          "origin": [-100.0, -50.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-2", "name": "Hole A", "suppressed": false, "rolled_back": false, "bodies_before": ["body-1"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "cylinder", "radius": {"value": 2.0, "unit": "mm"}, "height": {"value": 5.0, "unit": "mm"},
+        "angle": {"value": 6.283185307179586, "unit": "rad"},
+        "frame": {
+          "origin": [0.0, 40.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-3", "name": "Even count around the original", "suppressed": false, "rolled_back": false,
+      "uses": ["step-2"], "uses_parameters": ["gap"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "pattern", "repeats": {"kind": "steps", "steps": ["step-2"]}, "copies": "plain",
+        "result": "as_seed_steps",
+        "layout": {
+          "kind": "linear_arms",
+          "runs": [
+            {
+              "direction": [1.0, 0.0, 0.0],
+              "arms": [
+                {
+                  "from": -1, "to": 2, "count": {"value": 4},
+                  "spacing": {"kind": "pitch", "pitch": {"value": 10.0, "unit": "mm", "parameter": "gap"}}
+                }
+              ]
+            }
+          ]
+        },
+        "count_includes_original": true
+      }
+    },
+    {
+      "id": "step-4", "name": "Hole B", "suppressed": false, "rolled_back": false, "bodies_before": ["body-1"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "cylinder", "radius": {"value": 2.0, "unit": "mm"}, "height": {"value": 5.0, "unit": "mm"},
+        "angle": {"value": 6.283185307179586, "unit": "rad"},
+        "frame": {
+          "origin": [-60.0, 20.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-5", "name": "Two arms and a second run", "suppressed": false, "rolled_back": false,
+      "uses": ["step-4"], "uses_parameters": ["gap"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "pattern", "repeats": {"kind": "steps", "steps": ["step-4"]}, "copies": "plain",
+        "result": "as_seed_steps",
+        "layout": {
+          "kind": "linear_arms",
+          "runs": [
+            {
+              "direction": [1.0, 0.0, 0.0],
+              "arms": [
+                {
+                  "from": 0, "to": 3, "count": {"value": 4},
+                  "spacing": {"kind": "pitch", "pitch": {"value": 10.0, "unit": "mm", "parameter": "gap"}}
+                },
+                {
+                  "from": -2, "to": 0, "count": {"value": 3},
+                  "spacing": {"kind": "pitch", "pitch": {"value": 15.0, "unit": "mm"}}
+                }
+              ]
+            },
+            {
+              "direction": [0.0, 1.0, 0.0],
+              "arms": [
+                {
+                  "from": 0, "to": 1, "count": {"value": 2},
+                  "spacing": {"kind": "span", "span": {"value": 10.0, "unit": "mm"}}
+                }
+              ]
+            }
+          ],
+          "combine": "every_pair", "skipped": [[-2, 1]]
+        },
+        "count_includes_original": true
+      }
+    },
+    {
+      "id": "step-6", "name": "Hole C", "suppressed": false, "rolled_back": false, "bodies_before": ["body-1"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "cylinder", "radius": {"value": 2.0, "unit": "mm"}, "height": {"value": 5.0, "unit": "mm"},
+        "angle": {"value": 6.283185307179586, "unit": "rad"},
+        "frame": {
+          "origin": [50.0, 20.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-7", "name": "Second run from the original only", "suppressed": false, "rolled_back": false,
+      "uses": ["step-6"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "pattern", "repeats": {"kind": "steps", "steps": ["step-6"]}, "copies": "plain",
+        "result": "as_seed_steps",
+        "layout": {
+          "kind": "linear_arms",
+          "runs": [
+            {
+              "direction": [1.0, 0.0, 0.0],
+              "arms": [
+                {
+                  "from": -2, "to": 2, "count": {"value": 5}, "count_per_side": {"value": 3},
+                  "spacing": {"kind": "span_per_side", "span": {"value": 20.0, "unit": "mm"}}
+                }
+              ]
+            },
+            {
+              "direction": [0.0, 1.0, 0.0],
+              "arms": [
+                {
+                  "from": 0, "to": 2, "count": {"value": 3},
+                  "spacing": {"kind": "gaps", "gaps": [{"value": 5.0, "unit": "mm"}, {"value": 10.0, "unit": "mm"}]}
+                }
+              ]
+            }
+          ],
+          "combine": "one_run_at_a_time"
+        },
+        "count_includes_original": true
+      }
+    },
+    {
+      "id": "step-8", "name": "Hole D", "suppressed": false, "rolled_back": false, "bodies_before": ["body-1"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "cylinder", "radius": {"value": 2.0, "unit": "mm"}, "height": {"value": 5.0, "unit": "mm"},
+        "angle": {"value": 6.283185307179586, "unit": "rad"},
+        "frame": {
+          "origin": [-70.0, -20.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-9", "name": "Shifted around a circle, not turned", "suppressed": false, "rolled_back": false,
+      "uses": ["step-8"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "pattern", "repeats": {"kind": "steps", "steps": ["step-8"]}, "copies": "plain",
+        "result": "as_seed_steps",
+        "layout": {
+          "kind": "circular_arms", "axis": {"through": [-80.0, -20.0, 0.0], "direction": [0.0, 0.0, 1.0]},
+          "arms": [
+            {
+              "from": -1, "to": 1, "count": {"value": 3},
+              "spacing": {"kind": "pitch", "pitch": {"value": 1.5707963267948966, "unit": "rad"}}
+            }
+          ],
+          "orientation": "fixed", "carried_point": "not_stated"
+        },
+        "count_includes_original": true
+      }
+    },
+    {
+      "id": "step-10", "name": "Path sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "operation": {"kind": "sketch", "sketch": "sketch-1"}
+    },
+    {
+      "id": "step-11", "name": "Hole E", "suppressed": false, "rolled_back": false, "bodies_before": ["body-1"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "cylinder", "radius": {"value": 2.0, "unit": "mm"}, "height": {"value": 5.0, "unit": "mm"},
+        "angle": {"value": 6.283185307179586, "unit": "rad"},
+        "frame": {
+          "origin": [-20.0, -40.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-12", "name": "Both ways along a path", "suppressed": false, "rolled_back": false,
+      "uses": ["step-10", "step-11"], "uses_parameters": ["gap"], "bodies_before": ["body-1"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "pattern", "repeats": {"kind": "steps", "steps": ["step-11"]}, "copies": "plain",
+        "result": "as_seed_steps",
+        "layout": {
+          "kind": "path_arms", "path": {"kind": "curves", "sketch": "sketch-1", "curves": ["line-1", "arc-1"]},
+          "arms": [
+            {
+              "from": -1, "to": 3, "count": {"value": 5},
+              "spacing": {"kind": "pitch", "pitch": {"value": 10.0, "unit": "mm", "parameter": "gap"}}
+            }
+          ],
+          "measured": "arc_length_from_seed", "path_direction": "as_listed", "orientation": "turns_with_path"
+        },
+        "count_includes_original": true, "source_options": ["example:color"]
+      }
+    },
+    {
+      "id": "step-13", "name": "Single line", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "operation": {"kind": "sketch", "sketch": "sketch-2"}
+    },
+    {
+      "id": "step-14", "name": "Hole K", "suppressed": false, "rolled_back": false, "bodies_before": ["body-1"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "cylinder", "radius": {"value": 2.0, "unit": "mm"}, "height": {"value": 5.0, "unit": "mm"},
+        "angle": {"value": 6.283185307179586, "unit": "rad"},
+        "frame": {
+          "origin": [-60.0, -45.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-15", "name": "Along a whole sketch", "suppressed": false, "rolled_back": false,
+      "uses": ["step-13", "step-14"], "uses_parameters": ["gap"], "bodies_before": ["body-1"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "pattern", "repeats": {"kind": "steps", "steps": ["step-14"]}, "copies": "plain",
+        "result": "as_seed_steps",
+        "layout": {
+          "kind": "path_arms", "path": {"kind": "sketch", "sketch": "sketch-2"},
+          "arms": [
+            {
+              "from": 0, "to": 2, "count": {"value": 3},
+              "spacing": {"kind": "pitch", "pitch": {"value": 10.0, "unit": "mm", "parameter": "gap"}}
+            }
+          ],
+          "measured": "arc_length_from_seed", "path_direction": "not_stated", "orientation": "frenet"
+        },
+        "count_includes_original": true
+      }
+    },
+    {
+      "id": "step-16", "name": "Hole F", "suppressed": false, "rolled_back": false, "bodies_before": ["body-1"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "cylinder", "radius": {"value": 1.0, "unit": "mm"}, "height": {"value": 5.0, "unit": "mm"},
+        "angle": {"value": 6.283185307179586, "unit": "rad"},
+        "frame": {
+          "origin": [40.0, -10.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-17", "name": "Three stages", "suppressed": false, "rolled_back": false, "uses": ["step-16"],
+      "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "pattern", "repeats": {"kind": "steps", "steps": ["step-16"]}, "copies": "plain",
+        "result": "as_seed_steps",
+        "layout": {
+          "kind": "stages",
+          "stages": [
+            {
+              "kind": "linear_arms",
+              "runs": [
+                {
+                  "direction": [1.0, 0.0, 0.0],
+                  "arms": [
+                    {
+                      "from": 0, "to": 1, "count": {"value": 2},
+                      "spacing": {"kind": "pitch", "pitch": {"value": 5.0, "unit": "mm"}}
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "kind": "mirror", "plane": {"through": [50.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]},
+              "stitch_tolerance": {"value": 0.01, "unit": "mm"}
+            },
+            {
+              "kind": "circular_arms", "axis": {"through": [50.0, -20.0, 0.0], "direction": [0.0, 0.0, 1.0]},
+              "arms": [
+                {
+                  "from": 0, "to": 1, "count": {"value": 2},
+                  "spacing": {"kind": "pitch", "pitch": {"value": 3.141592653589793, "unit": "rad"}}
+                }
+              ],
+              "orientation": "turns_with_axis"
+            }
+          ],
+          "skipped": [[1, 1, 0]]
+        },
+        "count_includes_original": true
+      }
+    },
+    {
+      "id": "step-18", "name": "Hole G", "suppressed": false, "rolled_back": false, "bodies_before": ["body-1"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "cylinder", "radius": {"value": 1.0, "unit": "mm"}, "height": {"value": 5.0, "unit": "mm"},
+        "angle": {"value": 6.283185307179586, "unit": "rad"},
+        "frame": {
+          "origin": [80.0, -10.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-19", "name": "One copy at each point", "suppressed": false, "rolled_back": false,
+      "uses": ["step-18"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "pattern", "repeats": {"kind": "steps", "steps": ["step-18"]}, "copies": "plain",
+        "result": "as_seed_steps",
+        "layout": {
+          "kind": "points", "at": [[80.0, -20.0, 0.0], [90.0, -20.0, 0.0], [90.0, -10.0, 0.0]],
+          "reference": {"kind": "point", "at": [80.0, -10.0, 0.0]}, "skipped": [[2]]
+        },
+        "count_includes_original": true
+      }
+    },
+    {
+      "id": "step-20", "name": "Hole H", "suppressed": false, "rolled_back": false, "bodies_before": ["body-1"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "cylinder", "radius": {"value": 1.0, "unit": "mm"}, "height": {"value": 5.0, "unit": "mm"},
+        "angle": {"value": 6.283185307179586, "unit": "rad"},
+        "frame": {
+          "origin": [80.0, -30.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-21", "name": "Points for the middle of the original", "suppressed": false,
+      "rolled_back": false, "uses": ["step-20"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "pattern", "repeats": {"kind": "steps", "steps": ["step-20"]}, "copies": "plain",
+        "result": "as_seed_steps",
+        "layout": {"kind": "points", "at": [[90.0, -30.0, 2.5]], "reference": {"kind": "centroid"}},
+        "count_includes_original": true
+      }
+    },
+    {
+      "id": "step-22", "name": "Hole I", "suppressed": false, "rolled_back": false, "bodies_before": ["body-1"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "cylinder", "radius": {"value": 1.0, "unit": "mm"}, "height": {"value": 5.0, "unit": "mm"},
+        "angle": {"value": 6.283185307179586, "unit": "rad"},
+        "frame": {
+          "origin": [80.0, -40.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-23", "name": "Points for a place the file does not state", "suppressed": false,
+      "rolled_back": false, "uses": ["step-22"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "pattern", "repeats": {"kind": "steps", "steps": ["step-22"]}, "copies": "plain",
+        "result": "as_seed_steps",
+        "layout": {"kind": "points", "at": [[90.0, -40.0, 0.0]], "reference": {"kind": "not_stated"}},
+        "count_includes_original": true
+      }
+    },
+    {
+      "id": "step-24", "name": "Hole J", "suppressed": false, "rolled_back": false,
+      "uses_parameters": ["bore", "deep"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "cylinder", "radius": {"value": 2.0, "unit": "mm", "parameter": "bore"},
+        "height": {"value": 5.0, "unit": "mm", "parameter": "deep"},
+        "angle": {"value": 6.283185307179586, "unit": "rad"},
+        "frame": {
+          "origin": [-90.0, 40.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-25", "name": "A table of sizes", "suppressed": false, "rolled_back": false,
+      "uses": ["step-24"], "uses_parameters": ["bore", "deep"], "bodies_before": ["body-1"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "pattern", "repeats": {"kind": "steps", "steps": ["step-24"]}, "copies": "plain",
+        "result": "as_seed_steps",
+        "layout": {
+          "kind": "table", "parameters": ["bore", "deep"],
+          "rows": [
+            {"instance": 1, "values": [{"value": 3.0, "unit": "mm"}, {"value": 5.0, "unit": "mm"}]},
+            {"instance": 2, "values": [{"value": 1.0, "unit": "mm"}, null]}
+          ]
+        },
+        "count_includes_original": true
+      }
+    }
+  ],
+  "bodies": [
+    {
+      "id": "body-1", "kind": "solid", "step": "step-1",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    }
+  ]
+}

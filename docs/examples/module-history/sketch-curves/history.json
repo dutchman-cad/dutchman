@@ -1,0 +1,220 @@
+{
+  "schema": "dutchman.history/1", "source": {"format": "handwritten_example", "name": "sketch-curves"},
+  "units": {"length": "mm", "angle": "rad"}, "state": "read",
+  "notes": [
+    {
+      "severity": "info", "code": "example/written-by-hand",
+      "message": "This example is written by hand for the module guide. It is not exported from a design file."
+    }
+  ],
+  "parameters": [
+    {"id": "width", "name": "width", "value": 40.0, "unit": "mm"},
+    {"id": "height", "name": "height", "value": 30.0, "unit": "mm"},
+    {"id": "quarter", "name": "quarter", "value": 0.7853981633974483, "unit": "rad", "expression": "45 deg"}
+  ],
+  "sketches": [
+    {
+      "id": "sketch-1", "name": "Every curve", "step": "step-1",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "point", "construction": false, "kind": "point", "at": [5.0, 5.0]},
+        {"id": "line", "construction": false, "kind": "line", "start": [0.0, 0.0], "end": [40.0, 0.0]},
+        {
+          "id": "infinite-line", "construction": true, "kind": "infinite_line", "through": [0.0, 10.0],
+          "direction": [0.6, 0.8]
+        },
+        {"id": "circle", "construction": false, "kind": "circle", "center": [60.0, 10.0], "radius": 10.0},
+        {
+          "id": "arc", "construction": false, "kind": "arc", "center": [90.0, 10.0], "radius": 10.0,
+          "from": 0.0, "to": 1.5707963267948966
+        },
+        {
+          "id": "ellipse", "construction": false, "kind": "ellipse", "center": [0.0, 50.0],
+          "major_angle": 1.5707963267948966, "major_radius": 10.0, "minor_radius": 5.0
+        },
+        {
+          "id": "ellipse-arc", "construction": false, "kind": "ellipse", "center": [30.0, 50.0],
+          "major_angle": 0.0, "major_radius": 10.0, "minor_radius": 5.0, "from": 0.0, "to": 3.141592653589793
+        },
+        {
+          "id": "parabola", "construction": false, "kind": "parabola", "vertex": [60.0, 50.0],
+          "axis_angle": 1.5707963267948966, "focal_length": 2.0, "from": -4.0, "to": 4.0
+        },
+        {
+          "id": "hyperbola", "construction": false, "kind": "hyperbola", "center": [90.0, 50.0],
+          "major_angle": 0.0, "major_radius": 4.0, "minor_radius": 3.0, "from": -1.0, "to": 1.0
+        },
+        {
+          "id": "spline", "construction": false, "kind": "spline", "degree": 3,
+          "knots": [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+          "poles": [[0.0, 80.0], [10.0, 100.0], [20.0, 100.0], [30.0, 80.0]], "periodic": false
+        },
+        {
+          "id": "weighted-spline", "construction": false, "kind": "spline", "degree": 2,
+          "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], "poles": [[50.0, 80.0], [50.0, 90.0], [40.0, 90.0]],
+          "weights": [1.0, 0.7071067811865476, 1.0], "periodic": false
+        },
+        {"id": "unread-curve", "construction": true, "kind": "unread", "source_kind": "offset_curve"}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-2", "name": "Every constraint", "step": "step-2",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "bottom", "construction": false, "kind": "line", "start": [0.0, 0.0], "end": [40.0, 0.0]},
+        {"id": "right", "construction": false, "kind": "line", "start": [40.0, 0.0], "end": [40.0, 30.0]},
+        {"id": "top", "construction": false, "kind": "line", "start": [40.0, 30.0], "end": [0.0, 30.0]},
+        {"id": "left", "construction": false, "kind": "line", "start": [0.0, 30.0], "end": [0.0, 0.0]},
+        {"id": "middle", "construction": true, "kind": "line", "start": [20.0, 0.0], "end": [20.0, 30.0]},
+        {"id": "above", "construction": true, "kind": "line", "start": [20.0, 30.0], "end": [20.0, 40.0]},
+        {"id": "big", "construction": false, "kind": "circle", "center": [20.0, 15.0], "radius": 5.0},
+        {"id": "small", "construction": false, "kind": "circle", "center": [20.0, 15.0], "radius": 3.0},
+        {"id": "touching", "construction": true, "kind": "line", "start": [10.0, 10.0], "end": [30.0, 10.0]},
+        {"id": "left-point", "construction": false, "kind": "point", "at": [10.0, 15.0]},
+        {"id": "right-point", "construction": false, "kind": "point", "at": [30.0, 15.0]},
+        {"id": "slant", "construction": true, "kind": "line", "start": [0.0, 0.0], "end": [10.0, 10.0]},
+        {"id": "copy", "construction": false, "kind": "circle", "center": [60.0, 15.0], "radius": 3.0},
+        {
+          "id": "smooth", "construction": false, "kind": "spline", "degree": 3,
+          "knots": [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+          "poles": [[40.0, 30.0], [45.0, 30.0], [50.0, 30.0], [60.0, 40.0]], "periodic": false
+        }
+      ],
+      "constraints": [
+        {
+          "id": "constraint-1", "kind": "coincident",
+          "on": [{"curve": "bottom", "at": "start"}, {"at": "origin"}]
+        },
+        {
+          "id": "constraint-2", "kind": "coincident",
+          "on": [{"curve": "bottom", "at": "end"}, {"curve": "right", "at": "start"}]
+        },
+        {
+          "id": "constraint-3", "kind": "coincident",
+          "on": [{"curve": "right", "at": "end"}, {"curve": "top", "at": "start"}]
+        },
+        {
+          "id": "constraint-4", "kind": "coincident",
+          "on": [{"curve": "top", "at": "end"}, {"curve": "left", "at": "start"}]
+        },
+        {
+          "id": "constraint-5", "kind": "coincident",
+          "on": [{"curve": "left", "at": "end"}, {"curve": "bottom", "at": "start"}]
+        },
+        {"id": "constraint-6", "kind": "horizontal", "on": [{"curve": "bottom"}]},
+        {"id": "constraint-7", "kind": "vertical", "on": [{"curve": "right"}]},
+        {"id": "constraint-8", "kind": "parallel", "on": [{"curve": "bottom"}, {"curve": "top"}]},
+        {"id": "constraint-9", "kind": "perpendicular", "on": [{"curve": "bottom"}, {"curve": "right"}]},
+        {"id": "constraint-10", "kind": "tangent", "on": [{"curve": "big"}, {"curve": "touching"}]},
+        {"id": "constraint-11", "kind": "concentric", "on": [{"curve": "big"}, {"curve": "small"}]},
+        {"id": "constraint-12", "kind": "collinear", "on": [{"curve": "middle"}, {"curve": "above"}]},
+        {"id": "constraint-13", "kind": "collinear", "on": [{"curve": "bottom"}, {"at": "x_axis"}]},
+        {"id": "constraint-14", "kind": "collinear", "on": [{"curve": "left"}, {"at": "y_axis"}]},
+        {
+          "id": "constraint-15", "kind": "symmetric",
+          "on": [{"curve": "left-point"}, {"curve": "right-point"}, {"curve": "middle"}]
+        },
+        {"id": "constraint-16", "kind": "equal", "on": [{"curve": "bottom"}, {"curve": "top"}]},
+        {"id": "constraint-17", "kind": "curvature", "on": [{"curve": "top"}, {"curve": "smooth"}]},
+        {
+          "id": "constraint-18", "kind": "midpoint",
+          "on": [{"curve": "middle", "at": "start"}, {"curve": "bottom"}]
+        },
+        {"id": "constraint-19", "kind": "fixed", "on": [{"curve": "touching"}]},
+        {"id": "constraint-20", "kind": "copy_of", "on": [{"curve": "copy"}, {"curve": "small"}]},
+        {
+          "id": "constraint-21", "kind": "length", "on": [{"curve": "bottom"}],
+          "value": {"value": 40.0, "unit": "mm", "parameter": "width"}, "drives": true
+        },
+        {
+          "id": "constraint-22", "kind": "distance", "on": [{"curve": "bottom"}, {"curve": "top"}],
+          "value": {"value": 30.0, "unit": "mm", "parameter": "height"}, "drives": true
+        },
+        {
+          "id": "constraint-23", "kind": "horizontal_distance",
+          "on": [{"curve": "left-point"}, {"curve": "right-point"}],
+          "value": {"value": 20.0, "unit": "mm", "parameter": "width", "factor": 0.5}, "drives": true
+        },
+        {
+          "id": "constraint-24", "kind": "vertical_distance",
+          "on": [{"curve": "bottom", "at": "start"}, {"curve": "left-point"}],
+          "value": {"value": 15.0, "unit": "mm", "parameter": "height", "factor": 0.5}, "drives": true
+        },
+        {
+          "id": "constraint-25", "kind": "radius", "on": [{"curve": "small"}],
+          "value": {"value": 3.0, "unit": "mm"}, "drives": true
+        },
+        {
+          "id": "constraint-26", "kind": "diameter", "on": [{"curve": "big"}],
+          "value": {"value": 10.0, "unit": "mm"}, "drives": true
+        },
+        {
+          "id": "constraint-27", "kind": "angle", "on": [{"curve": "bottom"}, {"curve": "slant"}],
+          "value": {"value": 0.7853981633974483, "unit": "rad", "parameter": "quarter"}, "drives": true
+        },
+        {
+          "id": "constraint-28", "kind": "length", "on": [{"curve": "middle"}],
+          "value": {"value": 30.0, "unit": "mm"}, "drives": false
+        },
+        {
+          "id": "constraint-29", "kind": "parallel", "on": [{"curve": "touching"}, {"curve": "bottom"}],
+          "active": false
+        },
+        {"id": "constraint-30", "kind": "unread", "on": [{"curve": "smooth"}], "source_kind": "spline_handle"},
+        {
+          "id": "constraint-31", "kind": "coincident",
+          "on": [{"curve": "slant", "at": "start"}, {"at": "unread"}]
+        }
+      ]
+    },
+    {
+      "id": "sketch-3", "name": "On the tilted plane", "step": "step-4",
+      "plane": {
+        "origin": [0.0, 0.0, 50.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 0.6, 0.8],
+        "normal": [0.0, -0.8, 0.6]
+      },
+      "curves": [{"id": "circle", "construction": false, "kind": "circle", "center": [10.0, 10.0], "radius": 5.0}],
+      "constraints": []
+    }
+  ],
+  "steps": [
+    {
+      "id": "step-1", "name": "Every curve", "suppressed": false, "rolled_back": false,
+      "operation": {"kind": "sketch", "sketch": "sketch-1"}
+    },
+    {
+      "id": "step-2", "name": "Every constraint", "suppressed": false, "rolled_back": false,
+      "operation": {"kind": "sketch", "sketch": "sketch-2"}
+    },
+    {
+      "id": "step-3", "name": "Tilted plane", "suppressed": false, "rolled_back": false,
+      "operation": {
+        "kind": "plane",
+        "plane": {
+          "origin": [0.0, 0.0, 50.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 0.6, 0.8],
+          "normal": [0.0, -0.8, 0.6]
+        }
+      }
+    },
+    {
+      "id": "step-4", "name": "On the tilted plane", "suppressed": false, "rolled_back": false,
+      "uses": ["step-3"], "operation": {"kind": "sketch", "sketch": "sketch-3"}
+    },
+    {
+      "id": "step-5", "name": "Axis", "suppressed": false, "rolled_back": false,
+      "operation": {"kind": "axis", "axis": {"through": [20.0, 15.0, 0.0], "direction": [0.0, 0.0, 1.0]}}
+    },
+    {
+      "id": "step-6", "name": "Point", "suppressed": false, "rolled_back": false,
+      "operation": {"kind": "point", "at": [20.0, 15.0, 0.0]}
+    }
+  ],
+  "bodies": []
+}

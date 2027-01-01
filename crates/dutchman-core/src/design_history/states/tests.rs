@@ -3200,6 +3200,140 @@ fn a_missing_result_says_what_is_wrong_with_the_state() {
 }
 
 #[test]
+fn the_shape_after_a_step_is_every_body_of_a_stored_state() {
+    use super::ResultGap;
+    let ir = history(|earlier, _| {
+        let mut both = with_second(earlier, "synthetic:earlier:");
+        both["bodies"][0]["visible"] = json!(false);
+        vec![state(1, 1, &both), state(2, 2, &both)]
+    });
+    let states = super::StateIndex::new(&ir);
+    let shape = states.shape_after(&feature_id(1)).unwrap();
+    let bodies: Vec<&str> = shape
+        .model
+        .ir
+        .geometry
+        .bodies
+        .iter()
+        .map(|body| body.id.as_str())
+        .collect();
+    assert_eq!(
+        bodies,
+        ["synthetic:earlier:body#0", "synthetic:second:body#0"]
+    );
+    assert!(shape
+        .model
+        .ir
+        .geometry
+        .bodies
+        .iter()
+        .all(|body| body.visible.is_none()));
+    assert!(shape.as_final.is_empty());
+    assert_eq!(shape.model.ir.tolerances, ir.tolerances);
+    assert_eq!(
+        states.shape_after(&feature_id(2)).err(),
+        Some(ResultGap::Unchanged)
+    );
+}
+
+#[test]
+fn the_final_geometry_is_not_the_shape_after_a_step() {
+    let ir = history(|_, _| Vec::new());
+    let geometry = serde_json::to_value(&ir.geometry).unwrap();
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let mut read = |records: &Value| {
+        wire["design"]["evaluations"] = json!([state(1, 1, records)]);
+        crate::ir_wire::from_str(&wire.to_string()).unwrap()
+    };
+    let bound = read(&geometry);
+    assert_eq!(
+        super::StateIndex::new(&bound)
+            .shape_after(&feature_id(1))
+            .err(),
+        Some(super::ResultGap::FinalShape)
+    );
+    // Beside a body of its own state, the final one is named, and the caller decides.
+    let mixed = read(&with_second(&geometry, "synthetic:cube:"));
+    let shape = super::StateIndex::new(&mixed)
+        .shape_after(&feature_id(1))
+        .unwrap();
+    assert_eq!(shape.as_final, [ir.geometry.bodies[0].id.as_str()]);
+}
+
+#[test]
+fn a_state_that_is_not_the_whole_shape_gives_none() {
+    use super::ResultGap;
+    let gap = |ir: &CadIr, feature: u32| {
+        super::StateIndex::new(ir)
+            .shape_after(&feature_id(feature))
+            .err()
+    };
+    let missing = history(|earlier, _| vec![state(1, 1, earlier)]);
+    assert_eq!(gap(&missing, 2), Some(ResultGap::Missing));
+    let twice = history(|earlier, _| vec![state(1, 1, earlier), state(2, 1, earlier)]);
+    assert_eq!(gap(&twice, 1), Some(ResultGap::Ambiguous));
+    let stale = history(|earlier, _| {
+        let mut stale = state(1, 1, earlier);
+        stale["status"] = json!("stale");
+        vec![stale]
+    });
+    assert_eq!(gap(&stale, 1), Some(ResultGap::NotCurrent));
+    let empty = history(|_, nothing| vec![state(1, 1, nothing)]);
+    assert_eq!(gap(&empty, 1), Some(ResultGap::NoBody));
+    // The step's own tool made a body that the state lacks.
+    let lacking = history(|earlier, _| {
+        let tool: Value = serde_json::from_str(
+            &earlier
+                .to_string()
+                .replace("synthetic:earlier:", "synthetic:tool:"),
+        )
+        .unwrap();
+        let mut tool = state(3, 1, &tool);
+        tool["of"] = json!({"kind": "tool", "value": feature_id(1)});
+        vec![state(1, 1, earlier), tool]
+    });
+    assert_eq!(gap(&lacking, 1), Some(ResultGap::OtherBody));
+}
+
+#[test]
+fn a_state_beside_another_timeline_or_with_a_later_body_gives_no_shape() {
+    use super::ResultGap;
+    let base = history(|earlier, _| vec![state(1, 1, earlier)]);
+    let gap = |wire: &Value| {
+        let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        let gap = super::StateIndex::new(&ir)
+            .shape_after(&feature_id(1))
+            .err();
+        gap
+    };
+    let wire = crate::ir_wire::to_value(&base).unwrap();
+    assert_eq!(gap(&wire), None);
+
+    // The second feature moves to a timeline of its own.
+    let mut roots = wire.clone();
+    let design = &mut roots["design"];
+    let mut second = design["containers"][0].clone();
+    second["value"]["id"] = json!("test:design:container#2");
+    second["value"]["members"] = json!([{"kind":"feature","value":feature_id(2)}]);
+    design["containers"][0]["value"]["members"] = json!([{"kind":"feature","value":feature_id(1)}]);
+    design["containers"].as_array_mut().unwrap().push(second);
+    design["scopes"][0]["roots"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("test:design:container#2"));
+    assert_eq!(gap(&roots), Some(ResultGap::OtherTimeline));
+
+    // The body of the state is named as the result of the second feature, a new body.
+    let mut later = wire;
+    later["design"]["features"][1]["definition"]["operation"]["value"]["output"]["boolean"] =
+        new_body();
+    later["design"]["names"] = json!([[{"kind":"body","value":"synthetic:earlier:body#0"},
+        {"name":{"kind":"generated","value":{"kind":"body","feature":feature_id(2),
+            "role":{"kind":"body"}}}}]]);
+    assert_eq!(gap(&later), Some(ResultGap::LaterBody));
+}
+
+#[test]
 fn a_sole_addition_leaves_every_earlier_body_as_it_was() {
     // Both cubes in one state, the second under ids of its own.
     let both = |earlier: &Value| {

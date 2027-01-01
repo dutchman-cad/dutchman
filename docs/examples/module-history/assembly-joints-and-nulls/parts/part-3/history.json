@@ -1,0 +1,18 @@
+{
+  "schema": "dutchman.history/1", "source": {"format": "handwritten_example", "name": "cover"},
+  "units": {"length": "mm", "angle": "rad"}, "state": "none",
+  "notes": [
+    {
+      "severity": "info", "code": "example/written-by-hand",
+      "message": "This example is written by hand for the module guide. It is not exported from a design file."
+    }
+  ],
+  "parameters": [], "sketches": [], "steps": [],
+  "bodies": [
+    {
+      "id": "body-1", "name": "Cover", "kind": "solid",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    }
+  ],
+  "reason": "the file keeps one history for the whole design, and we don't know which steps are this part's"
+}

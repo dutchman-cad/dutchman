@@ -1,0 +1,60 @@
+{
+  "bodies": [],
+  "notes": [],
+  "parameters": [],
+  "schema": "dutchman.history/1",
+  "sketches": [],
+  "source": {
+    "format": "inventor_assembly",
+    "name": "frame"
+  },
+  "state": "partial",
+  "steps": [
+    {
+      "id": "example:step#1",
+      "name": "Drill plane",
+      "operation": {
+        "kind": "plane",
+        "plane": {
+          "normal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "origin": [
+            0.0,
+            0.0,
+            10.0
+          ],
+          "x_axis": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "y_axis": [
+            0.0,
+            1.0,
+            0.0
+          ]
+        }
+      },
+      "rolled_back": false,
+      "suppressed": false
+    },
+    {
+      "id": "example:step#2",
+      "name": "Drill both blocks",
+      "operation": {
+        "kind": "unread",
+        "reason": "a hole through several parts of an assembly isn't described yet",
+        "source_kind": "example:assemblyHole"
+      },
+      "rolled_back": false,
+      "suppressed": false
+    }
+  ],
+  "units": {
+    "angle": "rad",
+    "length": "mm"
+  }
+}

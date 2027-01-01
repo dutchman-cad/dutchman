@@ -1,0 +1,30 @@
+{
+  "schema": "dutchman.assembly/1", "name": "carriage", "source": {"format": "handwritten_example"},
+  "units": {"length": "mm", "angle": "rad"},
+  "parts": [
+    {
+      "id": "part-1", "name": "roller", "kind": "part", "definition": "roller", "identity": "example roller",
+      "state": "handed_over", "folder": "parts/part-1", "steps": {"total": 1, "unread": 0},
+      "history_withheld": null
+    }
+  ],
+  "own_part": null,
+  "instances": [
+    {
+      "id": "instance-1", "name": "roller:1", "part": "part-1", "visible": true, "state": "placed",
+      "placement": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "z_axis": [0.0, 0.0, 1.0]
+      }
+    },
+    {
+      "id": "instance-2", "name": "roller:2", "part": "part-1", "visible": true, "state": "placed",
+      "placement": {
+        "origin": [20.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "z_axis": [0.0, 0.0, 1.0]
+      }
+    }
+  ],
+  "held": [["instance-1"]], "held_in_source": 1, "joints": "not_described", "joints_in_source": 0,
+  "joint_list": [], "grounded": []
+}

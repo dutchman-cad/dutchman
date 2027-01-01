@@ -1,0 +1,298 @@
+{
+  "schema": "dutchman.history/1", "source": {"format": "handwritten_example", "name": "holes-and-threads"},
+  "units": {"length": "mm", "angle": "rad"}, "state": "read",
+  "notes": [
+    {
+      "severity": "info", "code": "example/written-by-hand",
+      "message": "This example is written by hand for the module guide. It is not exported from a design file."
+    }
+  ],
+  "parameters": [
+    {"id": "bore", "name": "bore", "value": 6.0, "unit": "mm"},
+    {"id": "pitch", "name": "pitch", "value": 1.5, "unit": "mm"}
+  ],
+  "sketches": [],
+  "steps": [
+    {
+      "id": "step-1", "name": "Block", "suppressed": false, "rolled_back": false, "makes": ["body-1"],
+      "operation": {
+        "kind": "box",
+        "size": [{"value": 80.0, "unit": "mm"}, {"value": 40.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}],
+        "frame": {
+          "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-2", "name": "Two plain holes", "suppressed": false, "rolled_back": false,
+      "uses_parameters": ["bore"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "hole",
+        "places": [
+          {"at": [10.0, 10.0, 20.0], "direction": [0.0, 0.0, -1.0]},
+          {"at": [10.0, 30.0, 20.0], "direction": [0.0, 0.0, -1.0]}
+        ],
+        "start_faces": [
+          {
+            "of": "face", "known": "stored", "id": "body-1/top",
+            "face": {
+              "id": "body-1/top", "body": "body-1",
+              "surface": {"kind": "plane", "origin": [80.0, 40.0, 20.0], "normal": [0.0, 0.0, 1.0]},
+              "point": [40.0, 20.0, 20.0], "point_on": "inside"
+            }
+          }
+        ],
+        "diameter": {"value": 6.0, "unit": "mm", "parameter": "bore"},
+        "end": {"kind": "distance", "distance": {"value": 10.0, "unit": "mm"}}, "bottom": {"kind": "flat"},
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-3", "name": "Counterbore", "suppressed": false, "rolled_back": false,
+      "uses_parameters": ["bore"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "hole", "places": [{"at": [25.0, 10.0, 20.0], "direction": [0.0, 0.0, -1.0]}],
+        "start_faces": [
+          {
+            "of": "face", "known": "stored", "id": "body-1/top",
+            "face": {
+              "id": "body-1/top", "body": "body-1",
+              "surface": {"kind": "plane", "origin": [80.0, 40.0, 20.0], "normal": [0.0, 0.0, 1.0]},
+              "point": [40.0, 20.0, 20.0], "point_on": "inside"
+            }
+          }
+        ],
+        "diameter": {"value": 6.0, "unit": "mm", "parameter": "bore"}, "end": {"kind": "through_all"},
+        "head": {
+          "kind": "counterbore", "diameter": {"value": 12.0, "unit": "mm", "parameter": "bore", "factor": 2.0},
+          "depth": {"value": 5.0, "unit": "mm"}
+        },
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-4", "name": "Countersink", "suppressed": false, "rolled_back": false,
+      "uses_parameters": ["bore"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "hole", "places": [{"at": [25.0, 30.0, 20.0], "direction": [0.0, 0.0, -1.0]}],
+        "start_faces": [
+          {
+            "of": "face", "known": "stored", "id": "body-1/top",
+            "face": {
+              "id": "body-1/top", "body": "body-1",
+              "surface": {"kind": "plane", "origin": [80.0, 40.0, 20.0], "normal": [0.0, 0.0, 1.0]},
+              "point": [40.0, 20.0, 20.0], "point_on": "inside"
+            }
+          }
+        ],
+        "diameter": {"value": 6.0, "unit": "mm", "parameter": "bore"},
+        "end": {"kind": "distance", "distance": {"value": 12.0, "unit": "mm"}},
+        "head": {
+          "kind": "countersink", "diameter": {"value": 12.0, "unit": "mm", "parameter": "bore", "factor": 2.0},
+          "angle": {"value": 1.5707963267948966, "unit": "rad"}
+        },
+        "bottom": {"kind": "cone", "angle": {"value": 2.0943951023931953, "unit": "rad"}, "depth_includes_cone": true},
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-5", "name": "Threaded hole", "suppressed": false, "rolled_back": false,
+      "uses_parameters": ["pitch"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "hole", "places": [{"at": [55.0, 10.0, 20.0], "direction": [0.0, 0.0, -1.0]}],
+        "start_faces": [
+          {
+            "of": "face", "known": "stored", "id": "body-1/top",
+            "face": {
+              "id": "body-1/top", "body": "body-1",
+              "surface": {"kind": "plane", "origin": [80.0, 40.0, 20.0], "normal": [0.0, 0.0, 1.0]},
+              "point": [40.0, 20.0, 20.0], "point_on": "inside"
+            }
+          }
+        ],
+        "diameter": {"value": 8.5, "unit": "mm"}, "end": {"kind": "next"}, "thread": "not_described",
+        "thread_spec": {
+          "standard": "ISO metric", "fastener": "Hex bolt", "designation": "M10x1.5", "class": "6H",
+          "major_diameter": {"value": 10.0, "unit": "mm"}, "minor_diameter": null, "pitch_diameter": null,
+          "pitch": {"value": 1.5, "unit": "mm", "parameter": "pitch"}, "hand": "right", "modeled": false,
+          "internal": true, "length": {"kind": "full"}, "starts_at": {"kind": "hole_start"}
+        },
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-6", "name": "Left-hand thread to a depth", "suppressed": false, "rolled_back": false,
+      "uses_parameters": ["pitch"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "hole", "places": [{"at": [55.0, 30.0, 20.0], "direction": [0.0, 0.0, -1.0]}],
+        "start_faces": [
+          {
+            "of": "face", "known": "stored", "id": "body-1/top",
+            "face": {
+              "id": "body-1/top", "body": "body-1",
+              "surface": {"kind": "plane", "origin": [80.0, 40.0, 20.0], "normal": [0.0, 0.0, 1.0]},
+              "point": [40.0, 20.0, 20.0], "point_on": "inside"
+            }
+          }
+        ],
+        "diameter": {"value": 8.5, "unit": "mm"},
+        "end": {"kind": "distance", "distance": {"value": 15.0, "unit": "mm"}},
+        "bottom": {"kind": "cone", "angle": {"value": 2.0943951023931953, "unit": "rad"}, "depth_includes_cone": false},
+        "thread": "not_described",
+        "thread_spec": {
+          "standard": "ISO metric", "fastener": null, "designation": "M10x1.5", "class": "6H",
+          "major_diameter": {"value": 10.0, "unit": "mm"}, "minor_diameter": null, "pitch_diameter": null,
+          "pitch": {"value": 1.5, "unit": "mm", "parameter": "pitch"}, "hand": "left", "modeled": true,
+          "internal": true, "length": {"kind": "distance", "distance": {"value": 10.0, "unit": "mm"}},
+          "starts_at": {"kind": "hole_start"}
+        },
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-7", "name": "Stud", "suppressed": false, "rolled_back": false, "bodies_before": ["body-1"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "cylinder", "radius": {"value": 5.0, "unit": "mm"}, "height": {"value": 20.0, "unit": "mm"},
+        "angle": {"value": 6.283185307179586, "unit": "rad"},
+        "frame": {
+          "origin": [70.0, 20.0, 20.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "join", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-8", "name": "Thread on the stud", "suppressed": false, "rolled_back": false,
+      "uses_parameters": ["pitch"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "thread",
+        "faces": [
+          {
+            "of": "face", "known": "stored", "id": "stud-side",
+            "face": {
+              "id": "stud-side", "body": "body-1",
+              "surface": {
+                "kind": "cylinder", "origin": [70.0, 20.0, 20.0], "axis": [0.0, 0.0, 1.0], "radius": 5.0,
+                "material": "inside"
+              },
+              "point": [75.0, 20.0, 40.0], "point_on": "border"
+            }
+          }
+        ],
+        "thread_spec": {
+          "standard": "ISO metric", "fastener": null, "designation": "M10x1.5", "class": "6g",
+          "major_diameter": {"value": 10.0, "unit": "mm"}, "minor_diameter": null, "pitch_diameter": null,
+          "pitch": {"value": 1.5, "unit": "mm", "parameter": "pitch"}, "hand": "right", "modeled": false,
+          "internal": false, "length": {"kind": "distance", "distance": {"value": 12.0, "unit": "mm"}},
+          "starts_at": {
+            "kind": "picks",
+            "picks": [
+              {
+                "of": "edge", "known": "stored", "id": "stud-rim",
+                "edge": {
+                  "curve": {
+                    "kind": "circle", "center": [70.0, 20.0, 40.0], "axis": [0.0, 0.0, 1.0],
+                    "x_axis": [1.0, 0.0, 0.0], "radius": 5.0
+                  },
+                  "from": 0.0, "to": 6.283185307179586, "start": [75.0, 20.0, 40.0], "end": [75.0, 20.0, 40.0],
+                  "middle": [65.0, 20.0, 40.0], "direction": [0.0, -1.0, 0.0],
+                  "faces": [
+                    {
+                      "id": "stud-side", "body": "body-1",
+                      "surface": {
+                        "kind": "cylinder", "origin": [70.0, 20.0, 20.0], "axis": [0.0, 0.0, 1.0],
+                        "radius": 5.0, "material": "inside"
+                      },
+                      "point": [75.0, 20.0, 40.0], "point_on": "border"
+                    },
+                    {
+                      "id": "stud-top", "body": "body-1",
+                      "surface": {"kind": "plane", "origin": [70.0, 20.0, 40.0], "normal": [0.0, 0.0, 1.0]},
+                      "point": [70.0, 20.0, 40.0], "point_on": "inside"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "source_options": ["example:color"]
+      }
+    },
+    {
+      "id": "step-9", "name": "Thread up to a face", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "thread",
+        "faces": [
+          {
+            "of": "face", "known": "stored", "id": "plain-bore",
+            "face": {
+              "id": "plain-bore", "body": "body-1",
+              "surface": {
+                "kind": "cylinder", "origin": [10.0, 10.0, 20.0], "axis": [0.0, 0.0, 1.0], "radius": 3.0,
+                "material": "outside"
+              },
+              "point": [13.0, 10.0, 20.0], "point_on": "border"
+            }
+          }
+        ],
+        "thread_spec": {
+          "standard": "ISO metric", "fastener": null, "designation": "M7x1", "class": "6H",
+          "major_diameter": {"value": 7.0, "unit": "mm"}, "minor_diameter": null, "pitch_diameter": null,
+          "pitch": {"value": 1.0, "unit": "mm"}, "hand": "right", "modeled": false, "internal": true,
+          "length": {
+            "kind": "to_faces",
+            "faces": [
+              {
+                "of": "face", "known": "stored", "id": "plain-bore-floor",
+                "face": {
+                  "id": "plain-bore-floor", "body": "body-1",
+                  "surface": {"kind": "plane", "origin": [10.0, 10.0, 10.0], "normal": [0.0, 0.0, 1.0]},
+                  "point": [10.0, 10.0, 10.0], "point_on": "inside"
+                }
+              }
+            ],
+            "offset": {"value": 1.0, "unit": "mm"}
+          },
+          "starts_at": {"kind": "not_stated"}
+        }
+      }
+    },
+    {
+      "id": "step-10", "name": "Thread as long as the standard says", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "thread",
+        "faces": [
+          {
+            "of": "face", "known": "stored", "id": "second-bore",
+            "face": {
+              "id": "second-bore", "body": "body-1",
+              "surface": {
+                "kind": "cylinder", "origin": [10.0, 30.0, 20.0], "axis": [0.0, 0.0, 1.0], "radius": 3.0,
+                "material": "outside"
+              },
+              "point": [13.0, 30.0, 20.0], "point_on": "border"
+            }
+          }
+        ],
+        "thread_spec": {
+          "standard": "ISO metric", "fastener": null, "designation": "M7x1", "class": "6H",
+          "major_diameter": {"value": 7.0, "unit": "mm"}, "minor_diameter": null, "pitch_diameter": null,
+          "pitch": {"value": 1.0, "unit": "mm"}, "hand": "right", "modeled": false, "internal": true,
+          "length": {"kind": "standard_rule"}, "starts_at": {"kind": "not_stated"}
+        }
+      }
+    }
+  ],
+  "bodies": [
+    {
+      "id": "body-1", "kind": "solid", "step": "step-1",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    }
+  ]
+}

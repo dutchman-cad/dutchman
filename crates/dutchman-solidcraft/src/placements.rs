@@ -248,6 +248,7 @@ impl Copies<'_> {
             left_out: source.left_out.clone(),
             held: source.held.clone(),
             joint_notes: source.joint_notes.clone(),
+            recorded_joints: source.recorded_joints.clone(),
             stored_placements: Vec::new(),
             identities,
             definitions,
@@ -807,6 +808,7 @@ mod tests {
             left_out: Vec::new(),
             held: Vec::new(),
             joint_notes: Vec::new(),
+            recorded_joints: Vec::new(),
             stored_placements: Vec::new(),
         }
     }

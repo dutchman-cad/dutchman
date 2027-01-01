@@ -1,0 +1,31 @@
+{
+  "schema": "dutchman.history/1", "source": {"format": "handwritten_example", "name": "roller"},
+  "units": {"length": "mm", "angle": "rad"}, "state": "read",
+  "notes": [
+    {
+      "severity": "info", "code": "example/written-by-hand",
+      "message": "This example is written by hand for the module guide. It is not exported from a design file."
+    }
+  ],
+  "parameters": [], "sketches": [],
+  "steps": [
+    {
+      "id": "step-1", "name": "Block", "suppressed": false, "rolled_back": false, "makes": ["body-1"],
+      "operation": {
+        "kind": "box",
+        "size": [{"value": 10.0, "unit": "mm"}, {"value": 10.0, "unit": "mm"}, {"value": 10.0, "unit": "mm"}],
+        "frame": {
+          "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    }
+  ],
+  "bodies": [
+    {
+      "id": "body-1", "kind": "solid", "step": "step-1",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    }
+  ]
+}

@@ -1,0 +1,783 @@
+{
+  "schema": "dutchman.history/1", "source": {"format": "handwritten_example", "name": "extrude-ends"},
+  "units": {"length": "mm", "angle": "rad"}, "state": "read",
+  "notes": [
+    {
+      "severity": "info", "code": "example/written-by-hand",
+      "message": "This example is written by hand for the module guide. It is not exported from a design file."
+    }
+  ],
+  "parameters": [
+    {"id": "thickness", "name": "thickness", "value": 10.0, "unit": "mm"},
+    {"id": "post", "name": "post", "value": 20.0, "unit": "mm"},
+    {"id": "web", "name": "web", "value": 30.0, "unit": "mm"}
+  ],
+  "sketches": [
+    {
+      "id": "sketch-1", "name": "Plate sketch", "step": "step-1",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [0.0, 0.0], "end": [40.0, 0.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [40.0, 0.0], "end": [40.0, 30.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [40.0, 30.0], "end": [0.0, 30.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [0.0, 30.0], "end": [0.0, 0.0]},
+        {"id": "circle-1", "construction": false, "kind": "circle", "center": [10.0, 15.0], "radius": 5.0}
+      ],
+      "constraints": [
+        {
+          "id": "constraint-1", "kind": "length", "on": [{"curve": "line-1"}],
+          "value": {"value": 40.0, "unit": "mm"}, "drives": true
+        },
+        {
+          "id": "constraint-2", "kind": "length", "on": [{"curve": "line-2"}],
+          "value": {"value": 30.0, "unit": "mm"}, "drives": true
+        },
+        {
+          "id": "constraint-3", "kind": "radius", "on": [{"curve": "circle-1"}],
+          "value": {"value": 5.0, "unit": "mm"}, "drives": true
+        }
+      ]
+    },
+    {
+      "id": "sketch-2", "name": "Post sketch", "step": "step-3",
+      "plane": {
+        "origin": [0.0, 0.0, 10.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [{"id": "circle-1", "construction": false, "kind": "circle", "center": [30.0, 15.0], "radius": 5.0}],
+      "constraints": []
+    },
+    {
+      "id": "sketch-3", "name": "Drill sketch", "step": "step-5",
+      "plane": {
+        "origin": [0.0, 0.0, 10.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [{"id": "circle-1", "construction": false, "kind": "circle", "center": [20.0, 5.0], "radius": 2.0}],
+      "constraints": []
+    },
+    {
+      "id": "sketch-4", "name": "Blind sketch", "step": "step-7",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [{"id": "circle-1", "construction": false, "kind": "circle", "center": [20.0, 25.0], "radius": 2.0}],
+      "constraints": []
+    },
+    {
+      "id": "sketch-5", "name": "Column sketch", "step": "step-9",
+      "plane": {
+        "origin": [0.0, 0.0, 10.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [2.0, 22.0], "end": [8.0, 22.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [8.0, 22.0], "end": [8.0, 28.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [8.0, 28.0], "end": [2.0, 28.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [2.0, 28.0], "end": [2.0, 22.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-6", "name": "Pad sketch", "step": "step-11",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [32.0, 22.0], "end": [38.0, 22.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [38.0, 22.0], "end": [38.0, 28.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [38.0, 28.0], "end": [32.0, 28.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [32.0, 28.0], "end": [32.0, 22.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-7", "name": "Pin sketch", "step": "step-13",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [{"id": "circle-1", "construction": false, "kind": "circle", "center": [34.0, 5.0], "radius": 3.0}],
+      "constraints": []
+    },
+    {
+      "id": "sketch-8", "name": "Web sketch", "step": "step-15",
+      "plane": {
+        "origin": [0.0, 15.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 0.0, 1.0],
+        "normal": [0.0, -1.0, 0.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [40.0, 0.0], "end": [50.0, 0.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [50.0, 0.0], "end": [50.0, 10.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [50.0, 10.0], "end": [40.0, 10.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [40.0, 10.0], "end": [40.0, 0.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-9", "name": "Keep sketch", "step": "step-18",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [-10.0, -10.0], "end": [60.0, -10.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [60.0, -10.0], "end": [60.0, 40.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [60.0, 40.0], "end": [-10.0, 40.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [-10.0, 40.0], "end": [-10.0, -10.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-10", "name": "Frame sketch", "step": "step-20",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [70.0, 0.0], "end": [90.0, 0.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [90.0, 0.0], "end": [90.0, 20.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [90.0, 20.0], "end": [70.0, 20.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [70.0, 20.0], "end": [70.0, 0.0]},
+        {"id": "inner-1", "construction": false, "kind": "line", "start": [75.0, 5.0], "end": [85.0, 5.0]},
+        {"id": "inner-2", "construction": false, "kind": "line", "start": [85.0, 5.0], "end": [85.0, 15.0]},
+        {"id": "inner-3", "construction": false, "kind": "line", "start": [85.0, 15.0], "end": [75.0, 15.0]},
+        {"id": "inner-4", "construction": false, "kind": "line", "start": [75.0, 15.0], "end": [75.0, 5.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-11", "name": "Open sketch", "step": "step-22",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [{"id": "line-1", "construction": false, "kind": "line", "start": [70.0, 30.0], "end": [90.0, 30.0]}],
+      "constraints": []
+    },
+    {
+      "id": "sketch-12", "name": "First block sketch", "step": "step-24",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [70.0, 40.0], "end": [80.0, 40.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [80.0, 40.0], "end": [80.0, 50.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [80.0, 50.0], "end": [70.0, 50.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [70.0, 50.0], "end": [70.0, 40.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-13", "name": "Second block sketch", "step": "step-25",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [80.0, 40.0], "end": [90.0, 40.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [90.0, 40.0], "end": [90.0, 50.0]},
+        {"id": "line-3", "construction": false, "kind": "line", "start": [90.0, 50.0], "end": [80.0, 50.0]},
+        {"id": "line-4", "construction": false, "kind": "line", "start": [80.0, 50.0], "end": [80.0, 40.0]}
+      ],
+      "constraints": []
+    },
+    {
+      "id": "sketch-14", "name": "Loose sketch", "step": "step-27",
+      "plane": {
+        "origin": [0.0, 0.0, 10.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [{"id": "circle-1", "construction": false, "kind": "circle", "center": [80.0, 45.0], "radius": 2.0}],
+      "constraints": []
+    }
+  ],
+  "steps": [
+    {
+      "id": "step-1", "name": "Plate sketch", "suppressed": false, "rolled_back": false,
+      "operation": {"kind": "sketch", "sketch": "sketch-1"}
+    },
+    {
+      "id": "step-2", "name": "Plate", "suppressed": false, "rolled_back": false, "uses": ["step-1"],
+      "uses_parameters": ["thickness"], "makes": ["body-1"],
+      "operation": {
+        "kind": "extrude",
+        "profile": {
+          "kind": "areas", "sketch": "sketch-1",
+          "areas": [
+            {
+              "outer": [
+                {
+                  "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [0.0, 0.0],
+                  "end": [40.0, 0.0]
+                },
+                {
+                  "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [40.0, 0.0],
+                  "end": [40.0, 30.0]
+                },
+                {
+                  "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [40.0, 30.0],
+                  "end": [0.0, 30.0]
+                },
+                {
+                  "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [0.0, 30.0],
+                  "end": [0.0, 0.0]
+                }
+              ],
+              "holes": [
+                [
+                  {
+                    "curve": "circle-1", "from": 0.0, "to": 6.283185307179586, "reversed": true,
+                    "start": [15.0, 15.0], "end": [15.0, 15.0]
+                  }
+                ]
+              ]
+            }
+          ]
+        },
+        "direction": [0.0, 0.0, 1.0], "start": {"kind": "profile"},
+        "first": {"kind": "distance", "distance": {"value": 10.0, "unit": "mm", "parameter": "thickness"}},
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-3", "name": "Post sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "operation": {"kind": "sketch", "sketch": "sketch-2"}
+    },
+    {
+      "id": "step-4", "name": "Post, by a distance", "suppressed": false, "rolled_back": false,
+      "uses": ["step-3"], "uses_parameters": ["post"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "extrude",
+        "profile": {
+          "kind": "areas", "sketch": "sketch-2",
+          "areas": [
+            {
+              "outer": [
+                {
+                  "curve": "circle-1", "from": 0.0, "to": 6.283185307179586, "reversed": false,
+                  "start": [35.0, 15.0], "end": [35.0, 15.0]
+                }
+              ],
+              "holes": []
+            }
+          ]
+        },
+        "direction": [0.0, 0.0, 1.0], "start": {"kind": "profile"},
+        "first": {"kind": "distance", "distance": {"value": 20.0, "unit": "mm", "parameter": "post"}},
+        "effect": {"result": "join", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-5", "name": "Drill sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "operation": {"kind": "sketch", "sketch": "sketch-3"}
+    },
+    {
+      "id": "step-6", "name": "Cut through everything", "suppressed": false, "rolled_back": false,
+      "uses": ["step-5"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "extrude",
+        "profile": {
+          "kind": "areas", "sketch": "sketch-3",
+          "areas": [
+            {
+              "outer": [
+                {
+                  "curve": "circle-1", "from": 0.0, "to": 6.283185307179586, "reversed": false,
+                  "start": [22.0, 5.0], "end": [22.0, 5.0]
+                }
+              ],
+              "holes": []
+            }
+          ]
+        },
+        "direction": [0.0, 0.0, -1.0], "start": {"kind": "profile"}, "first": {"kind": "through_all"},
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-7", "name": "Blind sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "operation": {"kind": "sketch", "sketch": "sketch-4"}
+    },
+    {
+      "id": "step-8", "name": "Cut from an offset to the next face", "suppressed": false, "rolled_back": false,
+      "uses": ["step-7"], "uses_parameters": ["thickness"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "extrude",
+        "profile": {
+          "kind": "areas", "sketch": "sketch-4",
+          "areas": [
+            {
+              "outer": [
+                {
+                  "curve": "circle-1", "from": 0.0, "to": 6.283185307179586, "reversed": false,
+                  "start": [22.0, 25.0], "end": [22.0, 25.0]
+                }
+              ],
+              "holes": []
+            }
+          ]
+        },
+        "direction": [0.0, 0.0, 1.0],
+        "start": {"kind": "offset", "distance": {"value": 5.0, "unit": "mm", "parameter": "thickness", "factor": 0.5}},
+        "first": {"kind": "next"},
+        "effect": {"result": "cut", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-9", "name": "Column sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "operation": {"kind": "sketch", "sketch": "sketch-5"}
+    },
+    {
+      "id": "step-10", "name": "Up to a face", "suppressed": false, "rolled_back": false, "uses": ["step-9"],
+      "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "extrude",
+        "profile": {
+          "kind": "areas", "sketch": "sketch-5",
+          "areas": [
+            {
+              "outer": [
+                {
+                  "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [2.0, 22.0],
+                  "end": [8.0, 22.0]
+                },
+                {
+                  "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [8.0, 22.0],
+                  "end": [8.0, 28.0]
+                },
+                {
+                  "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [8.0, 28.0],
+                  "end": [2.0, 28.0]
+                },
+                {
+                  "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [2.0, 28.0],
+                  "end": [2.0, 22.0]
+                }
+              ],
+              "holes": []
+            }
+          ]
+        },
+        "direction": [0.0, 0.0, 1.0], "start": {"kind": "profile"},
+        "first": {
+          "kind": "face",
+          "faces": [
+            {
+              "of": "face", "known": "stored", "id": "post-top",
+              "face": {
+                "id": "post-top", "body": "body-1",
+                "surface": {"kind": "plane", "origin": [30.0, 15.0, 30.0], "normal": [0.0, 0.0, 1.0]},
+                "point": [30.0, 15.0, 30.0], "point_on": "inside"
+              }
+            }
+          ]
+        },
+        "effect": {"result": "join", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-11", "name": "Pad sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "operation": {"kind": "sketch", "sketch": "sketch-6"}
+    },
+    {
+      "id": "step-12", "name": "From a face to a plane", "suppressed": false, "rolled_back": false,
+      "uses": ["step-11"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "extrude",
+        "profile": {
+          "kind": "areas", "sketch": "sketch-6",
+          "areas": [
+            {
+              "outer": [
+                {
+                  "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [32.0, 22.0],
+                  "end": [38.0, 22.0]
+                },
+                {
+                  "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [38.0, 22.0],
+                  "end": [38.0, 28.0]
+                },
+                {
+                  "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [38.0, 28.0],
+                  "end": [32.0, 28.0]
+                },
+                {
+                  "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [32.0, 28.0],
+                  "end": [32.0, 22.0]
+                }
+              ],
+              "holes": []
+            }
+          ]
+        },
+        "direction": [0.0, 0.0, 1.0],
+        "start": {
+          "kind": "face",
+          "faces": [
+            {
+              "of": "face", "known": "stored", "id": "plate-top",
+              "face": {
+                "id": "plate-top", "body": "body-1",
+                "surface": {"kind": "plane", "origin": [0.0, 0.0, 10.0], "normal": [0.0, 0.0, 1.0]},
+                "point": [20.0, 15.0, 10.0], "point_on": "inside"
+              }
+            }
+          ],
+          "offset": {"value": 0.0, "unit": "mm"}
+        },
+        "first": {
+          "kind": "plane",
+          "plane": {
+            "origin": [0.0, 0.0, 15.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+            "normal": [0.0, 0.0, 1.0]
+          }
+        },
+        "effect": {"result": "join", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-13", "name": "Pin sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "operation": {"kind": "sketch", "sketch": "sketch-7"}
+    },
+    {
+      "id": "step-14", "name": "From a plane to a point", "suppressed": false, "rolled_back": false,
+      "uses": ["step-13"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "extrude",
+        "profile": {
+          "kind": "areas", "sketch": "sketch-7",
+          "areas": [
+            {
+              "outer": [
+                {
+                  "curve": "circle-1", "from": 0.0, "to": 6.283185307179586, "reversed": false,
+                  "start": [37.0, 5.0], "end": [37.0, 5.0]
+                }
+              ],
+              "holes": []
+            }
+          ]
+        },
+        "direction": [0.0, 0.0, 1.0],
+        "start": {
+          "kind": "plane",
+          "plane": {
+            "origin": [0.0, 0.0, 10.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+            "normal": [0.0, 0.0, 1.0]
+          }
+        },
+        "first": {"kind": "point", "at": [0.0, 0.0, 20.0]},
+        "effect": {"result": "join", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-15", "name": "Web sketch", "part_of": "step-16", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "operation": {"kind": "sketch", "sketch": "sketch-8"}
+    },
+    {
+      "id": "step-16", "name": "Half to each side", "suppressed": false, "rolled_back": false,
+      "uses": ["step-15"], "uses_parameters": ["web"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "extrude",
+        "profile": {
+          "kind": "areas", "sketch": "sketch-8",
+          "areas": [
+            {
+              "outer": [
+                {
+                  "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [40.0, 0.0],
+                  "end": [50.0, 0.0]
+                },
+                {
+                  "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [50.0, 0.0],
+                  "end": [50.0, 10.0]
+                },
+                {
+                  "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [50.0, 10.0],
+                  "end": [40.0, 10.0]
+                },
+                {
+                  "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [40.0, 10.0],
+                  "end": [40.0, 0.0]
+                }
+              ],
+              "holes": []
+            }
+          ]
+        },
+        "direction": [0.0, -1.0, 0.0], "start": {"kind": "profile"},
+        "first": {"kind": "distance", "distance": {"value": 15.0, "unit": "mm", "parameter": "web", "factor": 0.5}},
+        "second": {"kind": "distance", "distance": {"value": 15.0, "unit": "mm", "parameter": "web", "factor": 0.5}},
+        "symmetric": true, "effect": {"result": "join", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-17", "name": "Extrude a face", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "extrude",
+        "profile": {
+          "kind": "faces",
+          "faces": [
+            {
+              "of": "face", "known": "stored", "id": "web-end",
+              "face": {
+                "id": "web-end", "body": "body-1",
+                "surface": {"kind": "plane", "origin": [50.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]},
+                "point": [50.0, 15.0, 5.0], "point_on": "inside"
+              }
+            }
+          ]
+        },
+        "direction": null, "start": {"kind": "profile"},
+        "first": {"kind": "distance", "distance": {"value": 5.0, "unit": "mm"}},
+        "effect": {"result": "join", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-18", "name": "Keep sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "operation": {"kind": "sketch", "sketch": "sketch-9"}
+    },
+    {
+      "id": "step-19", "name": "Keep what is inside", "suppressed": false, "rolled_back": false,
+      "uses": ["step-18"], "bodies_before": ["body-1"], "makes": ["body-1"],
+      "operation": {
+        "kind": "extrude",
+        "profile": {
+          "kind": "areas", "sketch": "sketch-9",
+          "areas": [
+            {
+              "outer": [
+                {
+                  "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [-10.0, -10.0],
+                  "end": [60.0, -10.0]
+                },
+                {
+                  "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [60.0, -10.0],
+                  "end": [60.0, 40.0]
+                },
+                {
+                  "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [60.0, 40.0],
+                  "end": [-10.0, 40.0]
+                },
+                {
+                  "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [-10.0, 40.0],
+                  "end": [-10.0, -10.0]
+                }
+              ],
+              "holes": []
+            }
+          ]
+        },
+        "direction": [0.0, 0.0, 1.0], "start": {"kind": "profile"},
+        "first": {"kind": "distance", "distance": {"value": 50.0, "unit": "mm"}}, "solid": true,
+        "effect": {"result": "intersect", "bodies": {"stated": "listed", "ids": ["body-1"]}}
+      }
+    },
+    {
+      "id": "step-20", "name": "Frame sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1"], "operation": {"kind": "sketch", "sketch": "sketch-10"}
+    },
+    {
+      "id": "step-21", "name": "Two ways with a taper", "suppressed": false, "rolled_back": false,
+      "uses": ["step-20"], "bodies_before": ["body-1"], "makes": ["body-2"],
+      "operation": {
+        "kind": "extrude",
+        "profile": {
+          "kind": "boundaries", "sketch": "sketch-10", "whole_sketch": true,
+          "boundaries": [
+            [
+              {
+                "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [70.0, 0.0],
+                "end": [90.0, 0.0]
+              },
+              {
+                "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [90.0, 0.0],
+                "end": [90.0, 20.0]
+              },
+              {
+                "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [90.0, 20.0],
+                "end": [70.0, 20.0]
+              },
+              {
+                "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [70.0, 20.0],
+                "end": [70.0, 0.0]
+              }
+            ],
+            [
+              {
+                "curve": "inner-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [75.0, 5.0],
+                "end": [85.0, 5.0]
+              },
+              {
+                "curve": "inner-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [85.0, 5.0],
+                "end": [85.0, 15.0]
+              },
+              {
+                "curve": "inner-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [85.0, 15.0],
+                "end": [75.0, 15.0]
+              },
+              {
+                "curve": "inner-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [75.0, 15.0],
+                "end": [75.0, 5.0]
+              }
+            ]
+          ]
+        },
+        "direction": [0.0, 0.0, 1.0], "start": {"kind": "profile"},
+        "first": {"kind": "distance", "distance": {"value": 10.0, "unit": "mm"}, "taper": {"value": 0.1, "unit": "rad"}},
+        "second": {"kind": "distance", "distance": {"value": 5.0, "unit": "mm"}},
+        "holes_taper_with_outside": true, "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-22", "name": "Open sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2"], "operation": {"kind": "sketch", "sketch": "sketch-11"}
+    },
+    {
+      "id": "step-23", "name": "A surface from one line", "suppressed": false, "rolled_back": false,
+      "uses": ["step-22"], "bodies_before": ["body-1", "body-2"], "makes": ["body-3"],
+      "operation": {
+        "kind": "extrude", "profile": {"kind": "curves", "sketch": "sketch-11", "curves": ["line-1"]},
+        "direction": [0.0, 0.0, 1.0], "start": {"kind": "profile"},
+        "first": {"kind": "distance", "distance": {"value": 10.0, "unit": "mm"}}, "solid": false,
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-24", "name": "First block sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3"], "operation": {"kind": "sketch", "sketch": "sketch-12"}
+    },
+    {
+      "id": "step-25", "name": "Second block sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3"], "operation": {"kind": "sketch", "sketch": "sketch-13"}
+    },
+    {
+      "id": "step-26", "name": "Two sketches in one step", "suppressed": false, "rolled_back": false,
+      "uses": ["step-24", "step-25"], "bodies_before": ["body-1", "body-2", "body-3"], "makes": ["body-4"],
+      "operation": {
+        "kind": "sweeps_together",
+        "sweeps": [
+          {
+            "kind": "extrude",
+            "profile": {
+              "kind": "areas", "sketch": "sketch-12",
+              "areas": [
+                {
+                  "outer": [
+                    {
+                      "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [70.0, 40.0],
+                      "end": [80.0, 40.0]
+                    },
+                    {
+                      "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [80.0, 40.0],
+                      "end": [80.0, 50.0]
+                    },
+                    {
+                      "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [80.0, 50.0],
+                      "end": [70.0, 50.0]
+                    },
+                    {
+                      "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [70.0, 50.0],
+                      "end": [70.0, 40.0]
+                    }
+                  ],
+                  "holes": []
+                }
+              ]
+            },
+            "direction": [0.0, 0.0, 1.0], "start": {"kind": "profile"},
+            "first": {"kind": "distance", "distance": {"value": 10.0, "unit": "mm"}},
+            "effect": {"result": "new_body"}
+          },
+          {
+            "kind": "extrude",
+            "profile": {
+              "kind": "areas", "sketch": "sketch-13",
+              "areas": [
+                {
+                  "outer": [
+                    {
+                      "curve": "line-1", "from": 0.0, "to": 1.0, "reversed": false, "start": [80.0, 40.0],
+                      "end": [90.0, 40.0]
+                    },
+                    {
+                      "curve": "line-2", "from": 0.0, "to": 1.0, "reversed": false, "start": [90.0, 40.0],
+                      "end": [90.0, 50.0]
+                    },
+                    {
+                      "curve": "line-3", "from": 0.0, "to": 1.0, "reversed": false, "start": [90.0, 50.0],
+                      "end": [80.0, 50.0]
+                    },
+                    {
+                      "curve": "line-4", "from": 0.0, "to": 1.0, "reversed": false, "start": [80.0, 50.0],
+                      "end": [80.0, 40.0]
+                    }
+                  ],
+                  "holes": []
+                }
+              ]
+            },
+            "direction": [0.0, 0.0, 1.0], "start": {"kind": "profile"},
+            "first": {"kind": "distance", "distance": {"value": 10.0, "unit": "mm"}},
+            "effect": {"result": "join", "bodies": {"stated": "no"}}
+          }
+        ]
+      }
+    },
+    {
+      "id": "step-27", "name": "Loose sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4"],
+      "operation": {"kind": "sketch", "sketch": "sketch-14"}
+    },
+    {
+      "id": "step-28", "name": "What it does is not stated", "suppressed": false, "rolled_back": false,
+      "uses": ["step-27"], "bodies_before": ["body-1", "body-2", "body-3", "body-4"],
+      "operation": {
+        "kind": "extrude",
+        "profile": {
+          "kind": "areas", "sketch": "sketch-14",
+          "areas": [
+            {
+              "outer": [
+                {
+                  "curve": "circle-1", "from": 0.0, "to": 6.283185307179586, "reversed": false,
+                  "start": [82.0, 45.0], "end": [82.0, 45.0]
+                }
+              ],
+              "holes": []
+            }
+          ]
+        },
+        "direction": [0.0, 0.0, 1.0], "start": {"kind": "profile"},
+        "first": {"kind": "distance", "distance": {"value": 5.0, "unit": "mm"}},
+        "effect": {"result": "not_stated", "bodies": {"stated": "no"}}
+      }
+    }
+  ],
+  "bodies": [
+    {
+      "id": "body-1", "kind": "solid", "step": "step-2",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-2", "kind": "solid", "step": "step-21",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-3", "kind": "surface", "step": "step-23",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-4", "kind": "solid", "step": "step-26",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    }
+  ]
+}

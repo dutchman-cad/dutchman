@@ -11,7 +11,10 @@
 
 mod cli;
 
-pub use cli::{run_install, run_list, run_remove, InstallArgs, ListArgs, RemoveArgs};
+pub use cli::{
+    run_info, run_install, run_list, run_remove, run_update, InfoArgs, InstallArgs, ListArgs,
+    RemoveArgs, UpdateArgs,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
@@ -20,6 +23,7 @@ use std::time::Duration;
 
 use dutchman_core::module_host::{self, ModuleInfo};
 use dutchman_core::module_package::{self, ArchiveError, PLATFORMS};
+use serde::de::{Deserialize, Deserializer, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Map, Value};
 
 /// Where the list lives. The only place the list's address is written.
@@ -42,7 +46,7 @@ pub const MAX_INDEX: u64 = 4 << 20;
 /// The most modules in the list.
 pub const MAX_ENTRIES: usize = 2000;
 /// The most bytes of one program, as for the Electronics updater.
-pub const MAX_PROGRAM: u64 = 256 << 20;
+pub const MAX_PROGRAM: u64 = module_package::MAX_PROGRAM;
 /// The most bytes of our own small files (the record, the saved copy of the list).
 const MAX_SMALL: u64 = 6 << 20;
 const MAX_RECORDS: usize = 2000;
@@ -132,13 +136,21 @@ pub struct Entry {
     pub files: BTreeMap<String, Asset>,
     /// Why the module was withdrawn, when it was.
     pub withdrawn: Option<String>,
+    /// Whether it takes an assembly. `None` when the entry does not say.
+    pub assemblies: Option<bool>,
+    /// An https page with help for the module, when the entry names one.
+    pub help: Option<String>,
 }
 
 /// The usable entries of a list, and a note for each one left out.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct List {
     pub entries: Vec<Entry>,
+    /// What to show about the entries left out: at most `MAX_NOTES`, and then how many more.
     pub notes: Vec<String>,
+    /// The note of every entry left out whose name is one a module can have, by that name. Unlike
+    /// `notes` it has no cap below the list's own, so no question about one module goes wrong.
+    pub left_out: BTreeMap<String, String>,
 }
 
 /// A list, and where it came from.
@@ -189,16 +201,167 @@ pub fn downloads_off() -> bool {
 // ---------------------------------------------------------------------------------------------
 // Reading the list
 
-/// True for text with no control characters (so no terminal escape codes) and no characters that
-/// reorder the text around them.
+/// A JSON value, and the first field that is there twice in one object anywhere inside it.
+///
+/// Programs differ on which of the two counts, so an entry with one could show a person something
+/// else than what Dutchman uses. Reading into a plain [`Value`] would hide it.
+struct Once {
+    value: Value,
+    twice: Option<String>,
+    /// For a list: `twice` of each item.
+    items: Vec<Option<String>>,
+}
+
+impl Once {
+    fn plain(value: Value) -> Self {
+        Self {
+            value,
+            twice: None,
+            items: Vec::new(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Once {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(OnceVisitor)
+    }
+}
+
+struct OnceVisitor;
+
+impl<'de> Visitor<'de> for OnceVisitor {
+    type Value = Once;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_unit<E>(self) -> Result<Once, E> {
+        Ok(Once::plain(Value::Null))
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Once, E> {
+        Ok(Once::plain(Value::from(value)))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<Once, E> {
+        Ok(Once::plain(Value::from(value)))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Once, E> {
+        Ok(Once::plain(Value::from(value)))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<Once, E> {
+        Ok(Once::plain(Value::from(value)))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Once, E> {
+        Ok(Once::plain(Value::from(value)))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Once, A::Error> {
+        let (mut values, mut items) = (Vec::new(), Vec::new());
+        while let Some(item) = seq.next_element::<Once>()? {
+            values.push(item.value);
+            items.push(item.twice);
+        }
+        Ok(Once {
+            value: Value::Array(values),
+            twice: items.iter().flatten().next().cloned(),
+            items,
+        })
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Once, A::Error> {
+        let mut fields = Map::new();
+        let mut twice = None;
+        while let Some(key) = map.next_key::<String>()? {
+            let one = map.next_value::<Once>()?;
+            twice = twice.or(one.twice);
+            if fields.insert(key.clone(), one.value).is_some() && twice.is_none() {
+                twice = Some(key);
+            }
+        }
+        Ok(Once {
+            value: Value::Object(fields),
+            twice,
+            items: Vec::new(),
+        })
+    }
+}
+
+/// The two fields of the list's file that count. Others are ignored.
+struct Index {
+    schema: Option<Value>,
+    modules: Option<Once>,
+}
+
+impl<'de> Deserialize<'de> for Index {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(IndexVisitor)
+    }
+}
+
+struct IndexVisitor;
+
+impl<'de> Visitor<'de> for IndexVisitor {
+    type Value = Index;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the list of modules")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Index, A::Error> {
+        let mut index = Index {
+            schema: None,
+            modules: None,
+        };
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "schema" if index.schema.is_none() => {
+                    index.schema = Some(map.next_value::<Once>()?.value);
+                }
+                "modules" if index.modules.is_none() => {
+                    index.modules = Some(map.next_value::<Once>()?);
+                }
+                "schema" | "modules" => {
+                    return Err(A::Error::custom("a field is there twice"));
+                }
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(index)
+    }
+}
+
+/// Whether a character can't be seen or changes how the text around it looks: control characters
+/// (so terminal escape codes), direction marks, and blanks without a width. The schema and
+/// `build-index.py` beside the list name the same ones.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{61c}'
+                | '\u{180e}'
+                | '\u{200b}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0000}'..='\u{e007f}'
+        )
+}
+
+/// True for text without a hidden character.
 fn plain(text: &str) -> bool {
-    !text.chars().any(|c| {
-        c.is_control()
-            || matches!(
-                c,
-                '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
-            )
-    })
+    !text.chars().any(hidden)
 }
 
 fn string(object: &Map<String, Value>, key: &str, max: usize) -> Result<String, String> {
@@ -213,9 +376,36 @@ fn string(object: &Map<String, Value>, key: &str, max: usize) -> Result<String, 
         return Err(format!("\"{key}\" is longer than {max} bytes"));
     }
     if !plain(text) {
-        return Err(format!("\"{key}\" holds control characters"));
+        return Err(format!(
+            "\"{key}\" holds control characters or others that can't be seen"
+        ));
     }
     Ok(text.to_owned())
+}
+
+/// Text that names something. Also without the joiners and blank letters some scripts need in
+/// running text: with one, two names that differ would look the same.
+fn label(object: &Map<String, Value>, key: &str, max: usize) -> Result<String, String> {
+    let text = string(object, key, max)?;
+    if text.contains([
+        '\u{34f}', '\u{115f}', '\u{1160}', '\u{17b4}', '\u{17b5}', '\u{200c}', '\u{200d}',
+        '\u{2800}', '\u{3164}', '\u{ffa0}',
+    ]) {
+        return Err(format!("\"{key}\" holds characters that can't be seen"));
+    }
+    Ok(text)
+}
+
+/// Whether `text` is an extension as the list writes one: lowercase and without its dot.
+fn extension_fine(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= MAX_EXTENSION
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.')
+        && !text.starts_with('.')
+        && !text.ends_with('.')
+        && !text.contains("..")
 }
 
 fn extensions(object: &Map<String, Value>, key: &str) -> Result<Vec<String>, String> {
@@ -230,15 +420,7 @@ fn extensions(object: &Map<String, Value>, key: &str) -> Result<Vec<String>, Str
         .iter()
         .map(|item| {
             let text = item.as_str().unwrap_or("");
-            let fine = !text.is_empty()
-                && text.len() <= MAX_EXTENSION
-                && text
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.')
-                && !text.starts_with('.')
-                && !text.ends_with('.')
-                && !text.contains("..");
-            if fine {
+            if extension_fine(text) {
                 Ok(text.to_owned())
             } else {
                 Err(format!("\"{key}\" holds an extension that is not allowed"))
@@ -274,6 +456,41 @@ fn repository(text: &str) -> Result<(String, String), String> {
         Ok((owner.to_owned(), repo.to_owned()))
     } else {
         Err("\"repository\" is not a GitHub owner and repository name".into())
+    }
+}
+
+/// Checks that `text` is a plain https address on a named host: no user name, port, or number for
+/// a host, and no host written in another script that could look like a known one.
+fn web_page(text: &str) -> Result<(), String> {
+    let refuse =
+        || "\"help\" must be an https address of a page, like https://example.com/help".to_owned();
+    let rest = text.strip_prefix("https://").ok_or_else(refuse)?;
+    let end = rest.find('/').unwrap_or(rest.len());
+    let (host, path) = rest.split_at_checked(end).ok_or_else(refuse)?;
+    let labels: Vec<&str> = host.split('.').collect();
+    let label_fine = |label: &&str| {
+        !label.is_empty()
+            && label.len() <= 63
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && !label.starts_with("xn--")
+    };
+    let host_fine = host.len() <= 253
+        && labels.len() >= 2
+        && labels.iter().all(label_fine)
+        && labels
+            .last()
+            .is_some_and(|last| last.starts_with(|c: char| c.is_ascii_lowercase()));
+    let path_fine = path
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"/._~%+=&?#,:;@!*()-".contains(&b));
+    if host_fine && path_fine {
+        Ok(())
+    } else {
+        Err(refuse())
     }
 }
 
@@ -361,6 +578,8 @@ fn files(
     Ok(kept)
 }
 
+/// One entry of the list. A field it does not know is ignored, so a newer list still works with an
+/// older Dutchman; a field it knows must follow the schema.
 fn parse_entry(value: &Value) -> Result<Entry, String> {
     let object = value.as_object().ok_or("it is not an object")?;
     let name = string(object, "name", MAX_NAME)?;
@@ -397,13 +616,34 @@ fn parse_entry(value: &Value) -> Result<Entry, String> {
         Some(Value::Object(withdrawn)) => Some(string(withdrawn, "reason", MAX_DESCRIPTION)?),
         Some(_) => return Err("\"withdrawn\" is not an object".into()),
     };
+    let files = match files(object, &owner, &repo) {
+        Ok(files) => files,
+        // Never installed again, and its release is often gone. Whoever has it still has to be
+        // warned, so the entry stays without its downloads.
+        Err(_) if withdrawn.is_some() => BTreeMap::new(),
+        Err(why) => return Err(why),
+    };
+    // Both came later than the rest: an entry without them says nothing about them.
+    let assemblies = match object.get("assemblies") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(takes)) => Some(*takes),
+        Some(_) => return Err("\"assemblies\" is not true or false".into()),
+    };
+    let help = match object.get("help") {
+        None | Some(Value::Null) => None,
+        Some(_) => {
+            let page = string(object, "help", MAX_URL)?;
+            web_page(&page)?;
+            Some(page)
+        }
+    };
     Ok(Entry {
-        display_name: string(object, "display_name", MAX_DISPLAY)?,
+        display_name: label(object, "display_name", MAX_DISPLAY)?,
         description: string(object, "description", MAX_DESCRIPTION)?,
-        author: string(object, "author", MAX_AUTHOR)?,
+        author: label(object, "author", MAX_AUTHOR)?,
         reads: extensions(object, "reads")?,
         writes: extensions(object, "writes")?,
-        files: files(object, &owner, &repo)?,
+        files,
         name,
         repository: repository_text,
         license,
@@ -411,25 +651,30 @@ fn parse_entry(value: &Value) -> Result<Entry, String> {
         interface,
         version,
         withdrawn,
+        assemblies,
+        help,
     })
 }
 
 /// Reads the list. The whole list is refused when it is too large or is not this schema; a faulty
 /// entry alone is left out, with a note, and the rest stays. Two entries with one name are both
-/// left out.
+/// left out, and so is an entry with a field that is there twice.
 pub fn parse(bytes: &[u8]) -> Result<List, String> {
     if bytes.len() as u64 > MAX_INDEX {
         return Err("the list is larger than 4 MiB".into());
     }
-    let value: Value =
+    let index: Index =
         serde_json::from_slice(bytes).map_err(|_| "the list could not be read".to_owned())?;
-    if value.get("schema").and_then(Value::as_str) != Some(SCHEMA) {
+    entries_of(&index)
+}
+
+/// The usable entries of a list that was read as JSON.
+fn entries_of(index: &Index) -> Result<List, String> {
+    if index.schema.as_ref().and_then(Value::as_str) != Some(SCHEMA) {
         return Err("the list is not in a form this Dutchman reads (wrong schema)".into());
     }
-    let modules = value
-        .get("modules")
-        .and_then(Value::as_array)
-        .ok_or("the list has no modules")?;
+    let read = index.modules.as_ref().ok_or("the list has no modules")?;
+    let modules = read.value.as_array().ok_or("the list has no modules")?;
     if modules.len() > MAX_ENTRIES {
         return Err(format!("the list has more than {MAX_ENTRIES} modules"));
     }
@@ -445,14 +690,17 @@ pub fn parse(bytes: &[u8]) -> Result<List, String> {
     }
     let mut list = List::default();
     let mut omitted = 0usize;
-    let mut note = |notes: &mut Vec<String>, text: String| {
-        if notes.len() < MAX_NOTES {
-            notes.push(text);
+    let mut note = |list: &mut List, name: Option<&str>, text: String| {
+        if let Some(name) = name.filter(|name| module_host::valid_name(name)) {
+            list.left_out.insert(name.to_owned(), text.clone());
+        }
+        if list.notes.len() < MAX_NOTES {
+            list.notes.push(text);
         } else {
             omitted += 1;
         }
     };
-    for (position, module) in modules.iter().enumerate() {
+    for (position, (module, twice_field)) in modules.iter().zip(&read.items).enumerate() {
         let name = module.get("name").and_then(Value::as_str);
         let label = match name {
             Some(name) if name.len() <= MAX_NAME && plain(name) => name.to_owned(),
@@ -460,14 +708,26 @@ pub fn parse(bytes: &[u8]) -> Result<List, String> {
         };
         if name.is_some_and(|name| twice.contains(name)) {
             note(
-                &mut list.notes,
+                &mut list,
+                name,
                 format!("{label} is listed more than once, so it was left out."),
+            );
+            continue;
+        }
+        if let Some(field) = twice_field {
+            note(
+                &mut list,
+                name,
+                format!(
+                    "{label} was left out: its field \"{}\" is there twice.",
+                    clean(field)
+                ),
             );
             continue;
         }
         match parse_entry(module) {
             Ok(entry) => list.entries.push(entry),
-            Err(why) => note(&mut list.notes, format!("{label} was left out: {why}.")),
+            Err(why) => note(&mut list, name, format!("{label} was left out: {why}.")),
         }
     }
     if omitted > 0 {
@@ -515,13 +775,13 @@ fn read_small(path: &Path) -> Option<Vec<u8>> {
 
 fn save_copy(cache: Option<&Path>, now: u64, index: &[u8]) {
     let Some(path) = cache else { return };
-    let Ok(index) = serde_json::from_slice::<Value>(index) else {
-        return;
-    };
-    let copy = json!({"schema": CACHE_SCHEMA, "fetched": now, "index": index});
-    let Ok(bytes) = serde_json::to_vec(&copy) else {
-        return;
-    };
+    // The list goes in as it came, and it is JSON: it was read a moment ago. Written anew from
+    // what was read, a field that is there twice would lose one, and the copy would hold an entry
+    // the list itself does not have.
+    let mut bytes =
+        format!("{{\"schema\":\"{CACHE_SCHEMA}\",\"fetched\":{now},\"index\":").into_bytes();
+    bytes.extend_from_slice(index);
+    bytes.push(b'}');
     if let Some(folder) = path.parent() {
         if std::fs::create_dir_all(folder).is_err() {
             return;
@@ -531,17 +791,22 @@ fn save_copy(cache: Option<&Path>, now: u64, index: &[u8]) {
     let _ = dutchman_core::safe_output::write_own(path, &bytes);
 }
 
+#[derive(serde::Deserialize)]
+struct SavedCopy {
+    schema: String,
+    fetched: u64,
+    index: Index,
+}
+
 /// The saved copy and its age in seconds, when there is a usable one.
 fn saved_copy(cache: Option<&Path>, now: u64) -> Option<(List, u64)> {
     let bytes = read_small(cache?)?;
-    let copy: Value = serde_json::from_slice(&bytes).ok()?;
-    if copy.get("schema").and_then(Value::as_str) != Some(CACHE_SCHEMA) {
+    let copy: SavedCopy = serde_json::from_slice(&bytes).ok()?;
+    if copy.schema != CACHE_SCHEMA {
         return None;
     }
-    let fetched = copy.get("fetched").and_then(Value::as_u64)?;
-    let index = serde_json::to_vec(copy.get("index")?).ok()?;
-    let list = parse(&index).ok()?;
-    Some((list, now.saturating_sub(fetched)))
+    let list = entries_of(&copy.index).ok()?;
+    Some((list, now.saturating_sub(copy.fetched)))
 }
 
 fn fresh_copy(world: &dyn World) -> Result<(Vec<u8>, List), String> {
@@ -609,6 +874,8 @@ fn http_get(url: &str, limit: u64, out: &mut dyn Write) -> Result<(), String> {
     };
     for _ in 0..6 {
         let allowed = current.scheme() == "https"
+            && current.port().is_none()
+            && current.username().is_empty()
             && current.host_str().is_some_and(|host| HOSTS.contains(&host));
         if !allowed {
             return Err("the address is not one of GitHub's".into());
@@ -661,6 +928,10 @@ pub struct Seen {
     pub path: PathBuf,
     /// Why its version is not known, when it is not.
     pub problem: Option<String>,
+    /// The extensions it reads and writes, as recorded when we installed it. `None` when the
+    /// program is not ours, changed since, or the record did not keep them.
+    pub reads: Option<Vec<String>>,
+    pub writes: Option<Vec<String>>,
 }
 
 /// The modules in `folder`, without starting any: what we recorded when we installed one, as long
@@ -671,26 +942,33 @@ pub fn found_in(folder: &Path) -> Vec<Seen> {
         .into_iter()
         .map(|(name, path)| {
             let record = records.iter().find(|record| record.name == name);
-            let same = record.is_some_and(|record| {
-                module_package::sha256_file(&path, MAX_PROGRAM)
-                    .is_ok_and(|(hash, _)| hash == record.sha256)
-            });
+            let hash = record.map(|_| module_package::sha256_file(&path, MAX_PROGRAM));
+            let unreadable = matches!(hash, Some(Err(_)));
+            let same = record.is_some_and(
+                |record| matches!(&hash, Some(Ok((hash, _))) if *hash == record.sha256),
+            );
             let version = record
                 .filter(|_| same)
                 .and_then(|record| semver::Version::parse(&record.version).ok());
             let problem = match (record, same) {
                 (None, _) => Some("we did not install it, so we do not know its version"),
+                (Some(_), false) if unreadable => {
+                    Some("we could not check its program, so we do not know its version")
+                }
                 (Some(_), false) => {
                     Some("it changed since we installed it, so we do not know its version")
                 }
                 (Some(_), true) if version.is_none() => Some("its version was not recorded"),
                 (Some(_), true) => None,
             };
+            let kept = record.filter(|_| same);
             Seen {
                 name,
                 version,
                 path,
                 problem: problem.map(str::to_owned),
+                reads: kept.and_then(|record| record.reads.clone()),
+                writes: kept.and_then(|record| record.writes.clone()),
             }
         })
         .collect()
@@ -732,9 +1010,43 @@ pub struct Overview {
     pub warnings: Vec<Warning>,
 }
 
+/// Whether a listed module can run on this computer, and what is missing when it can't.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunsHere {
+    Yes,
+    /// It is made for a module interface this Dutchman does not use.
+    OtherInterface,
+    /// It has no download for this computer.
+    NoDownload,
+    /// No module has a download for this kind of computer.
+    UnknownComputer,
+}
+
+impl RunsHere {
+    /// The word `--json` uses.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Yes => "yes",
+            Self::OtherInterface => "other_interface",
+            Self::NoDownload => "no_download",
+            Self::UnknownComputer => "unknown_computer",
+        }
+    }
+}
+
+fn runs_here(entry: &Entry, platform: Option<&str>) -> RunsHere {
+    if entry.interface != dutchman_core::module::INTERFACE {
+        return RunsHere::OtherInterface;
+    }
+    match platform {
+        None => RunsHere::UnknownComputer,
+        Some(platform) if entry.files.contains_key(platform) => RunsHere::Yes,
+        Some(_) => RunsHere::NoDownload,
+    }
+}
+
 fn supported(entry: &Entry, platform: Option<&str>) -> bool {
-    entry.interface == dutchman_core::module::INTERFACE
-        && platform.is_some_and(|platform| entry.files.contains_key(platform))
+    runs_here(entry, platform) == RunsHere::Yes
 }
 
 /// Puts the list beside what is installed.
@@ -784,6 +1096,372 @@ pub fn overview(list: &List, found: &[Seen], platform: Option<&str>) -> Overview
 }
 
 // ---------------------------------------------------------------------------------------------
+// Searching the list
+
+/// Whether `entry` matches what was typed: every word of `query` is in the name, display name,
+/// author, description, or an extension it reads or writes (with or without its dot). An empty
+/// query matches everything. The same rule as the search box in the desktop app.
+pub fn matches(entry: &Entry, query: &str) -> bool {
+    let mut hay = String::new();
+    for text in [
+        &entry.name,
+        &entry.display_name,
+        &entry.author,
+        &entry.description,
+    ] {
+        hay.push_str(&text.to_lowercase());
+        hay.push('\n');
+    }
+    for extension in entry.reads.iter().chain(&entry.writes) {
+        hay.push_str(&format!("{extension}\n.{extension}\n"));
+    }
+    query
+        .split_whitespace()
+        .all(|word| hay.contains(&word.to_lowercase()))
+}
+
+/// Which modules `dutchman module list` shows. Everything, when nothing is set.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filter {
+    /// The words of a search, as typed.
+    pub words: String,
+    /// An extension the module reads, as the list writes it: lowercase, without the dot.
+    pub reads: Option<String>,
+    /// An extension the module writes.
+    pub writes: Option<String>,
+}
+
+impl Filter {
+    /// A filter from what was typed. An extension may have its dot and capital letters; one that
+    /// no entry could name is an error, not an empty answer.
+    pub fn new(
+        words: &[String],
+        reads: Option<&str>,
+        writes: Option<&str>,
+    ) -> Result<Self, String> {
+        let one = |typed: Option<&str>, option: &str| {
+            typed
+                .map(|typed| {
+                    let text = typed.trim();
+                    let text = text.strip_prefix('.').unwrap_or(text).to_ascii_lowercase();
+                    if extension_fine(&text) {
+                        Ok(text)
+                    } else {
+                        Err(format!(
+                            "\"{}\" is not a file extension. Give {option} one like step or .step.",
+                            clean(typed)
+                        ))
+                    }
+                })
+                .transpose()
+        };
+        Ok(Self {
+            words: words.join(" ").trim().to_owned(),
+            reads: one(reads, "--reads")?,
+            writes: one(writes, "--writes")?,
+        })
+    }
+
+    /// Whether it leaves nothing out.
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty() && self.reads.is_none() && self.writes.is_none()
+    }
+
+    fn keeps(&self, entry: &Entry) -> bool {
+        let has =
+            |want: Option<&String>, list: &[String]| want.is_none_or(|want| list.contains(want));
+        matches(entry, &self.words)
+            && has(self.reads.as_ref(), &entry.reads)
+            && has(self.writes.as_ref(), &entry.writes)
+    }
+
+    /// For a program that is not on the list, as in the desktop app: what was typed is in its
+    /// name. Its file types count only when we recorded them; it stays when they are not known.
+    fn keeps_unlisted(&self, one: &Unlisted, found: &[Seen]) -> bool {
+        let seen = found.iter().find(|seen| seen.name == one.name);
+        let has = |want: Option<&String>, list: Option<&Vec<String>>| match (want, list) {
+            (Some(want), Some(list)) => list.contains(want),
+            _ => true,
+        };
+        one.name.contains(&self.words.to_lowercase())
+            && has(
+                self.reads.as_ref(),
+                seen.and_then(|seen| seen.reads.as_ref()),
+            )
+            && has(
+                self.writes.as_ref(),
+                seen.and_then(|seen| seen.writes.as_ref()),
+            )
+    }
+
+    /// Leaves in `view` only what matches. The warnings about withdrawn modules always stay.
+    pub fn narrow(&self, view: &mut Overview, found: &[Seen]) {
+        if self.is_empty() {
+            return;
+        }
+        view.rows.retain(|row| self.keeps(&row.entry));
+        view.unlisted.retain(|one| self.keeps_unlisted(one, found));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// One module
+
+/// The installed program of one module.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Have {
+    pub version: Option<semver::Version>,
+    pub path: PathBuf,
+    /// Why its version is not known, when it is not.
+    pub problem: Option<String>,
+    /// Where it came from, who made it, and when we installed it, as recorded then. `None` when
+    /// the program is not the one we installed, or the record did not keep it.
+    pub repository: Option<String>,
+    pub author: Option<String>,
+    pub time: Option<String>,
+}
+
+/// What a person can do next about one module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    Install,
+    Update,
+    /// A newer version is listed under another repository or author than the one we installed, so
+    /// `update` asks about it apart.
+    UpdateChanged,
+    /// The listed version, or a newer one, is installed.
+    Current,
+    /// A program of this name is there that we did not install, or that changed since.
+    Replace,
+    /// The list withdrew it, and it is installed.
+    Remove,
+    /// The list withdrew a module of this name, and a program is there that we did not install, or
+    /// that changed since.
+    RemoveOther,
+    /// The list withdrew it, and it is not installed.
+    Withdrawn,
+    OtherInterface,
+    NoDownload,
+    UnknownComputer,
+    /// It is installed, and the list has no usable entry for it.
+    NotListed,
+    /// It is installed, and there is no list to look in.
+    NoList,
+}
+
+impl Next {
+    /// The word `--json` uses.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Install => "install",
+            Self::Update => "update",
+            Self::UpdateChanged => "update_changed",
+            Self::Current => "current",
+            Self::Replace => "replace",
+            Self::Remove => "remove",
+            Self::RemoveOther => "remove_other",
+            Self::Withdrawn => "withdrawn",
+            Self::OtherInterface => "other_interface",
+            Self::NoDownload => "no_download",
+            Self::UnknownComputer => "unknown_computer",
+            Self::NotListed => "not_listed",
+            Self::NoList => "no_list",
+        }
+    }
+
+    /// The command that does it, when there is one.
+    pub fn command(self, name: &str) -> Option<String> {
+        match self {
+            Self::Install => Some(format!("dutchman module install {name}")),
+            Self::Update | Self::UpdateChanged => Some(format!("dutchman module update {name}")),
+            Self::Replace => Some(format!("dutchman module install {name} --force")),
+            Self::Remove => Some(format!("dutchman module remove {name}")),
+            Self::RemoveOther => Some(format!("dutchman module remove {name} --force")),
+            Self::Current
+            | Self::Withdrawn
+            | Self::OtherInterface
+            | Self::NoDownload
+            | Self::UnknownComputer
+            | Self::NotListed
+            | Self::NoList => None,
+        }
+    }
+}
+
+/// What `dutchman module info` shows: all the list says about one module, and how it stands on
+/// this computer. At least one of `entry` and `installed` is there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Details {
+    pub name: String,
+    pub entry: Option<Entry>,
+    /// Why the list's entry for it was left out, when it was.
+    pub note: Option<String>,
+    /// `None` when the list has no usable entry.
+    pub runs_here: Option<RunsHere>,
+    pub installed: Option<Have>,
+    pub next: Next,
+    /// Other names on the list, or of Dutchman's own programs, that look like this one.
+    pub look_alikes: Vec<String>,
+}
+
+/// What a name looks like at a glance: `widget` and `w1dget` look the same. `build-index.py`
+/// refuses two such names on the list by the same rule.
+fn look(name: &str) -> String {
+    name.replace('-', "")
+        .replace('0', "o")
+        .replace(['1', 'i'], "l")
+        .replace("rn", "m")
+        .replace("vv", "w")
+}
+
+/// The other names on the list, and of Dutchman's own programs, that can be mistaken for `name`.
+pub fn look_alikes(list: &List, name: &str) -> Vec<String> {
+    let seen = look(name);
+    let others: BTreeSet<&str> = list
+        .entries
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .chain(RESERVED)
+        .filter(|other| *other != name && look(other) == seen)
+        .collect();
+    others.into_iter().map(str::to_owned).collect()
+}
+
+/// What to say about a module whose entry was left out: that it is there, and why we don't use it.
+fn left_out_words(name: &str, note: &str) -> String {
+    format!("We cannot use what the list says about {name}. {note}")
+}
+
+fn next_step(entry: Option<&Entry>, installed: Option<&Have>, here: Option<RunsHere>) -> Next {
+    let (Some(entry), Some(here)) = (entry, here) else {
+        return Next::NotListed;
+    };
+    if entry.withdrawn.is_some() {
+        return match installed {
+            None => Next::Withdrawn,
+            // `remove` takes out only the very program we installed without `--force`.
+            Some(have) if have.version.is_none() => Next::RemoveOther,
+            Some(_) => Next::Remove,
+        };
+    }
+    if installed
+        .and_then(|have| have.version.as_ref())
+        .is_some_and(|have| *have >= entry.version)
+    {
+        return Next::Current;
+    }
+    match here {
+        RunsHere::OtherInterface => return Next::OtherInterface,
+        RunsHere::NoDownload => return Next::NoDownload,
+        RunsHere::UnknownComputer => return Next::UnknownComputer,
+        RunsHere::Yes => {}
+    }
+    match installed {
+        None => Next::Install,
+        Some(have) if have.version.is_none() => Next::Replace,
+        Some(have) => {
+            let other = |old: Option<&String>, new: &str| old.is_some_and(|old| old != new);
+            if other(have.repository.as_ref(), &entry.repository)
+                || other(have.author.as_ref(), &entry.author)
+            {
+                Next::UpdateChanged
+            } else {
+                Next::Update
+            }
+        }
+    }
+}
+
+/// The program of the module `name` in `folder`, and what we recorded of it. Starts nothing.
+fn have(folder: &Path, name: &str) -> Option<Have> {
+    let seen = found_in(folder).into_iter().find(|one| one.name == name)?;
+    // `found_in` knows a version only of the very program we recorded.
+    let record = seen.version.as_ref().and_then(|_| {
+        read_records(folder)
+            .into_iter()
+            .find(|record| record.name == name)
+    });
+    let (repository, author, time) = record.map_or((None, None, None), |record| {
+        (Some(record.repository), record.author, Some(record.time))
+    });
+    Some(Have {
+        version: seen.version,
+        path: seen.path,
+        problem: seen.problem,
+        repository,
+        author,
+        time,
+    })
+}
+
+/// What this computer alone says about the module `name`, for when there is no list. `None` when
+/// it is not installed.
+pub fn details_without_list(name: &str, folder: Option<&Path>) -> Option<Details> {
+    // The Electronics module is not one of the list's, with or without it.
+    if name == "electronics" {
+        return None;
+    }
+    Some(Details {
+        name: name.to_owned(),
+        entry: None,
+        note: None,
+        runs_here: None,
+        installed: Some(have(folder?, name)?),
+        next: Next::NoList,
+        look_alikes: Vec::new(),
+    })
+}
+
+/// Everything about the module `name`: its entry, whether it runs here, what of it is in
+/// `folder`, and what to do next. Starts no program and changes nothing. An error when neither
+/// the list nor the folder has it.
+pub fn details(
+    list: &List,
+    name: &str,
+    folder: Option<&Path>,
+    platform: Option<&str>,
+) -> Result<Details, String> {
+    if name == "electronics" {
+        return Err(
+            "The Electronics module is not on this list. It has its own updater: use Check for update in Settings."
+                .into(),
+        );
+    }
+    if !module_host::valid_name(name) {
+        return Err(format!(
+            "\"{}\" is not a name a module can have. Run `dutchman module list` to see the names.",
+            clean(name)
+        ));
+    }
+    let entry = list
+        .entries
+        .iter()
+        .find(|entry| entry.name == name)
+        .cloned();
+    let note = list.left_out.get(name).cloned();
+    let installed = folder.and_then(|folder| have(folder, name));
+    if entry.is_none() && installed.is_none() {
+        return Err(match note {
+            Some(note) => left_out_words(name, &note),
+            None => format!(
+                "\"{name}\" is not on the list, and it is not installed. Run `dutchman module list` to see what is."
+            ),
+        });
+    }
+    let runs_here = entry.as_ref().map(|entry| runs_here(entry, platform));
+    let next = next_step(entry.as_ref(), installed.as_ref(), runs_here);
+    Ok(Details {
+        name: name.to_owned(),
+        entry,
+        note,
+        runs_here,
+        installed,
+        next,
+        look_alikes: look_alikes(list, name),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
 // The record of what we installed
 
 /// One module we installed.
@@ -794,8 +1472,15 @@ pub struct Record {
     /// The SHA-256 of the installed program.
     pub sha256: String,
     pub repository: String,
+    /// Who the list said made it. `None` for a record made before this was kept.
+    pub author: Option<String>,
     /// When, as `YYYY-MM-DDTHH:MM:SSZ`.
     pub time: String,
+    /// The extensions the list said it reads. `None` for a record made before this was kept,
+    /// when they are not known; `Some` of an empty list when it reads none.
+    pub reads: Option<Vec<String>>,
+    /// The extensions the list said it writes, with the same two meanings of `None` and empty.
+    pub writes: Option<Vec<String>>,
 }
 
 /// The program's file name for this computer.
@@ -833,7 +1518,14 @@ pub fn read_records(folder: &Path) -> Vec<Record> {
                         version: text(item, "version")?,
                         sha256: text(item, "sha256")?,
                         repository: text(item, "repository")?,
+                        author: text(item, "author"),
                         time: text(item, "time")?,
+                        reads: item
+                            .as_object()
+                            .and_then(|object| extensions(object, "reads").ok()),
+                        writes: item
+                            .as_object()
+                            .and_then(|object| extensions(object, "writes").ok()),
                     })
                 })
                 .collect()
@@ -850,7 +1542,10 @@ fn write_records(folder: &Path, records: &[Record]) -> Result<(), String> {
                 "version": record.version,
                 "sha256": record.sha256,
                 "repository": record.repository,
+                "author": record.author,
                 "time": record.time,
+                "reads": record.reads,
+                "writes": record.writes,
             })
         })
         .collect();
@@ -942,6 +1637,18 @@ pub struct Plan {
     pub replaces: Option<String>,
     /// It replaces a program we did not install (only with `force`).
     pub replaces_other: bool,
+    /// Who stands behind the module now, when that is not who did when we installed it.
+    pub changed: Option<Changed>,
+    /// Other names that look like this one (see [`look_alikes`]).
+    pub look_alikes: Vec<String>,
+}
+
+/// What differs between the module we installed and the one the list offers now. Each field is
+/// the old value, when it differs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    pub repository: Option<String>,
+    pub author: Option<String>,
 }
 
 /// The answer to "can I install this?"
@@ -977,8 +1684,11 @@ pub fn prepare(
         .entries
         .iter()
         .find(|entry| entry.name == name)
-        .ok_or_else(|| {
-            format!("\"{name}\" is not on the list. Run `dutchman module list` to see what is.")
+        .ok_or_else(|| match list.left_out.get(name) {
+            Some(note) => left_out_words(name, note),
+            None => {
+                format!("\"{name}\" is not on the list. Run `dutchman module list` to see what is.")
+            }
         })?;
     if let Some(reason) = &entry.withdrawn {
         return Err(format!(
@@ -999,6 +1709,7 @@ pub fn prepare(
     let target = folder.join(program_file(name));
     let mut replaces = None;
     let mut replaces_other = false;
+    let mut changed = None;
     match std::fs::symlink_metadata(&target) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(format!(
@@ -1026,6 +1737,16 @@ pub fn prepare(
                             listed: entry.version.to_string(),
                         });
                     }
+                    // An author we did not record is not known to have changed.
+                    let repository =
+                        (record.repository != entry.repository).then(|| record.repository.clone());
+                    let author = record
+                        .author
+                        .clone()
+                        .filter(|author| *author != entry.author);
+                    if repository.is_some() || author.is_some() {
+                        changed = Some(Changed { repository, author });
+                    }
                     replaces = Some(record.version);
                 }
                 None if force => replaces_other = true,
@@ -1046,7 +1767,115 @@ pub fn prepare(
         target,
         replaces,
         replaces_other,
+        changed,
+        look_alikes: look_alikes(list, &entry.name),
     })))
+}
+
+/// What `dutchman module update` will try, from the list and what is installed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdatePlan {
+    /// Modules we installed, unchanged since, with a newer version listed.
+    pub ready: Vec<Plan>,
+    /// Installed modules the list has withdrawn, and why. Never updated.
+    pub withdrawn: Vec<Warning>,
+    /// A module that cannot be updated, and why.
+    pub problems: Vec<Warning>,
+    /// Modules we installed whose entry was left out of the list, and why, when nothing was
+    /// named: whether there is a newer version is not known.
+    pub left_out: Vec<Warning>,
+}
+
+/// Which modules to update: the `names`, or, when there are none, every installed module that
+/// has a newer version listed. Reads the modules folder; changes nothing. A program we did not
+/// install, or that changed since, is left alone.
+pub fn plan_update(
+    list: &List,
+    names: &[String],
+    folder: &Path,
+    platform: Option<&str>,
+) -> UpdatePlan {
+    let found = found_in(folder);
+    let asked = !names.is_empty();
+    let wanted: Vec<String> = if asked {
+        let mut seen = BTreeSet::new();
+        names
+            .iter()
+            .filter(|name| seen.insert((*name).clone()))
+            .cloned()
+            .collect()
+    } else {
+        found.iter().map(|one| one.name.clone()).collect()
+    };
+    let mut plan = UpdatePlan::default();
+    for name in wanted {
+        let shown = clean(&name);
+        let problem = |plan: &mut UpdatePlan, reason: String| {
+            plan.problems.push(Warning {
+                name: shown.clone(),
+                reason,
+            });
+        };
+        if name == "electronics" {
+            if asked {
+                problem(
+                    &mut plan,
+                    "The Electronics module has its own updater: use Check for update in Settings."
+                        .into(),
+                );
+            }
+            continue;
+        }
+        let Some(seen) = found.iter().find(|one| one.name == name) else {
+            if asked {
+                problem(&mut plan, format!("{shown} is not installed."));
+            }
+            continue;
+        };
+        let Some(entry) = list.entries.iter().find(|entry| entry.name == name) else {
+            match list.left_out.get(&name) {
+                Some(note) if asked => problem(&mut plan, left_out_words(&shown, note)),
+                Some(note) if seen.version.is_some() => plan.left_out.push(Warning {
+                    name: name.clone(),
+                    reason: note.clone(),
+                }),
+                None if asked => problem(&mut plan, format!("{shown} is not on the list.")),
+                _ => {}
+            }
+            continue;
+        };
+        if let Some(reason) = &entry.withdrawn {
+            plan.withdrawn.push(Warning {
+                name: name.clone(),
+                reason: reason.clone(),
+            });
+            continue;
+        }
+        let Some(have) = &seen.version else {
+            if asked {
+                let why = seen
+                    .problem
+                    .as_deref()
+                    .unwrap_or("its version is not known");
+                problem(
+                    &mut plan,
+                    format!(
+                        "We left {shown} alone: {why}. To replace it anyway, run `dutchman module install {shown} --force`."
+                    ),
+                );
+            }
+            continue;
+        };
+        let newer = *have < entry.version;
+        match prepare(list, &name, folder, platform, false) {
+            Ok(Prepared::Ready(ready)) => plan.ready.push(*ready),
+            Ok(Prepared::Current { .. }) => {}
+            // Only a module with something newer listed is worth a word when nothing was named.
+            Err(why) if asked || newer => problem(&mut plan, why),
+            Err(_) => {}
+        }
+    }
+    plan
 }
 
 /// What an install did.
@@ -1058,6 +1887,41 @@ pub struct Installed {
     /// False when the program is in place but the record of it could not be saved (so removing
     /// it later needs `--force`).
     pub recorded: bool,
+    /// What the program says about itself where the list says something else.
+    pub differs: Differs,
+}
+
+/// Where a program's own `info` is not what the list says of it. Each field is what the program
+/// says, when it differs. None of it stops an install: the record keeps what the list said.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Differs {
+    pub reads: Option<Vec<String>>,
+    pub writes: Option<Vec<String>>,
+    /// Only when the list says whether it takes an assembly.
+    pub assemblies: Option<bool>,
+}
+
+impl Differs {
+    fn between(entry: &Entry, info: &ModuleInfo) -> Self {
+        // The order and a repeated extension mean nothing.
+        let other = |listed: &[String], said: &[String]| {
+            let listed: BTreeSet<&String> = listed.iter().collect();
+            (listed != said.iter().collect::<BTreeSet<&String>>()).then(|| said.to_vec())
+        };
+        Self {
+            reads: other(&entry.reads, &info.reads),
+            writes: other(&entry.writes, &info.writes),
+            assemblies: entry
+                .assemblies
+                .filter(|listed| *listed != info.assemblies)
+                .map(|_| info.assemblies),
+        }
+    }
+
+    /// Whether the program says just what the list says.
+    pub fn is_empty(&self) -> bool {
+        self.reads.is_none() && self.writes.is_none() && self.assemblies.is_none()
+    }
 }
 
 /// The names of our temporary folder and file in the modules folder.
@@ -1104,11 +1968,11 @@ pub fn install(world: &dyn World, plan: &Plan, folder: &Path) -> Result<Installe
         .prefix(DOWNLOAD_PREFIX)
         .tempdir_in(folder)
         .map_err(|error| format!("The download could not be prepared: {error}"))?;
-    let download = stage.path().join("download");
-    let mut file = std::fs::File::create(&download)
+    let mut file = tempfile::NamedTempFile::new_in(stage.path())
         .map_err(|error| format!("The download could not be prepared: {error}"))?;
     let got = world.get(&plan.asset.url, plan.asset.size, &mut file);
-    drop(file);
+    // Closed here, so that it can be opened again on Windows.
+    let download = file.into_temp_path();
     got.map_err(|why| format!("The download failed: {why}."))?;
 
     // Checked before anything is unpacked or run.
@@ -1198,27 +2062,47 @@ pub fn install(world: &dyn World, plan: &Plan, folder: &Path) -> Result<Installe
     }
     // The person may have taken a while to answer, and the download takes time too: look again.
     still_replaceable(plan, folder)?;
-    unpacked
-        .persist(&plan.target)
-        .map_err(|error| format!("The module could not be put in place: {}", error.error))?;
-
-    let mut records: Vec<Record> = read_records(folder)
-        .into_iter()
+    let old_records = read_records(folder);
+    let mut records: Vec<Record> = old_records
+        .iter()
         .filter(|record| record.name != *name)
+        .cloned()
         .collect();
     records.push(Record {
         name: name.clone(),
         version: plan.entry.version.to_string(),
         sha256: program_hash,
         repository: plan.entry.repository.clone(),
+        author: Some(plan.entry.author.clone()),
         time: iso_time(world.now()),
+        reads: Some(plan.entry.reads.clone()),
+        writes: Some(plan.entry.writes.clone()),
     });
-    let recorded = write_records(folder, &records).is_ok();
+    // Replacing a program we installed: the record goes first, so a record that cannot be saved
+    // leaves the old program and its true record. If the program then cannot be put in place,
+    // the old record goes back.
+    let replacing = plan.replaces.is_some();
+    if replacing {
+        write_records(folder, &records).map_err(|why| {
+            format!("We could not save our record of the new version ({why}), so the old version stays.")
+        })?;
+    }
+    if let Err(error) = unpacked.persist(&plan.target) {
+        if replacing {
+            let _ = write_records(folder, &old_records);
+        }
+        return Err(format!(
+            "The module could not be put in place: {}",
+            error.error
+        ));
+    }
+    let recorded = replacing || write_records(folder, &records).is_ok();
     Ok(Installed {
         name: name.clone(),
         version: plan.entry.version.to_string(),
         path: plan.target.clone(),
         recorded,
+        differs: Differs::between(&plan.entry, &info),
     })
 }
 
@@ -1323,7 +2207,7 @@ pub fn reason(message: &str) -> Option<Reason> {
 /// Text from a program we did not write, made safe to print.
 pub fn clean(text: &str) -> String {
     text.chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !hidden(*c))
         .take(MAX_NAME)
         .collect()
 }

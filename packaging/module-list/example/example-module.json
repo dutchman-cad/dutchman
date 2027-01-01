@@ -8,6 +8,8 @@
   "standing": "unverified",
   "reads": ["exa"],
   "writes": ["step"],
+  "assemblies": false,
+  "help": "https://github.com/example-owner/dutchman-example-module#readme",
   "interface": 1,
   "version": "1.0.0",
   "files": {

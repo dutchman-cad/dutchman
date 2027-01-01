@@ -42,6 +42,8 @@ crates/dutchman/src/from_solidcraft.rs	1	forgets its own link-locations entry fo
 crates/dutchman/src/investigate.rs	2	the investigation folder Dutchman made, private to it
 crates/dutchman/src/investigate/compare.rs	4	the investigation folder Dutchman made, private to it
 crates/dutchman/src/module_list.rs	4	a module program downloaded and installed into the per-user modules folder (staged, checked, then renamed over the old one), and removal of a program Dutchman installed itself, and of its own temporary files a stopped install left there
+crates/dutchman/src/modules/assembly.rs	1	a part folder this export just made, removed again when that part can't be handed over
+crates/dutchman/src/modules/many.rs	1	a finished export folder moved from its temporary name to an output path that was checked to be free
 crates/dutchman/src/onshape/auth.rs	3	Onshape bundle cache and credentials Dutchman owns
 crates/dutchman/src/onshape/export.rs	1	Onshape bundle cache and credentials Dutchman owns
 crates/dutchman/src/onshape/mod.rs	4	Onshape bundle cache and credentials Dutchman owns, and the STEP it extracts beside a bundle Dutchman fetched (written atomically, never replacing an existing file)
@@ -49,7 +51,9 @@ crates/dutchman/src/onshape/oauth.rs	1	Onshape credentials Dutchman owns
 crates/dutchman/src/onshape/store.rs	5	Onshape bundle cache and credentials Dutchman owns
 crates/dutchman/src/report_send.rs	1	private local report copy (exclusive create)
 crates/dutchman/src/repro.rs	4	a new reproduction kit folder (exclusive create)
-crates/dutchman/src/share_scratch.rs	1	scratch folder Dutchman made
+crates/dutchman/src/share_scratch.rs	3	scratch folders Dutchman made, removed when they are no longer used and before an early exit
 crates/dutchman/src/sync_state.rs	1	the Sync settings file Dutchman owns, written atomically (temp file renamed over it)
 crates/dutchman/src/watch.rs	6	watch publishes only through its ownership ledger of files it wrote itself (audit: move onto safe_output)
 crates/dutchman/src/worker.rs	1	a private temporary copy of an archive the converter reads
+crates/dutchman-core/src/module_check.rs	8	the built-in samples and their copies, in a temporary folder Dutchman made
+crates/dutchman-core/src/module_folder.rs	2	removal of the temporary folder Dutchman made for a module to work in, and deep folders moved up inside it so that they can be removed

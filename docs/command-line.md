@@ -156,6 +156,7 @@ CAD extension selects conversion.
 | `--quiet`, `-q` | Hide conversion progress and the volunteer invitation. |
 | `--verbose` | Print every loss, each note in full. Without it, a file with more than 12 losses is summarized by component (below), repeated notes of the same kind are grouped with a count, and long notes are cut to their first sentence. The JSON report always has them all in full. |
 | `--part N`, `--with-children` | Convert only part N, as `dutchman diagnose` numbers it (with the parts inside it, for a sub-assembly). Part N alone returns exit code 0 even when other parts of the assembly are missing. See [Find what breaks in a large private file](diagnose.md). |
+| `--with MODULE` | Read the file with a community module you name: its name, or the path to its program. The module must list the file's extension. In a folder, the module reads only the files whose type Dutchman does not read itself. Not with `--part` or `--to dxf`, and `convert-all` does not take it. A module never reads a file unless you name it; for a file of a type Dutchman does not know, the error names an installed module that is known to read it. See [Reading with a community module](modules.md#reading-with-a-community-module). |
 | `--log FILE` | Also write the whole text report, every loss in full, grouped by component, to `FILE`. |
 
 History checks remain enabled by default. After reading, Dutchman estimates the extra
@@ -421,6 +422,8 @@ the report explains the numbered name. Inputs in different output subfolders sta
 `convert-all` converts every file named, and every file Dutchman knows inside the folders
 named (with their subfolders; symbolic links are not followed). The designs go to
 `--out-dir` when supplied, otherwise a new folder beside the first input, keeping the folder layout. A file that fails does not stop the others.
+A folder that Dutchman may not read, or that is more than 32 folders deep, is named at the end of
+the report, because designs in it are missing from the run.
 
 When explicitly named files share an output name, the first keeps that name and
 later inputs get `-2`, `-3`, and so on before the extension. For example,
@@ -544,7 +547,8 @@ Every conversion that writes a design also writes `<output stem>.link.json` besi
 (`part.sc` gets `part.link.json`). The record says which source file the design came from and
 which bytes of it, so a later run can tell that the source changed, and so SolidCraft can find
 the source again. [`dutchman sync`](keep-up-to-date.md) reads it to re-convert changed sources
-in place.
+in place. A conversion with `--with MODULE` writes no record: the record has no place for the module
+yet, and `sync` would read the source without it.
 
 ```json
 {
@@ -737,11 +741,18 @@ For people who write [modules that write](modules.md#modules-that-write) another
 dutchman module export part.FCStd --out handover
 dutchman module write part.FCStd --with workpiece
 dutchman module write part.FCStd --with ./target/debug/dutchman-workpiece --out part.wpc --force --json
+dutchman module write designs more/part.ipt --with workpiece --out-dir written
+dutchman module export designs --out-dir handovers
 ```
 
 `module export FILE --out DIR` writes the folder a module receives: `manifest.json`,
 `history.json`, and `shape.step` (see [The history a module gets](module-history.md)). The folder
-must be empty or not exist yet. Assemblies and OpenSCAD scripts are not supported yet.
+must be empty or not exist yet. An assembly gets a folder per part (see [What a module gets for an
+assembly](module-assembly.md)). OpenSCAD scripts are not supported yet.
+
+With `--step-shapes`, it also writes the shape after each step, where the file stores it, as
+`shapes/<number>.step`. A step without one says why (see [The shape after each
+step](module-history.md#the-shape-after-each-step)). `module write` does this when the module asks for it.
 
 `module write FILE --with NAME_OR_PATH` exports the design into a temporary folder, runs the module,
 and puts the file it wrote beside the input, named like the input with the module's extension. It
@@ -752,11 +763,70 @@ more").
 | Option | Meaning |
 |---|---|
 | `--with NAME_OR_PATH` | The module: its name, looked up in your modules folder, beside Dutchman, and on `PATH`; or the path to its program (anything with a `/` or `\` in it). Required. |
-| `--out FILE` | The file to write. Needed when the module writes more than one kind of file, and its extension must be one the module writes. |
+| `--out FILE` | The file to write. Needed when the module writes more than one kind of file, and its extension must be one the module writes. For `module export`, the folder to write. For one file only. |
+| `--out-dir DIR` | Do several files and folders in one run, and put the results in DIR. See below. |
+| `--extension EXT` | With `--out-dir`: the kind of file to write. Needed when the module writes more than one kind. |
 | `--force` | Replace the file when it is already there. Without it, nothing that exists is replaced. |
-| `--json` | Print one `dutchman.module-write/1` object instead of text, also when it fails. See [the JSON reference](json.md#modules-that-write-dutchmanmodule-write1). |
+| `--json` | Print one `dutchman.module-write/1` object instead of text, also when it fails. See [the JSON reference](json.md#modules-that-write-dutchmanmodule-write1). With `--out-dir`, print one [`dutchman.module-many/1`](json.md#a-module-run-over-many-files-dutchmanmodule-many1) object for the whole run. |
 
 When anything fails, the output file is as it was and nothing is left behind.
+
+### Several files and folders
+
+With `--out-dir DIR`, both commands take any number of files and folders. Folders are searched with
+their subfolders (symbolic links are not followed), and DIR keeps their structure:
+`designs/gears/hub.ipt` becomes `DIR/gears/hub.wpc`. A file named by itself goes to the top of DIR.
+`module export` makes a folder for each file, with the file's whole name: `DIR/gears/hub.ipt/`.
+The files are done one after the other, and one that fails does not stop the rest.
+
+Before the first file is started, the command names:
+
+- **files that would write to the same place** (names are compared without case), or one of them
+  where the other needs a folder. None of them is started, and they count as failed. Do them in
+  separate runs;
+- **files whose result is there already.** They are skipped. `module write --force` replaces them,
+  but never a design of the same run. `module export` never replaces a folder that holds something;
+- **files that no reader knows.** They are skipped in a folder, and count as failed when you name
+  them. After the first 20, the text only counts them; `--verbose` and `--json` name them all;
+- **STEP files beside a design of the same name**, for `module write`. The design is used, and the
+  STEP file is skipped. To use the STEP file instead, name it. `module export` does both;
+- drawings and older numbered saves, which are skipped. Lock files another program leaves (`~$part.ipt`)
+  are not listed.
+
+An assembly in a folder is done by itself, and so is each of its part files. `module write` counts an
+assembly as failed when the module does not take assemblies. When DIR is inside a
+folder that is searched, it is left out of the search. A run takes at most 10,000 files.
+
+Progress goes to standard error, as for [a folder conversion](#progress-during-conversion). The last
+line of the output counts the files: `12 written, 1 failed, 3 skipped`. The exit code is 0 when no
+file failed (skipped files are not failures), 1 when one did or the module could not be used, 2 when
+the command itself was wrong, and 130 when it was interrupted.
+
+Ctrl+C ends the running module, keeps the finished files, and leaves no half-written one. Run the
+same command again to do the rest.
+
+### Check a module you wrote: module check
+
+```sh
+dutchman module check ./target/debug/dutchman-workpiece
+dutchman module check workpiece --file part.FCStd
+dutchman module check workpiece --file assembly.iam
+dutchman module check workpiece --json
+```
+
+`module check NAME_OR_PATH` runs a module that writes, on a small design built into Dutchman, and
+says point by point whether it keeps [the contract](modules.md#check-a-module-you-wrote): `info`, a
+`write` run, the file it leaves, its report for each step, its exit codes, and how it treats a
+field and a step kind it does not know. A module that takes assemblies also gets a small built-in
+assembly. Each point is passed, failed with what to change, or not
+checked with the reason. It prints the report on standard output, and exits 0 only when no point
+failed. The program is started only for the name or path you give.
+
+| Option | Meaning |
+|---|---|
+| `NAME_OR_PATH` | The module: its name, looked up in your modules folder, beside Dutchman, and on `PATH`; or the path to its program (anything with a `/` or `\` in it). Required. |
+| `--file FILE` | Hand the module this design (as `module export` writes it) instead of the built-in one, for example to try a design that has an exact shape. An assembly takes the place of the built-in assembly, and goes only to a module that takes assemblies. |
+| `--json` | Print one `dutchman.module-check/1` object instead of text, also when a point failed. See [the JSON reference](json.md#check-a-module-dutchmanmodule-check1). |
 
 ## Other Dutchman CAD tools
 
@@ -813,11 +883,13 @@ On macOS, the replaced file goes to the Trash without asking for Finder access.
 If moving it to the Trash fails, or `DUTCHMAN_NO_TRASH` is set, it stays beside
 the new file as `name.replaced-<time>.sc`.
 
-## Community modules: list, install, remove
+## Community modules: list, install, update, remove
 
 ```sh
-dutchman module list [--json]
+dutchman module list [WORD...] [--reads EXT] [--writes EXT] [--json]
+dutchman module info NAME [--json]
 dutchman module install NAME [--yes] [--force]
+dutchman module update [NAME...] [--yes] [--json]
 dutchman module remove NAME [--force]
 ```
 
@@ -827,15 +899,56 @@ update is listed; then the modules you have that are not on the list, and a warn
 that was withdrawn. `--json` prints `dutchman.modules/1` (see [Machine-readable reports](json.md#community-modules-dutchmanmodules1)).
 Without a connection it shows the copy saved last time and says how old it is.
 
+Words after `list` search it: only modules with every word in the name, the author, the
+description, or a file extension are shown, as in the desktop app. `--reads EXT` and
+`--writes EXT` show only modules that read or write that file type (`step` and `.step` are the
+same); together with words or each other, a module must match all of it. For example,
+`dutchman module list --reads step` shows what can read a STEP file. The answer says how many of
+the listed modules match. A module you installed that is not on the list is searched by its name,
+and it stays when we do not know its file types. A warning about a withdrawn module that you have
+is always shown.
+
+`info NAME` shows everything the list says about one module, each download with its size, whether
+the module runs on this computer and why not when it doesn't, and what of it is installed: the
+version, when, the program's path, and the repository and author it came from when they are
+different now. It says when the name looks like another one on the list. It ends
+with what to do next and the command for it. It starts no module, and it
+also works for an installed module that is not on the list, or when there is no connection and no
+saved copy of the list. `--json` prints
+`dutchman.module-details/1` (see [Machine-readable reports](json.md#one-community-module-dutchmanmodule-details1)),
+also when it fails.
+
 `install` prints who made the module, its repository, license, standing, and version, and warns
 that a module is a full program made by someone else that can do anything you can do on this
 computer, that we do not maintain it, and that we have not done a security review. It asks before
 it goes on (the default is no). Without a terminal it needs `--yes`, which still prints the
 warning. It checks the download's size and SHA-256 before it opens anything, runs the program once
-to ask `info`, and replaces the old file only when everything matches. A program of the same name
+to ask `info`, and replaces the old file only when everything matches. When the program reads or
+writes other file types than the list says, or the two differ about assemblies, it is installed and
+the difference is noted. A program of the same name
 that we did not install is not replaced without `--force`. `remove` removes only a program we
 installed and that has not changed since; `--force` removes another one. Neither command touches
 the Electronics module, follows a link, or leaves your per-user modules folder.
+
+`update` brings the modules you installed up to the newest version on the list. Without names it
+takes every installed module with a newer version listed; with names, only those. It prints one
+table of what would change (name, installed version, new version, author, and repository), asks
+once (the default is no), and then updates one by one with the same checks as `install`: size and
+SHA-256 before anything is opened, one run of `info`, and a program that we did not install or
+that changed since is never replaced. One that fails keeps its old version and does not stop the
+others; the exit status is 1 when any failed, and the last line (or, with `--json`, the document
+`dutchman.module-update/1`, see [Machine-readable reports](json.md#updating-community-modules-dutchmanmodule-update1))
+names each one and why. A module the list withdrew is never updated: it is named with the reason
+and the `dutchman module remove NAME` command. When the list left out the entry of a module you
+installed, `update` says that it could not check it, and why. When nothing has a newer version, it says so in
+one line and exits 0. It needs the current list: without a connection it says so and changes
+nothing. Without a terminal it needs `--yes`.
+
+When the repository or the author of a module is not what it was when you installed it, the table
+shows both and says so, and that module needs its own answer: `--yes` does not cover it, and
+without a terminal it is not updated. (A record made before the author was kept has no author to
+compare, so only the repository is compared for it.) With `--json`, the table and the questions go
+to stderr.
 
 A command that fails exits with status 1 and says why and what to do. `DUTCHMAN_NO_DOWNLOADS=1`
 turns the downloads off.
@@ -913,10 +1026,13 @@ are described above. Run `dutchman help COMMAND` or add `--help` for usage.
 | `dutchman addin status` | Show whether each export add-in is installed. |
 | `dutchman addin install` | Download, check, and install an export add-in's newest release. |
 | `dutchman module` | Work with modules: separate programs that add a file format. |
-| `dutchman module export` | Write the folder a module gets for a design. |
-| `dutchman module write` | Write a design as another program's file, with a module. |
+| `dutchman module export` | Write the folder a module gets for a design, or for each of several. |
+| `dutchman module write` | Write a design, or several, as another program's files, with a module. |
+| `dutchman module check` | Check that a module that writes keeps the contract, point by point. |
 | `dutchman module list` | Show the community modules and which you have. |
+| `dutchman module info` | Show all about one community module, and what to do next. |
 | `dutchman module install` | Download, check, and install a community module. |
+| `dutchman module update` | Update the community modules you installed. |
 | `dutchman module remove` | Remove a module that `module install` installed. |
 | `dutchman pilot` | Run Pilot; see its own help for options. |
 | `dutchman convert` | Convert one design or project. |

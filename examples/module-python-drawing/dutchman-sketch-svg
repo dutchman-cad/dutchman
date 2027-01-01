@@ -1,0 +1,1445 @@
+#!/usr/bin/env python3
+"""dutchman-sketch-svg: a Dutchman module that draws the flat sketches of a design as an SVG.
+
+  dutchman-sketch-svg info --json
+      Says who it is and which files it writes.
+  dutchman-sketch-svg write FOLDER --out FILE --json
+      Reads the folder Dutchman made from a design and writes one SVG, true to scale in mm.
+
+It needs only Python 3 and its standard library. The file has three parts: the module itself, the
+geometry (the same text as in dutchman-html-report, so each program stays one file), and the
+placing of the dimensions.
+"""
+
+import json
+import math
+import os
+import sys
+import unicodedata
+
+# The name must be the one in the program's file name: dutchman-sketch-svg.
+NAME = "sketch-svg"
+VERSION = "0.1.0"
+EXTENSION = "svg"
+INFO_SCHEMA = "dutchman.module-info/1"
+WRITTEN_SCHEMA = "dutchman.module-written/1"
+
+# Limits of one drawing. What is past a limit is counted in the drawing and in the reply.
+MAX_SKETCHES = 500
+MAX_CURVES = 20000
+MAX_FILLS = 2000
+MAX_DIMENSIONS = 150
+MAX_ALL_DIMENSIONS = 3000
+MAX_LINES = 60
+MAX_NOTES = 200
+
+# How many pieces of curves the search for free places looks at in one drawing. After that, a
+# dimension can lie on a curve, but still not on another dimension.
+MAX_LOOKS = 20000000
+
+# Text in the drawing is at least this high, in mm, and grows with a large sketch.
+TEXT_SIZE = 2.5
+# The width of one character, as a part of the text size, in a font with equal widths.
+CHARACTER = 0.62
+COLUMNS = 44
+MARGIN = 10.0
+
+LINEAR_KINDS = ("length", "distance", "horizontal_distance", "vertical_distance")
+DIMENSION_KINDS = LINEAR_KINDS + ("radius", "diameter", "angle")
+
+
+def main(argv):
+    command = argv[1] if len(argv) > 1 else ""
+    try:
+        if command == "info":
+            reply = info()
+        elif command == "write":
+            reply = write(argv[2:])
+        else:
+            raise Failure("use `info --json` or `write FOLDER --out FILE --json`")
+    except Failure as failure:
+        print(json.dumps({"ok": False, "message": str(failure)}))
+        return 1
+    except Exception as error:  # The last resort: a person gets a sentence, not a traceback.
+        message = "This module could not draw this design ({}).".format(type(error).__name__)
+        print(json.dumps({"ok": False, "message": message}))
+        return 1
+    print(json.dumps(reply))
+    return 0
+
+
+def info():
+    return {
+        "schema": INFO_SCHEMA,
+        "name": NAME,
+        "display_name": "Sketch SVG",
+        "version": VERSION,
+        "interface": 1,
+        "extensions": [],
+        "writes": [EXTENSION],
+    }
+
+
+def write(args):
+    """Reads the folder, writes the drawing, and returns the reply Dutchman reads."""
+    folder, out = arguments(args)
+    manifest = read_json(os.path.join(folder, "manifest.json"), HANDOVER_SCHEMA)
+    history = read_json(os.path.join(folder, plain_name(manifest, "history")), HISTORY_SCHEMA)
+
+    steps = rows(history, "steps")
+    sketches = rows(history, "sketches")
+    parameters = by_id(rows(history, "parameters"))
+    step_by_id = by_id(steps)
+    uses = sketch_uses(steps)
+    budget = Budget()
+
+    drawn, results, notes = [], {}, []
+    for number, sketch in enumerate(sketches[:MAX_SKETCHES], start=1):
+        row = draw_sketch(number, sketch, step_by_id, parameters, uses, budget)
+        drawn.append(row)
+        if isinstance(sketch.get("id"), str):
+            results.setdefault(sketch["id"], row)
+        if row["missing"]:
+            notes.append(note("Degraded", "{}: {}".format(row["name"], " ".join(row["missing"]))))
+
+    remarks = []
+    if history.get("state") == "none":
+        remarks.append("This design has no step list: {}".format(clean(history.get("reason")) or "no reason given"))
+    if not sketches:
+        remarks.append("This design has no flat sketch.")
+    if len(sketches) > MAX_SKETCHES:
+        remarks.append("{} more sketches aren't in this drawing: it holds at most {}.".format(
+            len(sketches) - MAX_SKETCHES, MAX_SKETCHES))
+    spatial = len(rows(history, "sketches_3d"))
+    if spatial:
+        remarks.append("{} not in this drawing: it holds only flat sketches.".format(
+            plural(spatial, "3D sketch is", "3D sketches are")))
+    notes = [note("Info", remark) for remark in remarks] + notes
+    if len(notes) > MAX_NOTES:
+        more = len(notes) - MAX_NOTES
+        notes = notes[:MAX_NOTES] + [note("Degraded", "{} more notes are only in the drawing.".format(more))]
+
+    source = history.get("source")
+    name = clean(manifest.get("name"), 120) or clean(field(source, "name"), 120) or "Design"
+    save(out, page(name, remarks, drawn))
+
+    outcomes = step_outcomes(steps, results)
+    mapped = sum(1 for outcome in outcomes if outcome["outcome"] == "mapped")
+    if not mapped:
+        kept = "none"
+    elif mapped < len(outcomes):
+        kept = "partly"
+    else:
+        kept = "kept"
+    return {"schema": WRITTEN_SCHEMA, "ok": True, "history": kept, "steps": outcomes, "notes": notes}
+
+
+def step_outcomes(steps, results):
+    """What Dutchman is told about each step. Only a sketch can be in a drawing of sketches."""
+    outcomes, seen = [], set()
+    for step in steps:
+        step_id = step.get("id")
+        if not isinstance(step_id, str) or step_id in seen:
+            continue
+        seen.add(step_id)
+        operation = step.get("operation")
+        kind = word(field(operation, "kind"))
+        reason = None
+        if kind == "sketch":
+            sketch_id = word(field(operation, "sketch"))
+            row = results.get(sketch_id)
+            if row is None:
+                reason = "Its sketch isn't in the drawing."
+            elif row["missing"]:
+                reason = "Its sketch is drawn only in part. " + " ".join(row["missing"])
+        elif kind == "unread":
+            reason = clean(field(operation, "reason")) or "Dutchman could not read this step."
+        elif kind is None:
+            reason = "The step doesn't say what it does."
+        else:
+            reason = "A drawing of the flat sketches holds no step of the kind {}.".format(clean(kind, 80))
+        if reason is None:
+            outcomes.append({"id": step_id, "outcome": "mapped"})
+        else:
+            outcomes.append({"id": step_id, "outcome": "dropped", "reason": reason[:MAX_REASON]})
+    return outcomes
+
+
+# The drawing of one sketch.
+
+
+def draw_sketch(number, sketch, steps, parameters, uses, budget):
+    """The marks of one sketch around its own origin, and the text that goes beside it.
+
+    `marks` are SVG elements whose coordinates are (x, -y) of the sketch in mm: SVG counts y
+    downward. `box` is the area they need, with y upward. `missing` says what is not drawn."""
+    step = steps.get(word(sketch.get("step")))
+    name = clean(sketch.get("name"), 80) or clean(field(step, "name"), 80) or "Sketch {} (no name)".format(number)
+    lines, missing = [plane_words(sketch.get("plane"))], []
+
+    curves = rows(sketch, "curves")
+    shapes, order, unstated = {}, [], 0
+    for index, curve in enumerate(curves, start=1):
+        try:
+            budget.curves += 1
+            if budget.curves > MAX_CURVES:
+                missing.append("{} left out: a drawing holds at most {} curves.".format(
+                    plural(len(curves) - index + 1, "curve is", "curves are"), MAX_CURVES))
+                break
+            shape = read_shape(curve)
+            paths = [] if shape["kind"] in ("point", "infinite_line") else trace(
+                shape, shape["first"], shape["last"], False, budget)
+        except NotDrawn as reason:
+            missing.append("Curve {} ({}) isn't drawn: {}.".format(
+                index, clean(curve.get("id"), 80) or "no id", reason))
+            continue
+        construction = curve.get("construction")
+        if construction not in (True, False) and shape["kind"] != "point":
+            unstated += 1
+        order.append((shape, paths, construction is True))
+        if isinstance(curve.get("id"), str):
+            shapes.setdefault(curve["id"], shape)
+    if unstated:
+        lines.append("The file doesn't say whether {} construction. {} solid.".format(
+            plural(unstated, "curve is", "curves are"), "It is drawn" if unstated == 1 else "They are drawn"))
+
+    points = [point for shape, paths, _ in order for point in reach(shape, paths)]
+    box = bounds(points)
+    if box is None:
+        lines.append("There is nothing to draw in this sketch.")
+        return {"name": name, "lines": lines, "missing": missing, "marks": [], "box": None, "size": TEXT_SIZE}
+    size = max(TEXT_SIZE, max(box[2] - box[0], box[3] - box[1]) / 60.0)
+
+    marks = fill_marks(uses.get(word(sketch.get("id")), []), shapes, budget, lines, missing)
+    placed = Placed(size, box, obstacles(order), budget)
+    room = max(0, min(MAX_DIMENSIONS, MAX_ALL_DIMENSIONS - budget.dimensions))
+    marks += place_dimensions(rows(sketch, "constraints"), shapes, parameters, placed, room, budget, lines, missing)
+    marks += curve_marks(order, box, size)
+    return {"name": name, "lines": lines, "missing": missing, "marks": marks,
+            "box": grow(placed.reach, size), "size": size}
+
+
+def curve_marks(order, box, size):
+    """The curves: solid, or dashed when they are construction. A point is a small dot."""
+    marks = []
+    frame = grow(box, size)
+    for shape, paths, construction in order:
+        dash = ' stroke-dasharray="{0} {1}"'.format(fmt(size * 0.8), fmt(size * 0.4)) if construction else ""
+        if shape["kind"] == "point":
+            x, y = shape["at"]
+            marks.append('<circle class="point" cx="{}" cy="{}" r="{}"/>'.format(fmt(x), fmt(-y), fmt(size * 0.12)))
+        elif shape["kind"] == "infinite_line":
+            # An endless line is drawn as far as the sketch goes, with a dash and a dot.
+            ends = across(shape, frame)
+            if ends:
+                marks.append('<path class="endless" d="{}" stroke-dasharray="{} {} {} {}"/>'.format(
+                    path_data([[("M", ends[0]), ("L", ends[1])]]),
+                    fmt(size * 1.6), fmt(size * 0.4), fmt(size * 0.2), fmt(size * 0.4)))
+        elif paths:
+            marks.append('<path class="{}" d="{}"{}/>'.format(
+                "construction" if construction else "curve", path_data(paths), dash))
+    return marks
+
+
+def fill_marks(uses, shapes, budget, lines, missing):
+    """The areas the steps fill, by the rules under "Profiles" in docs/module-history.md."""
+    marks = []
+    for title, profile, wall in uses:
+        kind = word(profile.get("kind"))
+        if wall:
+            lines.append("{} builds a wall about its profile, so nothing is filled for it.".format(title))
+            continue
+        if kind == "curves":
+            lines.append("{} names single curves, not a closed area, so nothing is filled for it.".format(title))
+            continue
+        try:
+            for paths in filled_areas(profile, shapes, budget):
+                budget.fills += 1
+                if budget.fills > MAX_FILLS:
+                    raise NotDrawn("a drawing holds at most {} areas".format(MAX_FILLS))
+                marks.append('<path class="area" fill-rule="evenodd" d="{}"><title>{}</title></path>'.format(
+                    path_data(paths, close=True), escape("Filled by " + title)))
+        except NotDrawn as reason:
+            missing.append("The area {} fills isn't drawn whole: {}.".format(title, reason))
+    return marks
+
+
+# The dimensions. Each one has a list of places where it could go, nearest first. It gets the first
+# one where its text covers no other dimension and no other dimension covers its text.
+
+
+class Placed:
+    """What is already on the drawing of one sketch, in the sketch's own coordinates."""
+
+    def __init__(self, size, box, obstacles, budget):
+        self.size = size
+        self.box = box
+        self.reach = box
+        self.obstacles = obstacles
+        self.budget = budget
+        self.boxes = []
+        self.lines = []
+        self.mains = []
+
+    def free(self, place):
+        """Whether `place` keeps clear of the other dimensions."""
+        text = grow(place["box"], self.size * 0.2)
+        if any(overlap(text, other) for other in self.boxes):
+            return False
+        if any(clip(a, b, text) for a, b in self.lines):
+            return False
+        if any(clip(a, b, other) for a, b in place["lines"] for other in self.boxes):
+            return False
+        return not any(alongside(a, b, c, d, self.size) for a, b in place["mains"] for c, d in self.mains)
+
+    def off_curves(self, place):
+        """Whether the text of `place` also keeps clear of the curves."""
+        text = grow(place["box"], self.size * 0.2)
+        if not overlap(text, grow(self.box, self.size * 0.01)) or self.budget.looks > MAX_LOOKS:
+            return True
+        self.budget.looks += len(self.obstacles)
+        return not any(clip(a, b, text) for a, b in self.obstacles)
+
+    def add(self, place):
+        self.boxes.append(place["box"])
+        self.lines += place["lines"]
+        self.mains += place["mains"]
+        corners = [point for line in place["lines"] for point in line]
+        corners += [place["box"][:2], place["box"][2:], self.reach[:2], self.reach[2:]]
+        self.reach = bounds(corners)
+
+
+def place_dimensions(constraints, shapes, parameters, placed, room, budget, lines, missing):
+    """The marks of at most `room` dimensions. What isn't placed is said in the text instead."""
+    marks, wanted, others, unread = [], [], 0, 0
+    for constraint in constraints:
+        kind = word(constraint.get("kind"))
+        if kind not in DIMENSION_KINDS:
+            unread += kind == "unread"
+            others += kind != "unread"
+            continue
+        label = dimension_label(kind, constraint, parameters)
+        if label is None:
+            missing.append("A dimension ({}) isn't drawn: the file states no value for it.".format(
+                kind.replace("_", " ")))
+            continue
+        wanted.append((kind, constraint, label))
+    if others:
+        lines.append("{} not shown.".format(plural(others, "other constraint is", "other constraints are")))
+    if unread:
+        lines.append("{} not shown, because Dutchman could not read {}.".format(
+            plural(unread, "constraint is", "constraints are"), "it" if unread == 1 else "them"))
+    if len(wanted) > room:
+        missing.append("{} left out: a sketch shows at most {}, and a drawing {}.".format(
+            plural(len(wanted) - room, "dimension is", "dimensions are"), MAX_DIMENSIONS, MAX_ALL_DIMENSIONS))
+        wanted = wanted[:room]
+    budget.dimensions += len(wanted)
+
+    ready = []
+    for kind, constraint, label in wanted:
+        operands = [locate(operand, shapes) for operand in items(constraint.get("on"))[:16]]
+        value = finite(field(constraint.get("value"), "value"))
+        places = dimension_places(kind, operands, value, label, placed)
+        anchor = next((anchor_of(operand) for operand in operands if operand), None)
+        # Round curves and angles go first, inside the sketch. Then the short lengths, so that a
+        # long dimension line runs outside a short one.
+        rank = abs(value) if kind in LINEAR_KINDS else -1.0
+        ready.append((rank, kind.replace("_", " "), label, places, anchor))
+    ready.sort(key=lambda entry: entry[0])
+
+    for _, kind, label, places, anchor in ready:
+        place = first_free(places, placed)
+        if place is None and anchor is not None:
+            # What it measures isn't clear from the file, or there is no room for its lines. So the
+            # text says what kind of dimension it is and points at the first curve it names.
+            place = first_free(pointer_places(anchor, "{} {}".format(kind, label), placed), placed)
+        if place is None:
+            reason = "what it measures isn't drawn" if anchor is None else "there is no free place for it"
+            missing.append("The dimension {} isn't drawn: {}.".format(label, reason))
+            continue
+        placed.add(place)
+        marks.append(dimension_mark(place, placed.size))
+    return marks
+
+
+def first_free(places, placed):
+    """The first place that is clear of the other dimensions and of the curves. Without one, the
+    first that is clear of the other dimensions."""
+    second_best = None
+    for place in places:
+        if placed.free(place):
+            if placed.off_curves(place):
+                return place
+            second_best = second_best or place
+    return second_best
+
+
+def dimension_label(kind, constraint, parameters):
+    """The text at a dimension: the parameter's name and the value, or None without a value."""
+    size = constraint.get("value")
+    value = finite(field(size, "value"))
+    if value is None:
+        return None
+    shown = amount(value, word(field(size, "unit")))
+    if kind == "radius":
+        shown = "R" + shown
+    elif kind == "diameter":
+        shown = "\u00d8" + shown
+    label = shown
+    name = clean(field(parameters.get(word(field(size, "parameter"))), "name"), 40)
+    if name:
+        factor = finite(field(size, "factor"))
+        label = "{}{} = {}".format("" if factor in (None, 1.0) else fmt(factor) + " \u00d7 ", name, shown)
+    if constraint.get("drives") is False:
+        label = "({})".format(label)
+    if constraint.get("active") is False:
+        label += " switched off"
+    return label
+
+
+def locate(operand, shapes):
+    """What a dimension acts on: ("point", p), ("line", p, q), ("round", shape), ("spline", shape),
+    or None when we don't know."""
+    curve = word(field(operand, "curve"))
+    at = word(field(operand, "at"))
+    if curve is None:
+        return {"origin": ("point", (0.0, 0.0)), "x_axis": ("line", (0.0, 0.0), (1.0, 0.0)),
+                "y_axis": ("line", (0.0, 0.0), (0.0, 1.0))}.get(at)
+    shape = shapes.get(curve)
+    if shape is None:
+        return None
+    kind = shape["kind"]
+    if at in ("start", "end"):
+        if kind in ("point", "infinite_line"):
+            return None
+        return ("point", point_at(shape, shape["first"] if at == "start" else shape["last"]))
+    if at == "center":
+        return ("point", shape["center"]) if kind == "oval" else None
+    if at is not None or field(operand, "at") is not None:
+        return None
+    if kind == "point":
+        return ("point", shape["at"])
+    if kind == "line":
+        return ("line", shape["start"], shape["end"])
+    if kind == "infinite_line":
+        return ("line", shape["through"], plus(shape["through"], shape["direction"], 1.0))
+    return ("round" if kind == "oval" else "spline", shape)
+
+
+def anchor_of(operand):
+    """A point of what a dimension acts on, for a dimension that only points at it."""
+    if operand[0] == "point":
+        return operand[1]
+    if operand[0] == "line":
+        return middle(operand[1], operand[2])
+    shape = operand[1]
+    return point_at(shape, (shape["first"] + shape["last"]) / 2.0)
+
+
+def dimension_places(kind, operands, value, label, placed):
+    """Every place for a dimension whose size agrees with what it is drawn on, or nothing.
+
+    The places come one by one, because most dimensions take one of the first."""
+    if not operands or any(operand is None for operand in operands):
+        return []
+    if kind in ("radius", "diameter"):
+        return round_places(kind, operands, value, label, placed)
+    if kind == "angle":
+        return angle_places(operands, value, label, placed)
+    ends = measured_ends(kind, operands)
+    if ends is None:
+        return []
+    a, b = ends
+    if kind == "horizontal_distance":
+        along = (1.0, 0.0)
+    elif kind == "vertical_distance":
+        along = (0.0, 1.0)
+    else:
+        along = unit(minus(b, a))
+    if along is None or not agrees(abs(dot(minus(b, a), along)), value):
+        return []
+    return linear_places(a, b, along, label, placed)
+
+
+def measured_ends(kind, operands):
+    """The two points a length or a distance runs between, or None when the file leaves it open."""
+    kinds = [operand[0] for operand in operands]
+    if kind == "length":
+        # The length of several curves is their total, which no single line shows.
+        return operands[0][1:] if kinds == ["line"] else None
+    if kinds == ["line"] and kind == "distance":
+        return operands[0][1:]
+    if kinds == ["point", "point"]:
+        return operands[0][1], operands[1][1]
+    if kind != "distance":
+        return None
+    if kinds == ["point", "line"]:
+        return operands[0][1], foot(operands[0][1], operands[1][1], operands[1][2])
+    if kinds == ["line", "point"]:
+        return foot(operands[1][1], operands[0][1], operands[0][2]), operands[1][1]
+    if kinds == ["line", "line"]:
+        first, second = unit(minus(operands[0][2], operands[0][1])), unit(minus(operands[1][2], operands[1][1]))
+        if first and second and abs(cross(first, second)) <= 1e-6:
+            start = middle(operands[0][1], operands[0][2])
+            return start, foot(start, operands[1][1], operands[1][2])
+    return None
+
+
+def growing(first):
+    """Distances for the next place to try: even steps at first, and then longer and longer ones."""
+    distance, step = first, first * 0.8
+    for index in range(70):
+        yield distance
+        distance += step
+        if index >= 40:
+            step *= 1.15
+
+
+def linear_places(a, b, along, label, placed):
+    """A dimension line beside the sketch, with a line from each end to it."""
+    size = placed.size
+    across_way = (-along[1], along[0])
+    corners = box_corners(placed.box)
+    heights = [dot(point, across_way) for point in corners + [a, b]]
+    low, high = min(heights), max(heights)
+    near_high = high - max(heights[-2:]) < min(heights[-2:]) - low
+    sides = [(1.0, high), (-1.0, low)] if near_high else [(-1.0, low), (1.0, high)]
+    start, end = dot(a, along), dot(b, along)
+    if start > end:
+        a, b, start, end = b, a, end, start
+    if end - start < 1e-9:
+        return
+    for distance in growing(size * 1.6):
+        for side, edge in sides:
+            height = edge + side * distance
+            left = combine(along, start, across_way, height)
+            right = combine(along, end, across_way, height)
+            out = (across_way[0] * side, across_way[1] * side)
+            box = label_box(middle(left, right), out, label, size)
+            lines = [(left, right)]
+            lines += [(plus(point, out, size * 0.3), plus(tip, out, size * 0.5))
+                      for point, tip in ((a, left), (b, right))]
+            back = (-along[0], -along[1])
+            yield {"lines": lines, "mains": [(left, right)], "box": box, "label": label,
+                   "arrows": [(left, back), (right, along)], "room": end - start, "paths": []}
+
+
+def round_places(kind, operands, value, label, placed):
+    """A line from the center, or through it, that points at the curve and goes on to the text."""
+    if len(operands) != 1 or operands[0][0] != "round":
+        return
+    shape = operands[0][1]
+    if shape["major"] != shape["minor"]:
+        return
+    radius = shape["major"]
+    if not agrees(radius if kind == "radius" else 2.0 * radius, value):
+        return
+    size, center = placed.size, shape["center"]
+    whole = shape["last"] - shape["first"] >= TURN - 1e-9
+    if whole:
+        turns = [math.pi * step / 8.0 for step in (2, 6, 10, 14, 1, 3, 5, 7, 9, 11, 13, 15)]
+    else:
+        turns = [shape["first"] + (shape["last"] - shape["first"]) * part
+                 for part in (0.5, 0.25, 0.75, 0.375, 0.625, 0.125, 0.875)]
+    for distance in growing(size * 0.8):
+        for turn in turns:
+            tip = point_at(shape, turn)
+            out = unit(minus(tip, center))
+            if out is None:
+                continue
+            end = plus(tip, out, distance)
+            start, arrows = center, [(tip, out)]
+            if kind == "diameter":
+                start = plus(center, out, -radius)
+                if whole:
+                    arrows.append((start, (-out[0], -out[1])))
+            yield {"lines": [(start, end)], "mains": [(start, end)], "label": label,
+                   "box": label_box(end, out, label, size), "arrows": arrows,
+                   "room": 2.0 * radius, "paths": []}
+
+
+def angle_places(operands, value, label, placed):
+    """An arc between two lines, in the sector whose angle is the one the file states."""
+    if [operand[0] for operand in operands] != ["line", "line"]:
+        return
+    first, second = operands[0][1:], operands[1][1:]
+    corner = crossing(first, second)
+    one, two = unit(minus(first[1], first[0])), unit(minus(second[1], second[0]))
+    if corner is None or one is None or two is None:
+        return
+    size, box = placed.size, placed.box
+    extent = max(box[2] - box[0], box[3] - box[1], size)
+    if distance_between(corner, middle(box[:2], box[2:])) > 4.0 * extent:
+        return
+    sectors = []
+    for sign_one in (1.0, -1.0):
+        for sign_two in (1.0, -1.0):
+            ray_one = (one[0] * sign_one, one[1] * sign_one)
+            ray_two = (two[0] * sign_two, two[1] * sign_two)
+            start = math.atan2(ray_one[1], ray_one[0])
+            turn = math.atan2(cross(ray_one, ray_two), dot(ray_one, ray_two))
+            if agrees(abs(turn), abs(value)):
+                # The sector the two lines themselves reach into comes first.
+                toward = dot(minus(middle(*first), corner), ray_one) + dot(minus(middle(*second), corner), ray_two)
+                sectors.append((-toward, start, turn))
+    sectors.sort()
+    if not sectors:
+        return
+    for distance in growing(size * 3.0):
+        for _, start, turn in sectors:
+            count = max(2, int(math.ceil(abs(turn) / 0.2)))
+            arc = [polar(corner, distance, start + turn * step / count) for step in range(count + 1)]
+            pieces = list(zip(arc, arc[1:]))
+            rays = [(corner, polar(corner, distance + size * 0.5, at)) for at in (start, start + turn)]
+            half = start + turn / 2.0
+            out = (math.cos(half), math.sin(half))
+            spin = 1.0 if turn > 0 else -1.0
+            arrows = [(arc[0], (math.sin(start) * spin, -math.cos(start) * spin)),
+                      (arc[-1], (-math.sin(start + turn) * spin, math.cos(start + turn) * spin))]
+            path = [("M", arc[0]), ("A", arc[-1], distance, distance, 0.0, turn > 0)]
+            yield {"lines": pieces + rays, "mains": pieces, "label": label, "arrows": arrows,
+                   "box": label_box(polar(corner, distance, half), out, label, size),
+                   "room": distance * abs(turn), "paths": [path], "arc": len(pieces)}
+
+
+def pointer_places(anchor, label, placed):
+    """A short line from a point to the text."""
+    size = placed.size
+    for distance in growing(size * 1.5):
+        for step in (1, 3, 5, 7, 0, 2, 4, 6):
+            out = (math.cos(math.pi * step / 4.0), math.sin(math.pi * step / 4.0))
+            end = plus(anchor, out, distance)
+            yield {"lines": [(anchor, end)], "mains": [(anchor, end)], "label": label,
+                   "box": label_box(end, out, label, size), "arrows": [],
+                   "room": distance, "paths": []}
+
+
+def dimension_mark(place, size):
+    """One dimension as an SVG group."""
+    # An arc is drawn as an arc. Its straight pieces were only for finding a free place.
+    lines = place["lines"][place.get("arc", 0):]
+    paths = [[("M", a), ("L", b)] for a, b in lines] + place["paths"]
+    length = min(size * 0.9, place["room"] / 3.0)
+    heads = []
+    for tip, way in place["arrows"]:
+        back = plus(tip, way, -length)
+        side = (-way[1], way[0])
+        heads.append([("M", tip), ("L", plus(back, side, length * 0.25)), ("L", plus(back, side, -length * 0.25))])
+    x0, y0, x1, y1 = place["box"]
+    marks = ['<g class="dimension"><path class="thin" d="{}"/>'.format(path_data(paths))]
+    if heads:
+        marks.append('<path class="head" d="{}"/>'.format(path_data(heads, close=True)))
+    marks.append('<text x="{}" y="{}" font-size="{}" text-anchor="middle">{}</text></g>'.format(
+        fmt((x0 + x1) / 2.0), fmt(-(y0 + y1) / 2.0 + size * 0.35), fmt(size), escape(place["label"])))
+    return "".join(marks)
+
+
+def label_box(at, out, label, size):
+    """The box of a text that stands clear of the point `at` on the side `out` points to."""
+    wide, high = text_width(label) * size, 1.2 * size
+    away = abs(out[0]) * wide / 2.0 + abs(out[1]) * high / 2.0 + 0.3 * size
+    x, y = plus(at, out, away)
+    return (x - wide / 2.0, y - high / 2.0, x + wide / 2.0, y + high / 2.0)
+
+
+def text_width(text):
+    """The width of a text as a multiple of its size, with wide characters counted as wide."""
+    return sum(1.05 if unicodedata.east_asian_width(letter) in "WF" else CHARACTER for letter in text)
+
+
+def obstacles(order):
+    """The curves as at most a few thousand straight pieces, for keeping text off them."""
+    pieces = []
+    for shape, paths, _ in order:
+        if shape["kind"] in ("point", "infinite_line"):
+            continue
+        if shape["kind"] == "oval":
+            count = max(2, int(math.ceil((shape["last"] - shape["first"]) / TURN * 32)))
+            turns = [shape["first"] + (shape["last"] - shape["first"]) * step / count for step in range(count + 1)]
+            lines = [[point_at(shape, turn) for turn in turns]]
+        else:
+            lines = [[command[1] for command in path] for path in paths]
+        for line in lines:
+            skip = max(1, len(line) // 64)
+            kept = line[::skip]
+            if kept[-1] != line[-1]:
+                kept.append(line[-1])
+            pieces += zip(kept, kept[1:])
+        if len(pieces) > 4000:
+            break
+    return pieces
+
+
+def agrees(drawn, value):
+    """Whether a length or an angle in the sketch is the one the dimension states."""
+    return abs(drawn - abs(value)) <= 1e-3 + 1e-6 * abs(value)
+
+
+def overlap(a, b):
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def alongside(a, b, c, d, size):
+    """Whether two dimension lines run so close beside each other that they read as one."""
+    way, other = unit(minus(b, a)), unit(minus(d, c))
+    if way is None or other is None or abs(cross(way, other)) > 0.05:
+        return False
+    if abs(cross(way, minus(c, a))) > size and abs(cross(way, minus(d, a))) > size:
+        return False
+    start, end = sorted((dot(minus(c, a), way), dot(minus(d, a), way)))
+    return start < distance_between(a, b) - 1e-6 and end > 1e-6
+
+
+def crossing(first, second):
+    """Where two endless lines cross, or None when they are parallel."""
+    way, other = minus(first[1], first[0]), minus(second[1], second[0])
+    bottom = cross(way, other)
+    if abs(bottom) <= 1e-6 * math.hypot(*way) * math.hypot(*other):
+        return None
+    return plus(first[0], way, cross(minus(second[0], first[0]), other) / bottom)
+
+
+def polar(center, radius, turn):
+    return (center[0] + radius * math.cos(turn), center[1] + radius * math.sin(turn))
+
+
+def combine(one, by_one, two, by_two):
+    return (one[0] * by_one + two[0] * by_two, one[1] * by_one + two[1] * by_two)
+
+
+# The page: one row per sketch, its text on the left and the sketch on the right.
+
+
+def page(name, remarks, drawn):
+    """The whole SVG. One unit of the drawing is 1 mm."""
+    body = []
+    y = MARGIN + 6.0
+    body.append('<text x="{}" y="{}" font-size="6" font-weight="bold">{}</text>'.format(
+        fmt(MARGIN), fmt(y), escape(name)))
+    widest = MARGIN + text_width(name) * 6.0
+    y += 5.0
+    for line in ["Flat sketches at scale 1:1. Lengths are in mm."] + remarks:
+        for part in wrap(line, 90):
+            body.append('<text x="{}" y="{}" font-size="3">{}</text>'.format(fmt(MARGIN), fmt(y), escape(part)))
+            widest = max(widest, MARGIN + text_width(part) * 3.0)
+            y += 4.2
+    for row in drawn:
+        y += 8.0
+        marks, right, bottom = page_row(row, y)
+        body += marks
+        widest = max(widest, right)
+        y = bottom
+    width, height = widest + MARGIN, y + MARGIN
+    style = (
+        "text{font-family:'DejaVu Sans Mono',Consolas,Menlo,monospace;fill:#1a1a1a}"
+        ".curve,.construction,.endless,.thin{fill:none}"
+        ".curve{stroke:#1a1a1a}.construction,.endless{stroke:#707070}"
+        ".point{fill:#1a1a1a}.area{fill:#f2c14e;fill-opacity:.4;stroke:none}"
+        ".thin{stroke:#0b5fa5}.head,.dimension text{fill:#0b5fa5;stroke:none}"
+    )
+    head = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<svg xmlns="http://www.w3.org/2000/svg" width="{0}mm" height="{1}mm" viewBox="0 0 {0} {1}">\n'
+        "<title>{2}</title>\n<style>{3}</style>\n"
+        '<rect width="{0}" height="{1}" fill="#ffffff"/>\n'
+    ).format(fmt(width), fmt(height), escape(name), style)
+    return head + "\n".join(body) + "\n</svg>\n"
+
+
+def page_row(row, top):
+    """The SVG of one sketch whose row begins at `top`, and how far it goes right and down."""
+    size = row["size"] * 1.1
+    lines = [(part, True) for part in wrap(row["name"], COLUMNS)]
+    texts = row["lines"] + row["missing"]
+    parts = [part for text in texts for part in wrap(text, COLUMNS)]
+    if len(parts) > MAX_LINES:
+        parts = parts[:MAX_LINES] + ["{} more lines aren't shown.".format(len(parts) - MAX_LINES)]
+    lines += [(part, False) for part in parts]
+    marks, y, right = [], top, MARGIN
+    for part, bold in lines:
+        y += size * 1.3
+        marks.append('<text x="{}" y="{}" font-size="{}"{}>{}</text>'.format(
+            fmt(MARGIN), fmt(y), fmt(size), ' font-weight="bold"' if bold else "", escape(part)))
+        right = max(right, MARGIN + text_width(part) * size)
+    bottom = y + size
+    if row["box"] is not None:
+        x0, y0, x1, y1 = row["box"]
+        left = MARGIN + (COLUMNS * CHARACTER + 2.0) * size
+        # The sketch keeps its size: it is only moved to its place on the page.
+        marks.append('<g class="sketch" transform="translate({} {})" stroke-width="{}">'.format(
+            fmt(left - x0), fmt(top + y1), fmt(row["size"] * 0.08)))
+        marks += row["marks"]
+        marks.append("</g>")
+        right = max(right, left + x1 - x0)
+        bottom = max(bottom, top + y1 - y0)
+    return marks, right, bottom
+
+
+def wrap(text, columns):
+    """A text in lines as wide as `columns` plain characters. A word that is too long is cut."""
+    wide = columns * CHARACTER + 1e-6
+    lines, line = [], ""
+    for part in text.split():
+        while text_width(part) > wide:
+            if line:
+                lines.append(line)
+                line = ""
+            cut = columns
+            while text_width(part[:cut]) > wide:
+                cut -= 1
+            lines.append(part[:cut])
+            part = part[cut:]
+        if line and text_width(line + " " + part) > wide:
+            lines.append(line)
+            line = part
+        else:
+            line = line + " " + part if line else part
+    if line:
+        lines.append(line)
+    return lines
+
+
+# Shared: begin. From here to "Shared: end", the text is the same in dutchman-sketch-svg and
+# dutchman-html-report. A test compares the two, so change both.
+
+HANDOVER_SCHEMA = "dutchman.handover/1"
+HISTORY_SCHEMA = "dutchman.history/1"
+
+# Limits for what comes from a file.
+MAX_FILE_BYTES = 256 * 1024 * 1024
+MAX_TEXT = 1000
+MAX_REASON = 500
+MAX_COORDINATE = 1e7
+MAX_DEGREE = 25
+MAX_POLES = 5000
+MAX_PIECES = 10000
+# How much spline arithmetic one file gets, counted in steps of de Boor's recurrence.
+MAX_WORK = 50000000
+
+TURN = 2.0 * math.pi
+# A curved line that is drawn as straight pieces is nowhere farther than this from the curve, in mm.
+TOLERANCE = 0.01
+# Pieces of a boundary that are this close, in mm, join.
+JOIN = 0.01
+
+
+class Failure(Exception):
+    """Something the person can fix. Its text is shown to them as it is."""
+
+
+class NotDrawn(Exception):
+    """Why a curve or an area is left out. Its text finishes the sentence "It isn't drawn: ..."."""
+
+
+class Budget:
+    """Counts the work and the marks of one file."""
+
+    def __init__(self):
+        self.work = 0
+        self.curves = 0
+        self.fills = 0
+        self.dimensions = 0
+        self.looks = 0
+
+    def spend(self, work):
+        self.work += work
+        if self.work > MAX_WORK:
+            raise NotDrawn("the splines of this design are more than this module works out")
+
+
+def arguments(args):
+    """The folder and the output file of `write FOLDER --out FILE --json`."""
+    folder = args[0] if args and args[0] and not args[0].startswith("--") else None
+    if folder is None:
+        raise Failure("name the folder to read")
+    if "--out" not in args or args.index("--out") + 1 >= len(args):
+        raise Failure("name the file to write with --out")
+    return folder, args[args.index("--out") + 1]
+
+
+def read_json(path, schema):
+    """Reads a JSON file of a limited size and checks the schema it says it has."""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(MAX_FILE_BYTES + 1)
+        if len(data) > MAX_FILE_BYTES:
+            raise Failure("{} is larger than this module reads.".format(path))
+        value = json.loads(data.decode("utf-8"))
+    except OSError as error:
+        # The text of the error itself names the path again, on Windows with other slashes.
+        raise Failure("{}: {}".format(path, error.strerror or type(error).__name__))
+    except RecursionError:
+        raise Failure("{} is nested deeper than this module reads.".format(path))
+    except ValueError as error:
+        raise Failure("{}: not JSON: {}".format(path, error))
+    found = value.get("schema") if isinstance(value, dict) else None
+    if found != schema:
+        raise Failure("{} says it is {}, and this module reads {}. Update this module or Dutchman.".format(
+            path, clean(found, 80) or "nothing", schema))
+    return value
+
+
+def plain_name(manifest, key):
+    """The file name the manifest gives for `key`, which must not be a path."""
+    name = manifest.get(key)
+    if (not isinstance(name, str) or not name or len(name) > 200 or name in (".", "..")
+            or any(letter in "/\\:" or ord(letter) < 32 for letter in name)):
+        raise Failure("the folder's manifest does not name a {} file".format(key))
+    return name
+
+
+def save(path, text):
+    """Writes the one file Dutchman asked for."""
+    try:
+        with open(path, "w", newline="\n", encoding="utf-8") as handle:
+            handle.write(text)
+    except OSError as error:
+        raise Failure("{}: {}".format(path, error.strerror or type(error).__name__))
+
+
+def note(severity, message):
+    """A note of the reply. `severity` is Info, Degraded, or Dropped."""
+    return {"severity": severity, "message": message[:1000]}
+
+
+def field(value, key):
+    """`value[key]` when `value` is an object that has it, and otherwise None."""
+    return value.get(key) if isinstance(value, dict) else None
+
+
+def items(value):
+    return value if isinstance(value, list) else []
+
+
+def rows(value, key):
+    """The objects in the list `value[key]`. Anything else in it is no row."""
+    return [row for row in items(field(value, key)) if isinstance(row, dict)]
+
+
+def by_id(entries):
+    """The entries by their id. The first one wins when an id is there twice."""
+    found = {}
+    for entry in entries:
+        if isinstance(entry.get("id"), str):
+            found.setdefault(entry["id"], entry)
+    return found
+
+
+def word(value):
+    """A text to compare, or None. Keeps a list or an object out of a lookup."""
+    return value if isinstance(value, str) else None
+
+
+def finite(value):
+    """Any finite number as a float, or None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        value = float(value)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def coordinate(value):
+    """A number this module can draw with, or None."""
+    value = finite(value)
+    return value if value is not None and abs(value) <= MAX_COORDINATE else None
+
+
+def pair(value):
+    """A point or a direction of a sketch, or None."""
+    if not isinstance(value, list) or len(value) != 2:
+        return None
+    x, y = coordinate(value[0]), coordinate(value[1])
+    return None if x is None or y is None else (x, y)
+
+
+def clean(value, limit=MAX_TEXT):
+    """A text from a file on one line, without control characters, and not longer than `limit`."""
+    if not isinstance(value, str):
+        number = finite(value)
+        return "" if number is None else fmt(number)
+    cut = value[:limit]
+    if cut.isprintable():
+        # Most texts have none of the characters below, and this finds out quickly.
+        text = " ".join(cut.split())
+        return text + "\u2026" if len(value) > limit else text
+    # Cc, Cf, and Cs are control characters, invisible ones that turn text around, and halves of
+    # characters that no file can hold. FFFE and FFFF are not allowed in XML.
+    text = "".join(" " if letter in "\t\r\n" else
+                   "\ufffd" if unicodedata.category(letter) in ("Cc", "Cf", "Cs") or ord(letter) & 0xFFFE == 0xFFFE
+                   else letter for letter in cut)
+    text = " ".join(text.split())
+    return text + "\u2026" if len(value) > limit else text
+
+
+def escape(text):
+    """A text for SVG or HTML, inside an element or a quoted attribute."""
+    for letter, name in (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ('"', "&quot;"), ("'", "&#39;")):
+        text = text.replace(letter, name)
+    return text
+
+
+def fmt(value):
+    """A number with at most 4 decimals and no trailing zeros. A very small one keeps its digits."""
+    if abs(value) >= 1e15 or 1e-9 <= abs(value) < 0.00005:
+        return "{:.4g}".format(value)
+    text = "{:.4f}".format(value).rstrip("0").rstrip(".")
+    return "0" if text == "-0" else text
+
+
+def amount(value, unit_name):
+    """A size for a person: mm, or degrees for the radians in the history."""
+    if unit_name == "rad":
+        return fmt(math.degrees(value)) + "\u00b0"
+    return fmt(value) + (" mm" if unit_name == "mm" else "")
+
+
+def plural(count, one, many):
+    return "{} {}".format(count, one if count == 1 else many)
+
+
+def triple(value):
+    """Three numbers as (x, y, z) for a person, or None."""
+    numbers = [finite(number) for number in items(value)]
+    if len(numbers) != 3 or None in numbers:
+        return None
+    return "({})".format(", ".join(fmt(number) for number in numbers))
+
+
+def plane_words(plane):
+    """Where a sketch lies in the model."""
+    origin, normal = triple(field(plane, "origin")), triple(field(plane, "normal"))
+    if origin is None or normal is None:
+        return "The file doesn't state where this sketch lies in the model."
+    return "It lies on the plane through {}, with the normal {}.".format(origin, normal)
+
+
+# Points of a sketch, as (x, y) in mm.
+
+
+def plus(point, way, by):
+    return (point[0] + way[0] * by, point[1] + way[1] * by)
+
+
+def minus(a, b):
+    return (a[0] - b[0], a[1] - b[1])
+
+
+def dot(a, b):
+    return a[0] * b[0] + a[1] * b[1]
+
+
+def cross(a, b):
+    return a[0] * b[1] - a[1] * b[0]
+
+
+def middle(a, b):
+    return ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
+
+
+def distance_between(a, b):
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def unit(way):
+    """`way` with the length 1, or None when it has no length."""
+    length = math.hypot(way[0], way[1])
+    return (way[0] / length, way[1] / length) if length > 1e-12 else None
+
+
+def foot(point, a, b):
+    """The point of the endless line through a and b that is nearest to `point`."""
+    way = unit(minus(b, a))
+    return a if way is None else plus(a, way, dot(minus(point, a), way))
+
+
+def off_line(point, a, b):
+    """How far `point` is from the straight piece between a and b."""
+    way = minus(b, a)
+    length = dot(way, way)
+    part = min(1.0, max(0.0, dot(minus(point, a), way) / length)) if length > 0 else 0.0
+    return distance_between(point, plus(a, way, part))
+
+
+def bounds(points):
+    """The box (left, bottom, right, top) around the points, or None without points."""
+    if not points:
+        return None
+    return (min(p[0] for p in points), min(p[1] for p in points),
+            max(p[0] for p in points), max(p[1] for p in points))
+
+
+def grow(box, by):
+    return (box[0] - by, box[1] - by, box[2] + by, box[3] + by)
+
+
+def box_corners(box):
+    return [(box[0], box[1]), (box[2], box[1]), (box[2], box[3]), (box[0], box[3])]
+
+
+def clip(a, b, box):
+    """The two fractions between which the piece from a to b is inside the box, or None."""
+    low, high = 0.0, 1.0
+    for axis in (0, 1):
+        way = b[axis] - a[axis]
+        if way == 0:
+            if not box[axis] <= a[axis] <= box[axis + 2]:
+                return None
+            continue
+        one, two = (box[axis] - a[axis]) / way, (box[axis + 2] - a[axis]) / way
+        low, high = max(low, min(one, two)), min(high, max(one, two))
+        if low > high:
+            return None
+    return low, high
+
+
+def across(shape, box):
+    """The two ends of the part of an endless line that is inside the box, or None."""
+    through, way = shape["through"], shape["direction"]
+    far = distance_between(through, middle(box[:2], box[2:])) + distance_between(box[:2], box[2:])
+    a, b = plus(through, way, -far), plus(through, way, far)
+    part = clip(a, b, box)
+    if part is None:
+        return None
+    return plus(a, minus(b, a), part[0]), plus(a, minus(b, a), part[1])
+
+
+# Curves. A shape is a curve of a sketch with its fields checked. `first` and `last` are the range
+# of its parameter, which is what `from` and `to` mean under "Where a piece of a curve begins and
+# ends" in docs/module-history.md.
+
+
+def read_shape(curve):
+    """A curve of the history as a shape. Raises NotDrawn with the reason when it can't be one."""
+    kind = word(curve.get("kind"))
+    if kind == "point":
+        return {"kind": "point", "at": needed(pair(curve.get("at")), "its position")}
+    if kind == "line":
+        return {"kind": "line", "start": needed(pair(curve.get("start")), "its start"),
+                "end": needed(pair(curve.get("end")), "its end"), "first": 0.0, "last": 1.0}
+    if kind == "infinite_line":
+        way = needed(pair(curve.get("direction")), "its direction")
+        return {"kind": "infinite_line", "through": needed(pair(curve.get("through")), "its position"),
+                "direction": needed(unit(way), "its direction")}
+    if kind in ("circle", "arc", "ellipse"):
+        return read_oval(kind, curve)
+    if kind == "spline":
+        return read_spline(curve)
+    if kind in ("parabola", "hyperbola"):
+        raise NotDrawn("it is a {}, and the history's rules don't say yet what its range counts".format(kind))
+    if kind == "unread":
+        source = clean(curve.get("source_kind"), 80)
+        reason = clean(curve.get("reason"), 300)
+        raise NotDrawn("Dutchman could not read it{}{}".format(
+            " (the file calls it {})".format(source) if source else "", ": " + reason.rstrip(".") if reason else ""))
+    if kind is None:
+        raise NotDrawn("the history doesn't say what kind of curve it is")
+    raise NotDrawn("this module doesn't know the kind {}".format(clean(kind, 80)))
+
+
+def needed(value, what):
+    if value is None:
+        raise NotDrawn("{} is missing, or is no number this module draws".format(what))
+    return value
+
+
+def read_oval(kind, curve):
+    """A circle, an arc, or an ellipse: all three are an ellipse with a range."""
+    if kind == "ellipse":
+        major = needed(coordinate(curve.get("major_radius")), "its major radius")
+        minor = needed(coordinate(curve.get("minor_radius")), "its minor radius")
+        angle = needed(coordinate(curve.get("major_angle")), "its angle")
+    else:
+        major = minor = needed(coordinate(curve.get("radius")), "its radius")
+        angle = 0.0
+    if major <= 0 or minor <= 0:
+        raise NotDrawn("its radius isn't above zero")
+    first, last = 0.0, TURN
+    # An ellipse without a range is a whole one.
+    part = curve.get("from") is not None or curve.get("to") is not None
+    if kind == "arc" or (kind == "ellipse" and part):
+        first = needed(coordinate(curve.get("from")), "where it begins")
+        last = needed(coordinate(curve.get("to")), "where it ends")
+    if not first < last or last - first > TURN + 1e-6:
+        raise NotDrawn("its range isn't one this module draws")
+    return {"kind": "oval", "center": needed(pair(curve.get("center")), "its center"),
+            "major": major, "minor": minor, "angle": angle, "first": first, "last": last}
+
+
+def read_spline(curve):
+    """A B-spline: its degree, every knot, and a weight for each pole (1 when it has none)."""
+    degree, poles, knots = curve.get("degree"), items(curve.get("poles")), items(curve.get("knots"))
+    if isinstance(degree, bool) or not isinstance(degree, int) or not 1 <= degree <= MAX_DEGREE:
+        raise NotDrawn("its degree isn't a number from 1 to {}".format(MAX_DEGREE))
+    count = len(poles)
+    if count > MAX_POLES:
+        raise NotDrawn("it has {} poles, and this module works out at most {}".format(count, MAX_POLES))
+    if count <= degree or len(knots) != count + degree + 1:
+        raise NotDrawn("its numbers of poles and knots don't fit its degree")
+    poles = [needed(pair(pole), "one of its poles") for pole in poles]
+    knots = [needed(coordinate(knot), "one of its knots") for knot in knots]
+    if any(b < a for a, b in zip(knots, knots[1:])):
+        raise NotDrawn("its knots aren't in rising order")
+    weights = curve.get("weights")
+    if weights is None:
+        weights = [1.0] * count
+    elif not isinstance(weights, list) or len(weights) != count:
+        raise NotDrawn("it doesn't have one weight for each pole")
+    else:
+        weights = [needed(coordinate(weight), "one of its weights") for weight in weights]
+        if min(weights) < 1e-9:
+            raise NotDrawn("one of its weights isn't above zero")
+    if not knots[degree] < knots[count]:
+        raise NotDrawn("its range is empty")
+    return {"kind": "spline", "degree": degree, "poles": poles, "knots": knots, "weights": weights,
+            "first": knots[degree], "last": knots[count]}
+
+
+def spline_point(shape, span, t):
+    """The point at `t` in the span from knots[span] to knots[span + 1], by de Boor's recurrence.
+
+    Each pole is multiplied by its weight first, and the result is divided by its weight last, so
+    a rational spline is worked out exactly like a plain one."""
+    degree, knots = shape["degree"], shape["knots"]
+    work = []
+    for index in range(span - degree, span + 1):
+        (x, y), weight = shape["poles"][index], shape["weights"][index]
+        work.append((x * weight, y * weight, weight))
+    for level in range(1, degree + 1):
+        for place in range(degree, level - 1, -1):
+            index = span - degree + place
+            low, high = knots[index], knots[index + degree + 1 - level]
+            mix = (t - low) / (high - low) if high > low else 0.0
+            work[place] = tuple(a * (1.0 - mix) + b * mix for a, b in zip(work[place - 1], work[place]))
+    x, y, weight = work[degree]
+    return (x / weight, y / weight)
+
+
+def spline_spans(shape):
+    """The spans of a spline that are not empty."""
+    knots = shape["knots"]
+    return [index for index in range(shape["degree"], len(shape["poles"])) if knots[index] < knots[index + 1]]
+
+
+def point_at(shape, t):
+    """The point of a line, a round curve, or a spline at the parameter `t`."""
+    if shape["kind"] == "line":
+        return plus(shape["start"], minus(shape["end"], shape["start"]), t)
+    if shape["kind"] == "oval":
+        # center + major * cos(t) + minor * sin(t), turned by the angle of the major axis.
+        along, away = shape["major"] * math.cos(t), shape["minor"] * math.sin(t)
+        cos, sin = math.cos(shape["angle"]), math.sin(shape["angle"])
+        return (shape["center"][0] + along * cos - away * sin, shape["center"][1] + along * sin + away * cos)
+    t = min(shape["last"], max(shape["first"], t))
+    span = [index for index in spline_spans(shape) if shape["knots"][index] <= t][-1]
+    return spline_point(shape, span, t)
+
+
+def flatten(shape, low, high, budget):
+    """A spline between two parameters as lists of points. A new list begins where it jumps."""
+    degree, knots = shape["degree"], shape["knots"]
+    cost = degree * (degree + 1) // 2 + 1
+    steps = 1 if degree == 1 else 2 * degree
+    lines = []
+    for span in spline_spans(shape):
+        a, b = max(low, knots[span]), min(high, knots[span + 1])
+        if not a < b:
+            continue
+
+        def at(t, span=span):
+            budget.spend(cost)
+            return spline_point(shape, span, t)
+
+        points, before = [at(a)], a
+        for step in range(1, steps + 1):
+            after = b if step == steps else a + (b - a) * step / steps
+            points += halved(at, before, points[-1], after, at(after), 0 if degree > 1 else 10)
+            before = after
+        if lines and distance_between(lines[-1][-1], points[0]) <= JOIN:
+            lines[-1] += points[1:]
+        else:
+            lines.append(points)
+    return lines
+
+
+def halved(at, low, start, high, end, depth):
+    """The points after `start` up to `end`, close enough together for the tolerance."""
+    if depth >= 10:
+        return [end]
+    half = (low + high) / 2.0
+    center = at(half)
+    tries = (at((low + half) / 2.0), center, at((half + high) / 2.0))
+    if all(off_line(point, start, end) <= TOLERANCE for point in tries):
+        return [end]
+    return halved(at, low, start, half, center, depth + 1) + halved(at, half, center, high, end, depth + 1)
+
+
+def trace(shape, low, high, backward, budget):
+    """A piece of a curve as paths. Each path is a list of ("M", p), ("L", p), and
+    ("A", p, major, minor, angle, counterclockwise), and always begins with an "M"."""
+    if shape["kind"] == "line":
+        ends = [point_at(shape, low), point_at(shape, high)]
+        if backward:
+            ends.reverse()
+        return [[("M", ends[0]), ("L", ends[1])]]
+    if shape["kind"] == "oval":
+        # An SVG arc over a quarter turn or less leaves no doubt about which way it goes.
+        count = max(1, int(math.ceil((high - low) / (math.pi / 2.0) - 1e-9)))
+        turns = [low + (high - low) * step / count for step in range(count + 1)]
+        if backward:
+            turns.reverse()
+        return [[("M", point_at(shape, turns[0]))] + [
+            ("A", point_at(shape, turn), shape["major"], shape["minor"], shape["angle"], not backward)
+            for turn in turns[1:]]]
+    lines = flatten(shape, low, high, budget)
+    if backward:
+        lines = [line[::-1] for line in reversed(lines)]
+    return [[("M", line[0])] + [("L", point) for point in line[1:]] for line in lines]
+
+
+def reach(shape, paths):
+    """Points whose box is the box of the whole curve."""
+    if shape["kind"] == "point":
+        return [shape["at"]]
+    if shape["kind"] == "infinite_line":
+        return [shape["through"]]
+    if shape["kind"] != "oval":
+        return [command[1] for path in paths for command in path]
+    major, minor, low, high = shape["major"], shape["minor"], shape["first"], shape["last"]
+    cos, sin = math.cos(shape["angle"]), math.sin(shape["angle"])
+    turns = [low, high]
+    # Where the curve stops going right or left, and where it stops going up or down.
+    for at in (math.atan2(-minor * sin, major * cos), math.atan2(minor * cos, major * sin)):
+        turn = at + math.ceil((low - at) / math.pi) * math.pi
+        while turn < high:
+            turns.append(turn)
+            turn += math.pi
+    return [point_at(shape, turn) for turn in turns]
+
+
+def path_data(paths, close=False):
+    """Paths as the `d` of an SVG path. SVG counts y downward, so y changes its sign, and a
+    counterclockwise arc has the sweep flag 0."""
+    parts = []
+    for path in paths:
+        for command in path:
+            x, y = fmt(command[1][0]), fmt(-command[1][1])
+            if command[0] == "A":
+                parts.append("A{} {} {} 0 {} {} {}".format(
+                    fmt(command[2]), fmt(command[3]), fmt(-math.degrees(command[4])),
+                    0 if command[5] else 1, x, y))
+            else:
+                parts.append("{}{} {}".format(command[0], x, y))
+        if close:
+            parts.append("Z")
+    return "".join(parts)
+
+
+# Filled areas, by the rules under "Profiles" in docs/module-history.md.
+
+
+def sketch_uses(steps):
+    """For each sketch id, what fills it: (the step in words, the profile, whether it is a wall)."""
+    uses = {}
+    for step in steps:
+        title = clean(step.get("name"), 80) or "A step without a name"
+        if step.get("suppressed") is True:
+            title += " (suppressed)"
+        elif step.get("rolled_back") is True:
+            title += " (rolled back)"
+        for profile, wall in profiles_of(step.get("operation")):
+            sketch = word(profile.get("sketch"))
+            if sketch is not None:
+                uses.setdefault(sketch, []).append((title, profile, wall))
+    return uses
+
+
+def profiles_of(operation, nested=False):
+    """The profiles of a step of a kind we know, each with whether it is only the line of a wall."""
+    kind = word(field(operation, "kind"))
+    if kind in ("extrude", "revolve", "sheet_base", "sheet_attached_plate", "helical_sweep"):
+        found = [(operation.get("profile"), False)]
+    elif kind in ("thin_extrude", "thin_revolve", "sheet_contour_flange"):
+        found = [(operation.get("profile"), True)]
+    elif kind == "sweep":
+        section = operation.get("section")
+        found = [(field(section, "profile"), False)] if field(section, "kind") == "profile" else []
+    elif kind == "loft":
+        found = [(section.get("profile"), False) for section in rows(operation, "sections")
+                 if section.get("kind") == "profile"]
+    elif kind == "sweeps_together" and not nested:
+        found = [entry for sweep in rows(operation, "sweeps") for entry in profiles_of(sweep, True)]
+    else:
+        found = []
+    return [(profile, wall) for profile, wall in found if isinstance(profile, dict)]
+
+
+def filled_areas(profile, shapes, budget):
+    """The filled areas of a profile, each as closed paths that are filled by the even-odd rule.
+
+    `areas`: each area is its outer boundary minus its holes, so it gets a path of its own.
+    `boundaries`: the space inside an odd number of them all, which is one path."""
+    kind = word(profile.get("kind"))
+    if kind == "areas":
+        areas = rows(profile, "areas")
+        groups = [[area.get("outer")] + items(area.get("holes")) for area in areas]
+    elif kind == "boundaries":
+        boundaries = items(profile.get("boundaries"))
+        groups = [boundaries] if boundaries else []
+    else:
+        raise NotDrawn("this module doesn't know how its profile is given")
+    if not groups:
+        raise NotDrawn("its profile names no area")
+    return [[boundary_path(boundary, shapes, budget) for boundary in group] for group in groups]
+
+
+def boundary_path(boundary, shapes, budget):
+    """One closed boundary, walked piece by piece."""
+    pieces = [piece for piece in items(boundary) if isinstance(piece, dict)]
+    if not pieces or len(pieces) != len(items(boundary)) or len(pieces) > MAX_PIECES:
+        raise NotDrawn("a boundary isn't a list of pieces this module can follow")
+    walked = []
+    for piece in pieces:
+        shape = shapes.get(word(piece.get("curve")))
+        if shape is None or shape["kind"] in ("point", "infinite_line"):
+            raise NotDrawn("a boundary runs along a curve that isn't drawn")
+        low, high = coordinate(piece.get("from")), coordinate(piece.get("to"))
+        if low is None or high is None or not low < high or not isinstance(piece.get("reversed"), bool):
+            raise NotDrawn("the history doesn't say which part of a curve bounds it")
+        if shape["kind"] == "oval":
+            fits = high - low <= TURN + 1e-6
+            if shape["last"] - shape["first"] < TURN - 1e-6:
+                # Both ranges count the same way, but they can begin whole turns apart.
+                begin = low - round((low - shape["first"]) / TURN) * TURN
+                slack = 1e-6 + JOIN / shape["major"]
+                fits = shape["first"] - slack <= begin and begin + high - low <= shape["last"] + slack
+        else:
+            slack = 1e-6 * (shape["last"] - shape["first"])
+            fits = shape["first"] - slack <= low and high <= shape["last"] + slack
+        if not fits:
+            raise NotDrawn("a boundary goes past the end of a curve")
+        paths = trace(shape, low, high, piece["reversed"], budget)
+        # The history also states where the piece begins and ends. Both have to say the same.
+        for stated, point in ((pair(piece.get("start")), paths[0][0][1] if paths else None),
+                              (pair(piece.get("end")), paths[-1][-1][1] if paths else None)):
+            if stated is not None and point is not None and distance_between(stated, point) > JOIN:
+                raise NotDrawn("a piece of its boundary doesn't end where the history says it does")
+        for path in paths:
+            if not walked:
+                walked = list(path)
+            elif distance_between(walked[-1][1], path[0][1]) <= JOIN:
+                walked += path[1:]
+            else:
+                raise NotDrawn("the pieces of a boundary don't join")
+    if not walked or distance_between(walked[-1][1], walked[0][1]) > JOIN:
+        raise NotDrawn("a boundary isn't closed")
+    return walked
+
+
+# Shared: end.
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

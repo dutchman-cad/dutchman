@@ -7,12 +7,24 @@
 //! Nothing is guessed. A step this version cannot describe stays in the list as `unread` with
 //! its reason, and a picked face or edge says how it is known.
 
+mod bodies;
+mod chain;
+mod coil;
+mod dress;
+mod faces;
 mod geometry;
+mod loft;
+mod look;
 mod loops;
 mod picks;
+mod repeat;
+mod sheet;
+mod spatial;
 mod steps;
+mod threads;
+mod transforms;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Map, Value};
@@ -21,11 +33,22 @@ use super::json::{kind, payload, rows, text};
 use super::{parameters, states, Plan};
 use crate::{Report, Severity};
 
+pub use look::materials;
+
 /// The schema name of the history document.
 pub const SCHEMA: &str = "dutchman.history/1";
 
 /// The resolved number of each parameter.
 type Values<'a> = BTreeMap<&'a str, f64>;
+
+/// The 3D sketches the document lists in `sketches_3d`.
+#[derive(Default)]
+struct Space<'a> {
+    /// Their projected rows by sketch id.
+    sketches: BTreeMap<&'a str, &'a Value>,
+    /// The projected rows of their curves by entity id.
+    curves: BTreeMap<&'a str, &'a Value>,
+}
 
 /// What every part of the export reads.
 struct Source<'a> {
@@ -37,6 +60,8 @@ struct Source<'a> {
     sketches: BTreeMap<&'a str, &'a Value>,
     /// The projected curve rows by entity id.
     curves: BTreeMap<&'a str, &'a Value>,
+    /// The 3D sketches and their curves.
+    space: Space<'a>,
     /// The resolved number of each parameter, in millimeters or radians.
     values: &'a Values<'a>,
 }
@@ -107,6 +132,10 @@ pub fn history(ir: &CadIr, format: &str, name: &str, read: &Report) -> Value {
         .filter_map(|row| Some((text(row, "id")?, payload(row.get("value")?).as_f64()?)))
         .filter(|(_, value)| value.is_finite())
         .collect();
+    let sheet_rules = sheet::rule_rows(&design, &values);
+    if !sheet_rules.is_empty() {
+        out.insert("sheet_rules".into(), json!(sheet_rules));
+    }
     let (rows, plan) = match projected {
         Some((mut rows, _, Some(mut plan))) => {
             // The rows took the stored shapes over; the picks are read against them.
@@ -143,8 +172,11 @@ pub fn history(ir: &CadIr, format: &str, name: &str, read: &Report) -> Value {
                 sketch_rows(&BTreeMap::new(), &design, &values, &rows),
             );
             out.insert("steps".into(), json!([]));
+            insert_3d(&mut out, &[], &design, &values, &rows);
+            let mut bodies = body_rows(ir, &BTreeMap::new());
+            look::add(ir, &mut bodies, &mut report);
             out.insert("notes".into(), notes(&[], &[read, &report]));
-            out.insert("bodies".into(), body_rows(ir, &BTreeMap::new()));
+            out.insert("bodies".into(), bodies);
             return Value::Object(out);
         }
     };
@@ -158,6 +190,14 @@ pub fn history(ir: &CadIr, format: &str, name: &str, read: &Report) -> Value {
         curves: super::json::rows(&rows, "sketch_entities")
             .filter_map(|row| Some((text(row, "id")?, row)))
             .collect(),
+        space: Space {
+            sketches: super::json::rows(&rows, "spatial_sketches")
+                .filter_map(|row| Some((text(row, "id")?, row)))
+                .collect(),
+            curves: super::json::rows(&rows, "spatial_sketch_entities")
+                .filter_map(|row| Some((text(row, "id")?, row)))
+                .collect(),
+        },
         values: &values,
     };
     let steps = steps::list(&source, &rows);
@@ -185,17 +225,34 @@ pub fn history(ir: &CadIr, format: &str, name: &str, read: &Report) -> Value {
         "sketches".into(),
         sketch_rows(&plan.sketch_features, &design, &values, &rows),
     );
+    insert_3d(&mut out, &steps, &design, &values, &rows);
+    let mut bodies = body_rows(ir, &makers);
+    look::add(ir, &mut bodies, &mut report);
     out.insert("notes".into(), notes(&steps, &[read, &report]));
     out.insert("steps".into(), json!(steps));
-    out.insert("bodies".into(), body_rows(ir, &makers));
+    out.insert("bodies".into(), bodies);
     Value::Object(out)
+}
+
+/// The 3D sketches, left out when the design has none.
+fn insert_3d(
+    out: &mut Map<String, Value>,
+    steps: &[Value],
+    design: &Value,
+    values: &Values<'_>,
+    rows_: &Value,
+) {
+    let sketches = spatial::sketch_rows(steps, design, values, rows_);
+    if !sketches.is_empty() {
+        out.insert("sketches_3d".into(), json!(sketches));
+    }
 }
 
 /// The most notes handed over.
 const MAX_NOTES: usize = 10_000;
 
-/// What was assumed, approximated, or left out on the way here. A note belongs to the steps whose
-/// ids its message names, as whole words, or to the one step it is reported about by name.
+/// What was assumed, approximated, or left out on the way here. A note belongs to the one step it
+/// is reported about by name, and to the steps whose ids its message names, as whole words.
 fn notes(steps: &[Value], reports: &[&Report]) -> Value {
     let mut owners: BTreeMap<&str, Option<&str>> = BTreeMap::new();
     for step in steps {
@@ -213,17 +270,22 @@ fn notes(steps: &[Value], reports: &[&Report]) -> Value {
                 .or_insert(Some(id));
         }
     }
-    let ids: std::collections::BTreeSet<&str> =
-        steps.iter().filter_map(|step| text(step, "id")).collect();
+    let ids: BTreeSet<&str> = steps.iter().filter_map(|step| text(step, "id")).collect();
     let mut out: Vec<Value> = Vec::new();
-    let mut said = std::collections::BTreeSet::new();
+    let mut said = BTreeSet::new();
     for loss in reports.iter().flat_map(|report| report.losses()) {
         // Said by the document itself: where the history came from, why a step is unread, and
-        // which curves have no stated role. Part positions are about assemblies.
+        // which curves have no stated role. The count of part positions is about assemblies; a
+        // warning about them can also concern the components of one part.
         if matches!(
             loss.code.as_deref(),
-            Some(super::CODE_PROJECTED | super::CODE_FEATURE | super::CODE_CONSTRUCTION)
-        ) || loss.subject == "part positions"
+            Some(
+                super::CODE_PROJECTED
+                    | super::CODE_FEATURE
+                    | super::CODE_CONSTRUCTION
+                    | super::CODE_SPATIAL_CONSTRUCTION
+            )
+        ) || (loss.subject == "part positions" && matches!(loss.severity, Severity::Info))
         {
             continue;
         }
@@ -239,15 +301,17 @@ fn notes(steps: &[Value], reports: &[&Report]) -> Value {
             if let Some(code) = &loss.code {
                 fields.insert("code".into(), json!(code));
             }
-            let mut named: Vec<&str> = Vec::new();
+            let mut named: Vec<&str> = owners
+                .get(loss.subject.as_str())
+                .copied()
+                .flatten()
+                .into_iter()
+                .collect();
             for word in loss.detail.split_whitespace() {
                 let word = word.trim_matches(|c: char| ".,;:!?()[]{}\"'`".contains(c));
                 if let Some(id) = ids.get(word).filter(|id| !named.contains(*id)) {
                     named.push(id);
                 }
-            }
-            if named.is_empty() {
-                named.extend(owners.get(loss.subject.as_str()).copied().flatten());
             }
             if !named.is_empty() {
                 fields.insert("steps".into(), json!(named));
@@ -355,6 +419,8 @@ fn sketch_rows(
             ))
         })
         .collect();
+    let origins = loops::origins(design, values);
+    let mut present = BTreeSet::new();
     let mut curves: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     for row in rows(rows_, "sketch_entities") {
         let (Some(sketch), Some(id)) = (text(row, "sketch"), text(row, "id")) else {
@@ -364,7 +430,17 @@ fn sketch_rows(
         if let Some(fields) = curve.as_object_mut() {
             fields.insert("id".into(), json!(id));
             fields.insert("construction".into(), json!(stated.get(id)));
+            if let Some(origin) = origins.get(id) {
+                fields.extend(origin.clone());
+            }
         }
+        present.insert(id);
+        curves.entry(sketch).or_default().push(curve);
+    }
+    let held: BTreeSet<&str> = rows(rows_, "sketches")
+        .filter_map(|row| text(row, "id"))
+        .collect();
+    for (sketch, curve) in loops::without_curve(design, &held, &present) {
         curves.entry(sketch).or_default().push(curve);
     }
     let mut constraints: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
@@ -392,7 +468,7 @@ fn sketch_rows(
             constraints
                 .entry(sketch)
                 .or_default()
-                .push(steps::constraint(values, row));
+                .push(steps::copied_constraint(design, values, row));
         }
     }
     json!(rows(rows_, "sketches")
@@ -423,6 +499,17 @@ fn sketch_rows(
             Some(Value::Object(out))
         })
         .collect::<Vec<_>>())
+}
+
+/// A plan of an empty design, for the tests of one step.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+fn bare_plan() -> Plan<'static> {
+    let design = Box::new(serde_json::json!({
+        "scopes": [{"definition": "part", "roots": ["root"]}],
+        "containers": [{"kind": "ordered",
+            "value": {"id": "root", "kind": "timeline", "members": []}}]}));
+    Plan::new(Box::leak(design)).unwrap()
 }
 
 #[cfg(test)]
@@ -485,6 +572,77 @@ mod tests {
         assert_eq!(
             said("left out", "f3d:design:sketch#7"),
             json!(["f3d:design:feature#3"])
+        );
+    }
+
+    #[test]
+    fn a_note_about_a_step_keeps_it_when_the_message_names_another() {
+        assert_eq!(
+            said("needs f3d:design:feature#3, which is not read", "Cut"),
+            json!(["f3d:design:feature#2", "f3d:design:feature#3"])
+        );
+        assert_eq!(
+            said("f3d:design:feature#2 is left out", "Cut"),
+            json!(["f3d:design:feature#2"])
+        );
+    }
+
+    #[test]
+    fn notes_the_document_already_says_are_left_out_and_warnings_stay() {
+        let mut report = Report::default();
+        report.push_coded(
+            Severity::Info,
+            "Outline",
+            super::super::CODE_CONSTRUCTION,
+            "not stated",
+        );
+        report.push(Severity::Info, "part positions", "2 parts placed");
+        report.push(Severity::Degraded, "part positions", "1 part at the origin");
+        let notes = notes(&[], &[&report]);
+        assert_eq!(notes.as_array().unwrap().len(), 1);
+        assert_eq!(notes[0]["message"], json!("1 part at the origin"));
+        assert_eq!(notes[0]["about"], json!("part positions"));
+    }
+
+    #[test]
+    fn a_curve_keeps_a_stated_role_and_an_unstated_one_stays_open() {
+        let design = json!({"sketch_entities": [
+            {"id": "a", "construction": true},
+            {"id": "b", "construction": false},
+            {"id": "c"},
+        ]});
+        let row = |id: &str| {
+            json!({"id": id, "sketch": "s", "construction": false,
+                "geometry": {"kind": "point", "position": {"u": 0.0, "v": 0.0}}})
+        };
+        let rows_ = json!({"sketches": [{"id": "s"}],
+            "sketch_entities": [row("a"), row("b"), row("c")]});
+        let out = sketch_rows(&BTreeMap::new(), &design, &BTreeMap::new(), &rows_);
+        let roles: Vec<_> = rows(&out[0], "curves")
+            .map(|curve| curve["construction"].clone())
+            .collect();
+        assert_eq!(roles, [json!(true), json!(false), Value::Null]);
+    }
+
+    #[test]
+    fn a_curve_has_what_its_own_record_says_and_a_lost_one_is_still_listed() {
+        let design = json!({"sketches": [{"id": "s"}], "sketch_entities": [
+            {"id": "a", "sketch": "s", "construction": false,
+                "definition": {"kind": "defined", "value": {
+                    "form": {"kind": "derived", "value": {"mode": {"kind": "project"}}},
+                    "solved": {"kind": "point", "value": {"u": 0.0, "v": 0.0}}}}},
+            {"id": "b", "sketch": "s", "definition": {"kind": "defined", "value": {
+                "form": {"kind": "native", "value": "test:datum"}}}}]});
+        let rows_ = json!({"sketches": [{"id": "s"}], "sketch_entities": [
+            {"id": "a", "sketch": "s", "construction": false,
+                "geometry": {"kind": "point", "position": {"u": 0.0, "v": 0.0}}}]});
+        let out = sketch_rows(&BTreeMap::new(), &design, &BTreeMap::new(), &rows_);
+        assert_eq!(
+            out[0]["curves"],
+            json!([{"kind": "point", "at": [0.0, 0.0], "id": "a", "construction": false,
+                    "derived": "project"},
+                {"kind": "unread", "source_kind": "test:datum", "id": "b", "construction": null,
+                    "reason": "the file states no solved shape for it"}])
         );
     }
 }

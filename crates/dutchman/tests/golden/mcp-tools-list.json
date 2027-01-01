@@ -1141,6 +1141,195 @@
         "type": "object"
       },
       "name": "make_report"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List the modules installed in the per-user modules folder, and the file types each reads and writes. Starts no module: it reads only what Dutchman recorded at install time and the saved copy of the community list, so a module Dutchman did not install, or one that changed or was updated since, has null reads and writes. `usable` says whether module_write may start it. Never uses the network. Returns dutchman.mcp-modules/1. Installing or removing a module is for a person to do.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "list_modules",
+      "title": "List installed modules"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read the design file of one part and return its feature history as dutchman.history/1 (docs/module-history.md): steps, sketches, parameters, and bodies, with what is not known said as null or `unread` with a reason. A long history can be too big for one reply: ask for a range of steps with from and to (counting from 1), or for a summary with the count of steps per kind and the reason of each `unread` step. An assembly is refused: use assembly_structure and assembly_part_history. Writes nothing. LOCAL USE ONLY: the reply holds the file's private names.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "description": "The first step to return, counting from 1 (default 1). The sketches, parameters, and notes the steps use come with them; the reply says the range.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "input": {
+            "description": "Absolute path of a design file. OpenSCAD scripts cannot be handed to a module yet.",
+            "type": "string"
+          },
+          "summary": {
+            "default": false,
+            "description": "Return dutchman.history-summary/1 instead: the steps per kind and each `unread` step with its reason. Not with from or to.",
+            "type": "boolean"
+          },
+          "to": {
+            "description": "The last step to return (default: the last one).",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input"
+        ],
+        "type": "object"
+      },
+      "name": "design_history",
+      "title": "Read a design's feature history"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Write a design as a file of another program with an INSTALLED module, and return what became of each step (mapped, frozen, dropped, or not_reported), the notes, and the module's name and version. Only a module that list_modules shows with `usable: true` can be used: one Dutchman installed and that has not changed since. Any other a person can use with `dutchman module write`. An existing file at output is never replaced unless overwrite is true. The module is a full program run with the user's rights, so write only when the user asked for it; it can take up to 10 minutes. Returns dutchman.module-write/1.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "description": "Absolute path of a design file. OpenSCAD scripts cannot be handed to a module yet.",
+            "type": "string"
+          },
+          "output": {
+            "description": "Absolute path of the file to write. Its extension must be one the module writes.",
+            "type": "string"
+          },
+          "overwrite": {
+            "default": false,
+            "description": "Replace the file at output when it is already there.",
+            "type": "boolean"
+          },
+          "with": {
+            "description": "The name of an installed module, such as workpiece. A path is not accepted, and neither is a module with `usable: false`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "input",
+          "with",
+          "output"
+        ],
+        "type": "object"
+      },
+      "name": "module_write",
+      "title": "Write a design with an installed module"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read one assembly file and return which parts it has, where each instance is placed, and its joints, as dutchman.assembly/1 (docs/module-assembly.md). What is not known is null or `unread` with a reason. Start with summary: it counts the instances of each part over all levels, says what each part is made of, and counts the joints per type and each reason why something is `unread`. It also says what was dropped. Then ask for a range of instances or of joints (counting from 1), for the joints of one instance, or for all of it. The first question about a file can take minutes for a large assembly. What was read usually stays in a private temporary folder until 15 minutes pass without a question, so the next one is quick while the files are unchanged. Starts no program. LOCAL USE ONLY: the reply holds the file's private names and paths.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "description": "Absolute path of an assembly file. A file that holds one part is refused: use design_history for it.",
+            "type": "string"
+          },
+          "instances_from": {
+            "description": "The first instance to return, counting from 1 (default 1). The parts they use come with them. Only the joints you ask for come too; the reply names the others that join these instances. Read those with joints_of.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "instances_to": {
+            "description": "The last instance to return (default: the last one).",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "joints_from": {
+            "description": "The first joint to return, counting from 1 (default 1). The instances they join, and the parts those use, come with them.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "joints_of": {
+            "type": "string",
+            "description": "The id of an instance, such as instance-3: return only the joints that join it, or something inside it. joints_from and joints_to then count these joints. An `unread` joint names no instance, so it is not among them; the reply counts those."
+          },
+          "joints_to": {
+            "description": "The last joint to return (default: the last one).",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "part": {
+            "description": "The id of a sub-assembly, to read that one instead of the whole assembly: such as part-1, or part-1/part-2 for one inside part-1. The summary has these ids.",
+            "type": "string"
+          },
+          "summary": {
+            "default": false,
+            "description": "Return dutchman.assembly-summary/1 instead. Not with a range or joints_of.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "input"
+        ],
+        "type": "object"
+      },
+      "name": "assembly_structure",
+      "title": "Read the parts and joints of an assembly"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read one assembly file and return the feature history of one of its parts as dutchman.history/1 (docs/module-history.md), whole, for a range of steps, or as a summary, like design_history. Some files keep one history for the whole design. Such a part has `state` none with the reason: leave part out to read the history of the assembly file itself, which holds every step. What was assumed or left out while the files were read is in the notes of that history too, and notes_of_file counts them. It uses what assembly_structure read, and keeps what it reads in the same way. Starts no program. LOCAL USE ONLY: the reply holds the file's private names.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "description": "The first step to return, counting from 1 (default 1).",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "input": {
+            "description": "Absolute path of an assembly file. A file that holds one part is refused: use design_history for it.",
+            "type": "string"
+          },
+          "part": {
+            "description": "The id of the part, from assembly_structure: such as part-1, or part-1/part-2 for a part inside the sub-assembly part-1. Without it, the history of the assembly file itself.",
+            "type": "string"
+          },
+          "summary": {
+            "default": false,
+            "description": "Return dutchman.history-summary/1 instead: the steps per kind and each `unread` step with its reason. Not with from or to.",
+            "type": "boolean"
+          },
+          "to": {
+            "description": "The last step to return (default: the last one).",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input"
+        ],
+        "type": "object"
+      },
+      "name": "assembly_part_history",
+      "title": "Read the feature history of a part in an assembly"
     }
   ]
 }

@@ -387,7 +387,7 @@ pub(super) fn coincident_target(construction: &Value) -> Option<&Value> {
 
 /// The built-in Origin is a point, not an unresolved plane. Its principal
 /// reference states its position even when cadmpeg omits the resolved cache.
-fn principal_origin(construction: &Value) -> Option<Value> {
+pub(super) fn principal_origin(construction: &Value) -> Option<Value> {
     let target = coincident_target(construction)?;
     if kind(target)? != "principal" {
         return None;

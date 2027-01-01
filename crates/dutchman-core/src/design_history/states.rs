@@ -70,6 +70,12 @@ pub enum ResultGap {
     Unchanged,
     /// The feature's own tool is another body.
     OtherBody,
+    /// Another timeline of the design makes bodies too.
+    OtherTimeline,
+    /// The state holds a body that a later feature makes.
+    LaterBody,
+    /// The state places bodies apart from their own coordinates.
+    PlacedApart,
 }
 
 impl ResultGap {
@@ -95,6 +101,18 @@ impl ResultGap {
             }
             Self::OtherBody => {
                 "the body state stored right after it holds another body than its own result"
+                    .to_owned()
+            }
+            Self::OtherTimeline => {
+                "the design has several timelines, and the body state stored right after it does not say whether it holds the bodies of the others"
+                    .to_owned()
+            }
+            Self::LaterBody => {
+                "the body state stored right after it holds a body that a later step makes"
+                    .to_owned()
+            }
+            Self::PlacedApart => {
+                "the body state stored right after it places bodies apart from their own coordinates"
                     .to_owned()
             }
         }
@@ -146,6 +164,15 @@ pub struct StateBody {
     /// The body of the final geometry this is an earlier state of, when the final geometry holds
     /// a body of the same id with other faces.
     pub state_of: Option<String>,
+}
+
+/// Every body the file stores right after a step.
+#[derive(Clone, Debug)]
+pub struct ShapeAfter {
+    /// A model that holds only these bodies, all of them shown, without a name.
+    pub model: crate::Model,
+    /// The bodies of the final geometry whose faces a body of this state has.
+    pub as_final: Vec<String>,
 }
 
 /// A body a stored state holds after a step, with what places it beside a plane. Everything is
@@ -2498,6 +2525,115 @@ impl<'a> StateIndex<'a> {
             return None;
         }
         Some(self.state_body(evaluation, body))
+    }
+
+    /// Every body the file stores right after `feature`. Unlike [`Self::stored_result`], several
+    /// bodies are fine: the whole state is read, not which of its bodies the step made. A state
+    /// whose bodies all have the faces of final bodies is refused, because a source can bind its
+    /// final geometry to an earlier state. When only some do, `as_final` names them.
+    pub fn shape_after(&self, feature: &str) -> Result<ShapeAfter, ResultGap> {
+        // A sketch or a datum changes no body.
+        if self.outputs.bodyless.contains(feature) {
+            return Err(ResultGap::Unchanged);
+        }
+        let place = self.outputs.places.get(feature).ok_or(ResultGap::Missing)?;
+        let (evaluation, state) = self.state_after(place)?;
+        if self.evaluations.repeated.contains(evaluation.id.as_str()) {
+            return Err(ResultGap::Ambiguous);
+        }
+        if self.omits_around(place) {
+            return Err(ResultGap::LeavesOut);
+        }
+        if self.outputs.places.iter().any(|(id, other)| {
+            (other.scope.definition != place.scope.definition || other.timeline != place.timeline)
+                && !self.outputs.bodyless.contains(id.as_str())
+        }) {
+            return Err(ResultGap::OtherTimeline);
+        }
+        if !state.state.poses().is_empty() || !state.state.instance_bodies().is_empty() {
+            return Err(ResultGap::PlacedApart);
+        }
+        let records = state.state.records();
+        let rank = *self
+            .outputs
+            .positions
+            .get(&place.after)
+            .ok_or(ResultGap::Missing)?;
+        if holds_later_body(self, place.scope, records, rank) {
+            return Err(ResultGap::LaterBody);
+        }
+        let mut with_faces = 0_usize;
+        let mut as_final = Vec::new();
+        for body in &records.bodies {
+            let held = state.faces(body.id.as_str());
+            if held.is_empty() {
+                continue;
+            }
+            with_faces = with_faces.saturating_add(1);
+            as_final.extend(self.final_body_with(body.id.as_str(), &held));
+        }
+        if with_faces == 0 {
+            return Err(ResultGap::NoBody);
+        }
+        if as_final.len() == with_faces {
+            return Err(ResultGap::FinalShape);
+        }
+        // Only a current state before the step can say that nothing changed.
+        if self.bodies_before(place).is_some_and(|(id, _, before)| {
+            before.state.records() == records
+                && self
+                    .evaluations
+                    .ids
+                    .get(id.as_str())
+                    .is_some_and(|before| self.current(before))
+        }) {
+            return Err(ResultGap::Unchanged);
+        }
+        // The step's own tool made a body that this state lacks, so the state is not all of it.
+        if self.made_by_tool(feature).iter().any(|made| {
+            !records
+                .bodies
+                .iter()
+                .any(|body| body.id.as_str() == made.id)
+        }) {
+            return Err(ResultGap::OtherBody);
+        }
+        let mut ir = CadIr::empty();
+        ir.source.clone_from(&self.ir.source);
+        ir.tolerances.clone_from(&self.ir.tolerances);
+        ir.geometry = records.clone();
+        // A reader marks the shape of an inner step hidden. Handed over, it is shown.
+        for body in &mut ir.geometry.bodies {
+            body.visible = None;
+        }
+        Ok(ShapeAfter {
+            model: crate::Model {
+                ir: ir.into(),
+                fidelity: None,
+                name: String::new(),
+                source_file: None,
+                assembly: None,
+                source_step: None,
+                merge_bodies: false,
+                openscad: None,
+                configuration_geometry: BTreeMap::new(),
+                preview: None,
+                linked_copies: BTreeMap::new(),
+            },
+            as_final,
+        })
+    }
+
+    /// The final body with exactly the faces `held`, the one of the id `id` first.
+    fn final_body_with(&self, id: &str, held: &BTreeSet<String>) -> Option<String> {
+        let last = self.final_faces();
+        if last.bodies.contains(id) && last.same(id, held) {
+            return Some(id.to_owned());
+        }
+        last.bodies
+            .iter()
+            .find(|body| last.same(body, held))
+            .map(|body| (*body).to_owned())
     }
 
     /// The only state stored right after the feature at `place`, when it is current.

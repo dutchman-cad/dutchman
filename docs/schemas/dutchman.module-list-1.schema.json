@@ -10,7 +10,7 @@
     "modules": {
       "type": "array",
       "maxItems": 2000,
-      "description": "One entry per module. Two entries with one name are both left out.",
+      "description": "One entry per module. Two entries with one name are both left out, and so is an entry with a field that is there twice.",
       "items": {"$ref": "#/$defs/entry"}
     }
   },
@@ -18,8 +18,14 @@
     "text": {
       "type": "string",
       "minLength": 1,
-      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ufeff]*$",
-      "description": "Plain text: no control characters (so no terminal escape codes) and no characters that reorder the text around them."
+      "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u180e\\u200b\\u200e\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff\\ufff9-\\ufffb\udb40\udc00-\udb40\udc7f]*$",
+      "description": "Plain text on one line: no control characters (so no terminal escape codes), no characters that reorder the text around them, and none that can't be seen. Dutchman counts the length in bytes of UTF-8."
+    },
+    "label": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u180e\\u200b\\u200e\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff\\ufff9-\\ufffb\udb40\udc00-\udb40\udc7f\\u034f\\u115f\\u1160\\u17b4\\u17b5\\u200c\\u200d\\u2800\\u3164\\uffa0]*$",
+      "description": "Text that names something, so also without the joiners and blank letters that some scripts use in running text: two names that differ must look different."
     },
     "extension": {
       "type": "string",
@@ -62,9 +68,9 @@
           "pattern": "^[a-z]([a-z0-9-]*[a-z0-9])?$",
           "description": "The module's name. Its program is dutchman-<name>. `electronics` and the names of Dutchman's own programs are not allowed."
         },
-        "display_name": {"$ref": "#/$defs/text", "maxLength": 80},
+        "display_name": {"$ref": "#/$defs/label", "maxLength": 80},
         "description": {"$ref": "#/$defs/text", "maxLength": 500},
-        "author": {"$ref": "#/$defs/text", "maxLength": 100},
+        "author": {"$ref": "#/$defs/label", "maxLength": 100},
         "repository": {
           "type": "string",
           "pattern": "^https://github\\.com/[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}$",
@@ -100,6 +106,7 @@
         "version": {
           "type": "string",
           "maxLength": 64,
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$",
           "description": "The module's version, in SemVer. The program's own `info` must report the same version."
         },
         "files": {
@@ -108,6 +115,16 @@
           "maxProperties": 16,
           "description": "The downloads, by platform id: x86_64-pc-windows-msvc, macos-universal, x86_64-unknown-linux-gnu, or aarch64-unknown-linux-gnu. A platform id Dutchman does not know is ignored.",
           "additionalProperties": {"$ref": "#/$defs/file"}
+        },
+        "assemblies": {
+          "type": ["boolean", "null"],
+          "description": "Whether the module takes an assembly, as `assemblies` in its own `info` says. Missing or null means the entry does not say. A Dutchman from before this field ignores it."
+        },
+        "help": {
+          "type": ["string", "null"],
+          "maxLength": 512,
+          "pattern": "^https://(?=[^/]{1,253}(/|$))((?!xn--)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+(?!xn--)[a-z]([a-z0-9-]{0,61}[a-z0-9])?(/[A-Za-z0-9/._~%+=&?#,:;@!*()-]*)?$",
+          "description": "A page with help for the module: an https address with a plain lowercase host name, without a user name or a port. A Dutchman from before this field ignores it."
         },
         "withdrawn": {
           "type": ["object", "null"],

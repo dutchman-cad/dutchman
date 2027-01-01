@@ -2,7 +2,16 @@
   "bodies": [
     {
       "id": "fcstd:model:body#Body:Shape:Body.Shape.brp:52%40location1",
-      "kind": "solid"
+      "kind": "solid",
+      "shape_items": {
+        "items": [
+          {
+            "entity": "#234",
+            "type": "MANIFOLD_SOLID_BREP"
+          }
+        ],
+        "state": "found"
+      }
     }
   ],
   "notes": [

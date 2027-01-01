@@ -190,6 +190,7 @@ fn bent_beside_its_own(drawn: f64, turn: f64) -> Model {
             left_out: Vec::new(),
             held: Vec::new(),
             joint_notes: Vec::new(),
+            recorded_joints: Vec::new(),
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),

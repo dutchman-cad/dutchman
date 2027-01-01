@@ -389,6 +389,13 @@ enum Command {
         #[arg(long, value_name = "N", requires = "part")]
         #[arg(verbatim_doc_comment)]
         stop_at_feature: Option<usize>,
+        /// Read the file with this community module (its name, or the path to its program), which
+        /// must list the file's extension. A module that has not been named never reads a file.
+        /// In a folder, it reads only the files whose type Dutchman does not read itself.
+        /// Not with --part or --to dxf.
+        #[arg(long = "with", value_name = "MODULE", conflicts_with = "part")]
+        #[arg(verbatim_doc_comment)]
+        with_module: Option<String>,
         /// Also write the whole text report, every loss in full, to FILE.
         #[arg(long, value_name = "FILE")]
         #[arg(verbatim_doc_comment)]
@@ -610,6 +617,8 @@ pub(crate) fn quiet_when_stdout_closes() {
 const CLI_STACK: usize = 64 * 1024 * 1024;
 
 pub fn run(args: Vec<OsString>) -> ExitCode {
+    // Before the signal handler: a program that holds a module keeps the signals as they are.
+    dutchman_core::module_hold::answer();
     dutchman_core::parallel::limit_reader_threads();
     match std::thread::Builder::new()
         .name("dutchman".into())
@@ -1231,19 +1240,24 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Command::Module(command) => match dutchman::modules::run(&command) {
-            Ok(done) => {
-                println!("{done}");
-                ExitCode::SUCCESS
+        Command::Module(command) => {
+            if let Some(code) = dutchman::modules::many::run(&command, quiet, verbose) {
+                return ExitCode::from(code);
             }
-            Err(failure) => {
-                match failure.json {
-                    Some(json) => println!("{json}"),
-                    None => eprintln!("dutchman: {}", failure.message),
+            match dutchman::modules::run(&command) {
+                Ok(done) => {
+                    println!("{done}");
+                    ExitCode::SUCCESS
                 }
-                ExitCode::FAILURE
+                Err(failure) => {
+                    match failure.json {
+                        Some(json) => println!("{json}"),
+                        None => eprintln!("dutchman: {}", failure.message),
+                    }
+                    ExitCode::FAILURE
+                }
             }
-        },
+        }
         Command::Sync(command) => match dutchman::sync::run(&command) {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::FAILURE,
@@ -1301,6 +1315,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             part,
             with_children,
             stop_at_feature,
+            with_module,
             log,
             report_anon,
             report_counts,
@@ -1359,6 +1374,31 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 eprintln!("dutchman: --page requires --to dxf");
                 return ExitCode::from(2);
             }
+            if let Some(with) = with_module {
+                if options.to == dutchman::OutputFormat::Dxf {
+                    eprintln!("dutchman: --with does not apply to --to dxf");
+                    return ExitCode::from(2);
+                }
+                if input.is_dir() {
+                    match dutchman::module_read::InFolder::ask(&with) {
+                        Ok(module) => options.folder_module = Some(module),
+                        Err(message) => {
+                            if json {
+                                print_json(&json::failure(
+                                    batch::SCHEMA,
+                                    json::input(&input),
+                                    &message,
+                                ));
+                            } else {
+                                eprintln!("dutchman: {message}");
+                            }
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                } else {
+                    options.with_module = Some(with);
+                }
+            }
             let mut anon = match anon_request(
                 report_anon,
                 report_salt,
@@ -1369,7 +1409,12 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 Ok(anon) => anon,
                 Err(code) => return code,
             };
-            if input.is_dir() {
+            if input.is_dir() && options.folder_module.is_some() {
+                eprintln!(
+                    "dutchman: {} is a folder. Converting it as a project.",
+                    input.display()
+                );
+            } else if input.is_dir() {
                 eprintln!(
                     "dutchman: {} is a folder. Converting it as a project. You can also use dutchman convert-all with the same input and options; use --out-dir instead of -o, --output, or a positional output folder.",
                     input.display()
@@ -1377,6 +1422,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             }
             if input.is_dir()
                 || (batch::extension_of(&input) == "zip"
+                    && options.with_module.is_none()
                     && !dutchman_core::module::zip_is_board(&input))
             {
                 let out_dir = explicit.unwrap_or_else(|| batch::default_output(&default_input));
@@ -1393,7 +1439,8 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 if !json && !quiet {
                     println!(
                         "{}",
-                        batch::plan(std::slice::from_ref(&input), &out_dir).description
+                        batch::plan_with(std::slice::from_ref(&input), &out_dir, &options)
+                            .description
                     );
                 }
                 activity_next_to(log.as_deref(), &out_dir);
@@ -1727,6 +1774,8 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 board_mask: Default::default(),
                 board_variant: None,
                 models_dir: None,
+                with_module: None,
+                module_sha256: None,
             },
             json,
             verbose,
@@ -2254,6 +2303,19 @@ fn convert(
     if let (Some(message), Some(field)) = (message, report.pointer_mut("/error/message")) {
         *field = Value::String(message.to_owned());
     }
+    // A file of an unknown type that an installed module is known to read: say which module and
+    // how to use it. Nothing is started.
+    if options.with_module.is_none()
+        && report.pointer("/error/kind").and_then(Value::as_str) == Some("unknown_format")
+    {
+        if let (Some(hint), Some(field)) = (
+            dutchman::module_read::unknown_type_hint(input),
+            report.pointer_mut("/error/message"),
+        ) {
+            let said = field.as_str().unwrap_or_default().to_owned();
+            *field = Value::String(format!("{said} {hint}"));
+        }
+    }
     if let Some(log) = log {
         let text = json::full_log(&report, &batch::line(&report));
         if let Err(err) = dutchman::write_file(log, text.as_bytes(), options.replace) {
@@ -2288,6 +2350,18 @@ fn convert(
         }
         // What was written, then what it could not carry across.
         println!("{}", batch::line(&report));
+        if let (Some(name), Some(version)) = (
+            report
+                .pointer("/community_module/name")
+                .and_then(Value::as_str),
+            report
+                .pointer("/community_module/version")
+                .and_then(Value::as_str),
+        ) {
+            println!(
+                "Read by the community module {name} {version}, which is not part of Dutchman."
+            );
+        }
         for line in json::completeness_lines(&report) {
             println!("{line}");
         }
@@ -2457,6 +2531,8 @@ fn contents_command(command: &Command, quiet: bool, verbose: bool) -> ExitCode {
         board_mask: Default::default(),
         board_variant: None,
         models_dir: None,
+        with_module: None,
+        module_sha256: None,
     };
     contents(input, &search, *json, quiet, verbose)
 }
@@ -3141,6 +3217,34 @@ mod output_tests {
         );
         // Owner decision: a CLI invocation without --board-bodies preserves board models.
         assert_eq!(options.board_bodies, dutchman_core::BoardBodies::File);
+    }
+
+    #[test]
+    fn with_names_a_module_for_one_file_and_not_for_a_part() {
+        let cli =
+            Cli::try_parse_from(["dutchman", "convert", "a.boxes", "--with", "boxes"]).unwrap();
+        let Command::Convert {
+            with_module,
+            mut options,
+            ..
+        } = cli.command
+        else {
+            panic!("expected convert");
+        };
+        assert_eq!(with_module.as_deref(), Some("boxes"));
+        // Nothing names a module until `convert` sets it.
+        assert_eq!(options.part_search().with_module, None);
+        options.with_module = with_module;
+        assert_eq!(options.part_search().with_module.as_deref(), Some("boxes"));
+        // `--with-children` is not `--with`, and a part is converted from Dutchman's own reader.
+        assert!(Cli::try_parse_from([
+            "dutchman", "convert", "a.boxes", "--with", "boxes", "--part", "1"
+        ])
+        .is_err());
+        // The other commands that take conversion options have no `--with`.
+        assert!(
+            Cli::try_parse_from(["dutchman", "convert-all", "a.boxes", "--with", "boxes"]).is_err()
+        );
     }
 
     #[test]

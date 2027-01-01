@@ -1,0 +1,6 @@
+{
+  "schema": "dutchman.handover/1", "dutchman": "0.0.0", "name": "extrude-ends",
+  "source": {"format": "handwritten_example"}, "units": {"length": "mm", "angle": "rad"},
+  "history": "history.json", "steps": {"total": 28, "unread": 0}, "shape": null,
+  "shape_missing": "this example is written by hand and has no exact shape"
+}

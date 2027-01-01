@@ -706,6 +706,14 @@ description, a link to its repository, and one of:
   for this computer yet, it was withdrawn, or only the saved copy of the list is available (an
   install needs the current list, as on the command line).
 
+**Details…** opens a window with everything the list says about the module: its description,
+version, author, standing, license, the systems it has a download for, what it reads and writes,
+its repository, and its help page when it has one. It says whether the module takes assemblies, or
+that the list doesn't say. When another name looks like the module's, such as one with a `1` in
+place of an `l`, a warning there and in the install question names it. When there is no button to install or update it, the window says why, for example that you have
+the version on the list. Opening it fetches nothing and starts nothing. **Close** and Escape both
+close it, and the focus goes back to **Details…**.
+
 Installed modules that aren't on the list come after the list; one of them that we installed has
 **Remove**. An installed module the list withdrew gets a warning that names it above the list
 and its reason on its row, and can only be removed.
@@ -722,6 +730,10 @@ security review. Nothing is downloaded until you agree. The question starts with
 button that opened it (or to its row when that button is gone). **Remove** asks once too. The
 download size is shown in MB.
 
+When the repository or the author of the module is not what it was when you installed it, the
+question for **Update** says so in a warning, with the old and the new one. The command line,
+`dutchman module update`, asks about that apart as well.
+
 Getting the list, installing, and removing run in the background, one at a time; the window keeps
 working and a second click does nothing until the first piece of work is done. Closing Settings
 or the app in the middle leaves no half-installed module: a program is checked, and then put in
@@ -732,6 +744,103 @@ button. Replacing or removing it needs `--force`, which the app doesn't offer, s
 the command instead. To replace one, run `dutchman module install NAME --force`. To remove one,
 run `dutchman module remove NAME --force`. An update to an installed module needs
 `--force` on the command line when we didn't install it. The Electronics module keeps its own updater, in **Updates**.
+
+### Convert a file with an installed module
+
+Dutchman doesn't read every type of file. When you add one it doesn't read, and you installed a
+[module that reads](modules.md#reading-with-a-community-module) that type with **Settings >
+Community modules**, a card under the list says which module can read the file, its version, and
+who made it, and that it is a program made by someone else. **Convert with NAME** converts the
+file as `dutchman convert FILE --with NAME` does.
+
+Nothing of the module is started before you press that button. What the card says comes from the
+record of what Dutchman installed, and only for a module whose program hasn't changed since. The
+program is checked again right before each time it is started. A file Dutchman reads itself never
+gets this card. When no installed module reads the type, the app says what it always said: the file
+isn't a supported design. That is also so for a module installed before the record kept what it
+reads, until you install it again.
+
+1. Choose the file (when several are waiting) and the module (when several read it).
+2. Press **Convert with NAME**. The design goes to the output folder. A design that is already
+   there is kept, and the new one gets the next free name, unless Dutchman made the old one from this
+   same file and it hasn't changed since.
+3. The card shows the time so far. **Cancel**, or **Stop** at the bottom, ends the module and keeps
+   nothing. Closing the app ends it too.
+4. The result card says which module and version read the file. A failure shows the reason the
+   module gave.
+
+The choice isn't remembered: every conversion needs its own press. For the same reason Dutchman
+Sync doesn't keep these designs up to date. **Remove** takes the file off the card. The card's text
+is in English and German, and its controls have labels for screen readers that name the file and
+the module. When you started the conversion with the keyboard, the focus goes back to the button
+once it has ended, unless you moved it.
+
+### Write a design for another program
+
+When you have a design listed under **1. Add your designs** and you installed a [module that
+writes](modules.md#modules-that-write) with **Settings > Community modules**, a card under the
+list offers **Write with NAME…**. It is not drawn when no installed module writes, or when none of
+the listed files is a design a module can be given (a folder, a ZIP, a link, a drawing). It uses the same steps as
+`dutchman module write`. To find a module that writes, open **Settings > Community modules**: each
+entry says which file types it reads and writes. Once one is installed, the card appears.
+
+What is offered comes from the record of what Dutchman installed, which names the file types a
+module writes. Looking at the record starts no module. A module is started only when you press the
+button, and only if it is still the program that was installed. For a module installed before the
+record kept this, one quiet line says we don't know what it writes and to update or reinstall it
+in **Settings > Community modules**.
+
+1. Choose the designs (each has a checkbox when several are listed, with **Choose all** and
+   **Choose none**), the module (when several write), and the file type (when you write several
+   designs and the module writes several types).
+2. Press **Write with NAME…**, or **Write 3 designs with NAME…**. The module is started for the
+   first time here, and is only asked what it takes. Then a window opens: for one design you choose
+   the file, which starts as the design's name with the module's file type. For several you choose
+   one folder, and each file gets its design's name. Two designs with the same name get two files,
+   such as `part.wpc` and `part (2).wpc`.
+3. Files that are already there are replaced only after you answer one question for all of them. It
+   starts on **Keep it** (or **Keep them**, which still writes the other designs). A design in the
+   list is never replaced, whichever design is written.
+4. The designs are written one after the other. The card shows which one it is on and the time so
+   far. **Cancel** (**Stop** for several) stops the module: the design it was on is not kept, a file
+   that was there is left as it was, and the files that are finished stay. One that fails doesn't
+   keep the next one from being written. Closing the app stops the module the same way. The module
+   is stopped as it is at its time limit.
+5. The result has a row for each design. The row itself says when steps weren't mapped, when not all
+   of the history is in the file, and how many of the module's notes are about losses. Opened, it
+   says how many steps were mapped, frozen, dropped, or not reported, and how much of the history is
+   in the file. Every step is listed with what became of it: open one to read the module's reason.
+   **Show only the steps that are not mapped** filters the list, and long lists show 100 steps at a
+   time. The module's notes follow (the first 20, and how many more). A module that failed, or a
+   file that could not be put in place, is reported as not written, with the reason. Whatever the
+   module said is shown without control characters. The window cuts it to 600 characters and marks
+   the cut with `…`.
+
+The result has three buttons for each file:
+
+- **Show in folder** shows it in your file manager.
+- **Copy the list** copies the result as text, with every step the filter leaves and every note,
+  none of them cut.
+- **Save the report** saves the
+  [`dutchman.module-write/1`](json.md#modules-that-write-dutchmanmodule-write1) report beside the
+  file, as `part.wpc.module-write.json`. It is the object that `dutchman module write --json` prints,
+  it is saved only when you ask for it, and it never replaces a file.
+
+#### Assemblies
+
+A module gets an assembly only when it says that it [takes
+assemblies](modules.md#info---json). For an Inventor, SolidWorks, or Solid Edge assembly file the
+card says so before you press the button, and the module's answer decides before the save window
+opens. When the module takes none, an assembly on its own is not written. Among several designs, a
+question names the assemblies that would be left out, and goes on only after **Write the other 2**.
+Other types, such as Fusion or STEP files, can hold an assembly too. We know that only after
+reading the file, so there the write stops before the module is given anything, and the result says
+why.
+
+The card's text is in English and German. Its controls have labels for screen readers that name
+the designs and the module, every state is said in words, and Escape answers a question with
+nothing written. When you started the write with the keyboard, the focus goes back to the button
+once the write has ended, unless you moved it.
 
 ## Privacy
 

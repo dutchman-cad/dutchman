@@ -1,0 +1,246 @@
+{
+  "schema": "dutchman.assembly/1", "name": "assembly-joints-and-nulls",
+  "source": {"format": "handwritten_example"}, "units": {"length": "mm", "angle": "rad"},
+  "parts": [
+    {
+      "id": "part-1", "name": "block", "kind": "part", "definition": "block", "identity": "example block",
+      "state": "handed_over", "folder": "parts/part-1", "steps": {"total": 1, "unread": 0},
+      "history_withheld": null
+    },
+    {
+      "id": "part-2", "name": "carriage", "kind": "assembly", "definition": null, "identity": null,
+      "state": "handed_over", "folder": "parts/part-2", "steps": {"total": 0, "unread": 0},
+      "history_withheld": null
+    },
+    {
+      "id": "part-3", "name": "cover", "kind": "part", "definition": null, "identity": null,
+      "state": "handed_over", "folder": "parts/part-3", "steps": {"total": 0, "unread": 0},
+      "history_withheld": "the file keeps one history for the whole design, and we don't know which steps are this part's"
+    },
+    {
+      "id": "part-4", "name": "motor", "kind": "part", "definition": null, "identity": null, "state": "unread",
+      "folder": null, "reason": "the file it is in could not be read"
+    }
+  ],
+  "own_part": null,
+  "instances": [
+    {
+      "id": "instance-1", "name": "base", "part": "part-1", "visible": true, "state": "placed",
+      "placement": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "z_axis": [0.0, 0.0, 1.0]
+      }
+    },
+    {
+      "id": "instance-2", "name": "on top", "part": "part-1", "visible": true, "state": "placed",
+      "placement": {
+        "origin": [0.0, 0.0, 10.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "z_axis": [0.0, 0.0, 1.0]
+      }
+    },
+    {
+      "id": "instance-3", "name": "hinged", "part": "part-1", "visible": true, "state": "placed",
+      "placement": {
+        "origin": [0.0, 50.0, 0.0], "x_axis": [0.0, 1.0, 0.0], "y_axis": [-1.0, 0.0, 0.0],
+        "z_axis": [0.0, 0.0, 1.0]
+      }
+    },
+    {
+      "id": "instance-4", "name": "sliding", "part": "part-1", "visible": true, "state": "placed",
+      "placement": {
+        "origin": [15.0, 0.0, 20.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "z_axis": [0.0, 0.0, 1.0]
+      }
+    },
+    {
+      "id": "instance-5", "name": "turning and sliding", "part": "part-1", "visible": true, "state": "placed",
+      "placement": {
+        "origin": [40.0, 0.0, 5.0], "x_axis": [0.0, 1.0, 0.0], "y_axis": [-1.0, 0.0, 0.0],
+        "z_axis": [0.0, 0.0, 1.0]
+      }
+    },
+    {
+      "id": "instance-6", "name": "in a slot", "part": "part-1", "visible": true, "state": "placed",
+      "placement": {
+        "origin": [70.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "z_axis": [0.0, 0.0, 1.0]
+      }
+    },
+    {
+      "id": "instance-7", "name": "on a table", "part": "part-1", "visible": true, "state": "placed",
+      "placement": {
+        "origin": [83.0, 4.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "z_axis": [0.0, 0.0, 1.0]
+      }
+    },
+    {
+      "id": "instance-8", "name": "on a ball", "part": "part-1", "visible": true, "state": "placed",
+      "placement": {
+        "origin": [100.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "z_axis": [0.0, 0.0, 1.0]
+      }
+    },
+    {
+      "id": "instance-9", "name": "carriage", "part": "part-2", "visible": true, "state": "placed",
+      "placement": {
+        "origin": [0.0, 100.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "z_axis": [0.0, 0.0, 1.0]
+      }
+    },
+    {
+      "id": "instance-10", "name": "mirrored block", "part": "part-1", "visible": true, "state": "placed",
+      "placement": {
+        "origin": [-20.0, 0.0, 0.0], "x_axis": [-1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "z_axis": [0.0, 0.0, 1.0]
+      },
+      "mirrored": true
+    },
+    {
+      "id": "instance-11", "name": "hidden cover", "part": "part-3", "visible": false, "state": "placed",
+      "placement": {
+        "origin": [0.0, 0.0, 40.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "z_axis": [0.0, 0.0, 1.0]
+      }
+    },
+    {
+      "id": "instance-12", "name": null, "part": "part-4", "visible": true, "state": "unread",
+      "placement": null, "reason": "the file doesn't state where the part is"
+    },
+    {
+      "id": "left-out-1", "name": null, "part": null, "state": "unread",
+      "reason": "the file it is in was not found", "file": null, "stage": "input"
+    }
+  ],
+  "held": [["instance-1"], ["instance-9", "instance-1"]], "held_in_source": 2, "joints": "in_joint_list",
+  "joints_in_source": 11,
+  "joint_list": [
+    {
+      "id": "joint-1", "source_id": null, "name": "Ground", "type": "ground", "suppressed": false,
+      "locked": null, "state": "described", "first": {"instance": []}, "second": {"instance": ["instance-1"]}
+    },
+    {
+      "id": "joint-2", "source_id": "example-joint-2", "name": "Rigid", "type": "rigid", "suppressed": false,
+      "locked": null, "state": "described",
+      "first": {
+        "instance": ["instance-1"],
+        "frame": {"origin": [0.0, 0.0, 10.0], "axis": [0.0, 0.0, 1.0], "second_direction": [1.0, 0.0, 0.0]}
+      },
+      "second": {
+        "instance": ["instance-2"],
+        "frame": {"origin": [0.0, 0.0, 10.0], "axis": [0.0, 0.0, 1.0], "second_direction": [1.0, 0.0, 0.0]}
+      },
+      "position": null, "limits": {}
+    },
+    {
+      "id": "joint-3", "source_id": "example-joint-3", "name": "Hinge", "type": "revolute", "suppressed": false,
+      "locked": null, "state": "described",
+      "first": {
+        "instance": ["instance-1"],
+        "frame": {"origin": [0.0, 50.0, 0.0], "axis": [0.0, 0.0, 1.0], "second_direction": [1.0, 0.0, 0.0]}
+      },
+      "second": {
+        "instance": ["instance-3"],
+        "frame": {"origin": [0.0, 50.0, 0.0], "axis": [0.0, 0.0, 1.0], "second_direction": [0.0, 1.0, 0.0]}
+      },
+      "position": {"turn": 1.5707963267948966}, "limits": {"turn": {"min": 0.0, "max": 3.141592653589793}}
+    },
+    {
+      "id": "joint-4", "source_id": "example-joint-4", "name": "Slider", "type": "slider", "suppressed": false,
+      "locked": null, "state": "described",
+      "first": {
+        "instance": ["instance-1"],
+        "frame": {"origin": [0.0, 0.0, 20.0], "axis": [1.0, 0.0, 0.0], "second_direction": [0.0, 1.0, 0.0]}
+      },
+      "second": {
+        "instance": ["instance-4"],
+        "frame": {"origin": [15.0, 0.0, 20.0], "axis": [-1.0, 0.0, 0.0], "second_direction": [0.0, 1.0, 0.0]}
+      },
+      "position": {"slide": 15.0}, "limits": {"slide": {"max": 30.0}}
+    },
+    {
+      "id": "joint-5", "source_id": "example-joint-5", "name": "Cylindrical", "type": "cylindrical",
+      "suppressed": false, "locked": null, "state": "described",
+      "first": {
+        "instance": ["instance-1"],
+        "frame": {"origin": [40.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "second_direction": [1.0, 0.0, 0.0]}
+      },
+      "second": {
+        "instance": ["instance-5"],
+        "frame": {"origin": [40.0, 0.0, 5.0], "axis": [0.0, 0.0, -1.0], "second_direction": [0.0, 1.0, 0.0]}
+      },
+      "position": {"turn": 1.5707963267948966, "slide": 5.0}, "limits": {"slide": {"min": 0.0, "max": 20.0}}
+    },
+    {
+      "id": "joint-6", "source_id": "example-joint-6", "name": "Pin in a slot", "type": "pin_slot",
+      "suppressed": false, "locked": null, "state": "described",
+      "first": {
+        "instance": ["instance-1"],
+        "frame": {"origin": [60.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "second_direction": [1.0, 0.0, 0.0]}
+      },
+      "second": {
+        "instance": ["instance-6"],
+        "frame": {"origin": [70.0, 0.0, 0.0], "axis": [0.0, 0.0, -1.0], "second_direction": [1.0, 0.0, 0.0]}
+      },
+      "slide_direction": [1.0, 0.0, 0.0], "rest_position": "not_described",
+      "position": {"turn": 0.0, "slide": 10.0},
+      "limits": {"turn": {"min": -1.0, "max": 1.0}, "slide": {"min": 0.0, "max": 20.0}}
+    },
+    {
+      "id": "joint-7", "source_id": "example-joint-7", "name": "Planar", "type": "planar", "suppressed": false,
+      "locked": null, "state": "described",
+      "first": {
+        "instance": ["instance-1"],
+        "frame": {"origin": [80.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "second_direction": [1.0, 0.0, 0.0]}
+      },
+      "second": {
+        "instance": ["instance-7"],
+        "frame": {"origin": [83.0, 4.0, 0.0], "axis": [0.0, 0.0, 1.0], "second_direction": [1.0, 0.0, 0.0]}
+      },
+      "position": {"turn": 0.0, "shift": [3.0, 4.0]}, "limits": {}
+    },
+    {
+      "id": "joint-8", "source_id": "example-joint-8", "name": "Ball", "type": "ball", "suppressed": false,
+      "locked": null, "state": "described",
+      "first": {
+        "instance": ["instance-1"],
+        "frame": {"origin": [100.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "second_direction": [1.0, 0.0, 0.0]}
+      },
+      "second": {
+        "instance": ["instance-8"],
+        "frame": {"origin": [100.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "second_direction": [1.0, 0.0, 0.0]}
+      },
+      "position": null, "limits": {}
+    },
+    {
+      "id": "joint-9", "source_id": "example-joint-9", "name": "Into the carriage", "type": "rigid",
+      "suppressed": false, "locked": null, "state": "described",
+      "first": {
+        "instance": ["instance-1"],
+        "frame": {"origin": [0.0, 100.0, 0.0], "axis": [0.0, 0.0, 1.0], "second_direction": [1.0, 0.0, 0.0]}
+      },
+      "second": {
+        "instance": ["instance-9", "instance-1"],
+        "frame": {"origin": [0.0, 100.0, 0.0], "axis": [0.0, 0.0, 1.0], "second_direction": [1.0, 0.0, 0.0]}
+      },
+      "position": null, "limits": {}
+    },
+    {
+      "id": "joint-10", "source_id": "example-joint-10", "name": "Switched off", "type": "revolute",
+      "suppressed": true, "locked": null, "state": "described",
+      "first": {
+        "instance": ["instance-1"],
+        "frame": {"origin": [0.0, 0.0, 40.0], "axis": [0.0, 0.0, 1.0], "second_direction": [1.0, 0.0, 0.0]}
+      },
+      "second": {
+        "instance": ["instance-11"],
+        "frame": {"origin": [0.0, 0.0, 40.0], "axis": [0.0, 0.0, 1.0], "second_direction": [1.0, 0.0, 0.0]}
+      },
+      "position": null, "limits": {}
+    },
+    {
+      "id": "joint-11", "source_id": null, "name": null, "type": null, "suppressed": null, "locked": null,
+      "state": "unread", "reason": "joints of its kind aren't described yet"
+    }
+  ],
+  "grounded": [["instance-1"]]
+}

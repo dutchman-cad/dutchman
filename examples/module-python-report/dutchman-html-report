@@ -1,0 +1,2734 @@
+#!/usr/bin/env python3
+"""dutchman-html-report: a Dutchman module that explains a design as one HTML page.
+
+  dutchman-html-report info --json
+      Says who it is and which files it writes.
+  dutchman-html-report write FOLDER --out FILE --json
+      Reads the folder Dutchman made from a design and writes one page: each step in plain words,
+      with its sizes, its parameters, its sketch, and the notes about it. An assembly gets its
+      parts, its joints, and a section for each part.
+
+The page has no scripts and no outside links. The module needs only Python 3 and its standard
+library. The file has four parts: the module, the page, the words for each step, and the geometry
+(the same text as in dutchman-sketch-svg, so each program stays one file).
+"""
+
+import json
+import math
+import os
+import sys
+import unicodedata
+
+# The name must be the one in the program's file name: dutchman-html-report.
+NAME = "html-report"
+VERSION = "0.1.0"
+EXTENSION = "html"
+INFO_SCHEMA = "dutchman.module-info/1"
+WRITTEN_SCHEMA = "dutchman.module-written/1"
+ASSEMBLY_SCHEMA = "dutchman.assembly/1"
+
+# Limits of one report. What is past a limit is counted in the report.
+MAX_STEPS = 10000
+MAX_ROWS = 1000
+MAX_SIZES = 60
+MAX_STEP_NOTES = 20
+MAX_PICTURES = 2000
+MAX_CURVES = 100000
+MAX_PARTS = 1000
+MAX_LEVELS = 32
+
+# The largest width and height of a picture, in pixels.
+PICTURE = (320.0, 220.0)
+
+
+def main(argv):
+    command = argv[1] if len(argv) > 1 else ""
+    try:
+        if command == "info":
+            reply = info()
+        elif command == "write":
+            reply = write(argv[2:])
+        else:
+            raise Failure("use `info --json` or `write FOLDER --out FILE --json`")
+    except Failure as failure:
+        print(json.dumps({"ok": False, "message": str(failure)}))
+        return 1
+    except Exception as error:  # The last resort: a person gets a sentence, not a traceback.
+        message = "This module could not describe this design ({}).".format(type(error).__name__)
+        print(json.dumps({"ok": False, "message": message}))
+        return 1
+    print(json.dumps(reply))
+    return 0
+
+
+def info():
+    return {
+        "schema": INFO_SCHEMA,
+        "name": NAME,
+        "display_name": "HTML report",
+        "version": VERSION,
+        "interface": 1,
+        "extensions": [],
+        "writes": [EXTENSION],
+        # With this, Dutchman also hands over assemblies, with a folder for each part.
+        "assemblies": True,
+    }
+
+
+def write(args):
+    """Reads the folder, writes the page, and returns the reply Dutchman reads."""
+    folder, out = arguments(args)
+    manifest = read_json(os.path.join(folder, "manifest.json"), HANDOVER_SCHEMA)
+    # The top folder has to be readable. A part folder that isn't gets a section that says so.
+    history = read_json(os.path.join(folder, plain_name(manifest, "history")), HISTORY_SCHEMA)
+    report = Report(folder)
+    top = load_node(report, folder, manifest, 0)
+    outcomes = section(report, top, history)
+    save(out, whole_page(top["title"], report.html))
+
+    steps = rows(history, "steps")
+    dropped = sum(1 for outcome in outcomes if outcome["outcome"] == "dropped")
+    if not outcomes:
+        kept = "none"
+    elif dropped:
+        kept = "partly"
+    else:
+        kept = "kept"
+    notes = []
+    if not steps:
+        notes.append(note("Info", "This design has no step list: {}".format(no_steps_reason(history))))
+    elif dropped:
+        notes.append(note("Degraded", "{} in the report only with a reason, without a description.".format(
+            plural(dropped, "step is", "steps are"))))
+    if report.part_steps:
+        notes.append(note("Info", "The report also describes {} of the parts, {} of them only with a reason.".format(
+            plural(report.part_steps, "step", "steps"), report.part_unread)))
+    if report.problems:
+        notes.append(note("Degraded", "{} no steps in the report, because the folder could not be read.".format(
+            plural(report.problems, "part has", "parts have"))))
+    if report.not_drawn:
+        notes.append(note("Degraded", "{} not whole. The report says what is missing.".format(
+            plural(report.not_drawn, "picture is", "pictures are"))))
+    return {"schema": WRITTEN_SCHEMA, "ok": True, "history": kept, "steps": outcomes, "notes": notes}
+
+
+class Report:
+    """The page so far, and what is left of its limits."""
+
+    def __init__(self, root):
+        self.root = root
+        self.html = []
+        self.budget = Budget()
+        self.steps_left = MAX_STEPS
+        self.pictures_left = MAX_PICTURES
+        self.parts = 0
+        self.part_steps = 0
+        self.part_unread = 0
+        self.problems = 0
+        self.not_drawn = 0
+
+    def add(self, *pieces):
+        self.html += pieces
+
+    def without_path(self, failure):
+        """The text of a failure without the folder on this computer."""
+        return clean(str(failure).replace(self.root, "."))
+
+
+# Assemblies: the tree of the part folders.
+
+
+def load_node(report, folder, manifest, level, title="", anchor="top", times=1):
+    """A folder of the handover: a part, or an assembly with its parts below it."""
+    title = title or clean(manifest.get("name"), 120) or "Design"
+    node = {"folder": folder, "manifest": manifest, "title": title, "anchor": anchor, "level": level,
+            "times": times, "assembly": None, "parts": [], "instances": {}, "problem": None, "withheld": ""}
+    if manifest.get("assembly") is None:
+        return node
+    try:
+        assembly = read_json(os.path.join(folder, plain_name(manifest, "assembly")), ASSEMBLY_SCHEMA)
+    except Failure as failure:
+        if level == 0:
+            raise
+        node["problem"] = "Its list of parts can't be read: {}".format(report.without_path(failure))
+        return node
+    node["assembly"] = assembly
+    node["instances"] = by_id(rows(assembly, "instances"))
+    used = {}
+    for instance in rows(assembly, "instances"):
+        part = word(instance.get("part"))
+        used[part] = used.get(part, 0) + 1
+    for row in rows(assembly, "parts"):
+        part_id = word(row.get("id"))
+        node["parts"].append(load_part(report, node, row, used.get(part_id, 0) if part_id is not None else 0))
+    return node
+
+
+def load_part(report, node, row, used):
+    """One part of an assembly: its row, how often it is used, and its own folder as a node."""
+    title = clean(row.get("name"), 120) or "A part without a name"
+    part = {"row": row, "id": word(row.get("id")), "title": title, "used": used, "times": used * node["times"],
+            "anchor": None, "node": None, "problem": None}
+    report.parts += 1
+    if report.parts > MAX_PARTS:
+        part["problem"] = "It has no section: a report describes at most {} parts.".format(MAX_PARTS)
+        return part
+    part["anchor"] = "part-{}".format(report.parts)
+    if row.get("state") != "handed_over" or row.get("folder") is None:
+        part["problem"] = clean(row.get("reason")) or "The file doesn't say why this part has no folder."
+        return part
+    if node["level"] + 1 >= MAX_LEVELS:
+        part["problem"] = "It lies deeper than the {} levels a report describes.".format(MAX_LEVELS)
+        return part
+    try:
+        folder = part_folder(node["folder"], row.get("folder"))
+        manifest = read_json(os.path.join(folder, "manifest.json"), HANDOVER_SCHEMA)
+        part["node"] = load_node(report, folder, manifest, node["level"] + 1, title, part["anchor"], part["times"])
+        part["node"]["withheld"] = clean(row.get("history_withheld"))
+    except Failure as failure:
+        report.problems += 1
+        part["problem"] = "Its folder can't be read: {}".format(report.without_path(failure))
+    return part
+
+
+def part_folder(folder, value):
+    """The folder of a part, which has to lie inside `folder`."""
+    names = value.split("/") if isinstance(value, str) and len(value) <= 200 else []
+    if not names or any(name in ("", ".", "..") or any(letter in "\\:" or ord(letter) < 32 for letter in name)
+                        for name in names):
+        raise Failure("the assembly doesn't name a folder for this part")
+    path = os.path.join(folder, *names)
+    try:
+        root = os.path.realpath(folder)
+        inside = os.path.commonpath([root, os.path.realpath(path)]) == root
+    except (OSError, ValueError):
+        inside = False
+    if not inside:
+        raise Failure("the folder of this part lies outside the design's folder")
+    return path
+
+
+# The page. Text is plain until it goes through `escape` here, in one of these few functions.
+
+
+def element(name, text, extra=""):
+    return "<{0}{1}>{2}</{0}>".format(name, extra, escape(text))
+
+
+def paragraph(text, css=""):
+    return element("p", text, ' class="{}"'.format(css) if css else "")
+
+
+def table(titles, entries):
+    """A table. A cell is a text, or a pair (anchor, text) that links to a place on this page."""
+    if not entries:
+        return ""
+    head = "".join(element("th", title) for title in titles)
+    lines = ['<div class="wide"><table><thead><tr>' + head + "</tr></thead><tbody>"]
+    for entry in entries[:MAX_ROWS]:
+        cells = []
+        for cell in entry:
+            if isinstance(cell, tuple):
+                anchor, text = cell
+                link = element("a", text, ' href="#{}"'.format(anchor)) if anchor else escape(text)
+                cells.append("<td>" + link + "</td>")
+            else:
+                cells.append(element("td", cell))
+        lines.append("<tr>" + "".join(cells) + "</tr>")
+    lines.append("</tbody></table></div>")
+    if len(entries) > MAX_ROWS:
+        lines.append(paragraph("{} more rows aren't shown.".format(len(entries) - MAX_ROWS), "quiet"))
+    return "\n".join(lines)
+
+
+def whole_page(title, body):
+    style = (
+        ":root{color-scheme:light}"
+        "body{font:16px/1.5 system-ui,sans-serif;color:#1a1a1a;background:#fff;max-width:60rem;margin:2rem auto;padding:0 1rem}"
+        "h1,h2,h3,h4{line-height:1.25;overflow-wrap:anywhere}h2{margin-top:3rem;border-top:2px solid #1a1a1a;padding-top:1rem}"
+        "article{border:1px solid #d5d5d5;border-radius:6px;padding:.25rem 1rem .75rem;margin:1rem 0;overflow-wrap:anywhere}"
+        "article h4{margin:.75rem 0 .25rem}article.unread{border-left:6px solid #b3541e}article.off{background:#f6f6f6}"
+        "p{margin:.4rem 0}.kind{font-weight:normal;color:#666}.quiet{color:#666}.reason{color:#8a3a0c}"
+        ".note{border-left:3px solid #0b5fa5;padding-left:.6rem}"
+        ".wide{overflow-x:auto}table{border-collapse:collapse;margin:.6rem 0;font-size:.92rem}"
+        "th,td{border-bottom:1px solid #d5d5d5;padding:.2rem .8rem .2rem 0;text-align:left;vertical-align:top}"
+        "svg{display:block;margin:.6rem 0;max-width:100%;height:auto}a{color:#0b5fa5}"
+        ".curve,.construction,.endless{fill:none;stroke-width:1.5;vector-effect:non-scaling-stroke}"
+        ".curve{stroke:#1a1a1a}.construction{stroke:#707070;stroke-dasharray:5 3}"
+        ".endless{stroke:#707070;stroke-dasharray:10 3 2 3}.point{fill:#1a1a1a}.area{fill:#f2c14e;fill-opacity:.5}"
+    )
+    return "\n".join([
+        "<!DOCTYPE html>",
+        '<html lang="en">',
+        "<head>",
+        '<meta charset="utf-8">',
+        # The page asks the browser to load nothing, whatever a design has in its texts.
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        element("title", title),
+        "<style>" + style + "</style>",
+        "</head>",
+        "<body>",
+    ] + body + ["</body>", "</html>", ""])
+
+
+def section(report, node, history):
+    """The section of one folder, and then those of its parts. Returns the outcome of each step."""
+    top = node["level"] == 0
+    report.add(element("h1" if top else "h2", node["title"], ' id="{}"'.format(node["anchor"])))
+    source = clean(field(history.get("source"), "format"), 80)
+    if top:
+        report.add(paragraph("Lengths are in mm and angles in degrees. Points and directions are (x, y, z) in the "
+                             "model.{}".format(" Source format: {}.".format(source) if source else ""), "quiet"))
+    else:
+        report.add(paragraph("Used {} in the whole design.".format(times_words(node["times"])), "quiet"))
+        report.add('<p class="quiet"><a href="#top">Back to the top</a></p>')
+    if node["problem"]:
+        report.add(paragraph(node["problem"], "reason"))
+    if node["assembly"] is not None:
+        assembly_html(report, node)
+    names = Names(history)
+    outcomes = steps_html(report, node, history, names)
+    rules_html(report, history)
+    parameters_html(report, history, names)
+    bodies_html(report, history, names)
+    for part in node["parts"]:
+        part_section(report, part)
+    return outcomes
+
+
+def part_section(report, part):
+    if part["anchor"] is None:
+        return
+    node = part["node"]
+    if node is not None:
+        try:
+            history = read_json(os.path.join(node["folder"], plain_name(node["manifest"], "history")), HISTORY_SCHEMA)
+        except Failure as failure:
+            report.problems += 1
+            part["problem"] = "Its history can't be read: {}".format(report.without_path(failure))
+        else:
+            outcomes = section(report, node, history)
+            report.part_steps += len(outcomes)
+            report.part_unread += sum(1 for outcome in outcomes if outcome["outcome"] == "dropped")
+            return
+    report.add(element("h2", part["title"], ' id="{}"'.format(part["anchor"])))
+    report.add(paragraph("Used {} in the whole design.".format(times_words(part["times"])), "quiet"))
+    report.add('<p class="quiet"><a href="#top">Back to the top</a></p>')
+    report.add(paragraph(part["problem"], "reason"))
+    if node is not None:
+        # The history can't be read, but the parts below it may be.
+        if node["assembly"] is not None:
+            assembly_html(report, node)
+        for below in node["parts"]:
+            part_section(report, below)
+
+
+def times_words(count):
+    return "once" if count == 1 else "{} times".format(count)
+
+
+# The assembly: its parts, where they are, and its joints.
+
+
+def assembly_html(report, node):
+    assembly = node["assembly"]
+    entries = []
+    for part in node["parts"]:
+        row = part["row"]
+        kind = {"part": "part", "assembly": "sub-assembly"}.get(word(row.get("kind")), "not stated")
+        entries.append(((part["anchor"], part["title"]), kind, str(part["used"]), str(part["times"]),
+                        part["problem"] or "see its section"))
+    report.add(element("h3", "Parts"))
+    report.add(table(["Part", "Kind", "Used here", "In the whole design", "Description"], entries)
+               or paragraph("The assembly lists no parts."))
+
+    by_part = {part["id"]: part for part in node["parts"] if part["id"] is not None}
+    own = by_part.get(word(assembly.get("own_part")))
+    if own is not None:
+        report.add(paragraph("{} holds the bodies that lie loose in the assembly.".format(quoted(own["title"]))))
+    held = [path for path in items(assembly.get("held")) if isinstance(path, list)]
+    grounded = [path for path in items(assembly.get("grounded")) if isinstance(path, list)]
+    fixed = {id_path(path) for path in held + grounded}
+    entries = []
+    for instance in rows(assembly, "instances"):
+        part = by_part.get(word(instance.get("part")))
+        entries.append((
+            instance_name(instance),
+            (part["anchor"], part["title"]) if part else "not stated",
+            place_words(instance),
+            yes_no(instance.get("visible")),
+            "yes" if (word(instance.get("id")),) in fixed else "",
+        ))
+    report.add(element("h3", "Where the parts are"))
+    report.add(table(["Name", "Part", "Origin", "Shown", "Fixed in place"], entries)
+               or paragraph("The assembly places no parts."))
+    below = [side_words(node, {"instance": path}) for path in held + grounded if len(path) > 1]
+    if below:
+        report.add(paragraph("Also fixed in place, inside a sub-assembly: {}.".format(listing(unique(below), 40))))
+    stated = finite(assembly.get("held_in_source"))
+    if stated is not None and stated > len(held):
+        report.add(paragraph("The file fixes {} in place, and {} of them can be found here.".format(
+            plural(int(stated), "part", "parts"), len(held)), "quiet"))
+    joints_html(report, node)
+
+
+def id_path(path):
+    """A path of instance ids that can be compared."""
+    return tuple(word(entry) for entry in path[:MAX_LEVELS])
+
+
+def instance_name(instance):
+    return clean(instance.get("name"), 120) or clean(instance.get("id"), 120) or "without a name"
+
+
+def place_words(instance):
+    if instance.get("state") != "placed":
+        reason = clean(instance.get("reason")) or "the file doesn't say where it is"
+        return "Not placed: {}".format(reason)
+    origin = triple(field(instance.get("placement"), "origin"))
+    if origin is None:
+        return "not stated"
+    axes = [triple(field(instance.get("placement"), key)) for key in ("x_axis", "y_axis", "z_axis")]
+    if None in axes:
+        origin += ", with a direction that isn't stated"
+    elif axes != ["(1, 0, 0)", "(0, 1, 0)", "(0, 0, 1)"]:
+        origin += ", turned: its x axis points along {}, y along {}, and z along {}".format(*axes)
+    return origin + (", mirrored" if instance.get("mirrored") is True else "")
+
+
+JOINT_TYPES = {
+    "rigid": "The two parts keep their places and don't move against each other.",
+    "revolute": "One part turns about the joint's axis.",
+    "slider": "One part slides along the joint's axis.",
+    "cylindrical": "One part turns about the joint's axis and slides along it.",
+    "pin_slot": "One part turns about the joint's axis and slides along a slot.",
+    "planar": "One part slides in a plane and turns in it.",
+    "ball": "One part turns every way about a point.",
+    "ground": "The part is fixed to the assembly.",
+}
+
+
+def joints_html(report, node):
+    joints = rows(node["assembly"], "joint_list")
+    report.add(element("h3", "Joints"))
+    if not joints:
+        report.add(paragraph("Dutchman found no joints. That doesn't prove that the file has none."))
+        return
+    for number, joint in enumerate(joints[:MAX_ROWS], start=1):
+        kind = word(joint.get("type"))
+        title = clean(joint.get("name"), 120) or "Joint {}".format(number)
+        unread = joint.get("state") != "described" or kind not in JOINT_TYPES
+        off = joint.get("suppressed") is True
+        report.add('<article class="{}">'.format(" ".join(["joint"] + ["unread"] * unread + ["off"] * off)))
+        report.add("<h4>{}. {} <span class=\"kind\">{}</span></h4>".format(
+            number, escape(title), escape(kind.replace("_", " ")[:80] if kind else "type not stated")))
+        if joint.get("state") != "described":
+            reason = clean(joint.get("reason")) or "no reason given"
+            report.add(paragraph("Dutchman can't describe this joint: {}".format(reason), "reason"))
+        elif kind not in JOINT_TYPES:
+            report.add(paragraph("This module doesn't know this type of joint.", "reason"))
+        else:
+            report.add(paragraph(JOINT_TYPES[kind]))
+        sides = [side_words(node, joint.get(side)) for side in ("first", "second")]
+        if kind == "ground" and sides[1]:
+            report.add(paragraph("It fixes {}.".format(sides[1])))
+        elif all(sides):
+            report.add(paragraph("It joins {} and {}.".format(*sides)))
+        for line in axis_lines(joint, kind) + motion_words(joint):
+            report.add(paragraph(line))
+        if off:
+            report.add(paragraph("It is suppressed."))
+        elif joint.get("suppressed") is not False:
+            report.add(paragraph("The file doesn't say whether it is suppressed.", "quiet"))
+        report.add("</article>")
+    if len(joints) > MAX_ROWS:
+        report.add(paragraph("{} more joints aren't shown.".format(len(joints) - MAX_ROWS), "quiet"))
+
+
+def side_words(node, side):
+    """The part on one side of a joint, by the names on the way down to it, or None."""
+    path = field(side, "instance")
+    if not isinstance(path, list):
+        return None
+    if not path:
+        return "the assembly itself"
+    names = []
+    for entry in path[:MAX_LEVELS]:
+        instance = node["instances"].get(word(entry)) if node is not None else None
+        if instance is None:
+            names.append(clean(entry, 120) or "a part without a name")
+            node = None
+            continue
+        names.append(instance_name(instance))
+        part_id = word(instance.get("part"))
+        node = next((part["node"] for part in node["parts"] if part["id"] == part_id), None)
+    return quoted(" / ".join(names))
+
+
+def axis_lines(joint, kind):
+    """Where the joint's axis is, on both sides when they differ."""
+    if joint.get("state") != "described" or kind in ("ground", None):
+        return []
+    axes = []
+    for side in ("first", "second"):
+        frame = field(joint.get(side), "frame")
+        origin, along = triple(field(frame, "origin")), triple(field(frame, "axis"))
+        if origin is not None and along is not None:
+            axes.append("through {} along {}".format(origin, along))
+    lines = []
+    if kind in ("rigid", "ball"):
+        # Nothing turns about one axis here, so only the place matters.
+        at = triple(field(field(joint.get("first"), "frame"), "origin"))
+        lines.append("The joint is at {}.".format(at or "a place that isn't stated"))
+    elif len(axes) < 2:
+        lines.append("The place of the joint isn't stated on both sides.")
+    elif axes[0] == axes[1]:
+        lines.append("Its axis runs {}.".format(axes[0]))
+    else:
+        lines.append("Its axis runs {} on the first part, and {} on the second.".format(*axes))
+    if kind == "pin_slot":
+        lines.append("Its slot runs along {}.".format(
+            triple(joint.get("slide_direction")) or "a direction that isn't stated"))
+    return lines
+
+
+def motion_words(joint):
+    """Where a joint is now, and how far it can go."""
+    lines = []
+    position = joint.get("position")
+    now = []
+    for key, unit_name, text in (("turn", "rad", "turned by {}"), ("slide", "mm", "moved by {}")):
+        value = finite(field(position, key))
+        if value is not None:
+            now.append(text.format(amount(value, unit_name)))
+    shift = [finite(value) for value in items(field(position, "shift"))]
+    if len(shift) == 2 and None not in shift:
+        now.append("shifted by {} and {} in its plane".format(amount(shift[0], "mm"), amount(shift[1], "mm")))
+    if now:
+        lines.append("Now it is {}.".format(listing(now)))
+    for key, unit_name, text in (("turn", "rad", "It can turn"), ("slide", "mm", "It can slide")):
+        limits = field(joint.get("limits"), key)
+        if not isinstance(limits, dict):
+            continue
+        low, high = finite(limits.get("min")), finite(limits.get("max"))
+        lines.append("{} from {} to {}.".format(
+            text, "no stated limit" if low is None else amount(low, unit_name),
+            "no stated limit" if high is None else amount(high, unit_name)))
+    if joint.get("rest_position") is not None:
+        lines.append("The file also states a rest position, which isn't described.")
+    return lines
+
+
+# The steps.
+
+
+class Names:
+    """Finds what the ids of a history stand for."""
+
+    def __init__(self, history):
+        self.steps = by_id(rows(history, "steps"))
+        self.sketches = by_id(rows(history, "sketches"))
+        self.sketches_3d = by_id(rows(history, "sketches_3d"))
+        self.parameters = by_id(rows(history, "parameters"))
+        self.bodies = by_id(rows(history, "bodies"))
+        self.rules = by_id(rows(history, "sheet_rules"))
+        self.read = {}
+
+    def step(self, step_id):
+        return quoted(clean(field(self.steps.get(word(step_id)), "name"), 80) or "a step without a name")
+
+    def body(self, body_id):
+        name = clean(field(self.bodies.get(word(body_id)), "name"), 80)
+        return quoted(name) if name else "a body without a name"
+
+    def sketch(self, sketch_id):
+        sketch = self.sketches.get(word(sketch_id)) or self.sketches_3d.get(word(sketch_id))
+        name = clean(field(sketch, "name"), 80)
+        name = name or clean(field(self.steps.get(word(field(sketch, "step"))), "name"), 80)
+        return "the sketch {}".format(quoted(name)) if name else "a sketch without a name"
+
+    def parameter(self, parameter_id):
+        return clean(field(self.parameters.get(word(parameter_id)), "name"), 80) or "a parameter without a name"
+
+
+def no_steps_reason(history):
+    return clean(history.get("reason")) or "the history gives no reason"
+
+
+def steps_html(report, node, history, names):
+    """Every step in its order, with the notes that belong to it. Returns the outcomes."""
+    steps = rows(history, "steps")
+    at_step, general = {}, []
+    for entry in rows(history, "notes"):
+        known = [step for step in unique(word(step) for step in items(entry.get("steps"))) if step in names.steps]
+        for step in known:
+            at_step.setdefault(step, []).append(entry)
+        if not known:
+            general.append(entry)
+
+    report.add(element("h3", "Steps"))
+    if not steps:
+        report.add(paragraph("There is no step list: {}".format(node["withheld"] or no_steps_reason(history))))
+    elif history.get("state") == "partial":
+        report.add(paragraph("At least one step can't be described. Compare with the finished shape before you "
+                             "trust what comes after it."))
+    if len(steps) > report.steps_left:
+        report.add(paragraph("Only the first {} steps are here: a report describes at most {}.".format(
+            report.steps_left, MAX_STEPS), "reason"))
+    outcomes, seen = [], set()
+    for number, step in enumerate(steps, start=1):
+        step_id = word(step.get("id"))
+        if report.steps_left > 0:
+            report.steps_left -= 1
+            reason = step_html(report, number, step, names, at_step.get(step_id, []))
+        else:
+            reason = "It isn't in the report, which describes at most {} steps.".format(MAX_STEPS)
+        if step_id is None or step_id in seen:
+            continue
+        seen.add(step_id)
+        if reason is None:
+            outcomes.append({"id": step_id, "outcome": "mapped"})
+        else:
+            outcomes.append({"id": step_id, "outcome": "dropped", "reason": reason[:MAX_REASON]})
+
+    sketch_steps = {word(field(step.get("operation"), "sketch")) for step in steps
+                    if field(step.get("operation"), "kind") in ("sketch", "sketch_3d")}
+    loose = [sketch for sketch in rows(history, "sketches") if word(sketch.get("id")) not in sketch_steps]
+    if loose:
+        report.add(element("h3", "Sketches that no step names"))
+        for sketch in loose[:MAX_ROWS]:
+            report.add("<article>", element("h4", clean(sketch.get("name"), 120) or "A sketch without a name"))
+            for line in flat_sketch_words(sketch):
+                report.add(paragraph(line))
+            picture_html(report, sketch, None, names)
+            report.add("</article>")
+        if len(loose) > MAX_ROWS:
+            report.add(paragraph("{} more sketches aren't shown.".format(len(loose) - MAX_ROWS), "quiet"))
+    if general:
+        report.add(element("h3", "Notes about the design as a whole"))
+        for entry in general[:MAX_ROWS]:
+            report.add(paragraph(note_words(entry), "note"))
+        if len(general) > MAX_ROWS:
+            report.add(paragraph("{} more notes aren't shown.".format(len(general) - MAX_ROWS), "quiet"))
+    return outcomes
+
+
+def step_html(report, number, step, names, notes):
+    """One step. Returns why it isn't described, or None when it is."""
+    operation = step.get("operation")
+    kind = word(field(operation, "kind"))
+    reason = None
+    if kind == "unread":
+        reason = clean(operation.get("reason")) or "Dutchman could not read this step."
+    elif kind is None:
+        reason = "The step doesn't say what it does."
+    elif kind not in STEP_WORDS:
+        reason = "This module doesn't know the step kind {}.".format(quoted(clean(kind, 80)))
+    elif kind == "sketch" and word(operation.get("sketch")) not in names.sketches:
+        reason = "It is a flat sketch, but the history doesn't hold it."
+    elif kind == "sketch_3d" and word(operation.get("sketch")) not in names.sketches_3d:
+        reason = "It is a 3D sketch, but the history doesn't hold it."
+    off = step.get("suppressed") is True or step.get("rolled_back") is True
+    report.add('<article class="{}">'.format(" ".join(["step"] + ["unread"] * (reason is not None) + ["off"] * off)))
+    report.add('<h4>{}. {} <span class="kind">{}</span></h4>'.format(
+        number, escape(clean(step.get("name"), 120) or "Without a name"),
+        escape("not described" if reason else kind.replace("_", " "))))
+    for line in state_words(step, names):
+        report.add(paragraph(line, "quiet"))
+    if reason is not None:
+        report.add(paragraph(reason, "reason"))
+    else:
+        for line in STEP_WORDS[kind](operation, names):
+            report.add(paragraph(line))
+        for line in open_words(operation):
+            report.add(paragraph(line, "quiet"))
+        step_pictures(report, kind, operation, names)
+    sizes = []
+    if reason is None:
+        find_sizes(operation, [], sizes, 0)
+        if kind == "sketch":
+            sketch_sizes(names.sketches.get(word(operation.get("sketch"))), sizes)
+        elif kind == "sketch_3d":
+            sketch_sizes(names.sketches_3d.get(word(operation.get("sketch"))), sizes)
+    made = [names.body(body) for body in items(step.get("makes"))]
+    if made:
+        report.add(paragraph("It makes or changes {}.".format(listing(made))))
+    report.add(table(["Size", "Value", "Parameter"],
+                     [size_row(label, value, names) for label, value in sizes[:MAX_SIZES]]))
+    if len(sizes) > MAX_SIZES:
+        report.add(paragraph("There are more sizes than the {} shown here.".format(MAX_SIZES), "quiet"))
+    used = [word(entry) for entry in items(step.get("uses_parameters"))]
+    used += [word(field(value, "parameter")) for _, value in sizes]
+    entries = [names.parameters[entry] for entry in unique(used) if entry in names.parameters]
+    report.add(table(PARAMETER_TITLES, [parameter_row(entry, names) for entry in entries[:MAX_SIZES]]))
+    for entry in notes[:MAX_STEP_NOTES]:
+        report.add(paragraph(note_words(entry), "note"))
+    if len(notes) > MAX_STEP_NOTES:
+        report.add(paragraph("{} more notes about this step aren't shown.".format(len(notes) - MAX_STEP_NOTES), "quiet"))
+    report.add("</article>")
+    return reason
+
+
+def state_words(step, names):
+    lines = []
+    if step.get("suppressed") is True:
+        lines.append("It is suppressed, so the finished shape doesn't have it.")
+    elif step.get("suppressed") is not False:
+        lines.append("The file doesn't say whether it is suppressed.")
+    if step.get("rolled_back") is True:
+        lines.append("The design was rolled back to before this step, so the finished shape doesn't have it.")
+    elif step.get("rolled_back") is not False:
+        lines.append("The history doesn't say whether the design was rolled back to before this step.")
+    uses = [names.step(entry) for entry in items(step.get("uses"))]
+    if uses:
+        lines.append("It refers to {}.".format(listing(uses)))
+    if step.get("part_of") is not None:
+        lines.append("It belongs to the step {}.".format(names.step(step.get("part_of"))))
+    return lines
+
+
+def note_words(entry):
+    start = {"info": "Note", "degraded": "Not exact", "dropped": "Left out"}.get(word(entry.get("severity")), "Note")
+    about = clean(entry.get("about"), 120)
+    return "{}{}: {}".format(start, " ({})".format(about) if about else "",
+                             clean(entry.get("message")) or "the note has no text")
+
+
+PARAMETER_TITLES = ["Parameter", "Value", "Expression", "Reads"]
+
+
+def parameter_row(entry, names):
+    value = entry.get("value")
+    if isinstance(value, bool):
+        shown = "yes" if value else "no"
+    elif finite(value) is not None:
+        shown = amount(finite(value), word(entry.get("unit")))
+    else:
+        shown = clean(value, 200) or "not stated"
+    reads = [names.parameter(other) for other in items(entry.get("reads"))]
+    return (clean(entry.get("name"), 80) or "without a name", shown, clean(entry.get("expression"), 300), listing(reads))
+
+
+def parameters_html(report, history, names):
+    entries = rows(history, "parameters")
+    if entries:
+        report.add(element("h3", "All parameters"))
+        report.add(table(PARAMETER_TITLES, [parameter_row(entry, names) for entry in entries]))
+
+
+def rules_html(report, history):
+    """The sheet-metal rules, whose values hold for the steps that leave them open."""
+    entries = []
+    for rule in rows(history, "sheet_rules"):
+        side = chosen(rule.get("bend_radius_side"), {"inside": " inside", "outside": " outside"},
+                      " (the file doesn't say whether inside or outside)")
+        factor = finite(rule.get("k_factor"))
+        allowance = chosen(rule.get("bend_allowance"), {"not_described": "a table or formula that isn't described"})
+        entries.append((clean(rule.get("name"), 120) or "without a name",
+                        "not stated" if rule.get("thickness") is None else size(rule.get("thickness")),
+                        "not stated" if rule.get("bend_radius") is None else size(rule.get("bend_radius")) + side,
+                        allowance if factor is None else fmt(factor),
+                        relief_words(rule.get("relief")),
+                        listing(clean(option, 80) for option in items(rule.get("source_options")))))
+    if entries:
+        report.add(element("h3", "Sheet rules"), table(
+            ["Rule", "Thickness", "Bend radius", "K-factor", "Relief", "Settings Dutchman doesn't read"], entries))
+
+
+def relief_words(relief):
+    """The cut beside a bend that a sheet rule states."""
+    if not isinstance(relief, dict):
+        return "not stated"
+    texts = [chosen(relief.get("shape"), {"obround": "a slot with round ends"}, "a shape that isn't stated")]
+    times = finite(relief.get("width_in_thicknesses"))
+    if relief.get("width") is not None:
+        texts.append("{} wide".format(size(relief.get("width"))))
+    elif times is not None:
+        texts.append("{} \u00d7 the thickness wide".format(fmt(times)))
+    else:
+        texts.append("a width that isn't stated")
+    if relief.get("depth") is not None:
+        texts.append("{} deep".format(size(relief.get("depth"))))
+    else:
+        texts.append("a depth that isn't stated")
+    return ", ".join(texts)
+
+
+def bodies_html(report, history, names):
+    entries = []
+    for body in rows(history, "bodies")[:MAX_ROWS]:
+        material = body.get("material")
+        density = finite(field(material, "density"))
+        about = [clean(field(material, "name"), 120)] if clean(field(material, "name"), 120) else []
+        if density is not None:
+            about.append("{} g/cm\u00b3".format(fmt(density)))
+        entries.append((clean(body.get("name"), 120) or "without a name", clean(body.get("kind"), 40) or "not stated",
+                        ", ".join(about) or "not stated", color_words(body),
+                        yes_no(body.get("visible"))))
+    if entries:
+        report.add(element("h3", "Bodies"), table(["Body", "Kind", "Material", "Color", "Shown"], entries))
+        more = len(rows(history, "bodies")) - MAX_ROWS
+        if more > 0:
+            report.add(paragraph("{} more bodies aren't shown.".format(more), "quiet"))
+
+
+def color_words(body):
+    """The color of a body as #rrggbb, and how many of its faces have another one."""
+    parts = [finite(part) for part in items(field(body.get("color"), "rgb"))]
+    text = "not stated"
+    if len(parts) == 3 and None not in parts:
+        text = "#" + "".join("{:02x}".format(int(round(255 * min(1.0, max(0.0, part))))) for part in parts)
+        opacity = finite(field(body.get("color"), "opacity"))
+        if opacity is not None and opacity < 1:
+            text += ", {}% opaque".format(fmt(opacity * 100.0))
+    faces = len(items(body.get("face_colors")))
+    return text + (", and {} of another color".format(plural(faces, "face", "faces")) if faces else "")
+
+
+# Sizes. Every size of a step is an object with a `value`, wherever it is in the step.
+
+PLAIN_NUMBERS = ("k_factor", "end_scale", "max_degree", "copies", "fraction", "along_fraction", "against_fraction")
+
+
+def find_sizes(value, path, found, depth):
+    """Adds (label, size) for each size under `value`. One more than the limit is enough to see it."""
+    if depth > 12 or len(found) > MAX_SIZES:
+        return
+    if isinstance(value, dict):
+        if finite(value.get("value")) is not None:
+            found.append((size_label(path), value))
+            return
+        for key in value:
+            # The geometry of a picked edge or face is no size of the step.
+            if key in ("edge", "face"):
+                continue
+            if key in PLAIN_NUMBERS and finite(value[key]) is not None:
+                found.append((size_label(path + [key]), {"value": value[key]}))
+            else:
+                find_sizes(value[key], path + [key], found, depth + 1)
+    elif isinstance(value, list):
+        for index, entry in enumerate(value):
+            if len(found) > MAX_SIZES:
+                return
+            if isinstance(entry, (dict, list)):
+                find_sizes(entry, path + [index], found, depth + 1)
+
+
+def size_label(path):
+    """["sets", 0, "size", "radius"] as "set 1, size, radius"."""
+    words = []
+    for part in path:
+        if isinstance(part, int) and words:
+            last = words[-1]
+            words[-1] = "{} {}".format(last[:-1] if last.endswith("s") else last, part + 1)
+        else:
+            words.append(clean(str(part), 40).replace("_", " "))
+    return ", ".join(words) or "size"
+
+
+# How the history says that the file leaves something open, or that Dutchman can't describe it.
+OPEN = ("not_stated", "not_described", "unread")
+# Fields that `open_words` skips: the sentences of the step say it already, or `null` has a meaning.
+SAID = ("edge", "face", "values", "thread", "stated", "direction", "thickness", "orientation", "over",
+        "pieces_kept", "removes", "result", "walk")
+
+
+def open_words(operation):
+    """What the history leaves open in a step, by the names of the fields, and the settings it only
+    names. This also finds the fields that a newer Dutchman adds."""
+    found, options = [], []
+    find_open(operation, [], found, options, 0)
+    lines = []
+    if found:
+        lines.append("Not stated in the file, or not described: {}.".format("; ".join(found[:MAX_SIZES])))
+        if len(found) > MAX_SIZES:
+            lines.append("There are more such fields than the {} named here.".format(MAX_SIZES))
+    if options:
+        lines.append("The source also has settings here that this report only names: {}.".format(
+            listing(options, MAX_SIZES)))
+    return lines
+
+
+def find_open(value, path, found, options, depth):
+    """Adds the label of each field that is null or left open. One more than the limit is enough."""
+    if depth > 12 or len(found) > MAX_SIZES:
+        return
+    if isinstance(value, dict):
+        for key, entry in value.items():
+            if key in SAID:
+                continue
+            here = path if key == "kind" else path + [key]
+            if key == "source_options":
+                options += [clean(option, 80) for option in items(entry) if clean(option, 80)]
+            elif here and (entry is None or word(entry) in OPEN):
+                label = size_label(here)
+                if label not in found:
+                    found.append(label)
+            else:
+                find_open(entry, here, found, options, depth + 1)
+    elif isinstance(value, list):
+        for index, entry in enumerate(value):
+            if len(found) > MAX_SIZES:
+                return
+            if isinstance(entry, (dict, list)):
+                find_open(entry, path + [index], found, options, depth + 1)
+
+
+def sketch_sizes(sketch, found):
+    for constraint in rows(sketch, "constraints"):
+        stated = constraint.get("value")
+        if finite(field(stated, "value")) is None:
+            continue
+        label = clean(constraint.get("kind"), 40).replace("_", " ")
+        if constraint.get("drives") is False:
+            label += " (only measures)"
+        if constraint.get("active") is False:
+            label += " (switched off)"
+        found.append((label, stated))
+
+
+def size_row(label, stated, names):
+    shown = amount(finite(stated.get("value")), word(stated.get("unit")))
+    if stated.get("parameter") is None:
+        return (label, shown, "")
+    factor = finite(stated.get("factor"))
+    times = "" if factor in (None, 1.0) else "{} \u00d7 ".format(fmt(factor))
+    return (label, shown, times + names.parameter(stated.get("parameter")))
+
+
+def unique(values):
+    seen, kept = set(), []
+    for value in values:
+        if value is not None and value not in seen:
+            seen.add(value)
+            kept.append(value)
+    return kept
+
+
+# Pictures of the sketches.
+
+
+def step_pictures(report, kind, operation, names):
+    """The sketch a step draws, or the sketches it uses with the areas it fills."""
+    if kind == "sketch":
+        sketch = names.sketches.get(word(operation.get("sketch")))
+        if sketch is not None:
+            picture_html(report, sketch, None, names)
+        return
+    if kind == "sketch_3d":
+        sketch = names.sketches_3d.get(word(operation.get("sketch")))
+        if sketch is not None:
+            picture_html(report, sketch, None, names, projected)
+        return
+    by_sketch = {}
+    for profile, wall in profiles_of(operation):
+        sketch_id = word(profile.get("sketch"))
+        if sketch_id in names.sketches:
+            by_sketch.setdefault(sketch_id, []).append((profile, wall))
+    for sketch_id, profiles in by_sketch.items():
+        picture_html(report, names.sketches[sketch_id], profiles, names)
+
+
+def picture_html(report, sketch, profiles, names, read=None):
+    """A small picture of a sketch. What is not in it is said below it. `read` makes a shape of a
+    curve, and is `read_shape` when it isn't given."""
+    if report.pictures_left <= 0:
+        report.add(paragraph("There is no picture: a report has at most {}.".format(MAX_PICTURES), "quiet"))
+        return
+    report.pictures_left -= 1
+    order, shapes, missing, points = read_curves(report, sketch, names, read or read_shape)
+    lines, areas = list(missing), []
+    for profile, wall in profiles or []:
+        if wall or word(profile.get("kind")) == "curves":
+            continue
+        try:
+            for paths in filled_areas(profile, shapes, report.budget):
+                areas.append('<path class="area" fill-rule="evenodd" d="{}"/>'.format(path_data(paths, close=True)))
+        except NotDrawn as reason:
+            lines.append("The filled area isn't drawn whole: {}.".format(reason))
+    box = bounds(points)
+    if box is None:
+        lines.append("There is nothing to draw in this sketch.")
+    else:
+        extent = max(box[2] - box[0], box[3] - box[1])
+        box = grow(box, extent * 0.05 if extent > 1e-6 else 1.0)
+        wide, high = box[2] - box[0], box[3] - box[1]
+        scale = min(PICTURE[0] / wide, PICTURE[1] / high)
+        marks = list(areas)
+        for shape, paths, construction in order:
+            if shape["kind"] == "point":
+                marks.append('<circle class="point" cx="{}" cy="{}" r="{}"/>'.format(
+                    fmt(shape["at"][0]), fmt(-shape["at"][1]), fmt(2.0 / scale)))
+            elif shape["kind"] == "infinite_line":
+                ends = across(shape, box)
+                if ends:
+                    marks.append('<path class="endless" d="{}"/>'.format(
+                        path_data([[("M", ends[0]), ("L", ends[1])]])))
+            else:
+                marks.append('<path class="{}" d="{}"/>'.format(
+                    "construction" if construction else "curve", path_data(paths)))
+        report.add('<svg role="img" aria-label="{}" width="{}" height="{}" viewBox="{} {} {} {}">{}</svg>'.format(
+            escape("Picture of " + names.sketch(sketch.get("id"))), fmt(wide * scale), fmt(high * scale),
+            fmt(box[0]), fmt(-box[3]), fmt(wide), fmt(high), "".join(marks)))
+    if lines and (missing or box is not None):
+        report.not_drawn += 1
+    for line in lines[:MAX_STEP_NOTES]:
+        report.add(paragraph(line, "reason"))
+    if len(lines) > MAX_STEP_NOTES:
+        report.add(paragraph("{} more lines about this picture aren't shown.".format(len(lines) - MAX_STEP_NOTES), "quiet"))
+
+
+def read_curves(report, sketch, names, read):
+    """The curves of a sketch: in order, by id, what is missing, and points that bound them."""
+    if id(sketch) in names.read:
+        return names.read[id(sketch)]
+    order, shapes, missing = [], {}, []
+    curves = rows(sketch, "curves")
+    for index, curve in enumerate(curves, start=1):
+        report.budget.curves += 1
+        if report.budget.curves > MAX_CURVES:
+            missing.append("{} left out: a report draws at most {}.".format(
+                plural(len(curves) - index + 1, "curve is", "curves are"), MAX_CURVES))
+            break
+        try:
+            shape = read(curve)
+            paths = [] if shape["kind"] in ("point", "infinite_line") else trace(
+                shape, shape["first"], shape["last"], False, report.budget)
+        except NotDrawn as reason:
+            missing.append("Curve {} ({}) isn't drawn: {}.".format(index, clean(curve.get("id"), 80) or "no id", reason))
+            continue
+        order.append((shape, paths, curve.get("construction") is True))
+        if isinstance(curve.get("id"), str):
+            shapes.setdefault(curve["id"], shape)
+    points = [point for shape, paths, _ in order for point in reach(shape, paths)]
+    names.read[id(sketch)] = (order, shapes, missing, points)
+    return names.read[id(sketch)]
+
+
+# A 3D sketch is seen from the direction (1, -1, 1): z goes up, x to the right and down toward the
+# viewer, and y to the right and up away from them. Parallel lines stay parallel.
+RIGHT = (math.sqrt(0.5), math.sqrt(0.5), 0.0)
+UP = (-math.sqrt(1.0 / 6.0), math.sqrt(1.0 / 6.0), math.sqrt(2.0 / 3.0))
+
+
+def seen(vector):
+    """A point or a direction of the model in the picture."""
+    return (sum(a * b for a, b in zip(vector, RIGHT)), sum(a * b for a, b in zip(vector, UP)))
+
+
+def vector_of(value):
+    """Three numbers this module can draw with, or None."""
+    numbers = [coordinate(number) for number in items(value)]
+    return None if len(numbers) != 3 or None in numbers else tuple(numbers)
+
+
+def unit3(vector):
+    """`vector` with the length 1, or None when it has no length."""
+    length = math.sqrt(sum(part * part for part in vector))
+    return tuple(part / length for part in vector) if length > 1e-9 else None
+
+
+def cross3(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def projected(curve):
+    """A curve of a 3D sketch as the flat shape it has in the picture."""
+    kind = word(curve.get("kind"))
+    if kind == "point":
+        return {"kind": "point", "at": seen(needed(vector_of(curve.get("at")), "its position"))}
+    if kind == "line":
+        start = seen(needed(vector_of(curve.get("start")), "its start"))
+        end = seen(needed(vector_of(curve.get("end")), "its end"))
+        if distance_between(start, end) <= 1e-9:
+            raise NotDrawn("it is seen end-on here, so it is no longer than a point")
+        return {"kind": "line", "start": start, "end": end, "first": 0.0, "last": 1.0}
+    if kind == "spline":
+        # Seen from far away, a spline is the spline of its poles as they are seen, with the same weights.
+        poles = [needed(vector_of(pole), "one of its poles") for pole in items(curve.get("poles"))[:MAX_POLES + 1]]
+        return read_spline(dict(curve, poles=[list(seen(pole)) for pole in poles]))
+    if kind in ("circle", "arc"):
+        return projected_circle(kind, curve)
+    # An unread curve gets its reason here. A flat kind that this list doesn't have is unknown in 3D.
+    if kind in ("unread", None):
+        return read_shape(curve)
+    raise NotDrawn("this module doesn't know the kind {} in a 3D sketch".format(clean(kind, 80)))
+
+
+def projected_circle(kind, curve):
+    """A circle or an arc, which looks like an ellipse, or like a line when it is seen edge-on."""
+    center = seen(needed(vector_of(curve.get("center")), "its center"))
+    radius = needed(coordinate(curve.get("radius")), "its radius")
+    if radius <= 0:
+        raise NotDrawn("its radius isn't above zero")
+    axis = needed(unit3(needed(vector_of(curve.get("axis")), "its axis")), "its axis")
+    first, last = 0.0, TURN
+    if kind == "arc":
+        first = needed(coordinate(curve.get("from")), "where it begins")
+        last = needed(coordinate(curve.get("to")), "where it ends")
+        if not first < last or last - first > TURN + 1e-6:
+            raise NotDrawn("its range isn't one this module draws")
+        way = needed(vector_of(curve.get("x_axis")), "where its angles count from")
+    else:
+        # A whole circle looks the same wherever it starts, so any direction across the axis will do.
+        way = (1.0, 0.0, 0.0) if abs(axis[0]) < 0.9 else (0.0, 1.0, 0.0)
+    along = sum(a * b for a, b in zip(way, axis))
+    x_axis = needed(unit3(tuple(a - b * along for a, b in zip(way, axis))), "where its angles count from")
+    a, b = seen(x_axis), seen(cross3(axis, x_axis))
+
+    # The curve is center + radius * (a * cos(t) + b * sin(t)). Counted from `turn`, the two
+    # directions are square to each other, so they are the axes of the ellipse.
+    turn = 0.5 * math.atan2(2.0 * dot(a, b), dot(a, a) - dot(b, b))
+    cos, sin = math.cos(turn), math.sin(turn)
+    major = (a[0] * cos + b[0] * sin, a[1] * cos + b[1] * sin)
+    minor = (b[0] * cos - a[0] * sin, b[1] * cos - a[1] * sin)
+    low, high = first - turn, last - turn
+    if math.hypot(*minor) <= 1e-6 * math.hypot(*major):
+        # Edge-on: the curve runs to and fro on a line, and turns around at each half turn.
+        ends = [math.cos(low), math.cos(high)]
+        half = math.ceil(low / math.pi)
+        while half * math.pi < high:
+            ends.append(1.0 if half % 2 == 0 else -1.0)
+            half += 1
+        return {"kind": "line", "start": plus(center, major, radius * min(ends)),
+                "end": plus(center, major, radius * max(ends)), "first": 0.0, "last": 1.0}
+    if cross(major, minor) < 0:
+        # Seen from behind, it runs clockwise. The same points counterclockwise are -high to -low.
+        low, high = -high, -low
+    return {"kind": "oval", "center": center, "major": radius * math.hypot(*major),
+            "minor": radius * math.hypot(*minor), "angle": math.atan2(major[1], major[0]),
+            "first": low, "last": high}
+
+
+# The words for each step. Each function gets the operation and gives sentences. A field that is
+# missing is said to be missing: nothing here fills in what the history leaves open.
+
+
+def quoted(text):
+    return "\u201c{}\u201d".format(text)
+
+
+def listing(words, limit=8):
+    """Words as "a, b, and c", with at most `limit` of them."""
+    words = list(words)
+    if len(words) > limit:
+        words = words[:limit] + ["{} more".format(len(words) - limit)]
+    if len(words) > 2:
+        return ", ".join(words[:-1]) + ", and " + words[-1]
+    return " and ".join(words)
+
+
+def yes_no(value):
+    return ("yes" if value else "no") if isinstance(value, bool) else "not stated"
+
+
+def size(value):
+    number = finite(field(value, "value"))
+    return "a size that isn't stated" if number is None else amount(number, word(field(value, "unit")))
+
+
+def number_of(value):
+    """A count, which is an object with a `value` and no unit."""
+    number = finite(field(value, "value"))
+    return "a number that isn't stated" if number is None else fmt(number)
+
+
+def at_point(value):
+    return triple(value) or "a point that isn't stated"
+
+
+def axis_words(axis):
+    return "the axis through {} along {}".format(
+        at_point(field(axis, "through")), triple(field(axis, "direction")) or "a direction that isn't stated")
+
+
+def chosen(value, options, other="not stated"):
+    """The words for one of a few fixed values of the history."""
+    return options.get(word(value), other)
+
+
+def picks(value, one, many, lines):
+    """How many edges or faces are picked. Adds a line about those we don't know."""
+    entries = [entry for entry in items(value) if isinstance(entry, dict)]
+    lost = [entry for entry in entries if entry.get("known") not in ("stored", "described")]
+    described = sum(1 for entry in entries if entry.get("known") == "described")
+    if lost:
+        reasons = unique(clean(entry.get("reason"), 300) or "the history gives no reason" for entry in lost)
+        lines.append("Of the {} picked, {} known: {}.".format(
+            plural(len(entries), one, many), "1 isn't" if len(lost) == 1 else "{} aren't".format(len(lost)),
+            "; ".join(reason.rstrip(".") for reason in reasons[:3])))
+    if described:
+        lines.append("Of the {} picked, {} only described and not found on a stored shape.".format(
+            plural(len(entries), one, many), "1 is" if described == 1 else "{} are".format(described)))
+    return plural(len(entries), "picked " + one, "picked " + many)
+
+
+def bodies_words(value, names):
+    stated = word(field(value, "stated"))
+    if stated == "all":
+        return "every body there is"
+    if stated == "listed":
+        return listing(names.body(body) for body in items(value.get("ids"))) or "no body"
+    if stated == "unread":
+        return "bodies that the file names but Dutchman can't identify"
+    return "bodies that the file doesn't state"
+
+
+def effect_words(operation, names):
+    effect = operation.get("effect")
+    result = word(field(effect, "result"))
+    if result == "new_body":
+        return ["It makes a new body."]
+    start = {"join": "It joins its material to {}.", "cut": "It cuts its material from {}.",
+             "intersect": "It keeps only what it shares with {}."}.get(result)
+    if start is None:
+        return ["The file doesn't say what it does to the bodies."]
+    return [start.format(bodies_words(effect.get("bodies"), names))]
+
+
+def solid_words(operation):
+    if operation.get("solid") is False:
+        return ["It makes a surface, not a solid."]
+    return []
+
+
+def profile_words(profile, names, lines):
+    kind = word(field(profile, "kind"))
+    if kind == "areas":
+        return "{} of {}".format(plural(len(items(profile.get("areas"))), "area", "areas"),
+                                 names.sketch(profile.get("sketch")))
+    if kind == "boundaries":
+        if profile.get("whole_sketch") is True:
+            return names.sketch(profile.get("sketch"))
+        return "{} of {}".format(plural(len(items(profile.get("boundaries"))), "closed boundary", "closed boundaries"),
+                                 names.sketch(profile.get("sketch")))
+    if kind == "curves":
+        return "{} of {}".format(plural(len(items(profile.get("curves"))), "curve", "curves"),
+                                 names.sketch(profile.get("sketch")))
+    if kind == "faces":
+        return picks(profile.get("faces"), "face", "faces", lines)
+    return "a profile that isn't described"
+
+
+def end_words(end, lines):
+    kind = word(field(end, "kind"))
+    taper = finite(field(field(end, "taper"), "value"))
+    if taper:
+        lines.append("Its section {} by {} on the way {}.".format(
+            "grows" if taper > 0 else "narrows", amount(abs(taper), "rad"), {
+                "distance": "of {}".format(size(end.get("distance"))), "through_all": "through everything",
+                "next": "to the next face"}.get(kind, "to its end")))
+    if kind == "distance":
+        return "by {}".format(size(end.get("distance")))
+    if kind == "through_all":
+        return "through everything"
+    if kind == "next":
+        return "up to the next face"
+    if kind == "face":
+        text = "up to {}".format(picks(end.get("faces"), "face", "faces", lines))
+        offset = finite(field(end.get("offset"), "value"))
+        return text + (" with an offset of {}".format(size(end.get("offset"))) if offset else "")
+    if kind == "plane":
+        return "up to the plane through {}".format(at_point(field(end.get("plane"), "origin")))
+    if kind == "point":
+        return "up to the point {}".format(at_point(end.get("at")))
+    return "to an end that isn't described"
+
+
+def start_words(start, lines):
+    kind = word(field(start, "kind"))
+    if kind == "profile":
+        return []
+    if kind == "offset":
+        return ["It starts {} from the sketch's plane.".format(size(start.get("distance")))]
+    if kind == "face":
+        text = picks(start.get("faces"), "face", "faces", lines)
+        offset = finite(field(start.get("offset"), "value"))
+        return ["It starts at {}{}.".format(text, ", {} away".format(size(start.get("offset"))) if offset else "")]
+    if kind == "plane":
+        return ["It starts at the plane through {}.".format(at_point(field(start.get("plane"), "origin")))]
+    return ["Where it starts isn't described."]
+
+
+def both_ways(operation, words, lines):
+    """The one or two ends of an extrusion or a revolve."""
+    text = words(operation.get("first"), lines)
+    if operation.get("second") is None:
+        return text
+    other = words(operation.get("second"), lines)
+    if operation.get("symmetric") is True:
+        lines.append("The source has one size for both ways. Each way gets half of it.")
+    return "{}, and {} the other way".format(text, other)
+
+
+def wall_words(wall):
+    thickness = field(wall, "thickness")
+    kind = word(field(thickness, "kind"))
+    if kind == "one_side":
+        text = "It is a wall of {} on the {} side of the profile.".format(
+            size(thickness.get("thickness")), chosen(thickness.get("side"), {
+                "inside": "inner", "outside": "outer", "left": "left", "right": "right"}, "unstated"))
+    elif kind == "both_sides":
+        text = "It is a wall of {} in all, half on each side of the profile.".format(size(thickness.get("total")))
+    elif kind == "two_sides":
+        text = "It is a wall of {} outside the profile and {} inside it.".format(
+            size(thickness.get("outside")), size(thickness.get("inside")))
+    else:
+        text = "It is a wall whose thickness isn't described."
+    lines = [text]
+    if field(thickness, "walk") == "not_stated":
+        lines.append("The file doesn't say which way along the curve left and right are meant.")
+    ends, corners = field(wall, "ends"), field(wall, "corners")
+    if field(ends, "kind") == "capped":
+        lines.append("Its open ends are closed with {}.".format(size(ends.get("thickness"))))
+    elif field(ends, "kind") == "merged":
+        lines.append("Its open ends are merged.")
+    if field(corners, "kind") == "sharp":
+        lines.append("Its corners are sharp.")
+    elif field(corners, "kind") == "round":
+        lines.append("Its corners are round with a radius of {}.".format(size(corners.get("radius"))))
+    return lines
+
+
+def turn_words(turn, lines):
+    kind = word(field(turn, "kind"))
+    if kind == "angle":
+        return "by {}".format(size(turn.get("angle")))
+    if kind == "next":
+        return "up to the next face"
+    return "to an end that isn't described"
+
+
+def extrude(operation, names):
+    lines = []
+    text = "It extrudes {} {}.".format(profile_words(operation.get("profile"), names, lines),
+                                       both_ways(operation, end_words, lines))
+    direction = triple(operation.get("direction"))
+    way = "It goes along {}.".format(direction) if direction else "It goes the way the picked face looks."
+    if direction is None and field(operation.get("profile"), "kind") != "faces":
+        way = "The history doesn't say which way it goes."
+    start = start_words(operation.get("start"), lines)
+    if operation.get("holes_taper_with_outside") is True:
+        lines.append("The holes of the profile grow and narrow together with its outside.")
+    return [text, way] + start + lines + solid_words(operation) + effect_words(operation, names)
+
+
+def thin_extrude(operation, names):
+    return extrude(operation, names) + wall_words(operation.get("wall"))
+
+
+def revolve(operation, names):
+    lines = []
+    text = "It turns {} {} around {}.".format(profile_words(operation.get("profile"), names, lines),
+                                              both_ways(operation, turn_words, lines),
+                                              axis_words(operation.get("axis")))
+    return [text] + lines + solid_words(operation) + effect_words(operation, names)
+
+
+def thin_revolve(operation, names):
+    return revolve(operation, names) + wall_words(operation.get("wall"))
+
+
+def sweeps_together(operation, names):
+    sweeps = rows(operation, "sweeps")
+    lines = ["It is one step that sweeps {}, in this order.".format(plural(len(sweeps), "sketch", "sketches"))]
+    for number, sweep in enumerate(sweeps[:20], start=1):
+        words = {"extrude": extrude, "revolve": revolve}.get(word(sweep.get("kind")))
+        lines += ["{}: {}".format(number, line) for line in words(sweep, names)] if words else [
+            "{}: a sweep that this module doesn't know.".format(number)]
+    if len(sweeps) > 20:
+        lines.append("{} more aren't listed.".format(len(sweeps) - 20))
+    return lines
+
+
+def blend_size(value):
+    kind = word(field(value, "kind"))
+    if kind == "radius":
+        return "a radius of {}".format(size(value.get("radius")))
+    if kind == "chord":
+        return "a chord of {}".format(size(value.get("length")))
+    if kind == "distance":
+        return "{} on both sides".format(size(value.get("distance")))
+    if kind == "two_distances":
+        return "{} on one side and {} on the other".format(size(value.get("first")), size(value.get("second")))
+    if kind == "distance_and_angle":
+        return "{} at an angle of {}".format(size(value.get("distance")), size(value.get("angle")))
+    if kind == "variable":
+        radii = [size(station.get("radius")) + station_words(station.get("at")) for station in rows(value, "stations")]
+        between = chosen(value.get("between"), {"linear": ", in a straight blend", "smooth": ", in a smooth blend"},
+                         ". The file doesn't say how it runs between them")
+        return "a radius that changes along the edges: {}{}".format(listing(radii) or "not stated", between)
+    return "a size that isn't described"
+
+
+def station_words(at):
+    """Where a station of a changing radius is."""
+    part = finite(field(at, "fraction"))
+    along = chosen(field(at, "along"), {"chain": "the whole chain of edges", "edge": "one of the edges"}, None)
+    return "" if part is None or along is None else " at {}% of {}".format(fmt(part * 100.0), along)
+
+
+def blend(verb):
+    def words(operation, names):
+        lines = []
+        for group in rows(operation, "sets")[:20]:
+            later = []
+            lines.append("It {} {} with {}.".format(verb, picks(group.get("edges"), "edge", "edges", later),
+                                                    blend_size(group.get("size"))))
+            if group.get("along_tangent_edges") is True:
+                later.append("It runs on along every edge that continues a picked one smoothly.")
+            if group.get("flipped") is True:
+                later.append("The source has the two sides the other way around.")
+            lines += later
+        more = len(rows(operation, "sets")) - 20
+        if more > 0:
+            lines.append("{} more sets of edges aren't listed.".format(more))
+        return lines or ["It {} edges, and the history lists none.".format(verb)]
+    return words
+
+
+def draft(operation, names):
+    lines = []
+    text = "It tilts {} by {} about {}, with the pull direction {}.".format(
+        picks(operation.get("faces"), "face", "faces", lines), size(operation.get("angle")),
+        "a neutral face" if operation.get("neutral") else "a neutral face that isn't stated",
+        triple(operation.get("pull")) or "not stated")
+    return [text] + lines
+
+
+def hole(operation, names):
+    lines = []
+    places = rows(operation, "places")
+    end = operation.get("end")
+    depth = {"distance": "{} deep".format(size(field(end, "distance"))), "through_all": "through everything",
+             "next": "up to the next face"}.get(word(field(end, "kind")), "to a depth that isn't described")
+    result = ["It drills {} with a diameter of {}, {}.".format(
+        plural(len(places), "hole", "holes"), size(operation.get("diameter")), depth)]
+    if places:
+        result.append("{} at {}.".format("It starts" if len(places) == 1 else "They start",
+                                         listing(at_point(place.get("at")) for place in places)))
+        ways = unique(triple(place.get("direction")) or "a direction that isn't stated" for place in places)
+        result.append("{} along {}.".format("It is drilled" if len(places) == 1 else "They are drilled", listing(ways)))
+    head, bottom = operation.get("head"), operation.get("bottom")
+    if field(head, "kind") == "counterbore":
+        result.append("It has a counterbore of {}, {} deep.".format(size(head.get("diameter")), size(head.get("depth"))))
+    elif field(head, "kind") == "countersink":
+        result.append("It has a countersink of {} at {}.".format(size(head.get("diameter")), size(head.get("angle"))))
+    elif head is not None:
+        result.append("It has a head that this module doesn't know.")
+    if field(bottom, "kind") == "flat":
+        result.append("Its bottom is flat.")
+    elif field(bottom, "kind") == "cone":
+        result.append("Its bottom is a cone{}.".format(
+            " of {}".format(size(bottom.get("angle"))) if bottom.get("angle") is not None else ""))
+        included = bottom.get("depth_includes_cone")
+        if isinstance(included, bool):
+            result.append("The depth {} the cone.".format("includes" if included else "doesn't include"))
+    if operation.get("start_faces"):
+        result.append("The depth counts from {}.".format(picks(operation.get("start_faces"), "face", "faces", lines)))
+    if operation.get("thread_spec") is not None:
+        result += thread_words(operation.get("thread_spec"), lines)
+    elif operation.get("thread") is not None:
+        result.append("It has a thread that isn't described.")
+    return result + lines + effect_words(operation, names)
+
+
+def thread_words(spec, lines):
+    about = [clean(field(spec, key), 80) for key in ("standard", "designation", "class")]
+    result = ["Its thread is {}.".format(" ".join(part for part in about if part) or "not named in the file")]
+    fastener = clean(field(spec, "fastener"), 80)
+    if fastener:
+        result.append("The size is for this kind of fastener: {}.".format(fastener))
+    if isinstance(field(spec, "internal"), bool):
+        result.append("It is {} thread.".format("an internal" if spec["internal"] else "an external"))
+    hand = chosen(field(spec, "hand"), {"right": "right-handed", "left": "left-handed"}, None)
+    if hand:
+        result.append("The thread is {}.".format(hand))
+    modeled = field(spec, "modeled")
+    if isinstance(modeled, bool):
+        result.append("The body has the real grooves." if modeled else "The thread is a note on a smooth face.")
+    length = field(spec, "length")
+    result.append({
+        "full": "It has its full length.",
+        "distance": "It is {} long.".format(size(field(length, "distance"))),
+        "to_faces": "It runs up to {}.".format(picks(field(length, "faces"), "face", "faces", lines)),
+        "standard_rule": "Its length follows from the standard, and the file doesn't state the number.",
+    }.get(word(field(length, "kind")), "The file doesn't state its length in a way that is described."))
+    begin = field(spec, "starts_at")
+    if field(begin, "kind") == "hole_start":
+        result.append("Its length counts from where the depth of the hole counts from.")
+    elif field(begin, "kind") == "picks":
+        result.append("Its length counts from {}.".format(
+            picks(begin.get("picks"), "edge or face", "edges or faces", lines)))
+    lost = [clean(entry, 40).replace("_", " ") for entry in items(field(spec, "not_read"))]
+    if lost:
+        result.append("The file states more that Dutchman can't read: {}.".format(listing(lost)))
+    return result
+
+
+def thread(operation, names):
+    lines = []
+    return ["It cuts or marks a thread on {}.".format(picks(operation.get("faces"), "face", "faces", lines))
+            ] + thread_words(operation.get("thread_spec"), lines) + lines
+
+
+def shell(operation, names):
+    lines = []
+    outward = operation.get("outward")
+    side = {True: " to the outside", False: " to the inside"}.get(outward) if isinstance(outward, bool) else None
+    opened = items(operation.get("open_faces"))
+    return ["It hollows the body to walls of {}{}.".format(
+        size(operation.get("thickness")), side or ". The history doesn't say to which side"),
+        "It opens {}.".format(picks(opened, "face", "faces", lines)) if opened else "It opens no face."] + (
+        ["Its corners are sharp."] if operation.get("corners") == "sharp" else []) + lines
+
+
+def repeats_words(repeats, names, lines):
+    kind = word(field(repeats, "kind"))
+    if kind == "steps":
+        return listing(names.step(step) for step in items(repeats.get("steps"))) or "no step"
+    if kind == "bodies":
+        return listing(names.body(body) for body in items(repeats.get("bodies"))) or "no body"
+    if kind == "faces":
+        return picks(repeats.get("faces"), "face", "faces", lines)
+    return "something that isn't described"
+
+
+def repeat_result(operation):
+    plain = ["Each copy is the original's result, moved to its place."] if operation.get("copies") == "plain" else []
+    return plain + [chosen(operation.get("result"), {
+        "as_seed_steps": "Each copy does what the original step does.",
+        "merged_with_seed": "The copies join the body they came from.",
+        "new_bodies": "The copies are bodies of their own.",
+        "faces_repeated_on_body": "Each copy of the faces changes the body they are on.",
+    }, "The file doesn't say what the copies do to the bodies.")]
+
+
+def spacing_words(spacing):
+    kind = word(field(spacing, "kind"))
+    if kind == "pitch":
+        return "{} apart".format(size(spacing.get("pitch")))
+    if kind == "span":
+        return "over {} from the first to the last".format(size(spacing.get("span")))
+    if kind == "pitch_and_span":
+        return "{} apart, over {}".format(size(spacing.get("pitch")), size(spacing.get("span")))
+    if kind == "gaps":
+        return "with gaps of {}".format(listing(size(gap) for gap in items(spacing.get("gaps"))) or "a size that isn't stated")
+    if kind == "full_turn":
+        return "evenly around a full turn"
+    if kind == "span_per_side":
+        return "over {} on each side".format(size(spacing.get("span")))
+    return "with a spacing that isn't described"
+
+
+def arms_words(arms):
+    texts = []
+    for arm in rows(arms, "arms")[:4]:
+        first, last = finite(arm.get("from")), finite(arm.get("to"))
+        steps = "" if first is None or last is None else " (steps {} to {})".format(fmt(first), fmt(last))
+        texts.append("{} in all{}, {}".format(number_of(arm.get("count")), steps, spacing_words(arm.get("spacing"))))
+    return "; ".join(texts) or "arms that aren't stated"
+
+
+def path_words(path, names, lines):
+    kind = word(field(path, "kind"))
+    if kind == "sketch":
+        return names.sketch(path.get("sketch"))
+    if kind == "curves":
+        return "{} of {}".format(plural(len(items(path.get("curves"))), "curve", "curves"), names.sketch(path.get("sketch")))
+    if kind == "edges":
+        return picks(path.get("edges"), "edge", "edges", lines)
+    return "a path that isn't described"
+
+
+def step_list(steps):
+    """The steps of one left-out instance, one for each run, such as (2, 0)."""
+    numbers = [finite(step) for step in items(steps)[:MAX_LEVELS]]
+    if not numbers or None in numbers:
+        return "one that isn't stated"
+    return "({})".format(", ".join(fmt(number) for number in numbers))
+
+
+def layout_words(layout, names, lines):
+    kind = word(field(layout, "kind"))
+    skipped = items(field(layout, "skipped"))
+    end = []
+    if skipped:
+        end.append("The source leaves out {}, by the steps from the original: {}.".format(
+            plural(len(skipped), "instance", "instances"), listing((step_list(steps) for steps in skipped), 40)))
+    count = "Each count includes the original."
+    if kind in ("linear", "linear_arms"):
+        result = []
+        for run in rows(layout, "runs")[:4]:
+            along = triple(run.get("direction")) or "a direction that isn't stated"
+            words = arms_words(run) if kind == "linear_arms" else "{} in all, {}".format(
+                number_of(run.get("count")), spacing_words(run.get("spacing")))
+            result.append("Along {}: {}{}.".format(
+                along, words, ", centered on the original" if run.get("symmetric") is True else ""))
+        if layout.get("combine") == "every_pair":
+            result.append("Every step of the first run goes together with every step of the second.")
+        elif layout.get("combine") == "one_run_at_a_time":
+            result.append("The second run repeats only the original.")
+        return (result or ["Its runs aren't stated."]) + [count] + end
+    if kind in ("circular", "circular_arms"):
+        words = arms_words(layout) if kind == "circular_arms" else "{} in all, {}".format(
+            number_of(layout.get("count")), spacing_words(layout.get("spacing")))
+        return ["Around {}: {}.".format(axis_words(layout.get("axis")), words), count, chosen(layout.get("orientation"), {
+            "turns_with_axis": "Each copy turns with the circle.",
+            "fixed": "Each copy is only shifted and not turned. The file doesn't say how far.",
+        }, "The file doesn't say whether the copies turn.")] + end
+    if kind in ("path", "path_arms"):
+        words = arms_words(layout) if kind == "path_arms" else "{} in all, {}".format(
+            number_of(layout.get("count")), spacing_words(layout.get("spacing")))
+        result = ["Along {}: {}.".format(path_words(layout.get("path"), names, lines), words), count, chosen(
+            layout.get("orientation"), {
+                "fixed": "Each copy keeps the direction of the original.",
+                "turns_with_path": "Each copy turns with the path.",
+                "frenet": "Each copy follows the Frenet frame of the path.",
+            }, "The file doesn't say whether the copies turn.")]
+        if layout.get("path_direction") != "as_listed":
+            result.append("The file doesn't say which way along the path the copies go.")
+        return result + end
+    if kind == "stages":
+        result = ["It has several layouts. Each repeats everything the ones before it made."]
+        for number, stage in enumerate(rows(layout, "stages")[:10], start=1):
+            if stage.get("kind") == "mirror":
+                words = ["A reflection in the plane through {}, with the normal {}.".format(
+                    at_point(field(stage.get("plane"), "through")),
+                    triple(field(stage.get("plane"), "normal")) or "not stated")]
+            elif stage.get("kind") in ("linear_arms", "circular_arms", "path_arms"):
+                words = layout_words(stage, names, lines)
+            else:
+                words = ["A layout that this module doesn't know."]
+            result += ["{}: {}".format(number, line) for line in words]
+        return result + end
+    if kind == "points":
+        reference = layout.get("reference")
+        lands = {"centroid": "its centroid", "point": "its point {}".format(at_point(field(reference, "at")))}.get(
+            word(field(reference, "kind")), "a point that the file doesn't state")
+        points = items(layout.get("at"))
+        return ["It makes a copy at {}, so that {} lands there{}".format(
+            plural(len(points), "point", "points"), lands,
+            ": {}.".format(listing((at_point(point) for point in points), 40)) if points else ".")] + end
+    if kind == "table":
+        return ["It makes a copy for each of {}, with other values for {}.".format(
+            plural(len(rows(layout, "rows")), "row", "rows"),
+            listing(names.parameter(entry) for entry in items(layout.get("parameters"))) or "no parameter")] + end
+    return ["This module doesn't know the layout of the copies, so they aren't described."]
+
+
+def pattern(operation, names):
+    lines = []
+    text = "It repeats {}.".format(repeats_words(operation.get("repeats"), names, lines))
+    return [text] + layout_words(operation.get("layout"), names, lines) + repeat_result(operation) + lines
+
+
+def mirror(operation, names):
+    lines = []
+    plane = operation.get("plane")
+    text = "It mirrors {} in the plane through {}, with the normal {}. The original stays.".format(
+        repeats_words(operation.get("repeats"), names, lines), at_point(field(plane, "through")),
+        triple(field(plane, "normal")) or "not stated")
+    return [text] + repeat_result(operation) + lines
+
+
+SIDES = {"along_normal": "along the sketch's normal", "against_normal": "against the sketch's normal",
+         "symmetric": "half on each side of the sketch"}
+
+
+def sheet_base(operation, names):
+    lines = []
+    return ["It makes a sheet of {} from {}. The thickness lies {}.".format(
+        size(operation.get("thickness")), profile_words(operation.get("profile"), names, lines),
+        chosen(operation.get("side"), SIDES, "on a side that isn't stated"))
+            ] + (bend_rule(operation) if operation.get("rule") else []) + sheet_rule(operation, names) + lines
+
+
+def sheet_rule(operation, names):
+    if operation.get("rule") is None:
+        return []
+    name = clean(field(names.rules.get(word(operation.get("rule"))), "name"), 80)
+    return ["It uses the sheet rule {}.".format(quoted(name) if name else "without a name")]
+
+
+def bend_rule(operation):
+    """What holds for a bend radius or a K-factor that the step leaves open."""
+    open_ones = [label for key, label in (("bend_radius", "bend radius"), ("k_factor", "K-factor"))
+                 if operation.get(key) is None]
+    if not open_ones:
+        return []
+    return ["The design states no {} for it, so the one of the sheet's rule holds.".format(" and no ".join(open_ones))]
+
+
+def sheet_edge_flange(operation, names):
+    lines = []
+    return ["It bends a wall up from {} by {}, {} high.".format(
+        picks(operation.get("edges"), "edge", "edges", lines), size(operation.get("angle")), size(operation.get("height"))),
+        "The height counts from {}.".format(chosen(operation.get("height_from"), {
+            "outer_sharp": "the sharp corner of the outer faces", "inner_sharp": "the sharp corner of the inner faces"},
+            "a place that isn't stated")),
+        "The bend {}.".format(chosen(operation.get("bend_position"), {
+            "material_inside": "lies inside the outer edges", "material_outside": "lies outside the picked edge",
+            "at_edge": "starts at the picked edge"}, "lies in a place that isn't stated")),
+        "It has the sheet's own thickness." if operation.get("thickness") is None else
+        "It is {} thick.".format(size(operation.get("thickness"))),
+    ] + bend_rule(operation) + sheet_rule(operation, names) + lines
+
+
+def sheet_contour_flange(operation, names):
+    lines = []
+    text = "It makes a sheet of {} along {}, {}.".format(
+        size(operation.get("thickness")), profile_words(operation.get("profile"), names, lines),
+        both_ways(operation, end_words, lines))
+    side = operation.get("side")
+    way = "The thickness lies on the {} side of the profile{}.".format(
+        chosen(field(side, "side"), {"left": "left", "right": "right"}, "unstated"),
+        "" if field(side, "walk") == "as_listed" else ", and the file doesn't say which way along it that is meant")
+    lines.append("It goes along {}.".format(triple(operation.get("direction")) or "a direction that isn't stated"))
+    lines.append("The file doesn't say whether it joins a sheet that is already there.")
+    return [text, way] + bend_rule(operation) + sheet_rule(operation, names) + lines
+
+
+def sheet_attached_plate(operation, names):
+    lines = []
+    return ["It makes a flat plate of {} from {}. The thickness lies {}.".format(
+        size(operation.get("thickness")), profile_words(operation.get("profile"), names, lines),
+        chosen(operation.get("side"), SIDES, "on a side that isn't stated")),
+        "A later bend joins it to {} of the sheet.".format(picks(operation.get("edges"), "edge", "edges", lines))] + lines
+
+
+def sheet_bend(operation, names):
+    lines = []
+    return ["It joins the plate {} to {} with a bend of {} inside radius.".format(
+        names.step(operation.get("plate")), picks(operation.get("edges"), "edge", "edges", lines),
+        size(operation.get("inside_radius")))] + [
+            "Its {} has the form that the source calls {}.".format(key, quoted(clean(form, 80)))
+            for key, form in ((key, field(operation.get(key), "form")) for key in ("relief", "transition"))
+            if clean(form, 80)] + lines
+
+
+def sheet_corner(operation, names):
+    return ["It is the corner of the bend {}. It doesn't change the shape.".format(names.step(operation.get("bend")))]
+
+
+def sheet_hem(operation, names):
+    lines = []
+    form = operation.get("form")
+    shape = chosen(field(form, "kind"), {
+        "flat": "a flat hem", "open": "an open hem", "flat_or_open": "a flat or open hem (the file doesn't say which)",
+        "teardrop": "a teardrop hem", "rolled": "a rolled hem"}, "a hem of a form that isn't described")
+    return ["It folds the sheet over at {} into {}.".format(picks(operation.get("edges"), "edge", "edges", lines), shape),
+            "It folds over {}.".format(chosen(operation.get("over"), {
+                "face_of_picked_edge": "the face of the picked edge", "opposite_face": "the opposite face of the sheet"},
+                "a face that the file doesn't state")),
+            "The fold {}.".format(chosen(operation.get("fold_position"), {
+                "at_edge": "starts at the picked edge",
+                "tangent_to_side": "is tangent to the plane of the sheet's end face"},
+                "lies in a place that the file doesn't state"))] + [
+            "Its length {}.".format(length) for length in [chosen(field(form, "length_from"), {
+                "outer_apex": "counts from the outermost point of the fold",
+                "developed": "is the length of flat sheet it takes"}, None)] if length
+            ] + sheet_rule(operation, names) + lines
+
+
+def solid_step(text, *keys):
+    def words(operation, names):
+        frame = operation.get("frame")
+        # A sphere has no axis. The others have it in `axis`, or as the normal of their frame.
+        along = triple(operation.get("axis")) if frame is None else triple(field(frame, "normal"))
+        place = operation.get("center") if frame is None else field(frame, "origin")
+        sizes = [size(operation.get(key)) for key in keys]
+        return [text.format(*sizes) + " Its position is {}{}.".format(
+            at_point(place), ", and its axis runs along {}".format(along) if along else "")
+                ] + effect_words(operation, names)
+    return words
+
+
+def box(operation, names):
+    sizes = [size(entry) for entry in items(operation.get("size"))[:3]]
+    return ["It makes a box of {}.".format(" by ".join(sizes) or "a size that isn't stated"),
+            "Its corner is at {}. Its sides run along {}.".format(
+                at_point(field(operation.get("frame"), "origin")),
+                listing(triple(field(operation.get("frame"), key)) or "a direction that isn't stated"
+                        for key in ("x_axis", "y_axis", "normal")))
+            ] + effect_words(operation, names)
+
+
+def plane(operation, names):
+    frame = operation.get("plane")
+    return ["It is a plane through {}, with the normal {}.".format(
+        at_point(field(frame, "origin")), triple(field(frame, "normal")) or "not stated")]
+
+
+def combine_bodies(operation, names):
+    text = chosen(operation.get("operation"), {
+        "join": "It joins {1} to {0}.", "cut": "It cuts {1} from {0}.",
+        "intersect": "It keeps only what {0} shares with {1}."}, "It combines {0} with {1} in a way that isn't stated.")
+    kept = operation.get("keep_tools")
+    return [text.format(bodies_words(operation.get("target"), names), bodies_words(operation.get("tools"), names)),
+            "The tool bodies {}.".format("stay" if kept else "are used up") if isinstance(kept, bool)
+            else "The history doesn't say whether the tool bodies stay."]
+
+
+def tool_words(tool, names, lines):
+    kind = word(field(tool, "kind"))
+    if kind == "plane":
+        return "the plane {}".format(names.step(tool.get("step")))
+    if kind == "bodies":
+        return bodies_words(tool.get("bodies"), names)
+    if kind == "faces":
+        return picks(tool.get("faces"), "face", "faces", lines)
+    if kind in ("sketch", "curves"):
+        return path_words(tool, names, lines)
+    return "a tool that isn't described"
+
+
+def split_body(operation, names):
+    lines = []
+    return ["It splits {} with {}.".format(bodies_words(operation.get("bodies"), names),
+                                           tool_words(operation.get("tool"), names, lines)),
+            "The file doesn't say which pieces stay."] + lines
+
+
+def motion(value):
+    kind = word(field(value, "kind"))
+    if kind == "translate" and value.get("by") is not None:
+        return "moved by {}".format(at_point(value.get("by")))
+    if kind == "translate":
+        return "moved by {} along {}".format(size(value.get("distance")),
+                                             triple(value.get("direction")) or "a direction that isn't stated")
+    if kind == "rotate":
+        return "turned by {} about {}".format(size(value.get("angle")), axis_words(value.get("axis")))
+    return "moved in a way that isn't described"
+
+
+def move_bodies(operation, names):
+    which = bodies_words(operation.get("bodies"), names)
+    how = motion(operation.get("motion"))
+    if operation.get("copy") is True:
+        count = finite(operation.get("copies"))
+        return ["It copies {}. The originals stay.".format(which),
+                "It makes {}, each {} from the one before.".format(
+                    "copies" if count is None else plural(int(count), "copy", "copies"), how)]
+    lines = ["Its bodies are {}. They are {}.".format(which, how)]
+    if operation.get("copy") is not False:
+        lines.append("The history doesn't say whether the originals stay.")
+    return lines
+
+
+def delete_bodies(operation, names):
+    which = bodies_words(operation.get("bodies"), names)
+    return [chosen(operation.get("removes"), {
+        "selected": "It removes {}.", "all_unselected": "It removes every body except {}."},
+        "It removes bodies, and the file doesn't say whether {} are the ones that go or the ones that stay.").format(which)]
+
+
+def move_faces(operation, names):
+    lines = []
+    motions = [motion(entry) for entry in rows(operation, "motions")]
+    return ["It moves {}. They are {}.".format(picks(operation.get("faces"), "face", "faces", lines),
+                                               listing(motions) or "moved in a way that isn't stated")] + lines
+
+
+def offset_faces(operation, names):
+    lines, result = [], []
+    for group in rows(operation, "sets")[:20]:
+        result.append("It offsets {} by {} along their outward normals.".format(
+            picks(group.get("faces"), "face", "faces", lines), size(group.get("distance"))))
+    more = len(rows(operation, "sets")) - 20
+    if more > 0:
+        result.append("{} more sets of faces aren't listed.".format(more))
+    return (result or ["It offsets faces, and the history lists none."]) + lines
+
+
+def delete_faces(operation, names):
+    lines = []
+    gap = operation.get("gap")
+    left = chosen(field(gap, "kind"), {
+        "left_open": "The opening stays open.",
+        "neighbors_extended": "The faces around the opening are extended until they meet.",
+        "new_face": "One new face closes the opening.",
+    }, "The file doesn't say what becomes of the opening.")
+    if isinstance(field(gap, "tangent"), bool):
+        left += " It meets its neighbors {}.".format("tangentially" if gap["tangent"] else "at an angle")
+    return ["It removes {}.".format(picks(operation.get("faces"), "face", "faces", lines)), left] + lines
+
+
+def replace_faces(operation, names):
+    lines = []
+    return ["It puts {} in the place of {}.".format(picks(operation.get("replacement"), "face", "faces", lines),
+                                                    picks(operation.get("faces"), "face", "faces", lines))] + lines
+
+
+def split_faces(operation, names):
+    lines = []
+    text = "It divides {} with {}. The body keeps its shape.".format(
+        picks(operation.get("faces"), "face", "faces", lines), tool_words(operation.get("tool"), names, lines))
+    if operation.get("tool_extended") is True:
+        lines.append("The cut runs on past the edges of the tool.")
+    return [text] + lines
+
+
+def loft(operation, names):
+    lines, sections = [], []
+    for entry in rows(operation, "sections"):
+        kind = word(entry.get("kind"))
+        if kind == "profile":
+            sections.append(profile_words(entry.get("profile"), names, lines))
+        elif kind == "face":
+            sections.append(picks(entry.get("faces"), "face", "faces", lines))
+        elif kind == "point":
+            sections.append("the point {}".format(at_point(entry.get("at"))))
+        else:
+            sections.append("a section that isn't described")
+    result = ["It runs a shape through {}, in this order.".format(listing(sections) or "sections that aren't stated")]
+    if operation.get("closed") is True:
+        result.append("It joins the last section to the first.")
+    if operation.get("ruled") is True:
+        result.append("The surface between two sections is ruled.")
+    if operation.get("merge_tangent_faces") is True:
+        result.append("Faces that meet tangentially become one face.")
+    guides = rows(operation, "guides")
+    if guides:
+        result.append("It follows {}.".format(listing(path_words(guide.get("path"), names, lines) for guide in guides)))
+    return result + lines + solid_words(operation) + effect_words(operation, names)
+
+
+def part_of_path(extent):
+    """Which part of a path a sweep covers, or None when the source states nothing."""
+    along, against = finite(field(extent, "along_fraction")), finite(field(extent, "against_fraction"))
+    texts = []
+    if along is not None:
+        texts.append("{}% of the path the way it runs".format(fmt(along * 100.0)))
+    if against is not None:
+        texts.append("{}% of it the other way".format(fmt(against * 100.0)))
+    return listing(texts) or None
+
+
+def sweep(operation, names):
+    lines = []
+    section_of = operation.get("section")
+    kind = word(field(section_of, "kind"))
+    if kind == "profile":
+        what = profile_words(section_of.get("profile"), names, lines)
+    elif kind == "circle":
+        what = "a circle of {}".format(size(section_of.get("diameter")))
+        lines.append("The file doesn't say where the center of the circle lies.")
+    else:
+        what = "a section that isn't described"
+    result = ["It sweeps {} along {}.".format(what, path_words(operation.get("path"), names, lines))]
+    covers = part_of_path(operation.get("path_extent"))
+    if covers:
+        result.append("It covers {}.".format(covers))
+    result.append(chosen(field(operation.get("orientation"), "kind"), {
+        "minimum_twist": "The section twists as little as it can.",
+        "frenet": "The section follows the Frenet frame of the path.",
+        "follow_path": "The section keeps its angle to the path.",
+        "fixed": "The section keeps its direction.",
+    }, "The file doesn't say how the section turns along the path."))
+    if operation.get("twist") is not None:
+        result.append("It twists by {} over the whole path.".format(size(operation.get("twist"))))
+    scale = finite(operation.get("end_scale"))
+    if scale is not None and scale != 1:
+        result.append("At the end, the section is {} times as large.".format(fmt(scale)))
+    if operation.get("transition") is not None:
+        result.append(chosen(operation.get("transition"), {
+            "carried": "At a sharp corner of the path, the section goes on without turning.",
+            "mitre": "At a sharp corner of the path, the two sides extend until they meet.",
+            "round": "At a sharp corner of the path, a rounded piece joins the two sides.",
+        }, "This module doesn't know how it passes a sharp corner."))
+    if operation.get("guide") is not None:
+        result.append("A guide leads it: {}.".format(path_words(field(operation.get("guide"), "path"), names, lines)))
+    return result + lines + solid_words(operation) + effect_words(operation, names)
+
+
+HANDS = {"right": "right-handed", "left": "left-handed"}
+
+
+def helix_words(operation):
+    return "{} around {}: {} turns, {} apart, {} high".format(
+        chosen(operation.get("hand"), HANDS, "with a hand that isn't stated"), axis_words(operation.get("axis")),
+        number_of(operation.get("turns")), size(operation.get("pitch")), size(operation.get("height")))
+
+
+def apex_words(section_of):
+    apex = chosen(field(section_of, "apex"), {"outward": "away from the axis", "inward": "toward the axis"}, None)
+    return ["The tip of the triangle points {}.".format(apex)] if apex else []
+
+
+def coil(operation, names):
+    section_of = operation.get("section")
+    kind = word(field(section_of, "kind"))
+    what = {
+        "circle": "a circle of {}".format(size(field(section_of, "diameter"))),
+        "hollow_circle": "a tube of {} outside and {} inside".format(
+            size(field(section_of, "diameter")), size(field(section_of, "inner_diameter"))),
+        "triangle": "a triangle with an altitude of {}".format(size(field(section_of, "altitude"))),
+    }.get(kind, "a section that isn't described")
+    return ["It winds {} {}.".format(what, helix_words(operation)),
+            "The helix has a diameter of {}. The section lies {} it.".format(
+                size(operation.get("diameter")), chosen(operation.get("section_placement"), {
+                    "inside": "inside", "center": "on", "outside": "outside"}, "in a place that isn't stated for")),
+            "It starts from the axis toward {}.".format(
+                triple(operation.get("start_direction")) or "a direction that isn't stated"),
+            ] + apex_words(section_of) + solid_words(operation) + effect_words(operation, names)
+
+
+def helical_sweep(operation, names):
+    lines = []
+    return ["It winds {} {}.".format(profile_words(operation.get("profile"), names, lines), helix_words(operation))
+            ] + lines + solid_words(operation) + effect_words(operation, names)
+
+
+def curve_counts(sketch, one_plane):
+    kinds = {}
+    for curve in rows(sketch, "curves"):
+        kind = clean(curve.get("kind"), 40).replace("_", " ") or "curve of an unstated kind"
+        kind = "curve that isn't read" if kind == "unread" else kind
+        kinds[kind] = kinds.get(kind, 0) + 1
+    texts = [plural(count, kind, "curves that aren't read" if kind.endswith("isn't read") else kind + "s")
+             for kind, count in sorted(kinds.items())]
+    return "It is a {} sketch with {}.".format("flat" if one_plane else "3D", listing(texts) or "no curves")
+
+
+def constraint_words(sketch):
+    kinds = {}
+    for constraint in rows(sketch, "constraints"):
+        kind = clean(constraint.get("kind"), 40).replace("_", " ") or "without a kind"
+        if kind == "unread":
+            kind = "not read ({})".format(clean(constraint.get("source_kind"), 80) or "no kind stated")
+        kinds[kind] = kinds.get(kind, 0) + 1
+    if not kinds:
+        return []
+    texts = ["{} {}".format(count, kind) for kind, count in sorted(kinds.items())]
+    return ["Its constraints: {}.".format(listing(texts, 24))]
+
+
+def flat_sketch_words(sketch):
+    unstated = sum(1 for curve in rows(sketch, "curves")
+                   if not isinstance(curve.get("construction"), bool) and curve.get("kind") != "point")
+    lines = [curve_counts(sketch, True), plane_words(sketch.get("plane"))]
+    if unstated:
+        lines.append("The file doesn't say whether {} construction.".format(plural(unstated, "curve is", "curves are")))
+    return lines + constraint_words(sketch)
+
+
+def flat_sketch(operation, names):
+    sketch = names.sketches.get(word(operation.get("sketch")))
+    if sketch is None:
+        return ["It is a flat sketch, but the history doesn't hold it."]
+    return flat_sketch_words(sketch)
+
+
+def space_sketch(operation, names):
+    sketch = names.sketches_3d.get(word(operation.get("sketch")))
+    if sketch is None:
+        return ["It is a 3D sketch, but the history doesn't hold it."]
+    lines = [curve_counts(sketch, False)]
+    for index, curve in enumerate(rows(sketch, "curves"), start=1):
+        if curve.get("kind") == "unread" and len(lines) < MAX_STEP_NOTES:
+            lines.append("Curve {} isn't read: {}".format(index, clean(curve.get("reason")) or "no reason given"))
+    return lines + constraint_words(sketch) + [
+        "The picture shows it from the direction (1, -1, 1), so lengths in the picture aren't true."]
+
+
+# Every step kind this module knows. Any other kind, including one a newer Dutchman adds, is
+# treated like `unread`: the step stays in the report and gets a reason.
+STEP_WORDS = {
+    "sketch": flat_sketch,
+    "sketch_3d": space_sketch,
+    "extrude": extrude,
+    "revolve": revolve,
+    "thin_extrude": thin_extrude,
+    "thin_revolve": thin_revolve,
+    "sweeps_together": sweeps_together,
+    "fillet": blend("rounds"),
+    "variable_fillet": blend("rounds"),
+    "chamfer": blend("bevels"),
+    "draft": draft,
+    "hole": hole,
+    "thread": thread,
+    "shell": shell,
+    "pattern": pattern,
+    "mirror": mirror,
+    "sheet_base": sheet_base,
+    "sheet_edge_flange": sheet_edge_flange,
+    "sheet_contour_flange": sheet_contour_flange,
+    "sheet_attached_plate": sheet_attached_plate,
+    "sheet_bend": sheet_bend,
+    "sheet_corner": sheet_corner,
+    "sheet_hem": sheet_hem,
+    "combine": combine_bodies,
+    "split_body": split_body,
+    "move_bodies": move_bodies,
+    "delete_bodies": delete_bodies,
+    "move_faces": move_faces,
+    "offset_faces": offset_faces,
+    "delete_faces": delete_faces,
+    "replace_faces": replace_faces,
+    "split_faces": split_faces,
+    "loft": loft,
+    "sweep": sweep,
+    "coil": coil,
+    "helical_sweep": helical_sweep,
+    "box": box,
+    "cylinder": solid_step("It makes a cylinder with a radius of {}, {} high, through {}.", "radius", "height", "angle"),
+    "cone": solid_step("It makes a cone with radii of {} and {}, {} high, through {}.",
+                       "bottom_radius", "top_radius", "height", "angle"),
+    "sphere": solid_step("It makes a sphere with a radius of {}.", "radius"),
+    "torus": solid_step("It makes a torus with radii of {} and {}.", "major_radius", "minor_radius"),
+    "plane": plane,
+    "axis": lambda operation, names: ["It is {}.".format(axis_words(operation.get("axis")))],
+    "point": lambda operation, names: ["It is the point {}.".format(at_point(operation.get("at")))],
+    "stored_shape": lambda operation, names: ["It is an imported or copied body. The file has no recipe for it."],
+    "no_shape": lambda operation, names: ["It doesn't change a shape, such as a folder or a joint{}.".format(
+        ". The source calls it {}".format(quoted(clean(operation.get("source_kind"), 80)))
+        if clean(operation.get("source_kind"), 80) else "")],
+}
+
+
+# Shared: begin. From here to "Shared: end", the text is the same in dutchman-sketch-svg and
+# dutchman-html-report. A test compares the two, so change both.
+
+HANDOVER_SCHEMA = "dutchman.handover/1"
+HISTORY_SCHEMA = "dutchman.history/1"
+
+# Limits for what comes from a file.
+MAX_FILE_BYTES = 256 * 1024 * 1024
+MAX_TEXT = 1000
+MAX_REASON = 500
+MAX_COORDINATE = 1e7
+MAX_DEGREE = 25
+MAX_POLES = 5000
+MAX_PIECES = 10000
+# How much spline arithmetic one file gets, counted in steps of de Boor's recurrence.
+MAX_WORK = 50000000
+
+TURN = 2.0 * math.pi
+# A curved line that is drawn as straight pieces is nowhere farther than this from the curve, in mm.
+TOLERANCE = 0.01
+# Pieces of a boundary that are this close, in mm, join.
+JOIN = 0.01
+
+
+class Failure(Exception):
+    """Something the person can fix. Its text is shown to them as it is."""
+
+
+class NotDrawn(Exception):
+    """Why a curve or an area is left out. Its text finishes the sentence "It isn't drawn: ..."."""
+
+
+class Budget:
+    """Counts the work and the marks of one file."""
+
+    def __init__(self):
+        self.work = 0
+        self.curves = 0
+        self.fills = 0
+        self.dimensions = 0
+        self.looks = 0
+
+    def spend(self, work):
+        self.work += work
+        if self.work > MAX_WORK:
+            raise NotDrawn("the splines of this design are more than this module works out")
+
+
+def arguments(args):
+    """The folder and the output file of `write FOLDER --out FILE --json`."""
+    folder = args[0] if args and args[0] and not args[0].startswith("--") else None
+    if folder is None:
+        raise Failure("name the folder to read")
+    if "--out" not in args or args.index("--out") + 1 >= len(args):
+        raise Failure("name the file to write with --out")
+    return folder, args[args.index("--out") + 1]
+
+
+def read_json(path, schema):
+    """Reads a JSON file of a limited size and checks the schema it says it has."""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(MAX_FILE_BYTES + 1)
+        if len(data) > MAX_FILE_BYTES:
+            raise Failure("{} is larger than this module reads.".format(path))
+        value = json.loads(data.decode("utf-8"))
+    except OSError as error:
+        # The text of the error itself names the path again, on Windows with other slashes.
+        raise Failure("{}: {}".format(path, error.strerror or type(error).__name__))
+    except RecursionError:
+        raise Failure("{} is nested deeper than this module reads.".format(path))
+    except ValueError as error:
+        raise Failure("{}: not JSON: {}".format(path, error))
+    found = value.get("schema") if isinstance(value, dict) else None
+    if found != schema:
+        raise Failure("{} says it is {}, and this module reads {}. Update this module or Dutchman.".format(
+            path, clean(found, 80) or "nothing", schema))
+    return value
+
+
+def plain_name(manifest, key):
+    """The file name the manifest gives for `key`, which must not be a path."""
+    name = manifest.get(key)
+    if (not isinstance(name, str) or not name or len(name) > 200 or name in (".", "..")
+            or any(letter in "/\\:" or ord(letter) < 32 for letter in name)):
+        raise Failure("the folder's manifest does not name a {} file".format(key))
+    return name
+
+
+def save(path, text):
+    """Writes the one file Dutchman asked for."""
+    try:
+        with open(path, "w", newline="\n", encoding="utf-8") as handle:
+            handle.write(text)
+    except OSError as error:
+        raise Failure("{}: {}".format(path, error.strerror or type(error).__name__))
+
+
+def note(severity, message):
+    """A note of the reply. `severity` is Info, Degraded, or Dropped."""
+    return {"severity": severity, "message": message[:1000]}
+
+
+def field(value, key):
+    """`value[key]` when `value` is an object that has it, and otherwise None."""
+    return value.get(key) if isinstance(value, dict) else None
+
+
+def items(value):
+    return value if isinstance(value, list) else []
+
+
+def rows(value, key):
+    """The objects in the list `value[key]`. Anything else in it is no row."""
+    return [row for row in items(field(value, key)) if isinstance(row, dict)]
+
+
+def by_id(entries):
+    """The entries by their id. The first one wins when an id is there twice."""
+    found = {}
+    for entry in entries:
+        if isinstance(entry.get("id"), str):
+            found.setdefault(entry["id"], entry)
+    return found
+
+
+def word(value):
+    """A text to compare, or None. Keeps a list or an object out of a lookup."""
+    return value if isinstance(value, str) else None
+
+
+def finite(value):
+    """Any finite number as a float, or None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        value = float(value)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def coordinate(value):
+    """A number this module can draw with, or None."""
+    value = finite(value)
+    return value if value is not None and abs(value) <= MAX_COORDINATE else None
+
+
+def pair(value):
+    """A point or a direction of a sketch, or None."""
+    if not isinstance(value, list) or len(value) != 2:
+        return None
+    x, y = coordinate(value[0]), coordinate(value[1])
+    return None if x is None or y is None else (x, y)
+
+
+def clean(value, limit=MAX_TEXT):
+    """A text from a file on one line, without control characters, and not longer than `limit`."""
+    if not isinstance(value, str):
+        number = finite(value)
+        return "" if number is None else fmt(number)
+    cut = value[:limit]
+    if cut.isprintable():
+        # Most texts have none of the characters below, and this finds out quickly.
+        text = " ".join(cut.split())
+        return text + "\u2026" if len(value) > limit else text
+    # Cc, Cf, and Cs are control characters, invisible ones that turn text around, and halves of
+    # characters that no file can hold. FFFE and FFFF are not allowed in XML.
+    text = "".join(" " if letter in "\t\r\n" else
+                   "\ufffd" if unicodedata.category(letter) in ("Cc", "Cf", "Cs") or ord(letter) & 0xFFFE == 0xFFFE
+                   else letter for letter in cut)
+    text = " ".join(text.split())
+    return text + "\u2026" if len(value) > limit else text
+
+
+def escape(text):
+    """A text for SVG or HTML, inside an element or a quoted attribute."""
+    for letter, name in (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ('"', "&quot;"), ("'", "&#39;")):
+        text = text.replace(letter, name)
+    return text
+
+
+def fmt(value):
+    """A number with at most 4 decimals and no trailing zeros. A very small one keeps its digits."""
+    if abs(value) >= 1e15 or 1e-9 <= abs(value) < 0.00005:
+        return "{:.4g}".format(value)
+    text = "{:.4f}".format(value).rstrip("0").rstrip(".")
+    return "0" if text == "-0" else text
+
+
+def amount(value, unit_name):
+    """A size for a person: mm, or degrees for the radians in the history."""
+    if unit_name == "rad":
+        return fmt(math.degrees(value)) + "\u00b0"
+    return fmt(value) + (" mm" if unit_name == "mm" else "")
+
+
+def plural(count, one, many):
+    return "{} {}".format(count, one if count == 1 else many)
+
+
+def triple(value):
+    """Three numbers as (x, y, z) for a person, or None."""
+    numbers = [finite(number) for number in items(value)]
+    if len(numbers) != 3 or None in numbers:
+        return None
+    return "({})".format(", ".join(fmt(number) for number in numbers))
+
+
+def plane_words(plane):
+    """Where a sketch lies in the model."""
+    origin, normal = triple(field(plane, "origin")), triple(field(plane, "normal"))
+    if origin is None or normal is None:
+        return "The file doesn't state where this sketch lies in the model."
+    return "It lies on the plane through {}, with the normal {}.".format(origin, normal)
+
+
+# Points of a sketch, as (x, y) in mm.
+
+
+def plus(point, way, by):
+    return (point[0] + way[0] * by, point[1] + way[1] * by)
+
+
+def minus(a, b):
+    return (a[0] - b[0], a[1] - b[1])
+
+
+def dot(a, b):
+    return a[0] * b[0] + a[1] * b[1]
+
+
+def cross(a, b):
+    return a[0] * b[1] - a[1] * b[0]
+
+
+def middle(a, b):
+    return ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
+
+
+def distance_between(a, b):
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def unit(way):
+    """`way` with the length 1, or None when it has no length."""
+    length = math.hypot(way[0], way[1])
+    return (way[0] / length, way[1] / length) if length > 1e-12 else None
+
+
+def foot(point, a, b):
+    """The point of the endless line through a and b that is nearest to `point`."""
+    way = unit(minus(b, a))
+    return a if way is None else plus(a, way, dot(minus(point, a), way))
+
+
+def off_line(point, a, b):
+    """How far `point` is from the straight piece between a and b."""
+    way = minus(b, a)
+    length = dot(way, way)
+    part = min(1.0, max(0.0, dot(minus(point, a), way) / length)) if length > 0 else 0.0
+    return distance_between(point, plus(a, way, part))
+
+
+def bounds(points):
+    """The box (left, bottom, right, top) around the points, or None without points."""
+    if not points:
+        return None
+    return (min(p[0] for p in points), min(p[1] for p in points),
+            max(p[0] for p in points), max(p[1] for p in points))
+
+
+def grow(box, by):
+    return (box[0] - by, box[1] - by, box[2] + by, box[3] + by)
+
+
+def box_corners(box):
+    return [(box[0], box[1]), (box[2], box[1]), (box[2], box[3]), (box[0], box[3])]
+
+
+def clip(a, b, box):
+    """The two fractions between which the piece from a to b is inside the box, or None."""
+    low, high = 0.0, 1.0
+    for axis in (0, 1):
+        way = b[axis] - a[axis]
+        if way == 0:
+            if not box[axis] <= a[axis] <= box[axis + 2]:
+                return None
+            continue
+        one, two = (box[axis] - a[axis]) / way, (box[axis + 2] - a[axis]) / way
+        low, high = max(low, min(one, two)), min(high, max(one, two))
+        if low > high:
+            return None
+    return low, high
+
+
+def across(shape, box):
+    """The two ends of the part of an endless line that is inside the box, or None."""
+    through, way = shape["through"], shape["direction"]
+    far = distance_between(through, middle(box[:2], box[2:])) + distance_between(box[:2], box[2:])
+    a, b = plus(through, way, -far), plus(through, way, far)
+    part = clip(a, b, box)
+    if part is None:
+        return None
+    return plus(a, minus(b, a), part[0]), plus(a, minus(b, a), part[1])
+
+
+# Curves. A shape is a curve of a sketch with its fields checked. `first` and `last` are the range
+# of its parameter, which is what `from` and `to` mean under "Where a piece of a curve begins and
+# ends" in docs/module-history.md.
+
+
+def read_shape(curve):
+    """A curve of the history as a shape. Raises NotDrawn with the reason when it can't be one."""
+    kind = word(curve.get("kind"))
+    if kind == "point":
+        return {"kind": "point", "at": needed(pair(curve.get("at")), "its position")}
+    if kind == "line":
+        return {"kind": "line", "start": needed(pair(curve.get("start")), "its start"),
+                "end": needed(pair(curve.get("end")), "its end"), "first": 0.0, "last": 1.0}
+    if kind == "infinite_line":
+        way = needed(pair(curve.get("direction")), "its direction")
+        return {"kind": "infinite_line", "through": needed(pair(curve.get("through")), "its position"),
+                "direction": needed(unit(way), "its direction")}
+    if kind in ("circle", "arc", "ellipse"):
+        return read_oval(kind, curve)
+    if kind == "spline":
+        return read_spline(curve)
+    if kind in ("parabola", "hyperbola"):
+        raise NotDrawn("it is a {}, and the history's rules don't say yet what its range counts".format(kind))
+    if kind == "unread":
+        source = clean(curve.get("source_kind"), 80)
+        reason = clean(curve.get("reason"), 300)
+        raise NotDrawn("Dutchman could not read it{}{}".format(
+            " (the file calls it {})".format(source) if source else "", ": " + reason.rstrip(".") if reason else ""))
+    if kind is None:
+        raise NotDrawn("the history doesn't say what kind of curve it is")
+    raise NotDrawn("this module doesn't know the kind {}".format(clean(kind, 80)))
+
+
+def needed(value, what):
+    if value is None:
+        raise NotDrawn("{} is missing, or is no number this module draws".format(what))
+    return value
+
+
+def read_oval(kind, curve):
+    """A circle, an arc, or an ellipse: all three are an ellipse with a range."""
+    if kind == "ellipse":
+        major = needed(coordinate(curve.get("major_radius")), "its major radius")
+        minor = needed(coordinate(curve.get("minor_radius")), "its minor radius")
+        angle = needed(coordinate(curve.get("major_angle")), "its angle")
+    else:
+        major = minor = needed(coordinate(curve.get("radius")), "its radius")
+        angle = 0.0
+    if major <= 0 or minor <= 0:
+        raise NotDrawn("its radius isn't above zero")
+    first, last = 0.0, TURN
+    # An ellipse without a range is a whole one.
+    part = curve.get("from") is not None or curve.get("to") is not None
+    if kind == "arc" or (kind == "ellipse" and part):
+        first = needed(coordinate(curve.get("from")), "where it begins")
+        last = needed(coordinate(curve.get("to")), "where it ends")
+    if not first < last or last - first > TURN + 1e-6:
+        raise NotDrawn("its range isn't one this module draws")
+    return {"kind": "oval", "center": needed(pair(curve.get("center")), "its center"),
+            "major": major, "minor": minor, "angle": angle, "first": first, "last": last}
+
+
+def read_spline(curve):
+    """A B-spline: its degree, every knot, and a weight for each pole (1 when it has none)."""
+    degree, poles, knots = curve.get("degree"), items(curve.get("poles")), items(curve.get("knots"))
+    if isinstance(degree, bool) or not isinstance(degree, int) or not 1 <= degree <= MAX_DEGREE:
+        raise NotDrawn("its degree isn't a number from 1 to {}".format(MAX_DEGREE))
+    count = len(poles)
+    if count > MAX_POLES:
+        raise NotDrawn("it has {} poles, and this module works out at most {}".format(count, MAX_POLES))
+    if count <= degree or len(knots) != count + degree + 1:
+        raise NotDrawn("its numbers of poles and knots don't fit its degree")
+    poles = [needed(pair(pole), "one of its poles") for pole in poles]
+    knots = [needed(coordinate(knot), "one of its knots") for knot in knots]
+    if any(b < a for a, b in zip(knots, knots[1:])):
+        raise NotDrawn("its knots aren't in rising order")
+    weights = curve.get("weights")
+    if weights is None:
+        weights = [1.0] * count
+    elif not isinstance(weights, list) or len(weights) != count:
+        raise NotDrawn("it doesn't have one weight for each pole")
+    else:
+        weights = [needed(coordinate(weight), "one of its weights") for weight in weights]
+        if min(weights) < 1e-9:
+            raise NotDrawn("one of its weights isn't above zero")
+    if not knots[degree] < knots[count]:
+        raise NotDrawn("its range is empty")
+    return {"kind": "spline", "degree": degree, "poles": poles, "knots": knots, "weights": weights,
+            "first": knots[degree], "last": knots[count]}
+
+
+def spline_point(shape, span, t):
+    """The point at `t` in the span from knots[span] to knots[span + 1], by de Boor's recurrence.
+
+    Each pole is multiplied by its weight first, and the result is divided by its weight last, so
+    a rational spline is worked out exactly like a plain one."""
+    degree, knots = shape["degree"], shape["knots"]
+    work = []
+    for index in range(span - degree, span + 1):
+        (x, y), weight = shape["poles"][index], shape["weights"][index]
+        work.append((x * weight, y * weight, weight))
+    for level in range(1, degree + 1):
+        for place in range(degree, level - 1, -1):
+            index = span - degree + place
+            low, high = knots[index], knots[index + degree + 1 - level]
+            mix = (t - low) / (high - low) if high > low else 0.0
+            work[place] = tuple(a * (1.0 - mix) + b * mix for a, b in zip(work[place - 1], work[place]))
+    x, y, weight = work[degree]
+    return (x / weight, y / weight)
+
+
+def spline_spans(shape):
+    """The spans of a spline that are not empty."""
+    knots = shape["knots"]
+    return [index for index in range(shape["degree"], len(shape["poles"])) if knots[index] < knots[index + 1]]
+
+
+def point_at(shape, t):
+    """The point of a line, a round curve, or a spline at the parameter `t`."""
+    if shape["kind"] == "line":
+        return plus(shape["start"], minus(shape["end"], shape["start"]), t)
+    if shape["kind"] == "oval":
+        # center + major * cos(t) + minor * sin(t), turned by the angle of the major axis.
+        along, away = shape["major"] * math.cos(t), shape["minor"] * math.sin(t)
+        cos, sin = math.cos(shape["angle"]), math.sin(shape["angle"])
+        return (shape["center"][0] + along * cos - away * sin, shape["center"][1] + along * sin + away * cos)
+    t = min(shape["last"], max(shape["first"], t))
+    span = [index for index in spline_spans(shape) if shape["knots"][index] <= t][-1]
+    return spline_point(shape, span, t)
+
+
+def flatten(shape, low, high, budget):
+    """A spline between two parameters as lists of points. A new list begins where it jumps."""
+    degree, knots = shape["degree"], shape["knots"]
+    cost = degree * (degree + 1) // 2 + 1
+    steps = 1 if degree == 1 else 2 * degree
+    lines = []
+    for span in spline_spans(shape):
+        a, b = max(low, knots[span]), min(high, knots[span + 1])
+        if not a < b:
+            continue
+
+        def at(t, span=span):
+            budget.spend(cost)
+            return spline_point(shape, span, t)
+
+        points, before = [at(a)], a
+        for step in range(1, steps + 1):
+            after = b if step == steps else a + (b - a) * step / steps
+            points += halved(at, before, points[-1], after, at(after), 0 if degree > 1 else 10)
+            before = after
+        if lines and distance_between(lines[-1][-1], points[0]) <= JOIN:
+            lines[-1] += points[1:]
+        else:
+            lines.append(points)
+    return lines
+
+
+def halved(at, low, start, high, end, depth):
+    """The points after `start` up to `end`, close enough together for the tolerance."""
+    if depth >= 10:
+        return [end]
+    half = (low + high) / 2.0
+    center = at(half)
+    tries = (at((low + half) / 2.0), center, at((half + high) / 2.0))
+    if all(off_line(point, start, end) <= TOLERANCE for point in tries):
+        return [end]
+    return halved(at, low, start, half, center, depth + 1) + halved(at, half, center, high, end, depth + 1)
+
+
+def trace(shape, low, high, backward, budget):
+    """A piece of a curve as paths. Each path is a list of ("M", p), ("L", p), and
+    ("A", p, major, minor, angle, counterclockwise), and always begins with an "M"."""
+    if shape["kind"] == "line":
+        ends = [point_at(shape, low), point_at(shape, high)]
+        if backward:
+            ends.reverse()
+        return [[("M", ends[0]), ("L", ends[1])]]
+    if shape["kind"] == "oval":
+        # An SVG arc over a quarter turn or less leaves no doubt about which way it goes.
+        count = max(1, int(math.ceil((high - low) / (math.pi / 2.0) - 1e-9)))
+        turns = [low + (high - low) * step / count for step in range(count + 1)]
+        if backward:
+            turns.reverse()
+        return [[("M", point_at(shape, turns[0]))] + [
+            ("A", point_at(shape, turn), shape["major"], shape["minor"], shape["angle"], not backward)
+            for turn in turns[1:]]]
+    lines = flatten(shape, low, high, budget)
+    if backward:
+        lines = [line[::-1] for line in reversed(lines)]
+    return [[("M", line[0])] + [("L", point) for point in line[1:]] for line in lines]
+
+
+def reach(shape, paths):
+    """Points whose box is the box of the whole curve."""
+    if shape["kind"] == "point":
+        return [shape["at"]]
+    if shape["kind"] == "infinite_line":
+        return [shape["through"]]
+    if shape["kind"] != "oval":
+        return [command[1] for path in paths for command in path]
+    major, minor, low, high = shape["major"], shape["minor"], shape["first"], shape["last"]
+    cos, sin = math.cos(shape["angle"]), math.sin(shape["angle"])
+    turns = [low, high]
+    # Where the curve stops going right or left, and where it stops going up or down.
+    for at in (math.atan2(-minor * sin, major * cos), math.atan2(minor * cos, major * sin)):
+        turn = at + math.ceil((low - at) / math.pi) * math.pi
+        while turn < high:
+            turns.append(turn)
+            turn += math.pi
+    return [point_at(shape, turn) for turn in turns]
+
+
+def path_data(paths, close=False):
+    """Paths as the `d` of an SVG path. SVG counts y downward, so y changes its sign, and a
+    counterclockwise arc has the sweep flag 0."""
+    parts = []
+    for path in paths:
+        for command in path:
+            x, y = fmt(command[1][0]), fmt(-command[1][1])
+            if command[0] == "A":
+                parts.append("A{} {} {} 0 {} {} {}".format(
+                    fmt(command[2]), fmt(command[3]), fmt(-math.degrees(command[4])),
+                    0 if command[5] else 1, x, y))
+            else:
+                parts.append("{}{} {}".format(command[0], x, y))
+        if close:
+            parts.append("Z")
+    return "".join(parts)
+
+
+# Filled areas, by the rules under "Profiles" in docs/module-history.md.
+
+
+def sketch_uses(steps):
+    """For each sketch id, what fills it: (the step in words, the profile, whether it is a wall)."""
+    uses = {}
+    for step in steps:
+        title = clean(step.get("name"), 80) or "A step without a name"
+        if step.get("suppressed") is True:
+            title += " (suppressed)"
+        elif step.get("rolled_back") is True:
+            title += " (rolled back)"
+        for profile, wall in profiles_of(step.get("operation")):
+            sketch = word(profile.get("sketch"))
+            if sketch is not None:
+                uses.setdefault(sketch, []).append((title, profile, wall))
+    return uses
+
+
+def profiles_of(operation, nested=False):
+    """The profiles of a step of a kind we know, each with whether it is only the line of a wall."""
+    kind = word(field(operation, "kind"))
+    if kind in ("extrude", "revolve", "sheet_base", "sheet_attached_plate", "helical_sweep"):
+        found = [(operation.get("profile"), False)]
+    elif kind in ("thin_extrude", "thin_revolve", "sheet_contour_flange"):
+        found = [(operation.get("profile"), True)]
+    elif kind == "sweep":
+        section = operation.get("section")
+        found = [(field(section, "profile"), False)] if field(section, "kind") == "profile" else []
+    elif kind == "loft":
+        found = [(section.get("profile"), False) for section in rows(operation, "sections")
+                 if section.get("kind") == "profile"]
+    elif kind == "sweeps_together" and not nested:
+        found = [entry for sweep in rows(operation, "sweeps") for entry in profiles_of(sweep, True)]
+    else:
+        found = []
+    return [(profile, wall) for profile, wall in found if isinstance(profile, dict)]
+
+
+def filled_areas(profile, shapes, budget):
+    """The filled areas of a profile, each as closed paths that are filled by the even-odd rule.
+
+    `areas`: each area is its outer boundary minus its holes, so it gets a path of its own.
+    `boundaries`: the space inside an odd number of them all, which is one path."""
+    kind = word(profile.get("kind"))
+    if kind == "areas":
+        areas = rows(profile, "areas")
+        groups = [[area.get("outer")] + items(area.get("holes")) for area in areas]
+    elif kind == "boundaries":
+        boundaries = items(profile.get("boundaries"))
+        groups = [boundaries] if boundaries else []
+    else:
+        raise NotDrawn("this module doesn't know how its profile is given")
+    if not groups:
+        raise NotDrawn("its profile names no area")
+    return [[boundary_path(boundary, shapes, budget) for boundary in group] for group in groups]
+
+
+def boundary_path(boundary, shapes, budget):
+    """One closed boundary, walked piece by piece."""
+    pieces = [piece for piece in items(boundary) if isinstance(piece, dict)]
+    if not pieces or len(pieces) != len(items(boundary)) or len(pieces) > MAX_PIECES:
+        raise NotDrawn("a boundary isn't a list of pieces this module can follow")
+    walked = []
+    for piece in pieces:
+        shape = shapes.get(word(piece.get("curve")))
+        if shape is None or shape["kind"] in ("point", "infinite_line"):
+            raise NotDrawn("a boundary runs along a curve that isn't drawn")
+        low, high = coordinate(piece.get("from")), coordinate(piece.get("to"))
+        if low is None or high is None or not low < high or not isinstance(piece.get("reversed"), bool):
+            raise NotDrawn("the history doesn't say which part of a curve bounds it")
+        if shape["kind"] == "oval":
+            fits = high - low <= TURN + 1e-6
+            if shape["last"] - shape["first"] < TURN - 1e-6:
+                # Both ranges count the same way, but they can begin whole turns apart.
+                begin = low - round((low - shape["first"]) / TURN) * TURN
+                slack = 1e-6 + JOIN / shape["major"]
+                fits = shape["first"] - slack <= begin and begin + high - low <= shape["last"] + slack
+        else:
+            slack = 1e-6 * (shape["last"] - shape["first"])
+            fits = shape["first"] - slack <= low and high <= shape["last"] + slack
+        if not fits:
+            raise NotDrawn("a boundary goes past the end of a curve")
+        paths = trace(shape, low, high, piece["reversed"], budget)
+        # The history also states where the piece begins and ends. Both have to say the same.
+        for stated, point in ((pair(piece.get("start")), paths[0][0][1] if paths else None),
+                              (pair(piece.get("end")), paths[-1][-1][1] if paths else None)):
+            if stated is not None and point is not None and distance_between(stated, point) > JOIN:
+                raise NotDrawn("a piece of its boundary doesn't end where the history says it does")
+        for path in paths:
+            if not walked:
+                walked = list(path)
+            elif distance_between(walked[-1][1], path[0][1]) <= JOIN:
+                walked += path[1:]
+            else:
+                raise NotDrawn("the pieces of a boundary don't join")
+    if not walked or distance_between(walked[-1][1], walked[0][1]) > JOIN:
+        raise NotDrawn("a boundary isn't closed")
+    return walked
+
+
+# Shared: end.
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

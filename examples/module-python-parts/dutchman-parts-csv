@@ -1,0 +1,359 @@
+#!/usr/bin/env python3
+"""dutchman-parts-csv: an example Dutchman module that turns an assembly into a parts list.
+
+It is one Python file and needs only the standard library. Dutchman asks it two things:
+
+  dutchman-parts-csv info --json
+      Says who it is, which files it writes, and that it takes assemblies.
+  dutchman-parts-csv write FOLDER --out FILE --json
+      Reads the folder Dutchman made from a design (`dutchman module export` makes the same
+      folder) and writes FILE, here a CSV with one row for each part and how many there are.
+
+Copy this file to start a module of your own: change NAME, EXTENSION, and write_file().
+What the folder holds is in docs/module-assembly.md.
+"""
+
+import csv
+import json
+import os
+import sys
+
+# The name must be the one in the program's file name: dutchman-parts-csv.
+NAME = "parts-csv"
+VERSION = "0.1.0"
+# The extension of the file this module writes.
+EXTENSION = "csv"
+# The schemas this module reads and speaks. A file that says another one gets "update".
+INFO_SCHEMA = "dutchman.module-info/1"
+HANDOVER_SCHEMA = "dutchman.handover/1"
+HISTORY_SCHEMA = "dutchman.history/1"
+ASSEMBLY_SCHEMA = "dutchman.assembly/1"
+WRITTEN_SCHEMA = "dutchman.module-written/1"
+
+COLUMNS = ["part", "name", "kind", "material", "instances", "hidden", "not_placed", "state", "reason"]
+# The first characters that make a spreadsheet run a cell as a formula.
+FORMULA_STARTS = ("=", "+", "-", "@", "\uff1d", "\uff0b", "\uff0d", "\uff20")
+# Dutchman nests at most 32 levels. A folder that goes deeper is not one it wrote.
+MAX_LEVELS = 40
+# Dutchman shows a note of at most 1,000 characters. We pass on this many of the design's own of each
+# kind: what was dropped, and which materials are on no part.
+MAX_NOTE = 1000
+MAX_PASSED_ON = 20
+
+
+class Failure(Exception):
+    """Something the person can fix. Its text is shown to them as it is."""
+
+
+def main(argv):
+    command = argv[1] if len(argv) > 1 else ""
+    try:
+        if command == "info":
+            reply = info()
+        elif command == "write":
+            reply = write(argv[2:])
+        else:
+            raise Failure("use `info --json` or `write FOLDER --out FILE --json`")
+    except Failure as failure:
+        # Dutchman reads one JSON object from standard output and shows `message` when `ok` is false.
+        print(json.dumps({"ok": False, "message": str(failure)}))
+        return 1
+    print(json.dumps(reply))
+    return 0
+
+
+def info():
+    """Who this module is. Without `assemblies`, Dutchman hands it single parts only."""
+    return {
+        "schema": INFO_SCHEMA,
+        "name": NAME,
+        "display_name": "Parts list CSV",
+        "version": VERSION,
+        "interface": 1,
+        "extensions": [],
+        "writes": [EXTENSION],
+        "assemblies": True,
+    }
+
+
+def write(args):
+    """Reads the folder, writes the file, and returns the reply Dutchman reads."""
+    folder = args[0] if args and not args[0].startswith("--") else None
+    if folder is None:
+        raise Failure("name the folder to read")
+    if "--out" not in args or args.index("--out") + 1 >= len(args):
+        raise Failure("name the file to write with --out")
+    out = args[args.index("--out") + 1]
+
+    manifest = read_json(os.path.join(folder, "manifest.json"), HANDOVER_SCHEMA)
+    history = read_json(os.path.join(folder, plain_name(manifest, "history")), HISTORY_SCHEMA)
+
+    parts = Parts()
+    if manifest.get("kind") == "assembly":
+        # The design itself is there once, and nothing above it hides or moves it.
+        parts.add_assembly(folder, manifest, "", [1, 0, 0], 1)
+    else:
+        # A design that is one part: a list of one row.
+        parts.add_single(manifest, history)
+    write_file(out, parts.rows)
+
+    return {
+        "schema": WRITTEN_SCHEMA,
+        "ok": True,
+        # The file holds no step of the design, and we say so for each one.
+        "history": "none",
+        "steps": [
+            {"id": text(step.get("id")), "outcome": "dropped", "reason": "A parts list holds no steps."}
+            for step in dicts(history.get("steps"))
+        ],
+        "notes": make_notes(parts, history),
+    }
+
+
+def write_file(out, rows):
+    """Writes the CSV. Dutchman checks the folder and moves the file into place."""
+    try:
+        with open(out, "w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(COLUMNS)
+            for row in rows:
+                writer.writerow([cell(row[name]) for name in COLUMNS])
+    except OSError as error:
+        raise Failure("{}: {}".format(out, error))
+
+
+class Parts:
+    """The rows of the list, in the order the parts are first met."""
+
+    def __init__(self):
+        self.rows = []
+        # Where the row of an identity is. Two parts with one identity come from one source, on any
+        # level, so they are one row. Parts without one are never taken for the same.
+        self.by_identity = {}
+        # The materials the design states and Dutchman could not tie to a body, in its own words.
+        self.materials_left_out = []
+
+    def keep_material_notes(self, history):
+        for entry in dicts(history.get("notes")):
+            message = text(entry.get("message"))
+            if entry.get("about") == "material" and message not in self.materials_left_out:
+                self.materials_left_out.append(message)
+
+    def add_single(self, manifest, history):
+        self.keep_material_notes(history)
+        self.rows.append({
+            "part": "",
+            "name": text(manifest.get("name")),
+            "kind": "part",
+            "material": material_of(history),
+            "instances": 1,
+            "hidden": 0,
+            "not_placed": 0,
+            "state": "handed_over",
+            "reason": "",
+        })
+
+    def add_assembly(self, folder, manifest, above, placed, level):
+        """Adds what an assembly holds.
+
+        `placed` says how many times the assembly is in the whole design, how many of those are hidden,
+        and how many have no placement, by themselves or by what they are in. `above` is its id, to tell
+        parts apart.
+        """
+        times, hidden_times, not_placed_times = placed
+        if level > MAX_LEVELS:
+            raise Failure("the assemblies in this folder nest deeper than {} levels".format(MAX_LEVELS))
+        document = read_json(os.path.join(folder, plain_name(manifest, "assembly")), ASSEMBLY_SCHEMA)
+        self.keep_material_notes(
+            read_json(os.path.join(folder, plain_name(manifest, "history")), HISTORY_SCHEMA))
+
+        counts = {}
+        for instance in dicts(document.get("instances")):
+            # `visible` is false when the design hides or suppresses the instance. It is in the design
+            # all the same, so it is counted, and the list says how many of the count are hidden.
+            hidden = times if instance.get("visible") is False else hidden_times
+            not_placed = times if instance.get("state") == "unread" else not_placed_times
+            part = instance.get("part")
+            if part is None:
+                # The design places something we don't have, such as a file that was not found.
+                self.add_missing(instance, times, hidden, not_placed)
+                continue
+            total = counts.setdefault(part, [0, 0, 0])
+            total[0] += times
+            total[1] += hidden
+            total[2] += not_placed
+
+        for part in dicts(document.get("parts")):
+            path = above + text(part.get("id"))
+            count = counts.get(part.get("id"), [0, 0, 0])
+            inner = part_folder(folder, part)
+            if inner is None:
+                # Unread: it stays in the list with its reason.
+                reason = text(part.get("reason")) or "no reason given"
+                self.add(part, path, count, "unread", reason)
+                continue
+            inner_manifest = read_json(os.path.join(inner, "manifest.json"), HANDOVER_SCHEMA)
+            if inner_manifest.get("kind") == "assembly":
+                # A sub-assembly is no part of its own. What it holds goes in the list.
+                self.add_assembly(inner, inner_manifest, path + "/", count, level + 1)
+                continue
+            history = read_json(os.path.join(inner, plain_name(inner_manifest, "history")), HISTORY_SCHEMA)
+            self.keep_material_notes(history)
+            self.add(part, path, count, material_of(history), "")
+
+    def add(self, part, path, count, material, reason):
+        """Adds `count` of a part, to the row it has already or to a new one."""
+        identity = part.get("identity")
+        row = self.by_identity.get(identity) if identity is not None else None
+        if row is None:
+            row = {"instances": 0, "hidden": 0, "not_placed": 0, "state": None}
+            self.rows.append(row)
+            if identity is not None:
+                self.by_identity[identity] = row
+        state = text(part.get("state"))
+        # One copy can be unread and another not. The readable one says more.
+        if row["state"] is None or (row["state"] == "unread" and state != "unread"):
+            row.update({
+                "part": path,
+                "name": text(part.get("name")),
+                "kind": text(part.get("kind")),
+                "material": material,
+                "state": state,
+                "reason": reason,
+            })
+        for column, number in zip(("instances", "hidden", "not_placed"), count):
+            row[column] += number
+
+    def add_missing(self, instance, times, hidden, not_placed):
+        """Adds something the design places and does not have. The same file and reason share a row."""
+        name = text(instance.get("file")) or text(instance.get("name"))
+        reason = text(instance.get("reason")) or "no reason given"
+        key = ("missing", name, reason)
+        row = self.by_identity.get(key)
+        if row is None:
+            row = {
+                "part": "", "name": name, "kind": "not_stated", "material": "unread",
+                "instances": 0, "hidden": 0, "not_placed": 0, "state": "unread", "reason": reason,
+            }
+            self.rows.append(row)
+            self.by_identity[key] = row
+        row["instances"] += times
+        row["hidden"] += hidden
+        row["not_placed"] += not_placed
+
+
+def material_of(history):
+    """The materials the design states for the bodies of a part, or `not_stated`."""
+    found = []
+    for body in dicts(history.get("bodies")):
+        material = body.get("material")
+        material = material if isinstance(material, dict) else {}
+        if material.get("name"):
+            said = text(material["name"])
+        elif material.get("density") is not None:
+            said = "density {} g/cm3".format(text(material["density"]))
+        else:
+            # Some bodies can have a material and others not. Don't let one speak for the other.
+            said = "not_stated"
+        if said not in found:
+            found.append(said)
+    return "; ".join(found) or "not_stated"
+
+
+def make_notes(parts, history):
+    """What the person should know beside the list."""
+    rows = parts.rows
+    total = sum(row["instances"] for row in rows)
+    notes = [note("Info", "The list has {} rows for {} placed parts.".format(len(rows), total))]
+    unread = sum(1 for row in rows if row["state"] == "unread")
+    if unread:
+        notes.append(note("Degraded", "{} rows are for parts we could not read. The list says why.".format(unread)))
+    # The column says `not_stated` for a body whose material is one of these.
+    for message in parts.materials_left_out[:MAX_PASSED_ON]:
+        notes.append(note("Degraded", "Not in the material column: {}".format(message)))
+    if len(parts.materials_left_out) > MAX_PASSED_ON:
+        more = len(parts.materials_left_out) - MAX_PASSED_ON
+        notes.append(note("Degraded", "{} more notes about materials are in the history.json files.".format(more)))
+    # What was left out while the files were read, such as a component that SolidWorks suppresses. The
+    # history of the assembly file is the only place that names a component without an instance.
+    dropped = [entry for entry in dicts(history.get("notes")) if entry.get("severity") == "dropped"]
+    for entry in dropped[:MAX_PASSED_ON]:
+        about = text(entry.get("about"))
+        message = text(entry.get("message"))
+        notes.append(note("Dropped", "{}: {}".format(about, message) if about else message))
+    if len(dropped) > MAX_PASSED_ON:
+        notes.append(note("Dropped", "{} more of these notes are in history.json.".format(len(dropped) - MAX_PASSED_ON)))
+    return notes
+
+
+def cell(value):
+    """A value as a CSV cell that no spreadsheet runs as a formula.
+
+    Names come from the design, so anybody could have written them. A text that starts like a formula
+    gets a quote mark in front, which makes it plain text. Line breaks and other characters that don't
+    print become spaces.
+    """
+    if isinstance(value, int):
+        return value
+    clean = "".join(char if char.isprintable() else " " for char in text(value))
+    return "'" + clean if clean.lstrip().startswith(FORMULA_STARTS) else clean
+
+
+def read_json(path, schema):
+    """Reads a JSON file and checks the schema it says it has."""
+    try:
+        with open(path, "rb") as handle:
+            value = json.loads(handle.read().decode("utf-8"))
+    except OSError as error:
+        raise Failure("{}: {}".format(path, error))
+    except ValueError as error:
+        raise Failure("{}: not JSON: {}".format(path, error))
+    found = value.get("schema") if isinstance(value, dict) else None
+    if found != schema:
+        raise Failure(
+            "{} says it is {!r}, and this module reads {}. Update this module or Dutchman.".format(
+                path, found, schema
+            )
+        )
+    return value
+
+
+def is_plain(name):
+    return isinstance(name, str) and name not in ("", ".", "..") and not any(c in name for c in "/\\:")
+
+
+def plain_name(manifest, key):
+    """The file name the manifest gives for `key`, which must not be a path."""
+    name = manifest.get(key)
+    if not is_plain(name):
+        raise Failure("the folder's manifest does not name a {} file".format(key))
+    return name
+
+
+def part_folder(folder, part):
+    """The folder of a part, or None when it has none. It must be inside `folder`."""
+    inner = part.get("folder")
+    if inner is None:
+        return None
+    names = inner.split("/") if isinstance(inner, str) else [None]
+    if not all(is_plain(name) for name in names):
+        raise Failure("the assembly names a part folder that is not inside its own folder")
+    return os.path.join(folder, *names)
+
+
+def note(severity, message):
+    """`severity` is Info, Degraded, or Dropped."""
+    return {"severity": severity, "message": message[:MAX_NOTE]}
+
+
+def text(value):
+    return value if isinstance(value, str) else ("" if value is None else str(value))
+
+
+def dicts(value):
+    """The objects in a list. Anything else is something a newer Dutchman may have added."""
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

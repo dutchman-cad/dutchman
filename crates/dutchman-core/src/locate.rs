@@ -6,7 +6,7 @@
 //! names.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The most files and folders one project search looks through.
@@ -47,6 +47,12 @@ pub struct PartSearch {
     pub board_mask: crate::module::BoardMask,
     pub board_variant: Option<String>,
     pub models_dir: Option<std::path::PathBuf>,
+    /// A community module the person named (`convert --with`): the file is read by it, by the
+    /// placed-parts package, whatever its extension is. A name or a path.
+    pub with_module: Option<String>,
+    /// The SHA-256 that module's program must have, checked right before each time it is
+    /// started. `None` when the person named a program of their own.
+    pub module_sha256: Option<String>,
 }
 
 impl PartSearch {
@@ -63,6 +69,8 @@ impl PartSearch {
             board_mask: Default::default(),
             board_variant: None,
             models_dir: None,
+            with_module: None,
+            module_sha256: None,
         }
     }
 }
@@ -83,6 +91,49 @@ pub(crate) struct Finder<'a> {
     also: Vec<(PathBuf, OnceCell<Index>)>,
     /// The files that part copies link to, by full path, each read once.
     pub(crate) linked: RefCell<BTreeMap<PathBuf, LinkedRead>>,
+    /// What was asked and answered so far, when that is wanted.
+    asked: RefCell<Option<Asked>>,
+}
+
+/// How a [`Finder`] is asked for a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Way {
+    Stored,
+    Inventor,
+    SiblingFirst,
+}
+
+/// One question to a [`Finder`]: the way it was asked, the stored path, and the assembly's folder.
+type Question = (Way, String, PathBuf);
+
+/// The questions to one [`Finder`] with their answers, each question once, in their order.
+#[derive(Default)]
+struct Asked {
+    known: BTreeSet<Question>,
+    answers: Vec<(Question, Result<Found, NotFound>)>,
+}
+
+/// What a search was asked and what it found and didn't find, to tell later whether the same
+/// search would still say the same.
+#[derive(Debug, Default)]
+pub(crate) struct Told {
+    answers: Vec<(Question, Result<Found, NotFound>)>,
+    paths: Vec<String>,
+    note: Option<String>,
+}
+
+impl Told {
+    /// Searches again as `search` says, from the start. A file that has appeared, is gone, or
+    /// is a better match now changes an answer, and so does a changed Inventor project file.
+    pub(crate) fn still(&self, search: &PartSearch) -> bool {
+        let finder = Finder::new(search);
+        // In the same order: the first question decides the project folder.
+        self.answers
+            .iter()
+            .all(|((way, stored, folder), answer)| finder.find(*way, stored, folder) == *answer)
+            && finder.paths() == self.paths
+            && finder.searched_note() == self.note
+    }
 }
 
 /// A linked file's geometry and the role of its bodies, or why it gives none.
@@ -121,7 +172,7 @@ struct Index {
 }
 
 /// A file found for a stored path.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Found {
     pub path: PathBuf,
     /// When it was found by searching the project and other files have its name too: how
@@ -130,7 +181,7 @@ pub(crate) struct Found {
 }
 
 /// Why no file was found for a stored path.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct NotFound {
     /// Capability readers search only the granted input folder.
     input_folder: bool,
@@ -210,8 +261,47 @@ impl<'a> Finder<'a> {
         }
     }
 
+    /// Notes every question and answer from now on, for [`Finder::told`].
+    pub(crate) fn note_answers(&self) {
+        *self.asked.borrow_mut() = Some(Asked::default());
+    }
+
+    /// What was asked and answered since [`Finder::note_answers`].
+    pub(crate) fn told(&self) -> Told {
+        let asked = self.asked.borrow_mut().take().unwrap_or_default();
+        Told {
+            answers: asked.answers,
+            paths: self.paths(),
+            note: self.searched_note(),
+        }
+    }
+
+    /// Answers one question, and notes it when that is wanted.
+    fn answer(&self, way: Way, stored: &str, folder: &Path) -> Result<Found, NotFound> {
+        let answer = self.find(way, stored, folder);
+        if let Some(asked) = self.asked.borrow_mut().as_mut() {
+            let question = (way, stored.to_owned(), folder.to_path_buf());
+            if asked.known.insert(question.clone()) {
+                asked.answers.push((question, answer.clone()));
+            }
+        }
+        answer
+    }
+
+    fn find(&self, way: Way, stored: &str, folder: &Path) -> Result<Found, NotFound> {
+        match way {
+            Way::Stored => self.find_stored(stored, folder),
+            Way::Inventor => self.find_inventor(stored, folder),
+            Way::SiblingFirst => self.find_sibling_first(stored, folder),
+        }
+    }
+
     /// The file `stored` names, for an assembly in `folder`.
     pub(crate) fn locate(&self, stored: &str, folder: &Path) -> Result<Found, NotFound> {
+        self.answer(Way::Stored, stored, folder)
+    }
+
+    fn find_stored(&self, stored: &str, folder: &Path) -> Result<Found, NotFound> {
         if self.source.is_some() {
             return self.source_file(stored, folder);
         }
@@ -258,10 +348,14 @@ impl<'a> Finder<'a> {
     /// Inventor may be uploaded with only numbered OldVersions copies.
     /// Search all current copies before accepting a backup, even at the stored path.
     pub(crate) fn inventor(&self, stored: &str, folder: &Path) -> Result<Found, NotFound> {
+        self.answer(Way::Inventor, stored, folder)
+    }
+
+    fn find_inventor(&self, stored: &str, folder: &Path) -> Result<Found, NotFound> {
         if self.source.is_some() {
             return self.source_file(stored, folder);
         }
-        let original = self.locate(stored, folder);
+        let original = self.find_stored(stored, folder);
         if original
             .as_ref()
             .is_ok_and(|found| !inventor_backup(&found.path))
@@ -317,6 +411,10 @@ impl<'a> Finder<'a> {
 
     /// FreeCAD links prefer the copy beside the assembly before relocated stored paths.
     pub(crate) fn sibling_first(&self, stored: &str, folder: &Path) -> Result<Found, NotFound> {
+        self.answer(Way::SiblingFirst, stored, folder)
+    }
+
+    fn find_sibling_first(&self, stored: &str, folder: &Path) -> Result<Found, NotFound> {
         if self.source.is_some() {
             // Keep the filesystem finder's sibling-first rule for capability readers.
             // A resolver may search ancestors too; only a result in this folder gets
@@ -340,7 +438,7 @@ impl<'a> Finder<'a> {
                 });
             }
         }
-        self.locate(stored, folder)
+        self.find_stored(stored, folder)
     }
 
     fn not_found(&self, root: &Path) -> NotFound {
@@ -1139,6 +1237,8 @@ pub(crate) mod tests {
             board_mask: Default::default(),
             board_variant: None,
             models_dir: None,
+            with_module: None,
+            module_sha256: None,
         });
         let screw = finder.locate(r"C:\Lib\Screw.ipt", &arm(&dir)).unwrap();
         assert!(

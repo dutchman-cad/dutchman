@@ -1,0 +1,487 @@
+{
+  "schema": "dutchman.history/1", "source": {"format": "handwritten_example", "name": "face-steps"},
+  "units": {"length": "mm", "angle": "rad"}, "state": "read",
+  "notes": [
+    {
+      "severity": "info", "code": "example/written-by-hand",
+      "message": "This example is written by hand for the module guide. It is not exported from a design file."
+    }
+  ],
+  "parameters": [{"id": "lift", "name": "lift", "value": 2.0, "unit": "mm"}],
+  "sketches": [
+    {
+      "id": "sketch-1", "name": "Split sketch", "step": "step-16",
+      "plane": {
+        "origin": [0.0, 0.0, 20.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [
+        {"id": "line-1", "construction": false, "kind": "line", "start": [0.0, 10.0], "end": [40.0, 10.0]},
+        {"id": "line-2", "construction": false, "kind": "line", "start": [10.0, 0.0], "end": [10.0, 30.0]}
+      ],
+      "constraints": []
+    }
+  ],
+  "steps": [
+    {
+      "id": "step-1", "name": "Block", "suppressed": false, "rolled_back": false, "makes": ["body-1"],
+      "operation": {
+        "kind": "box",
+        "size": [{"value": 40.0, "unit": "mm"}, {"value": 30.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}],
+        "frame": {
+          "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-2", "name": "Pin", "suppressed": false, "rolled_back": false, "bodies_before": ["body-1"],
+      "makes": ["body-2"],
+      "operation": {
+        "kind": "cylinder", "radius": {"value": 5.0, "unit": "mm"}, "height": {"value": 20.0, "unit": "mm"},
+        "angle": {"value": 6.283185307179586, "unit": "rad"},
+        "frame": {
+          "origin": [60.0, 10.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-3", "name": "Cone", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2"], "makes": ["body-3"],
+      "operation": {
+        "kind": "cone", "bottom_radius": {"value": 10.0, "unit": "mm"},
+        "top_radius": {"value": 5.0, "unit": "mm"}, "height": {"value": 12.0, "unit": "mm"},
+        "angle": {"value": 6.283185307179586, "unit": "rad"},
+        "frame": {
+          "origin": [90.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-4", "name": "Ball", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3"], "makes": ["body-4"],
+      "operation": {
+        "kind": "sphere", "center": [120.0, 0.0, 0.0], "radius": {"value": 6.0, "unit": "mm"},
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-5", "name": "Ring", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4"], "makes": ["body-5"],
+      "operation": {
+        "kind": "torus", "center": [170.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0],
+        "major_radius": {"value": 20.0, "unit": "mm"}, "minor_radius": {"value": 5.0, "unit": "mm"},
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-6", "name": "Second block", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5"], "makes": ["body-6"],
+      "operation": {
+        "kind": "box",
+        "size": [{"value": 20.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}],
+        "frame": {
+          "origin": [200.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-7", "name": "Imported block", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6"], "makes": ["body-7"],
+      "operation": {"kind": "stored_shape"}
+    },
+    {
+      "id": "step-8", "name": "Move a face twice", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6", "body-7"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "move_faces",
+        "faces": [
+          {
+            "of": "face", "known": "stored", "id": "body-1/right",
+            "face": {
+              "id": "body-1/right", "body": "body-1",
+              "surface": {"kind": "plane", "origin": [40.0, 30.0, 20.0], "normal": [1.0, 0.0, 0.0]},
+              "point": [40.0, 15.0, 10.0], "point_on": "inside"
+            }
+          }
+        ],
+        "motions": [
+          {"kind": "translate", "direction": [1.0, 0.0, 0.0], "distance": {"value": -5.0, "unit": "mm"}},
+          {
+            "kind": "rotate", "axis": {"through": [35.0, 15.0, 0.0], "direction": [0.0, 0.0, 1.0]},
+            "angle": {"value": 0.1, "unit": "rad"}
+          }
+        ]
+      }
+    },
+    {
+      "id": "step-9", "name": "Offset faces of every form", "suppressed": false, "rolled_back": false,
+      "uses_parameters": ["lift"],
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6", "body-7"],
+      "makes": ["body-1", "body-2", "body-3", "body-4", "body-5"],
+      "operation": {
+        "kind": "offset_faces",
+        "sets": [
+          {
+            "faces": [
+              {
+                "of": "face", "known": "stored", "id": "body-1/top",
+                "face": {
+                  "id": "body-1/top", "body": "body-1",
+                  "surface": {"kind": "plane", "origin": [40.0, 30.0, 20.0], "normal": [0.0, 0.0, 1.0]},
+                  "point": [20.0, 15.0, 20.0], "point_on": "inside"
+                }
+              }
+            ],
+            "distance": {"value": 2.0, "unit": "mm", "parameter": "lift"}
+          },
+          {
+            "faces": [
+              {
+                "of": "face", "known": "stored", "id": "body-2/side",
+                "face": {
+                  "id": "body-2/side", "body": "body-2",
+                  "surface": {
+                    "kind": "cylinder", "origin": [60.0, 10.0, 0.0], "axis": [0.0, 0.0, 1.0], "radius": 5.0,
+                    "material": "inside"
+                  },
+                  "point": [65.0, 10.0, 0.0], "point_on": "border"
+                }
+              }
+            ],
+            "distance": {"value": 1.0, "unit": "mm", "parameter": "lift", "factor": 0.5}
+          },
+          {
+            "faces": [
+              {
+                "of": "face", "known": "stored", "id": "body-3/side",
+                "face": {
+                  "id": "body-3/side", "body": "body-3",
+                  "surface": {
+                    "kind": "cone", "origin": [90.0, 0.0, 0.0], "axis": [0.0, 0.0, -1.0], "radius": 10.0,
+                    "half_angle": 0.3947911196997615, "material": "inside"
+                  },
+                  "point": [100.0, 0.0, 0.0], "point_on": "border"
+                }
+              },
+              {
+                "of": "face", "known": "stored", "id": "body-4/face",
+                "face": {
+                  "id": "body-4/face", "body": "body-4",
+                  "surface": {"kind": "sphere", "center": [120.0, 0.0, 0.0], "radius": 6.0, "material": "inside"}
+                }
+              },
+              {
+                "of": "face", "known": "stored", "id": "body-5/face",
+                "face": {
+                  "id": "body-5/face", "body": "body-5",
+                  "surface": {
+                    "kind": "torus", "center": [170.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "major_radius": 20.0,
+                    "minor_radius": 5.0, "material": "inside"
+                  }
+                }
+              }
+            ],
+            "distance": {"value": -1.0, "unit": "mm", "parameter": "lift", "factor": -0.5}
+          }
+        ],
+        "source_options": ["example:color"]
+      }
+    },
+    {
+      "id": "step-10", "name": "Delete a face and leave it open", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6", "body-7"],
+      "makes": ["body-6"],
+      "operation": {
+        "kind": "delete_faces",
+        "faces": [
+          {
+            "of": "face", "known": "stored", "id": "body-6/top",
+            "face": {
+              "id": "body-6/top", "body": "body-6",
+              "surface": {"kind": "plane", "origin": [220.0, 20.0, 20.0], "normal": [0.0, 0.0, 1.0]},
+              "point": [210.0, 10.0, 20.0], "point_on": "inside"
+            }
+          }
+        ],
+        "gap": {"kind": "left_open"}
+      }
+    },
+    {
+      "id": "step-11", "name": "Delete a round and a chamfer", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6", "body-7"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "delete_faces",
+        "faces": [
+          {
+            "of": "face", "known": "described",
+            "reason": "the face isn't on the shape the file stores from before this step",
+            "face": {
+              "lies_on": {"kind": "cylinder", "origin": [2.0, 2.0, 0.0], "axis": [0.0, 0.0, 1.0], "radius": 2.0},
+              "point": [0.0, 2.0, 10.0]
+            }
+          },
+          {
+            "of": "face", "known": "described",
+            "reason": "the face isn't on the shape the file stores from before this step",
+            "face": {
+              "lies_on": {
+                "kind": "cone", "origin": [20.0, 15.0, 22.0], "axis": [0.0, 0.0, 1.0], "radius": 5.0,
+                "half_angle": 0.7853981633974483
+              },
+              "point": [25.0, 15.0, 22.0]
+            }
+          }
+        ],
+        "gap": {"kind": "neighbors_extended"}
+      }
+    },
+    {
+      "id": "step-12", "name": "Delete a dimple and close it with one face", "suppressed": false,
+      "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6", "body-7"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "delete_faces",
+        "faces": [
+          {
+            "of": "face", "known": "described",
+            "reason": "the face isn't on the shape the file stores from before this step",
+            "face": {
+              "lies_on": {"kind": "sphere", "center": [30.0, 15.0, 22.0], "radius": 3.0},
+              "point": [30.0, 15.0, 19.0]
+            }
+          },
+          {
+            "of": "face", "known": "described",
+            "reason": "the face isn't on the shape the file stores from before this step",
+            "face": {
+              "lies_on": {
+                "kind": "torus", "center": [30.0, 15.0, 22.0], "axis": [0.0, 0.0, 1.0], "major_radius": 4.0,
+                "minor_radius": 1.0
+              },
+              "point": [30.0, 20.0, 22.0]
+            }
+          }
+        ],
+        "gap": {"kind": "new_face", "tangent": false}
+      }
+    },
+    {
+      "id": "step-13", "name": "Delete faces, and the gap is not stated", "suppressed": false,
+      "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6", "body-7"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "delete_faces",
+        "faces": [
+          {
+            "of": "face", "known": "described",
+            "reason": "the face isn't on the shape the file stores from before this step",
+            "face": {"lies_on": {"kind": "plane", "origin": [5.0, 5.0, 12.0], "normal": [0.0, 0.0, 1.0]}}
+          },
+          {
+            "of": "face", "known": "described",
+            "reason": "the face isn't on the shape the file stores from before this step",
+            "face": {"point": [30.0, 5.0, 12.0]}
+          },
+          {"of": "face", "known": "no", "reason": "the file names a face we can't find"}
+        ],
+        "gap": {"kind": "not_stated"}
+      }
+    },
+    {
+      "id": "step-14", "name": "Replace a face", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6", "body-7"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "replace_faces",
+        "faces": [
+          {
+            "of": "face", "known": "stored", "id": "body-1/back",
+            "face": {
+              "id": "body-1/back", "body": "body-1",
+              "surface": {"kind": "plane", "origin": [40.0, 30.0, 20.0], "normal": [0.0, 1.0, 0.0]},
+              "point": [20.0, 30.0, 10.0], "point_on": "inside"
+            }
+          }
+        ],
+        "replacement": [
+          {
+            "of": "face", "known": "stored", "id": "body-7/face",
+            "face": {
+              "id": "body-7/face", "body": "body-7",
+              "surface": {"kind": "unread", "source_kind": "a moved body"}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "step-15", "name": "Plane at x = 20", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6", "body-7"],
+      "operation": {
+        "kind": "plane",
+        "plane": {
+          "origin": [20.0, 0.0, 0.0], "x_axis": [0.0, 1.0, 0.0], "y_axis": [0.0, 0.0, 1.0],
+          "normal": [1.0, 0.0, 0.0]
+        }
+      }
+    },
+    {
+      "id": "step-16", "name": "Split sketch", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6", "body-7"],
+      "operation": {"kind": "sketch", "sketch": "sketch-1"}
+    },
+    {
+      "id": "step-17", "name": "Split a face at a plane", "suppressed": false, "rolled_back": false,
+      "uses": ["step-15"],
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6", "body-7"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "split_faces",
+        "faces": [
+          {
+            "of": "face", "known": "stored", "id": "body-1/bottom",
+            "face": {
+              "id": "body-1/bottom", "body": "body-1",
+              "surface": {"kind": "plane", "origin": [0.0, 0.0, 0.0], "normal": [0.0, 0.0, -1.0]},
+              "point": [20.0, 15.0, 0.0], "point_on": "inside"
+            }
+          }
+        ],
+        "tool": {"kind": "plane", "step": "step-15"}, "tool_extended": false
+      }
+    },
+    {
+      "id": "step-18", "name": "Split a face with a body", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6", "body-7"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "split_faces",
+        "faces": [
+          {
+            "of": "face", "known": "stored", "id": "body-1/top",
+            "face": {
+              "id": "body-1/top", "body": "body-1",
+              "surface": {"kind": "plane", "origin": [0.0, 0.0, 22.0], "normal": [0.0, 0.0, 1.0]},
+              "point": [10.0, 10.0, 22.0], "point_on": "inside"
+            }
+          }
+        ],
+        "tool": {"kind": "bodies", "bodies": {"stated": "listed", "ids": ["body-7"]}}, "tool_extended": false
+      }
+    },
+    {
+      "id": "step-19", "name": "Split a face with another face", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6", "body-7"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "split_faces",
+        "faces": [
+          {
+            "of": "face", "known": "stored", "id": "body-1/left",
+            "face": {
+              "id": "body-1/left", "body": "body-1",
+              "surface": {"kind": "plane", "origin": [0.0, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0]},
+              "point": [0.0, 15.0, 10.0], "point_on": "inside"
+            }
+          }
+        ],
+        "tool": {
+          "kind": "faces",
+          "faces": [
+            {
+              "of": "face", "known": "stored", "id": "body-6/back",
+              "face": {
+                "id": "body-6/back", "body": "body-6",
+                "surface": {"kind": "plane", "origin": [220.0, 20.0, 20.0], "normal": [0.0, 1.0, 0.0]},
+                "point": [210.0, 20.0, 10.0], "point_on": "inside"
+              }
+            }
+          ]
+        },
+        "tool_extended": true
+      }
+    },
+    {
+      "id": "step-20", "name": "Split a face with a whole sketch", "suppressed": false, "rolled_back": false,
+      "uses": ["step-16"],
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6", "body-7"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "split_faces",
+        "faces": [
+          {
+            "of": "face", "known": "stored", "id": "body-1/bottom-below-20",
+            "face": {
+              "id": "body-1/bottom-below-20", "body": "body-1",
+              "surface": {"kind": "plane", "origin": [0.0, 0.0, 0.0], "normal": [0.0, 0.0, -1.0]},
+              "point": [5.0, 20.0, 0.0], "point_on": "inside"
+            }
+          }
+        ],
+        "tool": {"kind": "sketch", "sketch": "sketch-1"}, "tool_extended": false
+      }
+    },
+    {
+      "id": "step-21", "name": "Split a face with one curve", "suppressed": false, "rolled_back": false,
+      "uses": ["step-16"],
+      "bodies_before": ["body-1", "body-2", "body-3", "body-4", "body-5", "body-6", "body-7"],
+      "makes": ["body-1"],
+      "operation": {
+        "kind": "split_faces",
+        "faces": [
+          {
+            "of": "face", "known": "stored", "id": "body-1/bottom-above-20",
+            "face": {
+              "id": "body-1/bottom-above-20", "body": "body-1",
+              "surface": {"kind": "plane", "origin": [0.0, 0.0, 0.0], "normal": [0.0, 0.0, -1.0]},
+              "point": [27.0, 20.0, 0.0], "point_on": "inside"
+            }
+          }
+        ],
+        "tool": {"kind": "curves", "sketch": "sketch-1", "curves": ["line-1"]}, "tool_extended": true
+      }
+    }
+  ],
+  "bodies": [
+    {
+      "id": "body-1", "kind": "solid", "step": "step-1",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-2", "kind": "solid", "step": "step-2",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-3", "kind": "solid", "step": "step-3",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-4", "kind": "solid", "step": "step-4",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-5", "kind": "solid", "step": "step-5",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-6", "kind": "surface", "step": "step-6",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-7", "kind": "solid", "step": "step-7",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    }
+  ]
+}

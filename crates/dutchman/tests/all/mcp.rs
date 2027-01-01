@@ -210,7 +210,12 @@ fn an_mcp_client_converts_through_dutchman() {
             "convert_part",
             "stop_at_feature",
             "same_failure",
-            "make_report"
+            "make_report",
+            "list_modules",
+            "design_history",
+            "module_write",
+            "assembly_structure",
+            "assembly_part_history"
         ]
     );
 
@@ -1085,6 +1090,61 @@ fn convert_field_documentation_check_rejects_unknown_nested_fields() {
         &json!({"history": {"features": [{"undocumented": true}]}}),
         "",
     );
+}
+
+#[test]
+fn an_mcp_client_reads_an_assembly_and_no_folder_stays() {
+    let _integration_test = crate::parallel_test();
+    let temp = tempfile::tempdir().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman-mcp"));
+    // The names each system reads the temporary folder from.
+    for name in ["TMPDIR", "TMP", "TEMP"] {
+        command.env(name, temp.path());
+    }
+    let mut client = Client::start_command(command);
+    let input = fixture("placed_cubes.sldasm");
+    let summary = client.call(
+        "assembly_structure",
+        json!({"input": input, "summary": true}),
+    );
+    assert_eq!(summary["isError"], false, "{summary}");
+    let summary = &summary["structuredContent"];
+    assert_eq!(summary["schema"], "dutchman.assembly-summary/1");
+    assert_eq!(summary["part_list"][0]["instances"], 2, "{summary}");
+    // SolidWorks doesn't load a component it suppresses. The summary still says that it is there.
+    assert!(
+        summary["dropped"].to_string().contains("Suppressed"),
+        "{summary}"
+    );
+
+    let one = client.call(
+        "assembly_structure",
+        json!({"input": input, "instances_from": 2, "instances_to": 2}),
+    );
+    let one = &one["structuredContent"];
+    assert_eq!(one["schema"], "dutchman.assembly/1");
+    assert_eq!(one["instances"].as_array().unwrap().len(), 1, "{one}");
+    assert_eq!(one["parts"].as_array().unwrap().len(), 1, "{one}");
+
+    let history = client.call(
+        "assembly_part_history",
+        json!({"input": input, "part": summary["part_list"][0]["id"]}),
+    );
+    assert_eq!(history["isError"], false, "{history}");
+    assert_eq!(history["structuredContent"]["schema"], "dutchman.history/1");
+    let refused = client.call(
+        "assembly_part_history",
+        json!({"input": input, "part": "part-99"}),
+    );
+    assert_eq!(refused["isError"], true, "{refused}");
+    client.finish();
+    let left: Vec<_> = std::fs::read_dir(temp.path())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .filter(|name| name.to_string_lossy().starts_with("dutchman-assembly-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 /// Pin the public discovery contract, including descriptions, schemas, and annotations.

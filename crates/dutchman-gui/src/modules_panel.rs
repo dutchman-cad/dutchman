@@ -11,6 +11,8 @@
 //! - Install and Update ask first, with the facts and the warning the command line prints.
 //!   Nothing is downloaded before the person agrees. The safe choice, Cancel, is the one that has
 //!   the keyboard focus. Remove asks once too.
+//! - Details shows everything the list says about one module, and why a button is missing. It
+//!   reads what is on screen already: it fetches nothing and starts no module.
 //! - Closing Settings or the app in the middle leaves nothing half done: a program is put in
 //!   place in one step, after it was checked, and the work simply finishes (or is not started).
 //! - Replacing or removing a program we did not install needs `--force`, which the app does not
@@ -22,8 +24,8 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 use dutchman::module_list::{
-    self, AgeUnit, Entry, Installed, Listing, Overview, Plan, Prepared, Reason, Removed, Row, Seen,
-    Standing, World,
+    self, AgeUnit, Differs, Entry, Installed, Listing, Overview, Plan, Prepared, Reason, Removed,
+    Row, Seen, Standing, World,
 };
 use dutchman_core::module_package;
 use eframe::egui;
@@ -161,6 +163,8 @@ enum Done {
         name: String,
         /// The version it replaced, when it replaced one of ours.
         from: Option<String>,
+        /// What the program says about itself that the list says otherwise.
+        unlike: Vec<Unlike>,
         result: Result<Box<(Installed, Scan)>, Problem>,
     },
     Removed(String, Result<Box<(Removed, Scan)>, Problem>),
@@ -219,11 +223,18 @@ fn work(env: &Env, request: Request) -> Done {
             let result = prepare(env, &name);
             Done::Prepared(name, result)
         }
-        Request::Install(plan) => Done::Installed {
-            name: plan.entry.name.clone(),
-            from: plan.replaces.clone(),
-            result: install(env, &plan),
-        },
+        Request::Install(plan) => {
+            let result = install(env, &plan);
+            Done::Installed {
+                name: plan.entry.name.clone(),
+                from: plan.replaces.clone(),
+                unlike: result
+                    .as_ref()
+                    .map(|done| Unlike::of(&plan.entry, &done.0.differs))
+                    .unwrap_or_default(),
+                result,
+            }
+        }
         Request::Remove(name) => {
             let result = remove(env, &name);
             Done::Removed(name, result)
@@ -240,6 +251,13 @@ pub(crate) enum Act {
     Install,
     Update,
     Remove,
+}
+
+/// What can be pressed on a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hit {
+    Act(Act),
+    Details,
 }
 
 /// Why a row offers no Install or Update.
@@ -307,6 +325,47 @@ pub(crate) fn offer(row: &Row, ours: bool, fresh: bool) -> Offer {
     }
 }
 
+/// Why there is no button to install or update a module, for its details.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Missing {
+    Cannot(Cannot),
+    /// The version on the list is the installed one.
+    Current,
+    /// The installed version is newer than the one on the list.
+    Newer,
+    /// The installed version is not known.
+    Unknown,
+}
+
+/// Why `row` has no button to install or update it. `None` when it has one.
+fn missing(row: &Row, offered: &Offer) -> Option<Missing> {
+    if let Some(cannot) = offered.cannot {
+        return Some(Missing::Cannot(cannot));
+    }
+    if offered
+        .acts
+        .iter()
+        .any(|act| matches!(act, Act::Install | Act::Update))
+    {
+        return None;
+    }
+    let entry = &row.entry;
+    Some(if entry.withdrawn.is_some() {
+        Missing::Cannot(Cannot::Withdrawn)
+    } else {
+        match &row.installed_version {
+            None => Missing::Unknown,
+            Some(have) if *have == entry.version => Missing::Current,
+            Some(have) if *have > entry.version => Missing::Newer,
+            // A newer one is listed, and this computer or this Dutchman can't use it.
+            Some(_) if entry.interface != dutchman_core::module::INTERFACE => {
+                Missing::Cannot(Cannot::OtherDutchman)
+            }
+            Some(_) => Missing::Cannot(Cannot::NoDownload),
+        }
+    })
+}
+
 /// Whether `entry` matches what was typed: every word of `query` is in the name, display name,
 /// author, description, or an extension it reads or writes (with or without its dot). An empty
 /// query matches everything.
@@ -345,6 +404,59 @@ pub(crate) enum Confirm {
     Remove { name: String, display: String },
 }
 
+/// One thing an installed program says about itself that the list says otherwise.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Unlike {
+    Reads {
+        listed: Vec<String>,
+        said: Vec<String>,
+    },
+    Writes {
+        listed: Vec<String>,
+        said: Vec<String>,
+    },
+    /// Whether the program says that it takes assemblies.
+    Assemblies(bool),
+}
+
+impl Unlike {
+    fn of(entry: &Entry, differs: &Differs) -> Vec<Self> {
+        let reads = differs.reads.clone().map(|said| Self::Reads {
+            listed: entry.reads.clone(),
+            said,
+        });
+        let writes = differs.writes.clone().map(|said| Self::Writes {
+            listed: entry.writes.clone(),
+            said,
+        });
+        let assemblies = differs.assemblies.map(Self::Assemblies);
+        reads.into_iter().chain(writes).chain(assemblies).collect()
+    }
+
+    fn text(&self, locale: Locale) -> String {
+        let both = |text: Text, listed: &[String], said: &[String]| {
+            i18n::format(
+                locale,
+                text,
+                &[
+                    ("listed", &extensions_text(locale, listed)),
+                    ("said", &extensions_text(locale, said)),
+                ],
+            )
+        };
+        match self {
+            Self::Reads { listed, said } => both(Text::ModulesUnlikeReads, listed, said),
+            Self::Writes { listed, said } => both(Text::ModulesUnlikeWrites, listed, said),
+            Self::Assemblies(true) => {
+                i18n::text(locale, Text::ModulesUnlikeAssembliesYes).to_owned()
+            }
+            Self::Assemblies(false) => {
+                i18n::text(locale, Text::ModulesUnlikeAssembliesNo).to_owned()
+            }
+        }
+    }
+}
+
 /// What the last piece of work came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Notice {
@@ -353,6 +465,7 @@ pub(crate) enum Notice {
         version: String,
         from: Option<String>,
         recorded: bool,
+        unlike: Vec<Unlike>,
     },
     Removed(String),
     Current {
@@ -386,8 +499,12 @@ pub struct Panel {
     asked: bool,
     focus_pending: bool,
     /// The button that opened the question (or started the check), to give the focus back to
-    /// once the question is answered and the work is done.
-    restore: Option<(Act, String)>,
+    /// once the question is answered and the work is done. Or the button of the details that
+    /// were closed.
+    restore: Option<(Hit, String)>,
+    /// The module whose details are open.
+    details: Option<String>,
+    details_focus: bool,
     /// The first drawing of the section in this run has happened. The header's open state is
     /// saved with the window's memory, so the first drawing closes it again.
     drawn: bool,
@@ -419,6 +536,8 @@ impl Panel {
             asked: false,
             focus_pending: false,
             restore: None,
+            details: None,
+            details_focus: false,
             drawn: false,
             force_open: false,
             frozen: false,
@@ -489,6 +608,8 @@ impl Panel {
                 }
             }
             Done::Prepared(_, Ok(Prepared::Ready(plan))) => {
+                // One window at a time: the question takes the place of the details.
+                self.details = None;
                 self.confirm = Some(Confirm::Install(plan));
                 self.focus_pending = true;
             }
@@ -510,6 +631,7 @@ impl Panel {
             Done::Installed {
                 name,
                 from,
+                unlike,
                 result: Ok(done),
             } => {
                 let (installed, scan) = *done;
@@ -519,6 +641,7 @@ impl Panel {
                     version: installed.version,
                     from,
                     recorded: installed.recorded,
+                    unlike,
                 });
             }
             Done::Installed {
@@ -587,7 +710,7 @@ impl Panel {
         if self.doing.is_some() || self.confirm.is_some() {
             return;
         }
-        self.restore = Some((act, name.to_owned()));
+        self.restore = Some((Hit::Act(act), name.to_owned()));
         match act {
             Act::Install | Act::Update => {
                 self.begin(Request::Prepare(name.to_owned()), ctx);
@@ -660,6 +783,7 @@ impl Panel {
             }
             // The question is drawn while the section is open, whatever is scrolled out of view.
             self.confirm_ui(ui.ctx(), locale);
+            self.details_ui(ui.ctx(), locale);
         }
     }
 
@@ -676,7 +800,8 @@ impl Panel {
             });
         }
         // The focus goes back once the question is answered and the work is done.
-        let restore = if self.confirm.is_none() && self.doing.is_none() {
+        let details = matches!(&self.restore, Some((Hit::Details, _)));
+        let restore = if self.confirm.is_none() && (self.doing.is_none() || details) {
             self.restore.take()
         } else {
             None
@@ -711,9 +836,16 @@ impl Panel {
                 );
             }
         }
-        if let Some((act, name)) = pressed {
-            let ctx = ui.ctx().clone();
-            self.press(act, &name, &ctx);
+        match pressed {
+            Some((Hit::Act(act), name)) => {
+                let ctx = ui.ctx().clone();
+                self.press(act, &name, &ctx);
+            }
+            Some((Hit::Details, name)) => {
+                self.details = Some(name);
+                self.details_focus = true;
+            }
+            None => {}
         }
     }
 
@@ -788,13 +920,56 @@ impl Panel {
             self.answer(yes, ctx);
         }
     }
+
+    /// The details of one listed module, in a window that Escape and Close both close.
+    fn details_ui(&mut self, ctx: &egui::Context, locale: Locale) {
+        let focus = std::mem::take(&mut self.details_focus);
+        let (Some(name), Some(loaded)) = (&self.details, &self.loaded) else {
+            return;
+        };
+        // The list may have been read again without the module.
+        let Some(row) = loaded
+            .overview
+            .rows
+            .iter()
+            .find(|row| row.entry.name == *name)
+        else {
+            self.details = None;
+            return;
+        };
+        let offered = offer(row, loaded.scan.ours.contains(name), loaded.fresh());
+        let title = i18n::format(
+            locale,
+            Text::ModulesDetailsAccessible,
+            &[("name", &row.entry.display_name)],
+        );
+        let look_alikes = module_list::look_alikes(&loaded.listing.list, name);
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::new("community-module-details")).show(ctx, |ui| {
+            ui.set_width(520.0_f32.min(ctx.content_rect().width() - 48.0).max(200.0));
+            close = details_contents(ui, locale, row, &offered, &look_alikes, focus);
+        });
+        modal
+            .response
+            .ctx
+            .accesskit_node_builder(modal.response.id, |node| {
+                node.set_role(egui::accesskit::Role::Dialog);
+                node.set_label(title.clone());
+            });
+        if close || modal.should_close() {
+            // The focus goes back to the button that opened it.
+            let name = name.clone();
+            self.details = None;
+            self.restore.get_or_insert((Hit::Details, name));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
 // Words
 
 /// Makes a line a live region, so a screen reader reads it out when it appears or changes.
-fn live(response: egui::Response) {
+pub(crate) fn live(response: egui::Response) {
     response.ctx.accesskit_node_builder(response.id, |node| {
         node.set_live(egui::accesskit::Live::Polite);
     });
@@ -855,7 +1030,7 @@ pub(crate) fn age_text(locale: Locale, seconds: u64) -> String {
 }
 
 /// A message from the module code, safe and short enough to show.
-fn tidy(text: &str) -> String {
+pub(crate) fn tidy(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control())
         .take(MAX_DETAIL)
@@ -939,6 +1114,7 @@ pub(crate) fn notice_text(locale: Locale, notice: &Notice) -> (String, bool) {
             version,
             from,
             recorded,
+            unlike,
         } => {
             let mut text = match from {
                 Some(old) => i18n::format(
@@ -959,6 +1135,10 @@ pub(crate) fn notice_text(locale: Locale, notice: &Notice) -> (String, bool) {
                     Text::ModulesNotRecorded,
                     &[("name", name)],
                 ));
+            }
+            for one in unlike {
+                text.push(' ');
+                text.push_str(&one.text(locale));
             }
             (text, false)
         }
@@ -1056,6 +1236,198 @@ fn cannot_text(locale: Locale, cannot: Cannot, name: &str, unlisted: bool) -> Op
     Some(text)
 }
 
+/// The systems a module has a download for, in plain words.
+fn platforms_text(locale: Locale, entry: &Entry) -> String {
+    let names: Vec<&str> = entry
+        .files
+        .keys()
+        .map(|id| match id.as_str() {
+            "x86_64-pc-windows-msvc" => i18n::text(locale, Text::ModulesPlatformWindows),
+            "macos-universal" => i18n::text(locale, Text::ModulesPlatformMac),
+            "x86_64-unknown-linux-gnu" => i18n::text(locale, Text::ModulesPlatformLinux),
+            "aarch64-unknown-linux-gnu" => i18n::text(locale, Text::ModulesPlatformLinuxArm),
+            // A system we have no words for yet is named as the list names it.
+            other => other,
+        })
+        .collect();
+    if names.is_empty() {
+        return i18n::text(locale, Text::ModulesPlatformsNone).to_owned();
+    }
+    i18n::format(
+        locale,
+        Text::ModulesPlatforms,
+        &[("list", &names.join(", "))],
+    )
+}
+
+/// Why there is no button to install or update `row`, as its details say it.
+fn missing_text(locale: Locale, row: &Row, offered: &Offer) -> Option<String> {
+    let entry = &row.entry;
+    let own = |text: Text| i18n::text(locale, text).to_owned();
+    let reason = match missing(row, offered)? {
+        Missing::Cannot(Cannot::Withdrawn) => i18n::format(
+            locale,
+            Text::ModulesWithdrawnRow,
+            &[("reason", entry.withdrawn.as_deref().unwrap_or_default())],
+        ),
+        Missing::Cannot(cannot) => cannot_text(locale, cannot, &entry.name, false)?,
+        Missing::Current => own(Text::ModulesNoButtonCurrent),
+        Missing::Newer => own(Text::ModulesNoButtonNewer),
+        Missing::Unknown => own(Text::ModulesNoButtonUnknown),
+    };
+    Some(i18n::format(
+        locale,
+        Text::ModulesNoButton,
+        &[("reason", &reason)],
+    ))
+}
+
+/// The lines of a module's details after its name and before its repository link.
+fn details_lines(locale: Locale, row: &Row, offered: &Offer) -> Vec<String> {
+    let entry = &row.entry;
+    let fact = |text: Text, key: &str, value: &str| i18n::format(locale, text, &[(key, value)]);
+    let mut lines = vec![
+        entry.description.clone(),
+        fact(
+            Text::ModulesFactVersion,
+            "value",
+            &entry.version.to_string(),
+        ),
+        fact(Text::ModulesFactMadeBy, "value", &entry.author),
+        fact(
+            Text::ModulesStandingLine,
+            "standing",
+            standing_text(locale, entry.standing),
+        ),
+        fact(Text::ModulesFactLicense, "value", &entry.license),
+        platforms_text(locale, entry),
+        fact(
+            Text::ModulesReads,
+            "list",
+            &extensions_text(locale, &entry.reads),
+        ),
+        fact(
+            Text::ModulesWrites,
+            "list",
+            &extensions_text(locale, &entry.writes),
+        ),
+    ];
+    // Only a module that writes is ever given an assembly.
+    if !entry.writes.is_empty() {
+        let text = match entry.assemblies {
+            Some(true) => Text::ModulesAssembliesYes,
+            Some(false) => Text::ModulesAssembliesNo,
+            None => Text::ModulesAssembliesNotStated,
+        };
+        lines.push(i18n::text(locale, text).to_owned());
+    }
+    match (&row.installed_version, row.installed) {
+        (Some(version), _) => lines.push(fact(
+            Text::ModulesInstalled,
+            "version",
+            &version.to_string(),
+        )),
+        (None, true) => {
+            lines.push(i18n::text(locale, Text::ModulesInstalledNoVersion).to_owned());
+        }
+        (None, false) => {}
+    }
+    lines.extend(missing_text(locale, row, offered));
+    lines
+}
+
+/// The details of a module, and Close, which has the keyboard focus. True when it is pressed.
+fn details_contents(
+    ui: &mut egui::Ui,
+    locale: Locale,
+    row: &Row,
+    offered: &Offer,
+    look_alikes: &[String],
+    focus: bool,
+) -> bool {
+    let entry = &row.entry;
+    ui.heading(entry.display_name.as_str());
+    ui.label(egui::RichText::new(entry.name.as_str()).weak());
+    look_alikes_line(ui, locale, &entry.name, look_alikes);
+    ui.add_space(4.0);
+    let height = (ui.ctx().content_rect().height() - 220.0).max(120.0);
+    egui::ScrollArea::vertical()
+        .id_salt("community-module-details-text")
+        .max_height(height)
+        .show(ui, |ui| {
+            for line in details_lines(locale, row, offered) {
+                ui.label(line);
+            }
+            let address = i18n::format(
+                locale,
+                Text::ModulesFactRepository,
+                &[("value", &entry.repository)],
+            );
+            repository_link(ui, locale, entry, &address);
+            if let Some(help) = &entry.help {
+                let text = i18n::format(locale, Text::ModulesFactHelp, &[("value", help)]);
+                let words = i18n::format(
+                    locale,
+                    Text::ModulesHelpAccessible,
+                    &[("name", &entry.display_name)],
+                );
+                named_link(ui, &text, help, words);
+            }
+        });
+    ui.add_space(8.0);
+    let close = ui.button(i18n::text(locale, Text::ModulesDetailsClose));
+    let words = i18n::format(
+        locale,
+        Text::ModulesDetailsCloseAccessible,
+        &[("name", &entry.display_name)],
+    );
+    close
+        .ctx
+        .accesskit_node_builder(close.id, |node| node.set_label(words));
+    if focus {
+        close.request_focus();
+    }
+    close.clicked()
+}
+
+/// The link to a module's repository, shown as `text`.
+fn repository_link(ui: &mut egui::Ui, locale: Locale, entry: &Entry, text: &str) -> egui::Response {
+    let words = i18n::format(
+        locale,
+        Text::ModulesRepositoryAccessible,
+        &[("name", &entry.display_name)],
+    );
+    named_link(ui, text, &entry.repository, words)
+}
+
+/// A warning when other names look like this one.
+fn look_alikes_line(ui: &mut egui::Ui, locale: Locale, name: &str, others: &[String]) {
+    if others.is_empty() {
+        return;
+    }
+    let color = ui.visuals().warn_fg_color;
+    ui.colored_label(
+        color,
+        i18n::format(
+            locale,
+            Text::ModulesLookAlikes,
+            &[("name", name), ("list", &others.join(", "))],
+        ),
+    );
+}
+
+/// A link to `address`, shown as `text`, which a screen reader reads as `words`.
+fn named_link(ui: &mut egui::Ui, text: &str, address: &str, words: String) -> egui::Response {
+    let link = ui.hyperlink_to(text, address);
+    // Selectable text turns the link's node into a plain label that is read by its value.
+    link.ctx.accesskit_node_builder(link.id, |node| {
+        node.set_role(egui::accesskit::Role::Link);
+        node.clear_value();
+        node.set_label(words);
+    });
+    link
+}
+
 // ---------------------------------------------------------------------------------------------
 // The list
 
@@ -1113,8 +1485,8 @@ fn list_ui(
     query: &str,
     online: bool,
     enabled: bool,
-    restore: Option<&(Act, String)>,
-) -> Option<(Act, String)> {
+    restore: Option<&(Hit, String)>,
+) -> Option<(Hit, String)> {
     let t = |text: Text| i18n::text(locale, text);
     let palette = theme::palette(ui);
     let danger = palette.danger;
@@ -1163,9 +1535,9 @@ fn list_ui(
         let offered = offer(row, ours, fresh);
         let wants = restore
             .filter(|(_, name)| *name == row.entry.name)
-            .map(|(act, _)| *act);
-        if let Some(act) = row_ui(ui, locale, row, &offered, enabled, wants) {
-            pressed = Some((act, row.entry.name.clone()));
+            .map(|(hit, _)| *hit);
+        if let Some(hit) = row_ui(ui, locale, row, &offered, enabled, wants) {
+            pressed = Some((hit, row.entry.name.clone()));
         }
     }
     if shown == 0 && !loaded.overview.rows.is_empty() {
@@ -1206,7 +1578,7 @@ fn list_ui(
                     theme::control_row(ui, |ui| {
                         let focus = restore.is_some_and(|(_, wanted)| *wanted == one.name);
                         if act_button(ui, locale, Act::Remove, &name, enabled, focus) {
-                            pressed = Some((Act::Remove, one.name.clone()));
+                            pressed = Some((Hit::Act(Act::Remove), one.name.clone()));
                         }
                     });
                 } else if let Some(text) = cannot_text(locale, Cannot::NotOurs, &name, true) {
@@ -1236,8 +1608,8 @@ fn row_ui(
     row: &Row,
     offered: &Offer,
     enabled: bool,
-    wants: Option<Act>,
-) -> Option<Act> {
+    wants: Option<Hit>,
+) -> Option<Hit> {
     let entry = &row.entry;
     let t = |text: Text| i18n::text(locale, text);
     let danger = theme::palette(ui).danger;
@@ -1272,26 +1644,13 @@ fn row_ui(
             &[("list", &extensions_text(locale, &entry.writes))],
         ));
         ui.label(entry.description.as_str());
-        let link = ui.hyperlink_to(t(Text::ModulesRepository), entry.repository.as_str());
-        let words = i18n::format(
-            locale,
-            Text::ModulesRepositoryAccessible,
-            &[("name", &entry.display_name)],
-        );
-        // Selectable text turns the link's node into a plain label that is read by its value.
-        link.ctx.accesskit_node_builder(link.id, |node| {
-            node.set_role(egui::accesskit::Role::Link);
-            node.clear_value();
-            node.set_label(words.clone());
-        });
+        let link = repository_link(ui, locale, entry, t(Text::ModulesRepository));
         // The button that opened a question gives way to its row when it is gone.
-        let target = wants.map(|act| {
-            if offered.acts.contains(&act) {
-                Some(act)
-            } else {
-                offered.acts.first().copied()
-            }
-        });
+        let target = match wants {
+            Some(Hit::Act(act)) if offered.acts.contains(&act) => Some(Some(act)),
+            Some(Hit::Act(_)) => Some(offered.acts.first().copied()),
+            Some(Hit::Details) | None => None,
+        };
         if target == Some(None) {
             link.request_focus();
         }
@@ -1332,16 +1691,30 @@ fn row_ui(
         {
             ui.label(text);
         }
-        if !offered.acts.is_empty() {
-            theme::control_row(ui, |ui| {
-                for act in &offered.acts {
-                    let focus = target == Some(Some(*act));
-                    if act_button(ui, locale, *act, &entry.display_name, enabled, focus) {
-                        pressed = Some(*act);
-                    }
+        theme::control_row(ui, |ui| {
+            for act in &offered.acts {
+                let focus = target == Some(Some(*act));
+                if act_button(ui, locale, *act, &entry.display_name, enabled, focus) {
+                    pressed = Some(Hit::Act(*act));
                 }
-            });
-        }
+            }
+            // Only looks, so it is on while other work runs.
+            let details = ui.button(t(Text::ModulesDetails));
+            let words = i18n::format(
+                locale,
+                Text::ModulesDetailsAccessible,
+                &[("name", &entry.display_name)],
+            );
+            details
+                .ctx
+                .accesskit_node_builder(details.id, |node| node.set_label(words));
+            if wants == Some(Hit::Details) {
+                details.request_focus();
+            }
+            if details.clicked() {
+                pressed = Some(Hit::Details);
+            }
+        });
     });
     pressed
 }
@@ -1372,6 +1745,7 @@ fn confirm_contents(
             ));
             ui.add_space(4.0);
             ui.label(egui::RichText::new(entry.name.as_str()).weak());
+            look_alikes_line(ui, locale, &entry.name, &plan.look_alikes);
             fact(
                 ui,
                 Text::ModulesFactVersion,
@@ -1407,6 +1781,22 @@ fn confirm_contents(
             );
             if let Some(old) = &plan.replaces {
                 fact(ui, Text::ModulesFactReplaces, "version", old);
+            }
+            if let Some(changed) = &plan.changed {
+                let warn = |ui: &mut egui::Ui, text: Text, old: &str, new: &str| {
+                    ui.add_space(4.0);
+                    let color = ui.visuals().warn_fg_color;
+                    ui.colored_label(
+                        color,
+                        i18n::format(locale, text, &[("old", old), ("new", new)]),
+                    );
+                };
+                if let Some(old) = &changed.repository {
+                    warn(ui, Text::ModulesChangedRepository, old, &entry.repository);
+                }
+                if let Some(old) = &changed.author {
+                    warn(ui, Text::ModulesChangedAuthor, old, &entry.author);
+                }
             }
             ui.add_space(6.0);
             ui.strong(t(Text::ModulesBefore));
@@ -1598,6 +1988,8 @@ impl Panel {
             version,
             path: PathBuf::from(format!("modules/dutchman-{name}")),
             problem: None,
+            reads: None,
+            writes: None,
         };
         // An older version of the viewer is installed, and a program of ours that the list
         // does not know.
@@ -1656,6 +2048,8 @@ impl Panel {
                         target: PathBuf::from(format!("modules/dutchman-{name}")),
                         replaces: replaces.map(str::to_owned),
                         replaces_other: false,
+                        changed: None,
+                        look_alikes: Vec::new(),
                     }))
                 })
         };
@@ -1760,13 +2154,17 @@ mod tests {
                 return Err("not a test program".into());
             };
             assert_eq!(found, name);
+            // A program with "unlike" after its version says other things than the list does.
+            let unlike = words.next() == Some("unlike");
             Ok(ModuleInfo {
                 name: name.to_owned(),
                 display_name: None,
                 version: module_list::Version::parse(version).map_err(|e| e.to_string())?,
                 interface: 1,
-                reads: Vec::new(),
-                writes: Vec::new(),
+                reads: vec!["exv".to_owned()],
+                writes: vec![if unlike { "txt" } else { "step" }.to_owned()],
+                assemblies: unlike,
+                step_shapes: false,
                 author: None,
                 homepage: None,
             })
@@ -1795,6 +2193,8 @@ mod tests {
                 problem: version.is_none().then(|| "it did not answer".to_owned()),
                 version,
                 path,
+                reads: None,
+                writes: None,
             });
         }
         found.sort_by(|a, b| a.name.cmp(&b.name));
@@ -2157,6 +2557,8 @@ mod tests {
                 version: module_list::Version::parse(version).ok(),
                 path: PathBuf::from(format!("/m/dutchman-{name}")),
                 problem: None,
+                reads: None,
+                writes: None,
             })
             .collect();
         module_list::overview(&list, &found, platform).rows
@@ -2353,7 +2755,8 @@ mod tests {
                 name: "example-viewer".into(),
                 version: "1.0.0".into(),
                 from: None,
-                recorded: true
+                recorded: true,
+                unlike: Vec::new(),
             })
         );
         assert!(row(&panel, "example-viewer").installed);
@@ -2389,6 +2792,68 @@ mod tests {
         assert_eq!(text, "Updated example-viewer from 1.0.0 to 1.1.0.");
         assert!(!bad);
         assert!(!row(&panel, "example-viewer").update);
+    }
+
+    #[test]
+    fn an_install_says_what_the_program_says_otherwise() {
+        let rig = rig();
+        let mut viewer = module("example-viewer", "1.0.0");
+        viewer.program = b"program example-viewer 1.0.0 unlike".to_vec();
+        let mut entry = entry_of(&viewer, "Example Viewer");
+        entry["assemblies"] = json!(false);
+        rig.world.serve(module_list::LIST_URL, index(vec![entry]));
+        rig.world.serve(&url_of(&viewer), viewer.program.clone());
+        let mut panel = rig.opened(true);
+        install_by_hand(&mut panel, "example-viewer");
+        let (text, bad) = notice_text(Locale::En, panel.notice.as_ref().unwrap());
+        assert_eq!(
+            text,
+            "Installed example-viewer 1.0.0. The list says it writes .step, and the program says \
+             it writes .txt. The list says it doesn't take assemblies, and the program says it does."
+        );
+        assert!(!bad);
+        assert!(row(&panel, "example-viewer").installed);
+    }
+
+    #[test]
+    fn an_update_from_another_repository_carries_the_warning() {
+        let rig = rig();
+        let old = module("example-viewer", "1.0.0");
+        rig.list(&[(&old, "Example Viewer")]);
+        let mut panel = rig.opened(true);
+        install_by_hand(&mut panel, "example-viewer");
+        let new = module("example-viewer", "1.1.0");
+        let url = format!(
+            "https://github.com/someone-else/example-viewer/releases/download/v1.1.0/dutchman-example-viewer-1.1.0-{LINUX}"
+        );
+        let mut entry = entry_of(&new, "Example Viewer");
+        entry["repository"] = json!("https://github.com/someone-else/example-viewer");
+        entry["files"][LINUX]["url"] = json!(url);
+        rig.world.serve(module_list::LIST_URL, index(vec![entry]));
+        rig.world.serve(&url, new.program.clone());
+        panel.check_again(&ctx());
+        settle(&mut panel);
+        let ctx = ctx();
+        panel.press(Act::Update, "example-viewer", &ctx);
+        settle(&mut panel);
+        let Some(Confirm::Install(plan)) = &panel.confirm else {
+            panic!("not asked");
+        };
+        let changed = plan.changed.as_ref().expect("the change is carried");
+        assert_eq!(
+            changed.repository.as_deref(),
+            Some("https://github.com/example-studio/example-viewer")
+        );
+        assert_eq!(changed.author, None);
+        // Both languages have the words.
+        for locale in [Locale::En, Locale::De] {
+            let text = i18n::format(
+                locale,
+                Text::ModulesChangedRepository,
+                &[("old", "OLD"), ("new", "NEW")],
+            );
+            assert!(text.contains("OLD") && text.contains("NEW"), "{text}");
+        }
     }
 
     #[test]
@@ -2726,12 +3191,25 @@ mod tests {
                 version: "1.0.0".into(),
                 from: None,
                 recorded: false,
+                unlike: vec![
+                    Unlike::Reads {
+                        listed: vec!["exv".into()],
+                        said: Vec::new(),
+                    },
+                    Unlike::Writes {
+                        listed: vec!["step".into()],
+                        said: vec!["txt".into()],
+                    },
+                    Unlike::Assemblies(true),
+                    Unlike::Assemblies(false),
+                ],
             },
             Notice::Installed {
                 name: "a".into(),
                 version: "1.0.0".into(),
                 from: Some("0.9.0".into()),
                 recorded: true,
+                unlike: Vec::new(),
             },
             Notice::Removed("a".into()),
             Notice::Current {
@@ -3130,5 +3608,242 @@ mod tests {
         assert_eq!(size_text(Locale::En, 0), "0.1");
         assert_eq!(size_text(Locale::En, 256 << 20), "268.4");
         assert!(!size_text(Locale::En, u64::MAX).is_empty());
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Details
+
+    #[test]
+    fn details_say_whether_it_takes_assemblies_link_its_help_and_name_look_alikes() {
+        let rig = rig();
+        let viewer = module("example-viewer", "1.0.0");
+        let other = module("examp1e-viewer", "1.0.0");
+        let mut entry = entry_of(&viewer, "Example Viewer");
+        entry["assemblies"] = json!(true);
+        entry["help"] = json!("https://example.com/viewer/help");
+        let mut second = entry_of(&other, "Other Viewer");
+        second["assemblies"] = json!(false);
+        rig.world
+            .serve(module_list::LIST_URL, index(vec![entry, second]));
+        rig.world.serve(&url_of(&viewer), viewer.program.clone());
+        let careful = "Careful: example-viewer looks like examp1e-viewer. Check that this is the \
+                       one you want.";
+
+        let mut h = window(&rig, Locale::En, 700.0, 900.0);
+        h.get_by_label("Details of Example Viewer")
+            .click_accesskit();
+        h.run_steps(4);
+        h.get_by_label(i18n::text(Locale::En, Text::ModulesAssembliesYes));
+        h.get_by_label(careful);
+        h.get_by_role_and_label(egui::accesskit::Role::Link, "Help for Example Viewer");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+        h.get_by_label("Details of Other Viewer").click_accesskit();
+        h.run_steps(4);
+        h.get_by_label(i18n::text(Locale::En, Text::ModulesAssembliesNo));
+        assert!(h.query_by_label("Help for Other Viewer").is_none());
+
+        // The question before an install names it too.
+        let mut panel = rig.opened(true);
+        panel.press(Act::Install, "example-viewer", &ctx());
+        settle(&mut panel);
+        let Some(Confirm::Install(plan)) = &panel.confirm else {
+            panic!("not asked");
+        };
+        assert_eq!(plan.look_alikes, ["examp1e-viewer"]);
+    }
+
+    #[test]
+    fn details_show_what_the_list_says_and_escape_gives_the_focus_back() {
+        let rig = rig();
+        let viewer = module("example-viewer", "1.0.0");
+        rig.list(&[(&viewer, "Example Viewer")]);
+        let mut h = window(&rig, Locale::En, 700.0, 900.0);
+        let gets = rig.world.gets();
+        h.get_by_label("Details of Example Viewer")
+            .click_accesskit();
+        h.run_steps(4);
+        for line in [
+            "Version: 1.0.0",
+            "Made by: Example Studio",
+            "License: MIT",
+            "Downloads for: Linux (x86-64)",
+            i18n::text(Locale::En, Text::ModulesAssembliesNotStated),
+        ] {
+            h.get_by_label(line);
+        }
+        // The row and its details both link to the repository.
+        assert_eq!(
+            h.query_all_by_role_and_label(
+                egui::accesskit::Role::Link,
+                "Repository of Example Viewer"
+            )
+            .count(),
+            2
+        );
+        assert!(h
+            .get_by_label("Close the details of Example Viewer")
+            .accesskit_node()
+            .is_focused());
+        // It can be installed, so there is no missing button to explain.
+        assert!(h
+            .query_by_label_contains("Why there is no button")
+            .is_none());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+        assert!(h.state().details.is_none());
+        assert!(h
+            .get_by_label("Details of Example Viewer")
+            .accesskit_node()
+            .is_focused());
+        // Close does the same as Escape.
+        h.get_by_label("Details of Example Viewer")
+            .click_accesskit();
+        h.run_steps(4);
+        h.get_by_label("Close the details of Example Viewer")
+            .click_accesskit();
+        h.run_steps(4);
+        assert!(h.state().details.is_none());
+        // Looking fetched nothing and put nothing in the modules folder.
+        assert_eq!(rig.world.gets(), gets);
+        assert!(rig.files().is_empty());
+    }
+
+    #[test]
+    fn details_say_why_a_button_is_missing_in_every_state_and_both_languages() {
+        let current = module("example-viewer", "2.0.0");
+        let base = entry_of(&current, "Example Viewer");
+        let with = |key: &str, value: Value| {
+            let mut entry = base.clone();
+            entry[key] = value;
+            entry
+        };
+        let have = |version: &'static str| vec![("example-viewer", version)];
+        let other = with("interface", json!(99));
+        let gone = with("withdrawn", json!({"reason": "It is unsafe."}));
+        let cannot = Missing::Cannot;
+        for (entry, found, platform, ours, fresh, wanted) in [
+            (&base, vec![], LINUX, false, true, None),
+            (&base, have("1.0.0"), LINUX, true, true, None),
+            (
+                &base,
+                vec![],
+                LINUX,
+                false,
+                false,
+                Some(cannot(Cannot::NeedsList)),
+            ),
+            (
+                &base,
+                vec![],
+                "macos-universal",
+                false,
+                true,
+                Some(cannot(Cannot::NoDownload)),
+            ),
+            (
+                &other,
+                vec![],
+                LINUX,
+                false,
+                true,
+                Some(cannot(Cannot::OtherDutchman)),
+            ),
+            (
+                &gone,
+                vec![],
+                LINUX,
+                false,
+                true,
+                Some(cannot(Cannot::Withdrawn)),
+            ),
+            (
+                &gone,
+                have("1.0.0"),
+                LINUX,
+                true,
+                true,
+                Some(cannot(Cannot::Withdrawn)),
+            ),
+            (
+                &base,
+                have("1.0.0"),
+                LINUX,
+                false,
+                true,
+                Some(cannot(Cannot::NotOurs)),
+            ),
+            (
+                &base,
+                have("2.0.0"),
+                LINUX,
+                true,
+                true,
+                Some(Missing::Current),
+            ),
+            (
+                &base,
+                have("3.0.0"),
+                LINUX,
+                true,
+                true,
+                Some(Missing::Newer),
+            ),
+            (
+                &base,
+                have("unread"),
+                LINUX,
+                true,
+                true,
+                Some(Missing::Unknown),
+            ),
+            // An update is listed, and it can't be used here: the row alone never said so.
+            (
+                &other,
+                have("1.0.0"),
+                LINUX,
+                true,
+                true,
+                Some(cannot(Cannot::OtherDutchman)),
+            ),
+            (
+                &base,
+                have("1.0.0"),
+                "macos-universal",
+                true,
+                true,
+                Some(cannot(Cannot::NoDownload)),
+            ),
+        ] {
+            let rows = rows_for(vec![entry.clone()], &found, Some(platform));
+            let row = rows.first().unwrap();
+            let offered = offer(row, ours, fresh);
+            assert_eq!(missing(row, &offered), wanted, "{found:?} on {platform}");
+            for locale in [Locale::En, Locale::De] {
+                let text = missing_text(locale, row, &offered);
+                assert_eq!(text.is_some(), wanted.is_some());
+                let lines = details_lines(locale, row, &offered);
+                assert!(lines.iter().all(|line| !line.contains('{')), "{lines:?}");
+                assert_eq!(text.as_ref(), lines.last().filter(|_| wanted.is_some()));
+            }
+        }
+    }
+
+    #[test]
+    fn every_system_the_list_can_name_has_words() {
+        let current = module("example-viewer", "1.0.0");
+        let mut entry = entry_of(&current, "Example Viewer");
+        let file = entry["files"][LINUX].clone();
+        for platform in module_package::PLATFORMS {
+            entry["files"][platform] = file.clone();
+        }
+        let list = module_list::parse(&index(vec![entry])).unwrap();
+        for locale in [Locale::En, Locale::De] {
+            let text = platforms_text(locale, &list.entries[0]);
+            for platform in module_package::PLATFORMS {
+                assert!(!text.contains(platform), "{text}");
+            }
+            assert!(text.contains("Windows") && text.contains("macOS"), "{text}");
+        }
     }
 }

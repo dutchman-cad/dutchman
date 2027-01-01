@@ -1,0 +1,346 @@
+{
+  "schema": "dutchman.history/1", "source": {"format": "handwritten_example", "name": "whole-bodies"},
+  "units": {"length": "mm", "angle": "rad"}, "state": "read",
+  "notes": [
+    {
+      "severity": "info", "code": "example/written-by-hand",
+      "message": "This example is written by hand for the module guide. It is not exported from a design file."
+    }
+  ],
+  "parameters": [{"id": "turn", "name": "turn", "value": 1.5707963267948966, "unit": "rad", "expression": "90 deg"}],
+  "sketches": [
+    {
+      "id": "sketch-1", "name": "Split line", "step": "step-16",
+      "plane": {
+        "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+        "normal": [0.0, 0.0, 1.0]
+      },
+      "curves": [{"id": "line-1", "construction": false, "kind": "line", "start": [90.0, -10.0], "end": [90.0, 30.0]}],
+      "constraints": []
+    }
+  ],
+  "steps": [
+    {
+      "id": "step-1", "name": "Block 1", "suppressed": false, "rolled_back": false, "makes": ["body-1"],
+      "operation": {
+        "kind": "box",
+        "size": [{"value": 20.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}],
+        "frame": {
+          "origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-2", "name": "Block 2", "suppressed": false, "rolled_back": false, "bodies_before": ["body-1"],
+      "makes": ["body-2"],
+      "operation": {
+        "kind": "box",
+        "size": [{"value": 20.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}],
+        "frame": {
+          "origin": [10.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-3", "name": "Join", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-2"], "makes": ["body-1"],
+      "operation": {
+        "kind": "combine", "operation": "join", "target": {"stated": "listed", "ids": ["body-1"]},
+        "tools": {"stated": "listed", "ids": ["body-2"]}, "keep_tools": false
+      }
+    },
+    {
+      "id": "step-4", "name": "Block 3", "suppressed": false, "rolled_back": false, "bodies_before": ["body-1"],
+      "makes": ["body-3"],
+      "operation": {
+        "kind": "box",
+        "size": [{"value": 20.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}],
+        "frame": {
+          "origin": [0.0, 40.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-5", "name": "Pin 4", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3"], "makes": ["body-4"],
+      "operation": {
+        "kind": "cylinder", "radius": {"value": 5.0, "unit": "mm"}, "height": {"value": 20.0, "unit": "mm"},
+        "angle": {"value": 6.283185307179586, "unit": "rad"},
+        "frame": {
+          "origin": [10.0, 50.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-6", "name": "Cut and keep the tool", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3", "body-4"], "makes": ["body-3"],
+      "operation": {
+        "kind": "combine", "operation": "cut", "target": {"stated": "listed", "ids": ["body-3"]},
+        "tools": {"stated": "listed", "ids": ["body-4"]}, "keep_tools": true
+      }
+    },
+    {
+      "id": "step-7", "name": "Block 5", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3", "body-4"], "makes": ["body-5"],
+      "operation": {
+        "kind": "box",
+        "size": [{"value": 20.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}],
+        "frame": {
+          "origin": [40.0, 40.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-8", "name": "Pin 6", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3", "body-4", "body-5"], "makes": ["body-6"],
+      "operation": {
+        "kind": "cylinder", "radius": {"value": 5.0, "unit": "mm"}, "height": {"value": 20.0, "unit": "mm"},
+        "angle": {"value": 6.283185307179586, "unit": "rad"},
+        "frame": {
+          "origin": [60.0, 50.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-9", "name": "Keep the overlap", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3", "body-4", "body-5", "body-6"], "makes": ["body-5"],
+      "operation": {
+        "kind": "combine", "operation": "intersect", "target": {"stated": "listed", "ids": ["body-5"]},
+        "tools": {"stated": "listed", "ids": ["body-6"]}, "keep_tools": false
+      }
+    },
+    {
+      "id": "step-10", "name": "Plane at x = 15", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3", "body-4", "body-5"],
+      "operation": {
+        "kind": "plane",
+        "plane": {
+          "origin": [15.0, 0.0, 0.0], "x_axis": [0.0, 1.0, 0.0], "y_axis": [0.0, 0.0, 1.0],
+          "normal": [1.0, 0.0, 0.0]
+        }
+      }
+    },
+    {
+      "id": "step-11", "name": "Split at a plane", "suppressed": false, "rolled_back": false,
+      "uses": ["step-10"], "bodies_before": ["body-1", "body-3", "body-4", "body-5"],
+      "makes": ["body-1", "body-7"],
+      "operation": {
+        "kind": "split_body", "bodies": {"stated": "listed", "ids": ["body-1"]},
+        "tool": {"kind": "plane", "step": "step-10"}, "tool_extended": false, "pieces_kept": "not_stated"
+      }
+    },
+    {
+      "id": "step-12", "name": "Imported sheet at y = 50", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3", "body-4", "body-5", "body-7"], "makes": ["body-8"],
+      "operation": {"kind": "stored_shape"}
+    },
+    {
+      "id": "step-13", "name": "Split with a body", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3", "body-4", "body-5", "body-7", "body-8"],
+      "makes": ["body-5", "body-9"],
+      "operation": {
+        "kind": "split_body", "bodies": {"stated": "listed", "ids": ["body-5"]},
+        "tool": {"kind": "bodies", "bodies": {"stated": "listed", "ids": ["body-8"]}}, "tool_extended": false,
+        "pieces_kept": "not_stated"
+      }
+    },
+    {
+      "id": "step-14", "name": "Split with a face", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3", "body-4", "body-5", "body-7", "body-8", "body-9"],
+      "makes": ["body-3", "body-10"],
+      "operation": {
+        "kind": "split_body", "bodies": {"stated": "listed", "ids": ["body-3"]},
+        "tool": {
+          "kind": "faces",
+          "faces": [
+            {
+              "of": "face", "known": "stored", "id": "sheet-face",
+              "face": {
+                "id": "sheet-face", "body": "body-8",
+                "surface": {"kind": "plane", "origin": [0.0, 50.0, 0.0], "normal": [0.0, 1.0, 0.0]},
+                "point": [30.0, 50.0, 10.0], "point_on": "inside"
+              }
+            }
+          ]
+        },
+        "tool_extended": false, "pieces_kept": "not_stated"
+      }
+    },
+    {
+      "id": "step-15", "name": "Block 11", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3", "body-4", "body-5", "body-7", "body-8", "body-9", "body-10"],
+      "makes": ["body-11"],
+      "operation": {
+        "kind": "box",
+        "size": [{"value": 20.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}, {"value": 20.0, "unit": "mm"}],
+        "frame": {
+          "origin": [80.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "y_axis": [0.0, 1.0, 0.0],
+          "normal": [0.0, 0.0, 1.0]
+        },
+        "effect": {"result": "new_body"}
+      }
+    },
+    {
+      "id": "step-16", "name": "Split line", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3", "body-4", "body-5", "body-7", "body-8", "body-9", "body-10", "body-11"],
+      "operation": {"kind": "sketch", "sketch": "sketch-1"}
+    },
+    {
+      "id": "step-17", "name": "Split with a sketch", "suppressed": false, "rolled_back": false,
+      "uses": ["step-16"],
+      "bodies_before": ["body-1", "body-3", "body-4", "body-5", "body-7", "body-8", "body-9", "body-10", "body-11"],
+      "makes": ["body-11", "body-12"],
+      "operation": {
+        "kind": "split_body", "bodies": {"stated": "listed", "ids": ["body-11"]},
+        "tool": {"kind": "sketch", "sketch": "sketch-1"}, "tool_extended": false, "pieces_kept": "not_stated"
+      }
+    },
+    {
+      "id": "step-18", "name": "Move up", "suppressed": false, "rolled_back": false,
+      "bodies_before": ["body-1", "body-3", "body-4", "body-5", "body-7", "body-8", "body-9", "body-10", "body-11", "body-12"],
+      "makes": ["body-12"],
+      "operation": {
+        "kind": "move_bodies", "bodies": {"stated": "listed", "ids": ["body-12"]}, "copy": false,
+        "motion": {"kind": "translate", "by": [0.0, 0.0, 10.0]}
+      }
+    },
+    {
+      "id": "step-19", "name": "Two turned copies", "suppressed": false, "rolled_back": false,
+      "uses_parameters": ["turn"],
+      "bodies_before": ["body-1", "body-3", "body-4", "body-5", "body-7", "body-8", "body-9", "body-10", "body-11", "body-12"],
+      "makes": ["body-13", "body-14"],
+      "operation": {
+        "kind": "move_bodies", "bodies": {"stated": "listed", "ids": ["body-11"]}, "copy": true, "copies": 2,
+        "motion": {
+          "kind": "rotate", "axis": {"through": [120.0, 10.0, 0.0], "direction": [0.0, 0.0, 1.0]},
+          "angle": {"value": 1.5707963267948966, "unit": "rad", "parameter": "turn"}
+        }
+      }
+    },
+    {
+      "id": "step-20", "name": "Delete the pin", "suppressed": false, "rolled_back": false,
+      "bodies_before": [
+        "body-1", "body-3", "body-4", "body-5", "body-7", "body-8", "body-9", "body-10", "body-11", "body-12",
+        "body-13", "body-14"
+      ],
+      "operation": {"kind": "delete_bodies", "bodies": {"stated": "listed", "ids": ["body-4"]}, "removes": "selected"}
+    },
+    {
+      "id": "step-21", "name": "Imported wires", "suppressed": false, "rolled_back": false,
+      "bodies_before": [
+        "body-1", "body-3", "body-5", "body-7", "body-8", "body-9", "body-10", "body-11", "body-12", "body-13",
+        "body-14"
+      ],
+      "makes": ["body-15", "body-16"], "operation": {"kind": "stored_shape"}
+    },
+    {
+      "id": "step-22", "name": "Delete all but these", "suppressed": false, "rolled_back": false,
+      "bodies_before": [
+        "body-1", "body-3", "body-5", "body-7", "body-8", "body-9", "body-10", "body-11", "body-12", "body-13",
+        "body-14", "body-15", "body-16"
+      ],
+      "operation": {
+        "kind": "delete_bodies",
+        "bodies": {
+          "stated": "listed",
+          "ids": [
+            "body-1", "body-3", "body-5", "body-7", "body-8", "body-9", "body-11", "body-12", "body-13",
+            "body-14", "body-15", "body-16"
+          ]
+        },
+        "removes": "all_unselected"
+      }
+    },
+    {
+      "id": "step-23", "name": "Folder", "suppressed": false, "rolled_back": false,
+      "bodies_before": [
+        "body-1", "body-3", "body-5", "body-7", "body-8", "body-9", "body-11", "body-12", "body-13", "body-14",
+        "body-15", "body-16"
+      ],
+      "operation": {"kind": "no_shape", "source_kind": "folder"}
+    },
+    {
+      "id": "step-24", "name": "Delete bodies the file names in a way we cannot read", "suppressed": false,
+      "rolled_back": false,
+      "bodies_before": [
+        "body-1", "body-3", "body-5", "body-7", "body-8", "body-9", "body-11", "body-12", "body-13", "body-14",
+        "body-15", "body-16"
+      ],
+      "operation": {"kind": "delete_bodies", "bodies": {"stated": "unread"}, "removes": "not_stated"}
+    }
+  ],
+  "bodies": [
+    {
+      "id": "body-1", "name": "Left half", "kind": "solid", "step": "step-1",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"},
+      "color": {"rgb": [0.8, 0.1, 0.1], "opacity": 1.0},
+      "face_colors": [
+        {
+          "face": {
+            "id": "body-1/left", "body": "body-1",
+            "surface": {"kind": "plane", "origin": [0.0, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0]},
+            "point": [0.0, 10.0, 10.0], "point_on": "inside"
+          },
+          "color": {"rgb": [1.0, 1.0, 1.0], "opacity": 0.5}
+        }
+      ],
+      "material": {"name": "Steel", "density": 7.85}, "visible": true
+    },
+    {
+      "id": "body-3", "kind": "solid", "step": "step-4",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-5", "kind": "solid", "step": "step-7",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-7", "kind": "solid", "step": "step-11",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-8", "name": "Sheet", "kind": "surface", "step": "step-12",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}, "visible": false
+    },
+    {
+      "id": "body-9", "kind": "solid", "step": "step-13",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-11", "kind": "solid", "step": "step-15",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-12", "kind": "solid", "step": "step-17",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-13", "kind": "solid", "step": "step-19",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-14", "kind": "solid", "step": "step-19",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-15", "kind": "wire", "step": "step-21",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}
+    },
+    {
+      "id": "body-16", "kind": "mixed", "step": "step-21",
+      "shape_items": {"state": "not_stated", "reason": "there is no shape.step"}, "material": {"name": "Brass"}
+    }
+  ]
+}

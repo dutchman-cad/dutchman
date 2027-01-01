@@ -18,7 +18,9 @@ pub(super) fn open_chain(rows: &[Value]) -> Option<Vec<String>> {
 /// The miter position code of a contour flange without miters.
 const NO_MITER: f64 = 44.0;
 
-const RADIUS_ASSUMED: &str = "the bend radius of its sheet-metal rule is taken as the inside radius; the file doesn't say which radius it is";
+/// What `fold_missing` calls a radius the source leaves out.
+pub(super) const FOLD_RADIUS: &str = "its radius";
+pub(super) const RADIUS_ASSUMED: &str = "the bend radius of its sheet-metal rule is taken as the inside radius; the file doesn't say which radius it is";
 const RULE_RELIEF_DROPPED: &str =
     "the bend relief of its sheet-metal rule isn't kept; a bend over a whole edge has no notch";
 const RELIEF_DROPPED: &str =
@@ -930,7 +932,7 @@ fn native_option<'a>(sheet: &'a Value, name: &str) -> Option<(&'a str, &'a Value
 
 /// The sketch and the ordered curves of a contour profile: the curves the source lists, or
 /// every curve of the one whole sketch it names.
-fn contour_profile(
+pub(super) fn contour_profile(
     selection: &Value,
     sketches: &Sketches<'_>,
 ) -> Result<(String, Vec<String>), String> {
@@ -1480,7 +1482,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
 // A CADIR `bend` with a line folds a flat sheet along it. It is not an attached bend: it
 // names no plate. SolidCraft's `sheet.fold` takes all of these, so say which ones the source
 // leaves out instead of choosing a fold for it.
-fn fold_missing(data: &Value) -> Vec<&'static str> {
+pub(super) fn fold_missing(data: &Value) -> Vec<&'static str> {
     let stated = |pointer: &str| data.pointer(pointer).is_some_and(|value| !value.is_null());
     let mut missing = Vec::new();
     if data
@@ -1496,7 +1498,7 @@ fn fold_missing(data: &Value) -> Vec<&'static str> {
     }
     // A radius the bend leaves out is the governing rule's.
     if !stated("/radius") && !stated("/rule/bend_radius/value") {
-        missing.push("its radius");
+        missing.push(FOLD_RADIUS);
     }
     if stated("/radius") && !stated("/radius_side") {
         missing.push("which side of the sheet its radius is measured on");

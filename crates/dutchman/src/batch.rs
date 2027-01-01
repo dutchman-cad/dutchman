@@ -31,7 +31,7 @@ const VERSION: &str = crate::BUILD_VERSION;
 const JOURNAL_FORMAT: u64 = 3;
 
 /// The most files one run converts.
-const MAX_FILES: usize = 10_000;
+pub(crate) const MAX_FILES: usize = 10_000;
 
 /// How deep folders are searched.
 const MAX_DEPTH: usize = 32;
@@ -206,6 +206,15 @@ pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
         }
         job.search.also.clone_from(&options.search);
         job.search.models_dir.clone_from(&options.models_dir);
+        // In a folder run, the named module reads only the types Dutchman doesn't read itself.
+        job.search.with_module = options.with_module.clone().or_else(|| {
+            options
+                .folder_module
+                .as_ref()
+                .filter(|module| module.takes(&job.input))
+                .map(|module| module.with.clone())
+        });
+        job.search.module_sha256.clone_from(&options.module_sha256);
         job.search.layers = options
             .file_layers
             .get(&job.input)
@@ -339,7 +348,7 @@ pub fn convert_all_with_progress(
     on_progress: &(dyn Fn(&Path, dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Result<Value, String> {
     // Refuse before creating diagnostics, a journal, or any output.
-    let mut proposed = plan(inputs, out_dir).jobs;
+    let mut proposed = plan_with(inputs, out_dir, options).jobs;
     prepare_options(&mut proposed, options);
     for job in &proposed {
         crate::check_output_is_not_input(&job.input, &job.output)?;
@@ -380,8 +389,9 @@ fn convert_all_prepared(
         skipped,
         skipped_by_extension,
         skipped_revisions,
+        closed,
         description: project_plan,
-    } = plan(inputs, out_dir);
+    } = plan_with(inputs, out_dir, options);
     prepare_options(&mut work, options);
     // Refuse before numbering outputs, opening the journal, or starting any job.
     for job in &work {
@@ -444,6 +454,8 @@ fn convert_all_prepared(
         let index = todo.get(index).copied().unwrap_or(index);
         let sink = |event| on_progress(&job.input, event);
         let callback = |event| progress.event(index, event, false, &sink);
+        let options = options_for(job, options);
+        let options = options.as_ref();
         let result = match &settings.worker {
             Some(program) => convert_isolated_job_with_progress(
                 program,
@@ -521,6 +533,10 @@ fn convert_all_prepared(
         "skipped": skipped,
         "skipped_by_extension": skipped_by_extension,
         "skipped_revisions": skipped_revisions,
+        "folders_not_searched": closed
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>(),
         "resumed": resumed,
         "results": all,
     });
@@ -619,6 +635,7 @@ pub fn text(report: &Value, verbose: bool) -> String {
     let revisions = report.get("skipped_revisions").and_then(Value::as_array);
     let older = revisions.map_or(0, Vec::len) as u64;
     out.push_str(&revision_skip_text(report));
+    out.push_str(&closed_text(report));
     out.push_str(&format!("{} converted", count("converted")));
     if count("incomplete") > 0 {
         out.push_str(&format!(", {} incomplete", count("incomplete")));
@@ -660,6 +677,22 @@ fn revision_skip_text(report: &Value) -> String {
     out
 }
 
+/// A line for each folder the search passed over.
+fn closed_text(report: &Value) -> String {
+    report
+        .get("folders_not_searched")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|path| {
+            format!(
+                "not searched {path}: this folder could not be read, or is more than {MAX_DEPTH} folders deep, so designs in it are missing here. Check that you may read it, or convert it by itself.\n"
+            )
+        })
+        .collect()
+}
+
 /// The name of the whole text report `convert-all` writes in its output folder.
 pub const LOG_NAME: &str = "dutchman.log";
 
@@ -681,6 +714,7 @@ pub fn full_log(report: &Value) -> String {
         out.push('\n');
     }
     out.push_str(&revision_skip_text(report));
+    out.push_str(&closed_text(report));
     let count = |key: &str| report.get(key).and_then(Value::as_u64).unwrap_or(0);
     out.push_str(&format!("{} converted", count("converted")));
     if count("incomplete") > 0 {
@@ -827,6 +861,9 @@ pub struct Plan {
     pub skipped_by_extension: BTreeMap<String, usize>,
     /// Older numbered saves omitted in favor of a newer save in the same folder.
     pub skipped_revisions: Vec<Value>,
+    /// Folders that were not looked into: not readable, or too deep. Designs in them are missing
+    /// from the run.
+    pub closed: Vec<PathBuf>,
 }
 
 /// The files to convert, with their output paths; failure reports for inputs that are
@@ -834,6 +871,32 @@ pub struct Plan {
 /// were skipped as unknown formats or older numbered saves.
 pub fn plan(inputs: &[PathBuf], out_dir: &Path) -> Plan {
     plan_with_limit(inputs, out_dir, |_| true, MAX_FILES, true)
+}
+
+/// [`plan`], with the files the options' module reads in a folder run
+/// ([`ConvertOptions::folder_module`]).
+pub fn plan_with(inputs: &[PathBuf], out_dir: &Path, options: &ConvertOptions) -> Plan {
+    plan_reading(
+        inputs,
+        out_dir,
+        |_| true,
+        MAX_FILES,
+        true,
+        dutchman_core::module::zip_is_board,
+        options.folder_module.as_ref(),
+    )
+}
+
+/// The options `job` is converted with: those of the run, and the module that reads its file.
+/// The writer, the link record, and the report all look at the module the options name.
+fn options_for<'a>(job: &Job, options: &'a ConvertOptions) -> std::borrow::Cow<'a, ConvertOptions> {
+    if options.with_module.is_some() || job.search.with_module.is_none() {
+        return std::borrow::Cow::Borrowed(options);
+    }
+    std::borrow::Cow::Owned(ConvertOptions {
+        with_module: job.search.with_module.clone(),
+        ..options.clone()
+    })
 }
 
 /// Builds a service's conversion list, excluding paths before descending into folders.
@@ -874,10 +937,39 @@ fn plan_with_zip_detection(
     roots_only: bool,
     zip_is_board: impl Fn(&Path) -> bool,
 ) -> Plan {
+    plan_reading(
+        inputs,
+        out_dir,
+        include,
+        max_files,
+        roots_only,
+        zip_is_board,
+        None,
+    )
+}
+
+/// The plan itself. `module` reads the files it takes, beside the ones Dutchman reads.
+fn plan_reading(
+    inputs: &[PathBuf],
+    out_dir: &Path,
+    include: fn(&Path) -> bool,
+    max_files: usize,
+    roots_only: bool,
+    zip_is_board: impl Fn(&Path) -> bool,
+    module: Option<&crate::module_read::InFolder>,
+) -> Plan {
+    let by_module = |path: &Path| module.is_some_and(|module| module.takes(path));
+    let known = |path: &Path| {
+        Format::from_path(path).is_some()
+            || crate::tool_library::is_library(path)
+            || by_module(path)
+    };
     let mut jobs = Vec::new();
     let mut problems = Vec::new();
-    let mut skipped = BTreeMap::new();
+    let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
     let mut skipped_revisions = Vec::new();
+    let mut closed: Vec<PathBuf> = Vec::new();
+    let mut for_module = 0_usize;
     let mut outputs = BTreeSet::new();
     // A native file passed by name keeps the same-stem STEP export beside it as its fallback,
     // as it would when found in a folder; that export is not converted a second time.
@@ -937,9 +1029,23 @@ fn plan_with_zip_detection(
         let extracted = project_files.as_ref().map(|dir| dir.path().join("files"));
         let root = extracted.as_deref().unwrap_or(input.as_path());
         if root.is_dir() {
-            let mut left = dutchman_core::MAX_SEARCHED;
-            search(root, root, 0, &mut found, &mut skipped, include, &mut left);
-            if left == 0 {
+            let mut searched = Searched::new();
+            search(root, root, 0, include, &known, &mut searched);
+            for path in &searched.unknown {
+                *skipped.entry(extension_of(path)).or_insert(0) += 1;
+            }
+            // A folder within an unpacked project is named as it is in the ZIP file.
+            closed.extend(
+                searched
+                    .closed
+                    .iter()
+                    .map(|path| match path.strip_prefix(root) {
+                        Ok(inside) if project_files.is_some() => input.join(inside),
+                        _ => path.clone(),
+                    }),
+            );
+            found = searched.files;
+            if searched.left == 0 {
                 problems.push(report::failure(
                     report::CONVERT,
                     report::input(input),
@@ -980,7 +1086,8 @@ fn plan_with_zip_detection(
         }
         let natives: BTreeSet<_> = found
             .iter()
-            .filter(|(path, _)| !is_step(path))
+            // A STEP file is no export of a file only a module reads: each is converted.
+            .filter(|(path, _)| !is_step(path) && !by_module(path))
             .map(|(path, _)| path.with_extension("").to_string_lossy().to_lowercase())
             .collect();
         found.retain(|(path, _)| {
@@ -992,6 +1099,10 @@ fn plan_with_zip_detection(
                 true
             }
         });
+        // The first file to ask for a name gets it, so the module's files come last: naming a
+        // module never changes the name another file's design gets.
+        for_module += found.iter().filter(|(path, _)| by_module(path)).count();
+        found.sort_by_key(|(path, _)| by_module(path));
         for (path, relative) in found {
             if jobs.len() >= max_files {
                 problems.push(report::failure(
@@ -1029,6 +1140,7 @@ fn plan_with_zip_detection(
                 project_files: project_files.clone(),
                 fallback: fallbacks
                     .get(&path.with_extension("").to_string_lossy().to_lowercase())
+                    .filter(|_| !by_module(&path))
                     .cloned(),
                 input: path,
                 output,
@@ -1046,11 +1158,29 @@ fn plan_with_zip_detection(
                     board_mask: Default::default(),
                     board_variant: None,
                     models_dir: None,
+                    with_module: None,
+                    module_sha256: None,
                 },
             });
         }
     }
     let mut description = summary(&jobs);
+    if let Some(module) = module {
+        let count = jobs.iter().filter(|job| by_module(&job.input)).count();
+        description.push_str(&if for_module == 0 {
+            format!(
+                "; the {} module reads no file here, because no file has a type that only it reads ({})",
+                module.name,
+                module.own_types().join(", ")
+            )
+        } else {
+            format!(
+                "; {count} {} read with the {} module",
+                if count == 1 { "file is" } else { "files are" },
+                module.name
+            )
+        });
+    }
     for note in if roots_only {
         project_roots(&mut jobs)
     } else {
@@ -1066,6 +1196,7 @@ fn plan_with_zip_detection(
         skipped: skipped.values().sum::<usize>() + skipped_revisions.len(),
         skipped_by_extension: skipped,
         skipped_revisions,
+        closed,
     }
 }
 
@@ -1205,7 +1336,7 @@ fn sibling_step(native: &Path) -> Option<PathBuf> {
     })
 }
 
-fn is_step(path: &Path) -> bool {
+pub(crate) fn is_step(path: &Path) -> bool {
     matches!(extension_of(path).as_str(), "step" | "stp")
 }
 
@@ -1349,7 +1480,7 @@ pub fn summary(jobs: &[Job]) -> String {
 }
 
 /// Keeps the highest numeric revision for each part found in a directory search.
-fn newest_revisions(found: &mut Vec<(PathBuf, PathBuf)>, skipped: &mut Vec<Value>) {
+pub(crate) fn newest_revisions(found: &mut Vec<(PathBuf, PathBuf)>, skipped: &mut Vec<Value>) {
     let mut newest: BTreeMap<PathBuf, (String, PathBuf)> = BTreeMap::new();
     for (path, _) in found.iter() {
         if let Some((part, revision)) = Format::part_revision(path) {
@@ -1367,7 +1498,10 @@ fn newest_revisions(found: &mut Vec<(PathBuf, PathBuf)>, skipped: &mut Vec<Value
             .and_then(|(part, _)| newest.get(&part))
             .map(|(_, newer)| newer);
         if let Some(newer) = newer.filter(|newer| *newer != path) {
-            skipped.push(json!({"path": path, "newer": newer}));
+            skipped.push(json!({
+                "path": path.display().to_string(),
+                "newer": newer.display().to_string(),
+            }));
             false
         } else {
             true
@@ -1392,55 +1526,91 @@ pub fn extension_of(path: &Path) -> String {
     }
 }
 
-/// The files Dutchman knows under `folder`, with their paths relative to `root`. Symbolic
-/// links are not followed, so a link cannot make the search loop.
-#[allow(clippy::too_many_arguments)]
-fn search(
+/// What a search of a folder found.
+pub(crate) struct Searched {
+    /// The files somebody reads, with their paths relative to the folder searched.
+    pub files: Vec<(PathBuf, PathBuf)>,
+    /// The files nobody reads.
+    pub unknown: Vec<PathBuf>,
+    /// The folders that were not looked into, or not wholly: not readable, or too deep.
+    pub closed: Vec<PathBuf>,
+    /// How many more entries the search may look at. At 0, it stopped early.
+    pub left: usize,
+}
+
+impl Searched {
+    pub(crate) fn new() -> Self {
+        Self {
+            files: Vec::new(),
+            unknown: Vec::new(),
+            closed: Vec::new(),
+            left: dutchman_core::MAX_SEARCHED,
+        }
+    }
+}
+
+/// Collects the files under `folder` that are `known`, with their paths relative to `root`, and
+/// those that are not. Symbolic links are not followed, so a link cannot make the search loop.
+pub(crate) fn search(
     root: &Path,
     folder: &Path,
     depth: usize,
-    out: &mut Vec<(PathBuf, PathBuf)>,
-    skipped: &mut BTreeMap<String, usize>,
     include: fn(&Path) -> bool,
-    left: &mut usize,
+    known: &dyn Fn(&Path) -> bool,
+    out: &mut Searched,
 ) {
-    if depth > MAX_DEPTH || *left == 0 {
+    if out.left == 0 {
+        return;
+    }
+    if depth > MAX_DEPTH {
+        out.closed.push(folder.to_path_buf());
         return;
     }
     let Ok(entries) = std::fs::read_dir(folder) else {
+        out.closed.push(folder.to_path_buf());
         return;
     };
+    let mut unread = false;
     let mut entries: Vec<PathBuf> = entries
-        .take(*left)
-        .filter_map(Result::ok)
+        .take(out.left)
+        .filter_map(|entry| {
+            unread |= entry.is_err();
+            entry.ok()
+        })
         .map(|e| e.path())
         .collect();
-    *left = left.saturating_sub(entries.len());
+    out.left = out.left.saturating_sub(entries.len());
     entries.sort();
     for path in entries {
         if !path.strip_prefix(root).is_ok_and(include) {
             continue;
         }
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(err) => {
+                // A folder that gives its names but not its files is closed too. A file that is
+                // gone since it was listed is not a loss.
+                unread |= err.kind() != std::io::ErrorKind::NotFound;
+                continue;
+            }
         };
         if meta.is_file() && is_lock_file(&path) {
             continue;
         }
         if meta.is_dir() {
-            search(root, &path, depth + 1, out, skipped, include, left);
-        } else if meta.is_file()
-            && Format::from_path(&path).is_none()
-            && !crate::tool_library::is_library(&path)
-        {
-            *skipped.entry(extension_of(&path)).or_insert(0) += 1;
+            search(root, &path, depth + 1, include, known, out);
+        } else if meta.is_file() && !known(&path) {
+            out.unknown.push(path);
         } else if meta.is_file() {
             let relative = path
                 .strip_prefix(root)
                 .map(Path::to_path_buf)
                 .unwrap_or_default();
-            out.push((path, relative));
+            out.files.push((path, relative));
         }
+    }
+    if unread {
+        out.closed.push(folder.to_path_buf());
     }
 }
 
@@ -1453,7 +1623,7 @@ const RESERVED: [&str; 22] = [
 /// Remove trailing dots or spaces from the stem and escape device names
 /// (`con.sc` becomes `con_.sc`). Forbidden characters and control characters become
 /// underscores on Windows.
-fn portable_name(path: &Path) -> PathBuf {
+pub(crate) fn portable_name(path: &Path) -> PathBuf {
     let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
         return path.to_path_buf();
     };
@@ -2131,6 +2301,141 @@ fn make_folder(job: &Job) -> Option<Value> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_module_reads_only_the_types_dutchman_does_not() {
+        // Empty synthetic files are enough: planning looks at names only.
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = [dir.path().join("in")];
+        std::fs::create_dir(&inputs[0]).unwrap();
+        for name in ["rack.boxes", "rack.step", "plate.step", "notes.xyz"] {
+            std::fs::write(inputs[0].join(name), []).unwrap();
+        }
+        let out = dir.path().join("out");
+        let without = plan(&inputs, &out);
+        assert_eq!(without.jobs.len(), 2);
+        assert_eq!(without.skipped_by_extension.get("boxes"), Some(&1));
+
+        let options = ConvertOptions {
+            folder_module: Some(crate::module_read::InFolder {
+                with: "/modules/dutchman-boxes".to_owned(),
+                name: "boxes".to_owned(),
+                reads: vec!["boxes".to_owned(), "step".to_owned()],
+            }),
+            ..ConvertOptions::default()
+        };
+        let mut planned = plan_with(&inputs, &out, &options);
+        prepare_options(&mut planned.jobs, &options);
+        // The STEP file with the same name is a design of its own, not the module file's export.
+        assert_eq!(planned.jobs.len(), 3);
+        assert!(planned.jobs.iter().all(|job| job.fallback.is_none()));
+        assert_eq!(planned.skipped_by_extension.get("boxes"), None);
+        assert_eq!(planned.skipped, 1);
+        assert!(planned
+            .description
+            .contains("1 file is read with the boxes module"));
+        for job in &planned.jobs {
+            let by_module = extension_of(&job.input) == "boxes";
+            let own = options_for(job, &options);
+            assert_eq!(own.with_module.is_some(), by_module, "{:?}", job.input);
+            // A link record can't name the module, so the module's file gets none.
+            assert_eq!(own.writes_link_record(), !by_module);
+        }
+    }
+
+    fn boxes_module() -> ConvertOptions {
+        ConvertOptions {
+            folder_module: Some(crate::module_read::InFolder {
+                with: "/modules/dutchman-boxes".to_owned(),
+                name: "boxes".to_owned(),
+                reads: vec!["boxes".to_owned(), "step".to_owned()],
+            }),
+            ..ConvertOptions::default()
+        }
+    }
+
+    #[test]
+    fn naming_a_module_never_changes_the_name_of_another_files_design() {
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = [dir.path().join("in")];
+        std::fs::create_dir(&inputs[0]).unwrap();
+        for name in ["plate.boxes", "plate.f3d"] {
+            std::fs::write(inputs[0].join(name), []).unwrap();
+        }
+        let out = dir.path().join("out");
+        let options = boxes_module();
+        let output_of = |jobs: &[Job], name: &str| {
+            jobs.iter()
+                .find(|job| job.input.ends_with(name))
+                .map(|job| job.output.clone())
+        };
+        let mut without = plan(&inputs, &out).jobs;
+        prepare(&mut without, &ConvertOptions::default());
+        assert_eq!(output_of(&without, "plate.f3d"), Some(out.join("plate.sc")));
+        let mut with = plan_with(&inputs, &out, &options).jobs;
+        prepare(&mut with, &options);
+        assert_eq!(output_of(&with, "plate.f3d"), Some(out.join("plate.sc")));
+        assert_eq!(
+            output_of(&with, "plate.boxes"),
+            Some(out.join("plate-2.sc"))
+        );
+    }
+
+    #[test]
+    fn a_module_that_reads_no_file_in_the_folder_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("plate.step"), []).unwrap();
+        let planned = plan_with(
+            &[dir.path().to_path_buf()],
+            &dir.path().join("out"),
+            &boxes_module(),
+        );
+        assert_eq!(planned.jobs.len(), 1);
+        assert!(
+            planned
+                .description
+                .contains("the boxes module reads no file here")
+                && planned.description.contains("(.boxes)"),
+            "{}",
+            planned.description
+        );
+    }
+
+    #[test]
+    fn a_folder_that_is_too_deep_is_named_in_the_plan_the_report_and_the_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut deep = dir.path().join("in");
+        let inputs = [deep.clone()];
+        for _ in 0..=MAX_DEPTH {
+            deep.push("d");
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("lost.step"), []).unwrap();
+        let out = dir.path().join("out");
+        let planned = plan(&inputs, &out);
+        assert!(planned.jobs.is_empty());
+        assert_eq!(planned.closed, [deep.clone()]);
+        let report = convert_all(
+            &inputs,
+            &out,
+            &ConvertOptions::default(),
+            &Settings::default(),
+        )
+        .unwrap();
+        let shown = deep.display().to_string();
+        assert_eq!(report["folders_not_searched"], json!([shown]));
+        // The folder is named, but no file of the run failed.
+        assert_eq!(report["ok"], true);
+        let line = format!("not searched {shown}: ");
+        assert!(text(&report, false).contains(&line));
+        assert!(full_log(&report).contains(&line));
+    }
+
+    #[test]
+    fn a_report_without_unsearched_folders_says_nothing_about_them() {
+        assert_eq!(closed_text(&json!({})), "");
+        assert_eq!(closed_text(&json!({"folders_not_searched": []})), "");
+    }
 
     #[test]
     fn folder_batch_reports_files_beyond_the_documented_cap() {
