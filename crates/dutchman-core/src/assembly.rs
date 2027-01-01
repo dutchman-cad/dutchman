@@ -11571,56 +11571,60 @@ mod tests {
     }
 
     #[test]
-    fn a_hole_of_a_repeated_part_is_named_unless_it_shows_its_whole_place() {
+    fn a_hole_at_a_sketch_of_a_repeated_component_is_named_unless_it_shows_its_whole_place() {
         use crate::design_history::tests as design;
-        for (heights, named) in [(None, true), (Some([0.0, -4.0]), false)] {
-            // Block stands at the origin and at x = 70, and drills at a sketch of the design's root.
-            let plane = design::construction(json!({"origin": design::xyz([0.0, 0.0, 5.0]),
-                "normal": design::xyz([0.0, 0.0, 1.0]), "x_axis": design::xyz([1.0, 0.0, 0.0])}));
-            let features = vec![
-                design::feature(
-                    1,
-                    "Drilled",
-                    design::extrude(2, Some(design::blind(10.0)), design::new_body()),
-                ),
-                captured(),
-                design::datum(4, "Plane", "plane", plane),
-                design::feature(
-                    2,
-                    "Square",
-                    json!({"kind": "sketch", "value": design::sketch_id(2)}),
-                ),
-            ];
-            let model = component_histories(
-                design::scopes(features, vec![design::square_sketch(2, 2)], &[&[4], &[2]]),
-                "layout",
-                false,
-                0,
-            );
-            let model = placed_at(model, &[json!(IDENTITY), json!(IDENTITY)]);
-            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-            let rows = wire["model"]["occurrences"].as_array_mut().unwrap();
-            let mut second = rows
-                .iter()
-                .find(|row| row["id"] == "f3d:model:occurrence#0")
-                .unwrap()
-                .clone();
-            second["id"] = json!("f3d:model:occurrence#8");
-            second["transform"][0][3] = json!(70.0);
-            rows.push(second);
-            for definition in wire["model"]["product_definitions"].as_array_mut().unwrap() {
-                if let Some(children) = definition["occurrences"].as_array_mut() {
-                    if children.contains(&json!("f3d:model:occurrence#0")) {
-                        children.push(json!("f3d:model:occurrence#8"));
-                    }
+        // Layout has no body of its own and stands at x = 30 and at x = 60, so it has no one place
+        // now. Its own extrude of the sketch changed Block's body, and the state after that step
+        // shows the sketch at the origin. Block's hole at that sketch was made before a position
+        // was captured, so the extrude doesn't speak for it.
+        let model = on_a_layout_sketch(0.0, 30.0, vec![captured()], true);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let rows = wire["model"]["occurrences"].as_array_mut().unwrap();
+        let mut second = rows
+            .iter()
+            .find(|row| row["id"] == "f3d:model:occurrence#1")
+            .unwrap()
+            .clone();
+        second["id"] = json!("f3d:model:occurrence#8");
+        second["transform"][0][3] = json!(60.0);
+        rows.push(second);
+        for definition in wire["model"]["product_definitions"].as_array_mut().unwrap() {
+            if let Some(children) = definition["occurrences"].as_array_mut() {
+                if children.contains(&json!("f3d:model:occurrence#1")) {
+                    children.push(json!("f3d:model:occurrence#8"));
                 }
             }
-            let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap().into();
-            let model = stored_after_the_first(Model { ir, ..model });
+        }
+        let mut state = wire["design"]["evaluations"][0].clone();
+        state["id"] = json!("test:design:evaluation#after-2");
+        state["scope"] = wire["design"]["scopes"][1]["definition"].clone();
+        state["of"]["value"]["value"]["value"] = json!(design::feature_id(2));
+        wire["design"]["evaluations"]
+            .as_array_mut()
+            .unwrap()
+            .push(state);
+        let stored = wire.to_string();
+        for (heights, named) in [
+            (None, true),
+            (Some([10.0, 6.0]), true),
+            (Some([0.0, -4.0]), false),
+        ] {
+            let model = Model {
+                ir: crate::ir_wire::from_str(&stored).unwrap().into(),
+                ..on_a_layout_sketch(0.0, 30.0, vec![captured()], true)
+            };
             let model = drilled(model, &[[3.0, 4.0]], &[upright(3.0, heights)]);
             let (x, notes) = corner_and_notes(&model);
             assert!(x.abs() < 1e-9, "{heights:?}: {x}");
             assert_eq!(notes.len(), usize::from(named), "{heights:?}: {notes:?}");
+            // Only the hole is named, and by the branch for a component without one place.
+            assert!(
+                notes
+                    .iter()
+                    .all(|note| note.starts_with("Block: Drawn elsewhere uses")
+                        && note.contains("where a stored result shows it")),
+                "{notes:?}"
+            );
         }
     }
 
