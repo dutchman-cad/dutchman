@@ -3301,6 +3301,12 @@ fn types(document: &Value) -> Vec<(String, bool)> {
 
 fn transition_geometry_history(property: Option<&str>) -> Model {
     let mut model = cube_with_history(10.0, first_profile(), None);
+    let wire = transition_geometry_wire(&model, property);
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+fn transition_geometry_wire(model: &Model, property: Option<&str>) -> Value {
     let mut wire = unshared_value(&model.ir).unwrap();
     let features = wire["model"]["features"].as_array_mut().unwrap();
     let mut cut = features[1].clone();
@@ -3321,8 +3327,7 @@ fn transition_geometry_history(property: Option<&str>) -> Model {
     later["definition"]["value"]["value"]["op"] = json!("cut");
     later["definition"]["value"]["value"]["extent"]["side"]["termination"]["length"] = json!(1.0);
     features.extend([cut, later]);
-    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    wire
 }
 
 #[test]
@@ -3362,15 +3367,15 @@ fn transition_geometry_unchanged_leaves_out_an_unmappable_cut_and_continues() {
 
 /// Synthetic source rows with an unchanged cut, an unsupported Split Face, or both.
 fn history_with_intentional_omissions(unchanged: bool, split: bool) -> Model {
-    let model = if unchanged {
-        transition_geometry_history(Some("unchanged"))
-    } else {
-        cube_with_history(10.0, first_profile(), None)
-    };
     if !split {
-        return model;
+        return transition_geometry_history(unchanged.then_some("unchanged"));
     }
-    let mut wire = unshared_value(&model.ir).unwrap();
+    let model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = if unchanged {
+        transition_geometry_wire(&model, Some("unchanged"))
+    } else {
+        unshared_value(&model.ir).unwrap()
+    };
     let mut step = datum_split_face_wire()["model"]["features"]
         .as_array()
         .unwrap()
@@ -3400,7 +3405,16 @@ fn intentional_omissions_count_in_part_and_assembly_totals() {
         let (_, report) = convert(&part, &writer);
         let outcome = report.outcome().unwrap();
         let counts = HistoryCounts::of(&outcome.features);
-        assert_eq!((counts.rebuilt, counts.needing), (rebuilt, total));
+        let rows: Vec<_> = outcome
+            .features
+            .iter()
+            .map(|row| (&row.name, row.status, &row.reason))
+            .collect();
+        assert_eq!(
+            (counts.rebuilt, counts.needing),
+            (rebuilt, total),
+            "{rows:?}"
+        );
         assert_eq!(counts.counted_left_out, total - rebuilt);
         assert_eq!(outcome.mode, dutchman_core::Mode::History);
         assert_eq!(

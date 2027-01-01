@@ -964,11 +964,12 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `verification.reason` | Explanation, or null. |
 | `history` | Feature history outcome. |
 | `history.mapped` | Mapped or unnecessary feature count. |
-| `history.total` | Feature count excluding left-out features. |
+| `history.total` | Feature count, including steps left out on purpose and excluding other left-out features. |
 | `history.rebuilt` | Rebuilt feature count. |
 | `history.needing` | Features needing mapping. |
 | `history.reapplied` | Reapplied feature count. |
 | `history.unchecked` | Rebuilt features whose body was not confirmed against the original. |
+| `history.counted_left_out` | Steps in the total that are left out on purpose: they change no shape. |
 | `history.rest_imported_from` | Optional first feature retained as imported geometry. |
 | `history.features` | Source feature outcomes. |
 | `history.features[].selected_face_ids` | Optional selected source face identifiers. |

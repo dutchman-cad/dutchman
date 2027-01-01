@@ -15,6 +15,7 @@
       "needing": 1,
       "reapplied": 0,
       "unchecked": 0,
+      "counted_left_out": 0,
       "features": [
         {
           "name": "Feature",
@@ -47,6 +48,7 @@
       "needing": 1,
       "reapplied": 0,
       "unchecked": 0,
+      "counted_left_out": 0,
       "features": [
         {
           "name": "Feature",
@@ -80,6 +82,7 @@
       "needing": 1,
       "reapplied": 0,
       "unchecked": 0,
+      "counted_left_out": 0,
       "features": [
         {
           "name": "Feature",
@@ -110,6 +113,7 @@
       "needing": 1,
       "reapplied": 0,
       "unchecked": 0,
+      "counted_left_out": 0,
       "features": [
         {
           "name": "Feature",
