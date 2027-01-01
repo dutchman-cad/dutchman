@@ -119,14 +119,17 @@ fn a_later_difference_costs_no_step_before_a_chamfer_sided_from_its_stored_state
     let model = chamfer_lost_from_the_final_body(&spec, &records, &["empty"]);
     let writer = SolidCraftWriter::new()
         .verification(Verification::With(cli.clone()))
-        .replay(Verification::With(cli));
+        .replay(Verification::With(cli.clone()));
     let (document, report) = convert(&model, &writer);
-    let has = |kind: &str| {
-        document["features"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["type"] == kind && f["suppressed"] != true)
-    };
-    assert!(has("extrude"), "{report:?} {document}");
+    let features = document["features"].as_array().unwrap();
+    let extrude = features.iter().find(|f| f["type"] == "extrude");
+    let extrude = extrude.unwrap_or_else(|| panic!("{report:?} {document}"));
+    // Before 0.40 there is no Remove, so a partial history's steps stand suppressed beside the
+    // imported shape.
+    let suppressed = release(&cli) < dutchman_solidcraft::SolidCraftVersion::V0_40_0;
+    assert_eq!(
+        extrude["suppressed"] == true,
+        suppressed,
+        "{report:?} {document}"
+    );
 }
