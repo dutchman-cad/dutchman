@@ -55,7 +55,7 @@ than a thousandth of what the step itself changes, or a hundredth where faces ar
 small cut in the wrong place shows on a large body too. An error that is the same on two
 opposite sides doesn't show in that. A step that changes too little to be seen is not
 confirmed. A body that can't be measured closely can be left out. For that the file has to store
-the very same records of it before and after the step, with every face, surface and curve of it
+the very same records of it before and after the step, with every face, surface, and curve of it
 decoded. The replay needs as many bodies as the file before the step and after it, and one in this
 body's place that the step leaves as it was. What is known of the body, such as its box, has to
 fit that one. When nothing is known of it, its place isn't checked. All the other bodies are
