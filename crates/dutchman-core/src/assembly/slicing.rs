@@ -1,5 +1,6 @@
 //! One shared row index for component extraction. The index borrows every row: geometry from
-//! the document's JSON view, history from the projection kept with the model.
+//! the document's JSON view, where surfaces and curves state only what they name, and history
+//! from the projection kept with the model.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,7 +28,7 @@ impl Source {
     pub fn of(ir: &ModelIr) -> Result<(Self, Value), String> {
         let history = ir.keep_history();
         // The history rows stay out of the view, so that they are not copied into it.
-        let view = crate::ir_wire::without_states(ir, None).map_err(|err| err.to_string())?;
+        let view = crate::ir_wire::for_parts(ir).map_err(|err| err.to_string())?;
         let Value::Object(mut fields) = view else {
             return Err("the document is malformed".to_owned());
         };
