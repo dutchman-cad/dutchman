@@ -741,8 +741,9 @@ jobs:
     # idle hosted runner, so its time limit allows for that.
     runs-on: ${{ matrix.os == 'ubuntu-latest' && contains(fromJSON(needs.changes.outputs.flyer_jobs), 'test') && fromJSON('["self-hosted", "flyer"]') || matrix.os }}
     # Windows gets 90: healthy runs already take 52 to 56 minutes on GitHub's runner, and a cancelled
-    # run costs the pull request its place in the queue.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || (contains(fromJSON(needs.changes.outputs.flyer_jobs), 'test') && 90 || 45) }}
+    # run costs the pull request its place in the queue. Linux gets 60: a run that builds everything
+    # takes 35 to 45.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || (contains(fromJSON(needs.changes.outputs.flyer_jobs), 'test') && 90 || 60) }}
     env:
       # Debug info is most of a cold Windows build's time and is not needed to run the tests.
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -849,6 +850,34 @@ jobs:
       # the platform, and on another OS it would rebuild every crate a second time.
       - if: matrix.os == 'ubuntu-latest'
         run: cargo test --locked -p dutchman --no-default-features
+
+  # On main the merge queue has already passed the Linux leg, so test doesn't run it there. Only
+  # main saves caches, though: without this build no pull request finds one, and each builds every
+  # crate again (12 minutes). The environment and the key must stay those of test.
+  linux-cache:
+    needs: changes
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.code == 'true' && needs.changes.outputs.test_passed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash scripts/ci-disk-space.sh
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test-ubuntu-latest-debug
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - name: Build what the tests need
+        run: |
+          cargo nextest run --workspace --locked --features dutchman-gui/test-support --profile ci --no-run
+          cargo build --locked -p dutchman
+          cargo test --locked -p dutchman --no-default-features --no-run
 
   # The tests on Linux ARM64, as test runs them. GitHub's ARM runners are sometimes shut down
   # mid-job (exit code 143, "The runner has received a shutdown signal") or freeze until the
@@ -1351,7 +1380,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SOLIDCRAFT_CACHE: solidcraft-cache
         run: |
-          # "newest" follows NEWEST_SOLIDCRAFT (0.78); retain the separate 0.18.2 floor job.
+          # "newest" follows NEWEST_SOLIDCRAFT (0.79); retain the separate 0.18.2 floor job.
           if [ "$SOLIDCRAFT_VERSION" = newest ]; then
             SOLIDCRAFT_VERSION=$(sed -n 's/^pub const NEWEST_SOLIDCRAFT: \[u64; 2\] = \[0, \([0-9]*\)\];$/0.\1/p' crates/dutchman-solidcraft/src/verify.rs)
             [[ $SOLIDCRAFT_VERSION =~ ^0\.[0-9]+$ ]] || { echo "NEWEST_SOLIDCRAFT not found" >&2; exit 1; }
