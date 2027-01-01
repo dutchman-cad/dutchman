@@ -128,7 +128,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     # The scheduled run's Linux leg takes one of our runners when one is spare: GitHub's places are shared with the merge queue.
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && github.event_name == 'schedule' && needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || matrix.os }}
+    # Only with the pinned cadmpeg: newer cadmpeg code is unread, and our runners keep their folders between jobs.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && github.event_name == 'schedule' && needs.changes.outputs.flyer == 'true' && needs.probe.outputs.mode == 'pinned' && fromJSON('["self-hosted", "flyer"]') || matrix.os }}
     env:
       # Debug info filled the runners: the linker died with a bus error. No job here needs it.
       CARGO_PROFILE_DEV_DEBUG: "0"
