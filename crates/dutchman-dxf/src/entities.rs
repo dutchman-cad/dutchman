@@ -1,9 +1,17 @@
-//! Small ASCII DXF R2000 encoder. Coordinates and text heights are millimeters.
-
-use std::collections::BTreeSet;
-use std::fmt::Write;
+//! The entities of a DXF R2000 file. Coordinates and text heights are millimeters.
 
 use dutchman_core::Error;
+
+use crate::tags::{number, point, point3, positive, tag, Handles};
+use crate::text::escaped;
+
+/// Where along its line a text is placed from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
 
 /// Geometry already placed in page coordinates. Splines use the DXF knot convention.
 #[derive(Clone, Debug)]
@@ -22,6 +30,15 @@ pub enum Entity {
         center: [f64; 2],
         radius: f64,
     },
+    /// An ellipse or a counterclockwise arc of one. `major` runs from the center to the end of
+    /// the major axis, `ratio` is the minor radius over the major one, and `range` holds the
+    /// parameters of the arc's ends, a turn apart for a complete ellipse.
+    Ellipse {
+        center: [f64; 2],
+        major: [f64; 2],
+        ratio: f64,
+        range: [f64; 2],
+    },
     Polyline {
         points: Vec<[f64; 2]>,
         closed: bool,
@@ -32,185 +49,167 @@ pub enum Entity {
         control_points: Vec<[f64; 2]>,
         weights: Vec<f64>,
     },
+    /// A filled triangle.
+    Solid {
+        corners: [[f64; 2]; 3],
+    },
+    /// One line of plain text on its baseline.
     Text {
         position: [f64; 2],
         height: f64,
         rotation: f64,
+        align: Align,
         text: String,
+    },
+    /// Text of any number of lines, already in DXF's own coding.
+    Paragraph {
+        position: [f64; 2],
+        height: f64,
+        rotation: f64,
+        /// The point of the text at `position`: 1 to 9, by rows from the top left.
+        attachment: u8,
+        text: String,
+    },
+    Dimension(Box<Dimension>),
+}
+
+/// A dimension, with the lines and text it is drawn with.
+#[derive(Clone, Debug)]
+pub struct Dimension {
+    pub measure: Measure,
+    /// The text shown, already in DXF's own coding.
+    pub text: String,
+    pub text_at: [f64; 2],
+    pub text_height: f64,
+    /// The measured value, in millimeters of the model.
+    pub value: Option<f64>,
+    /// Millimeters of the model in one millimeter of the page.
+    pub model_per_page: f64,
+    /// The upper and lower deviation.
+    pub tolerance: Option<[f64; 2]>,
+    /// Whether a frame around the text says that the value is theoretically exact.
+    pub framed: bool,
+    /// What the dimension's block holds.
+    pub drawing: Vec<Entity>,
+}
+
+/// What a dimension measures, in page coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Measure {
+    /// The distance of two points, along the line through them.
+    Aligned {
+        first: [f64; 2],
+        second: [f64; 2],
+        line_at: [f64; 2],
+    },
+    /// The distance of two points along a direction, in degrees. `oblique` is the angle from
+    /// that direction to the extension lines where they do not stand square on it.
+    Linear {
+        first: [f64; 2],
+        second: [f64; 2],
+        line_at: [f64; 2],
+        angle: f64,
+        oblique: Option<f64>,
+    },
+    Radius {
+        center: [f64; 2],
+        on: [f64; 2],
+        leader: f64,
+    },
+    /// `near` is the end the text is at.
+    Diameter {
+        near: [f64; 2],
+        far: [f64; 2],
+        leader: f64,
     },
 }
 
-/// A bounded page with explicit layers, including those whose geometry is unavailable.
-#[derive(Default)]
-pub struct Document {
-    pub layers: BTreeSet<String>,
-    pub hidden_layers: BTreeSet<String>,
-    pub center_layers: BTreeSet<String>,
-    pub sheet: Option<[f64; 2]>,
-    pub entities: Vec<(String, Entity)>,
-}
+/// The name of the one text style and the one dimension style of a file.
+pub(crate) const STYLE: &str = "Standard";
+/// The text height of the dimension style.
+pub(crate) const DIMENSION_TEXT: f64 = 2.5;
+/// The most points, knots or lines of one entity, and the most entities of a page.
+pub(crate) const MAX_ITEMS: usize = 100_000;
+/// The longest text a TEXT holds; a longer one is an MTEXT, in pieces of this length.
+const TEXT_PIECE: usize = 250;
 
-const MAX_ITEMS: usize = 100_000;
-
-impl Document {
-    pub fn encode(&self) -> Result<Vec<u8>, Error> {
-        if self.entities.len() > MAX_ITEMS || self.layers.len() > 10_000 {
-            return Err(Error::Encode(
-                "DXF page exceeds 100,000 entities or 10,000 layers".into(),
-            ));
-        }
-        let mut out = String::from("0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n4\n9\n$MEASUREMENT\n70\n1\n");
-        if let Some([width, height]) = self.sheet {
-            positive(width)?;
-            positive(height)?;
-            tag(&mut out, 9, "$LIMMIN");
-            point(&mut out, 10, [0.0, 0.0])?;
-            tag(&mut out, 9, "$LIMMAX");
-            point(&mut out, 10, [width, height])?;
-        }
-        out.push_str("0\nENDSEC\n0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLTYPE\n5\n1\n70\n3\n");
-        for (handle, name, description, pattern) in [
-            (2, "CONTINUOUS", "Solid line", &[][..]),
-            (4, "HIDDEN", "Hidden lines", &[2.0_f64, -1.0][..]),
-            (5, "CENTER", "Center lines", &[8.0_f64, -1.0, 2.0, -1.0][..]),
-        ] {
-            tag(&mut out, 0, "LTYPE");
-            tag(&mut out, 5, handle);
-            tag(&mut out, 2, name);
-            tag(&mut out, 70, 0);
-            tag(&mut out, 3, description);
-            tag(&mut out, 72, 65);
-            tag(&mut out, 73, pattern.len());
-            number(&mut out, 40, pattern.iter().map(|v| v.abs()).sum())?;
-            for length in pattern {
-                number(&mut out, 49, *length)?;
-                tag(&mut out, 74, 0);
-            }
-        }
-        out.push_str("0\nENDTAB\n0\nTABLE\n2\nLAYER\n5\n3\n");
-        tag(
-            &mut out,
-            70,
-            self.layers.len() + usize::from(!self.layers.contains("0")),
-        );
-        for (index, layer) in std::iter::once("0")
-            .chain(self.layers.iter().map(String::as_str).filter(|l| *l != "0"))
-            .enumerate()
-        {
-            if !valid_layer(layer) {
-                return Err(Error::Encode("DXF layer name is not supported yet".into()));
-            }
-            out.push_str("0\nLAYER\n");
-            tag(&mut out, 5, format!("{:X}", 0x10 + index));
-            tag(&mut out, 2, layer);
-            out.push_str("70\n0\n62\n7\n");
-            tag(
-                &mut out,
-                6,
-                if self.hidden_layers.contains(layer) {
-                    "HIDDEN"
-                } else if self.center_layers.contains(layer) {
-                    "CENTER"
-                } else {
-                    "CONTINUOUS"
-                },
-            );
-        }
-        out.push_str("0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n");
-        for (index, (layer, entity)) in self.entities.iter().enumerate() {
-            if !self.layers.contains(layer) {
-                return Err(Error::Encode(
-                    "DXF entity refers to an undeclared layer".into(),
-                ));
-            }
-            entity.write(&mut out, layer, 0x10_0000 + index)?;
-            if out.len() > 64 * 1024 * 1024 {
-                return Err(Error::Encode("DXF page exceeds 64 MiB".into()));
-            }
-        }
-        out.push_str("0\nENDSEC\n0\nEOF\n");
-        Ok(out.into_bytes())
-    }
-}
-
-fn valid_layer(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 255
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
-}
-
-fn tag(out: &mut String, code: u16, value: impl std::fmt::Display) {
-    let _ = writeln!(out, "{code}\n{value}");
-}
-
-fn number(out: &mut String, code: u16, value: f64) -> Result<(), Error> {
-    if !value.is_finite() || value.abs() > 1e12 {
-        return Err(Error::Encode(
-            "DXF coordinate is outside the supported finite range".into(),
-        ));
-    }
-    tag(out, code, value);
-    Ok(())
-}
-
-fn point(out: &mut String, code: u16, [x, y]: [f64; 2]) -> Result<(), Error> {
-    number(out, code, x)?;
-    number(out, code + 10, y)
-}
-
-fn positive(value: f64) -> Result<(), Error> {
-    if value > 0.0 && value.is_finite() {
-        Ok(())
-    } else {
-        Err(Error::Encode(
-            "DXF radius or height must be positive and finite".into(),
-        ))
-    }
-}
-
-fn escaped(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.encode_utf16() {
-        if (32..127).contains(&c)
-            && c != u16::from(b'\\')
-            && c != u16::from(b'%')
-            && c != u16::from(b'{')
-            && c != u16::from(b'}')
-        {
-            if let Some(c) = char::from_u32(u32::from(c)) {
-                out.push(c);
-            }
-        } else {
-            let _ = write!(out, "\\U+{c:04X}");
-        }
-    }
-    out
+/// Where an entity goes in the file.
+pub(crate) struct Place<'a> {
+    pub layer: &'a str,
+    /// The handle of the block that holds it.
+    pub owner: &'a str,
+    /// The name of a dimension's own block.
+    pub block: Option<&'a str>,
 }
 
 impl Entity {
-    fn write(&self, out: &mut String, layer: &str, handle: usize) -> Result<(), Error> {
-        if let Self::Text { text, .. } = self {
+    /// Whether the file can hold this entity: its numbers are finite and in range, and its curve
+    /// data fits together.
+    pub(crate) fn fits(&self) -> bool {
+        let place = Place {
+            layer: "0",
+            owner: "0",
+            block: None,
+        };
+        self.write(&mut String::new(), &place, &mut Handles::new())
+            .is_ok()
+    }
+
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Line { .. } => "LINE",
+            Self::Arc { .. } => "ARC",
+            Self::Circle { .. } => "CIRCLE",
+            Self::Ellipse { .. } => "ELLIPSE",
+            Self::Polyline { .. } => "LWPOLYLINE",
+            Self::Spline { .. } => "SPLINE",
+            Self::Solid { .. } => "SOLID",
+            Self::Text { .. } => "TEXT",
+            Self::Paragraph { .. } => "MTEXT",
+            Self::Dimension(_) => "DIMENSION",
+        }
+    }
+
+    pub(crate) fn write(
+        &self,
+        out: &mut String,
+        place: &Place<'_>,
+        handles: &mut Handles,
+    ) -> Result<(), Error> {
+        if let Self::Text {
+            position,
+            height,
+            rotation,
+            align,
+            text,
+        } = self
+        {
             if text.chars().take(4097).count() > 4096 || text.contains(['\n', '\r']) {
                 return Err(Error::Encode(
                     "DXF text needs a single line of at most 4096 characters".into(),
                 ));
             }
+            let coded = escaped(text);
+            if coded.len() > TEXT_PIECE {
+                return Self::Paragraph {
+                    position: *position,
+                    height: *height,
+                    rotation: *rotation,
+                    attachment: match align {
+                        Align::Left => 7,
+                        Align::Center => 8,
+                        Align::Right => 9,
+                    },
+                    text: coded,
+                }
+                .write(out, place, handles);
+            }
         }
-        let kind = match self {
-            Self::Line { .. } => "LINE",
-            Self::Arc { .. } => "ARC",
-            Self::Circle { .. } => "CIRCLE",
-            Self::Polyline { .. } => "LWPOLYLINE",
-            Self::Spline { .. } => "SPLINE",
-            Self::Text { text, .. } if escaped(text).len() > 250 => "MTEXT",
-            Self::Text { .. } => "TEXT",
-        };
-        tag(out, 0, kind);
-        tag(out, 5, format!("{handle:X}"));
+        tag(out, 0, self.kind());
+        tag(out, 5, handles.fresh());
+        tag(out, 330, place.owner);
         tag(out, 100, "AcDbEntity");
-        tag(out, 8, layer);
+        tag(out, 8, place.layer);
         match self {
             Self::Line { start, end } => {
                 tag(out, 100, "AcDbLine");
@@ -232,6 +231,28 @@ impl Entity {
                     number(out, 50, start_degrees.rem_euclid(360.0))?;
                     number(out, 51, end_degrees.rem_euclid(360.0))?;
                 }
+            }
+            Self::Ellipse {
+                center,
+                major,
+                ratio,
+                range: [start, end],
+            } => {
+                let [x, y] = *major;
+                positive(x.hypot(y))?;
+                positive(*ratio)?;
+                let sweep = end - start;
+                if *ratio > 1.0 || !(sweep > 0.0 && sweep <= std::f64::consts::TAU * (1.0 + 1e-9)) {
+                    return Err(Error::Encode(
+                        "DXF ellipse has an unsupported ratio or range".into(),
+                    ));
+                }
+                tag(out, 100, "AcDbEllipse");
+                point3(out, 10, *center)?;
+                point3(out, 11, *major)?;
+                number(out, 40, *ratio)?;
+                number(out, 41, *start)?;
+                number(out, 42, *end)?;
             }
             Self::Polyline { points, closed } => {
                 if points.len() < 2 || points.len() > MAX_ITEMS {
@@ -283,48 +304,170 @@ impl Entity {
                     point(out, 10, *p)?;
                 }
             }
+            Self::Solid { corners: [a, b, c] } => {
+                tag(out, 100, "AcDbTrace");
+                point3(out, 10, *a)?;
+                point3(out, 11, *b)?;
+                point3(out, 12, *c)?;
+                // A triangle repeats its last corner.
+                point3(out, 13, *c)?;
+            }
             Self::Text {
                 position,
                 height,
                 rotation,
+                align,
                 text,
             } => {
                 positive(*height)?;
-                let unwrapped_width = *height * text.chars().count() as f64 * 2.0;
-                let text = escaped(text);
-                tag(
-                    out,
-                    100,
-                    if kind == "MTEXT" {
-                        "AcDbMText"
-                    } else {
-                        "AcDbText"
-                    },
-                );
+                tag(out, 100, "AcDbText");
                 point(out, 10, *position)?;
                 number(out, 40, *height)?;
-                if kind == "MTEXT" {
-                    number(out, 41, unwrapped_width)?;
-                    tag(out, 71, 7);
-                    if !rotation.is_finite() {
-                        return Err(Error::Encode("DXF text rotation must be finite".into()));
-                    }
-                    point(
-                        out,
-                        11,
-                        [rotation.to_radians().cos(), rotation.to_radians().sin()],
-                    )?;
-                    let mut chunks = text.as_bytes().chunks(250).peekable();
-                    while let Some(chunk) = chunks.next() {
-                        let value = std::str::from_utf8(chunk)
-                            .map_err(|err| Error::Encode(err.to_string()))?;
-                        tag(out, if chunks.peek().is_some() { 3 } else { 1 }, value);
-                    }
-                } else {
-                    tag(out, 1, text);
-                    number(out, 50, *rotation)?;
+                tag(out, 1, escaped(text));
+                number(out, 50, *rotation)?;
+                tag(out, 7, STYLE);
+                if *align != Align::Left {
+                    tag(out, 72, if *align == Align::Center { 1 } else { 2 });
+                    point(out, 11, *position)?;
                 }
+                tag(out, 100, "AcDbText");
             }
+            Self::Paragraph {
+                position,
+                height,
+                rotation,
+                attachment,
+                text,
+            } => {
+                positive(*height)?;
+                if !rotation.is_finite() || !(1..=9).contains(attachment) || !text.is_ascii() {
+                    return Err(Error::Encode(
+                        "DXF text has an unsupported rotation, anchor, or character".into(),
+                    ));
+                }
+                tag(out, 100, "AcDbMText");
+                point3(out, 10, *position)?;
+                number(out, 40, *height)?;
+                // No width: a line ends only where the source ends it.
+                tag(out, 41, 0);
+                tag(out, 71, attachment);
+                tag(out, 72, 1);
+                let mut pieces = text.as_bytes().chunks(TEXT_PIECE).peekable();
+                if pieces.peek().is_none() {
+                    tag(out, 1, "");
+                }
+                while let Some(piece) = pieces.next() {
+                    let value =
+                        std::str::from_utf8(piece).map_err(|err| Error::Encode(err.to_string()))?;
+                    tag(out, if pieces.peek().is_some() { 3 } else { 1 }, value);
+                }
+                tag(out, 7, STYLE);
+                let turn = rotation.to_radians();
+                point3(out, 11, [turn.cos(), turn.sin()])?;
+            }
+            Self::Dimension(dimension) => dimension.write(out, place.block)?,
+        }
+        Ok(())
+    }
+}
+
+impl Dimension {
+    fn write(&self, out: &mut String, block: Option<&str>) -> Result<(), Error> {
+        if !self.text.is_ascii() || self.text.len() > TEXT_PIECE {
+            return Err(Error::Encode(
+                "DXF dimension text is longer than 250 characters".into(),
+            ));
+        }
+        positive(self.text_height)?;
+        positive(self.model_per_page)?;
+        let (kind, definition) = match self.measure {
+            Measure::Linear { line_at, .. } => (0, line_at),
+            Measure::Aligned { line_at, .. } => (1, line_at),
+            Measure::Diameter { far, .. } => (3, far),
+            Measure::Radius { center, .. } => (4, center),
+        };
+        tag(out, 100, "AcDbDimension");
+        if let Some(block) = block {
+            tag(out, 2, block);
+        }
+        point3(out, 10, definition)?;
+        point3(out, 11, self.text_at)?;
+        // The block is this dimension's alone (32), and its text stands where the source puts
+        // it (128).
+        tag(out, 70, kind + 32 + 128);
+        tag(out, 71, 5);
+        if let Some(value) = self.value {
+            number(out, 42, value)?;
+        }
+        tag(out, 1, &self.text);
+        tag(out, 3, STYLE);
+        match self.measure {
+            Measure::Aligned { first, second, .. } => {
+                tag(out, 100, "AcDbAlignedDimension");
+                point3(out, 13, first)?;
+                point3(out, 14, second)?;
+            }
+            Measure::Linear {
+                first,
+                second,
+                angle,
+                oblique,
+                ..
+            } => {
+                tag(out, 100, "AcDbAlignedDimension");
+                point3(out, 13, first)?;
+                point3(out, 14, second)?;
+                number(out, 50, angle)?;
+                if let Some(oblique) = oblique {
+                    number(out, 52, oblique)?;
+                }
+                tag(out, 100, "AcDbRotatedDimension");
+            }
+            Measure::Radius { on, leader, .. } => {
+                tag(out, 100, "AcDbRadialDimension");
+                point3(out, 15, on)?;
+                number(out, 40, leader)?;
+            }
+            Measure::Diameter { near, leader, .. } => {
+                tag(out, 100, "AcDbDiametricDimension");
+                point3(out, 15, near)?;
+                number(out, 40, leader)?;
+            }
+        }
+        self.write_overrides(out)
+    }
+
+    /// The settings in which this dimension differs from the file's dimension style.
+    fn write_overrides(&self, out: &mut String) -> Result<(), Error> {
+        let mut settings = String::new();
+        if self.text_height != DIMENSION_TEXT {
+            tag(&mut settings, 1070, 140);
+            number(&mut settings, 1040, self.text_height)?;
+        }
+        if self.model_per_page != 1.0 {
+            tag(&mut settings, 1070, 144);
+            number(&mut settings, 1040, self.model_per_page)?;
+        }
+        if let Some([upper, lower]) = self.tolerance {
+            tag(&mut settings, 1070, 71);
+            tag(&mut settings, 1070, 1);
+            tag(&mut settings, 1070, 47);
+            number(&mut settings, 1040, upper)?;
+            // The lower deviation is stored as the amount below the value.
+            tag(&mut settings, 1070, 48);
+            number(&mut settings, 1040, 0.0 - lower)?;
+        }
+        if self.framed {
+            // A gap below zero is one with a frame at its end.
+            tag(&mut settings, 1070, 147);
+            number(&mut settings, 1040, -crate::dimensions::GAP)?;
+        }
+        if !settings.is_empty() {
+            tag(out, 1001, "ACAD");
+            tag(out, 1000, "DSTYLE");
+            tag(out, 1002, "{");
+            out.push_str(&settings);
+            tag(out, 1002, "}");
         }
         Ok(())
     }
@@ -333,11 +476,13 @@ impl Entity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::Document;
+    use crate::roles::Role;
 
     #[test]
     fn writes_entities_and_refuses_unbounded_or_nonfinite_input() {
         let mut document = Document::default();
-        document.layers.insert("VIEW_1".into());
+        document.layers.insert("VIEW_1".into(), Role::Visible);
         document.entities = vec![
             (
                 "VIEW_1".into(),
@@ -384,6 +529,7 @@ mod tests {
                     position: [10.0, 20.0],
                     height: 2.5,
                     rotation: 0.0,
+                    align: Align::Left,
                     text: "Café \\ %%d".into(),
                 },
             ),
@@ -394,6 +540,7 @@ mod tests {
                 position: [10.0, 20.0],
                 height: 2.5,
                 rotation: 0.0,
+                align: Align::Left,
                 text: "Long text ".repeat(30),
             },
         ));
@@ -426,7 +573,11 @@ mod tests {
         }
         assert_eq!(tags.iter().filter(|p| **p == ("8", "VIEW_1")).count(), 7);
         assert!(text.contains("$INSUNITS\n70\n4\n"));
-        let xs: Vec<f64> = tags
+        let entities = tags
+            .iter()
+            .position(|pair| *pair == ("2", "ENTITIES"))
+            .unwrap();
+        let xs: Vec<f64> = tags[entities..]
             .iter()
             .filter(|(c, _)| *c == "10")
             .map(|(_, v)| v.parse().unwrap())

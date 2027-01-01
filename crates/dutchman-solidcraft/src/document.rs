@@ -879,6 +879,7 @@ mod history_tests {
             measured: Default::default(),
             growth: Vec::new(),
             marker: None,
+            stored_side: None,
             end_row: None,
             switched_off: false,
             last_builder: None,

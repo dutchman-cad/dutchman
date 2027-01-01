@@ -376,6 +376,11 @@ enum Command {
         #[arg(long, value_name = "NAME")]
         #[arg(verbatim_doc_comment)]
         page: Option<String>,
+        /// Write dimensions as plain lines and text, for simple viewers and machine software that
+        /// don't show dimensions (requires --to dxf).
+        #[arg(long)]
+        #[arg(verbatim_doc_comment)]
+        plain_dimensions: bool,
         /// Convert only this part of the design, by the number `dutchman diagnose` gave it.
         #[arg(long, value_name = "N")]
         #[arg(verbatim_doc_comment)]
@@ -1298,6 +1303,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             force,
             mut options,
             page,
+            plain_dimensions,
             part,
             with_children,
             stop_at_feature,
@@ -1357,6 +1363,10 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             }
             if page.is_some() && options.to != dutchman::OutputFormat::Dxf {
                 eprintln!("dutchman: --page requires --to dxf");
+                return ExitCode::from(2);
+            }
+            if plain_dimensions && options.to != dutchman::OutputFormat::Dxf {
+                eprintln!("dutchman: --plain-dimensions requires --to dxf");
                 return ExitCode::from(2);
             }
             let mut anon = match anon_request(
@@ -1468,6 +1478,11 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                     &input,
                     &output,
                     page.as_deref(),
+                    if plain_dimensions {
+                        dutchman::dxf::Dimensions::Plain
+                    } else {
+                        dutchman::dxf::Dimensions::Real
+                    },
                     options.replace,
                     &options,
                 );

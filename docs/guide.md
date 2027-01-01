@@ -872,7 +872,7 @@ what can be read; **Converts** describes what the output can keep.
 | Solid Edge sheet-metal part | `.psm` | Reads geometry | L2 | Geometry; the feature history isn't read yet, so no history is written |
 | Solid Edge assembly | `.asm` | Reads geometry | L2 | Placed parts and sub-assemblies, read from their files beside the assembly or in the project; assembly relationships aren't supported yet, so no joints are written |
 
-FreeCAD TechDraw pages are written into the converted SolidCraft design as a drawing (sheets and views), and also convert to DXF (`--to dxf`): page curves, dimension labels, annotations, and templates, with unsupported content reported as Dropped.
+FreeCAD TechDraw pages are written into the converted SolidCraft design as a drawing (sheets and views), and also convert to DXF (`--to dxf`): page curves, dimensions, annotations, and templates, with unsupported content reported as Dropped.
 
 Fusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools` (`dutchman library.tools`): tool geometry, holder, and cutting data, with every tool and field CamCraft has no place for named in the report. See docs/camcraft-tools.md.
 
@@ -1222,6 +1222,8 @@ editable history when the source's final body proves which face takes the distan
 Straight edges need a retained planar chamfer face; closed circles need a plane and a
 coaxial cylinder in the replay and both resulting circles in the source. Each body's
 chamfer is replayed in both face orders when needed and kept only where its cut matches.
+Where the final body shows neither order, the state a Fusion design stores just after the
+chamfer is looked at, when the file states it (see history.md).
 Missing evidence keeps the original geometry with a specific history reason. Existing
 history statuses, counts, and report fields are unchanged.
 

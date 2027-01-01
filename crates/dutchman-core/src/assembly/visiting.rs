@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use super::moved_bodies::Move;
-use super::{sketch_instance, slicing, stored_states, strings};
+use super::{foreign, sketch_instance, slicing, stored_states, strings};
 use super::{HistoryOwner, NOT_GEOMETRY};
 use crate::design_history::moved_body::Moved;
 use crate::design_history::ScopeHistory;
@@ -49,6 +49,7 @@ pub(super) struct Part<'a> {
     pub stated_owner: &'a dyn Fn(&Value) -> Option<String>,
     /// The planes, axes and points of other components that the part holds already.
     pub datums: &'a BTreeMap<String, Value>,
+    pub lookup: &'a foreign::Lookup,
 }
 
 /// The slice with the visiting steps: its rows, the sketches it moves, and the features it takes.
@@ -61,6 +62,9 @@ pub(super) struct Extended<'s> {
     pub pasted: BTreeMap<String, Moved>,
     /// The planes, axes and points taken over for that, as the part states them.
     pub datums: BTreeMap<String, Value>,
+    /// The visiting steps with a sketch of another component at the place it has now, when the
+    /// components can have moved since and the step's result doesn't show the sketch there.
+    pub unshown: BTreeSet<String>,
 }
 
 /// Adds the visiting steps of `part` to the slice of `keep`, in the order of the history, up to
@@ -127,7 +131,9 @@ pub(super) fn extend<'s>(
         carried_features: carried_features.clone(),
         pasted: BTreeMap::new(),
         datums: BTreeMap::new(),
+        unshown: BTreeSet::new(),
     };
+    let tree = foreign::Tree::new(part.occurrences);
     let mut taken_from = None;
     let mut taken = 0usize;
     for found in moves {
@@ -150,7 +156,7 @@ pub(super) fn extend<'s>(
         let mut with = out.clone();
         let mut whole = true;
         for id in &found.steps {
-            if let Err(why) = add(slices, part, &mut with, id, Some(found))? {
+            if let Err(why) = add(slices, part, &tree, &mut with, id, Some(found))? {
                 slices.decline(part.definition, id, why);
                 whole = false;
                 break;
@@ -172,7 +178,7 @@ pub(super) fn extend<'s>(
             let ordered =
                 home.iter().all(|home| *home == at) && taken_from.is_none_or(|from| from == at);
             let added = if ordered {
-                add(slices, part, &mut out, id, None)?
+                add(slices, part, &tree, &mut out, id, None)?
             } else {
                 Err(ANOTHER_TIMELINE)
             };
@@ -211,6 +217,7 @@ pub(super) fn has_coordinates(value: &Value) -> bool {
 fn add<'s>(
     slices: &'s slicing::Index<'_>,
     part: &Part<'_>,
+    tree: &foreign::Tree<'_>,
     out: &mut Extended<'s>,
     id: &str,
     moved: Option<&Move>,
@@ -312,6 +319,7 @@ fn add<'s>(
     let mut datums = out.datums.clone();
     let mut queue: Vec<&'s str> = vec![id.as_str()];
     let mut builders_of_used: BTreeSet<&str> = BTreeSet::new();
+    let mut unshown = false;
     for sketch in sketches {
         let builders = part.binders.get(sketch).map_or(&[][..], Vec::as_slice);
         builders_of_used.extend(builders.iter().copied());
@@ -367,6 +375,20 @@ fn add<'s>(
                 "the component its sketch is in has no one place"
             }));
         };
+        // The move states where a moved step's sketch goes, wherever the components are now.
+        if moved.is_none() && sketch_owner.as_deref() != Some(part.frame) {
+            let evidence = part.states.evidence.get(id);
+            let shown =
+                evidence.is_some_and(|result| result.sketch == *sketch && result.fits(&movement));
+            let builder = builders.first().copied().unwrap_or(sketch.as_str());
+            unshown |= !shown
+                && part.lookup.met_since(
+                    part.histories,
+                    tree,
+                    (id.as_str(), builder),
+                    [Some(part.frame), sketch_owner.as_deref()],
+                );
+        }
         let unmoved = super::poses::close(&movement, &IDENTITY);
         if keep.contains_key(sketch.as_str()) {
             let held = carried.get(sketch.as_str()).copied().unwrap_or(IDENTITY);
@@ -477,5 +499,8 @@ fn add<'s>(
     out.carried = carried;
     out.carried_features = carried_features;
     out.datums = datums;
+    if unshown {
+        out.unshown.insert(id.clone());
+    }
     Ok(Ok(()))
 }

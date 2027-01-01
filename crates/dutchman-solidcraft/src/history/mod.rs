@@ -82,6 +82,7 @@ mod unchanged_end;
 mod unchanged_step;
 mod wire;
 
+pub(crate) use blend::stored_result;
 pub(crate) use blend::{blend_listed_edges, with_listed_blends};
 pub(crate) use extrude::{
     is_open_cut, is_unmeasured, open_region_edges, rebuild_outside, stop_at_first_exit,
@@ -285,6 +286,9 @@ pub(crate) struct History {
     /// the bar, so the document's timeline marker is written there and the body the source
     /// stores is the body at the marker. `None` when the source rolls back nothing.
     pub(crate) marker: Option<usize>,
+    /// The source row of the first chamfer whose side only its stored state shows, and the
+    /// reason it stopped the history without that state.
+    pub(crate) stored_side: Option<(usize, String)>,
     /// The first row of [`Mapping::features`] past the rollback bar, when there is one.
     pub(crate) end_row: Option<usize>,
     /// Whether the features past the bar are written suppressed instead of past a marker
@@ -1234,6 +1238,14 @@ impl History {
                 )
             };
             Some((*self.sources.get(&id)?, why))
+        })
+    }
+
+    /// Whether a feature of the source row `row` is still written.
+    pub(crate) fn keeps(&self, row: usize) -> bool {
+        self.features.iter().any(|feature| {
+            let id = feature.get("id").and_then(Value::as_u64);
+            id.and_then(|id| self.sources.get(&id)) == Some(&row)
         })
     }
 
@@ -5664,6 +5676,8 @@ pub(crate) fn prove_blends(
     mut result: impl FnMut(&mut History, u64, bool, ResultCheck) -> Result<infer::Fit, String>,
     checkpoint: impl FnMut(&History, u64, &str) -> Result<infer::Fit, String>,
     mut name_face: impl FnMut(&History, u64) -> Result<String, String>,
+    // The state the source stores after a feature, asked for only when a chamfer needs it.
+    mut own: impl FnMut(&str) -> Option<blend::OwnResult>,
 ) {
     // Strip private source geometry before any render or replay. It is kept only for the
     // proofs, paired with the exact emitted result checkpoint.
@@ -5682,6 +5696,7 @@ pub(crate) fn prove_blends(
         &mut result,
         checkpoint,
         &mut name_face,
+        &mut own,
     );
     // An earlier step may have had no edges to replay with until its proof.
     refused.extend(hole_sides::settle_ends(mapping, &mut replay));
@@ -5742,6 +5757,7 @@ fn take_result_samples(mapping: &mut Mapping) -> Vec<(u64, Value)> {
     checks
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prove_inputs(
     mapping: &mut Mapping,
     mut checks: Vec<(u64, Value)>,
@@ -5750,8 +5766,17 @@ fn prove_inputs(
     result: &mut impl FnMut(&mut History, u64, bool, ResultCheck) -> Result<infer::Fit, String>,
     checkpoint: impl FnMut(&History, u64, &str) -> Result<infer::Fit, String>,
     name_face: &mut impl FnMut(&History, u64) -> Result<String, String>,
+    own: &mut impl FnMut(&str) -> Option<blend::OwnResult>,
 ) {
-    prove_blend_inputs(mapping, &mut replay, measure, result, checkpoint, name_face);
+    prove_blend_inputs(
+        mapping,
+        &mut replay,
+        measure,
+        result,
+        checkpoint,
+        name_face,
+        own,
+    );
     let Ok(history) = &mapping.result else {
         return;
     };
@@ -5800,6 +5825,7 @@ fn prove_blend_inputs(
     result: &mut impl FnMut(&mut History, u64, bool, ResultCheck) -> Result<infer::Fit, String>,
     mut checkpoint: impl FnMut(&History, u64, &str) -> Result<infer::Fit, String>,
     name_face: &mut impl FnMut(&History, u64) -> Result<String, String>,
+    own: &mut impl FnMut(&str) -> Option<blend::OwnResult>,
 ) {
     let Ok(history) = &mut mapping.result else {
         return;
@@ -5843,6 +5869,8 @@ fn prove_blend_inputs(
     let blends = std::mem::take(&mut history.blends);
     let mut step = 0usize;
     let mut inserted = 0usize;
+    let mut own_results: BTreeMap<String, Option<std::sync::Arc<blend::OwnResult>>> =
+        BTreeMap::new();
     let mut unproven = Vec::new();
     // Face extrudes on an imported base before the last feature that builds, with no source
     // result after them: each is judged with the last one's check.
@@ -5921,20 +5949,40 @@ fn prove_blend_inputs(
                                     fields.insert("path_edges".to_owned(), json!(selection.points));
                                     return Ok(Proven::Path);
                                 }
+                                let mut from_stored = None;
                                 let cuts = pending
                                     .unequal
                                     .as_ref()
                                     .map(|unequal| {
+                                        let source = mapping
+                                            .features
+                                            .get(pending.outcome)
+                                            .and_then(|outcome| outcome.source_id.clone());
                                         let inputs = blend::cut_inputs(
                                             pending,
                                             &selections,
                                             &before.bodies,
                                         )?;
-                                        blend::cuts(
+                                        blend::cuts_with_result(
                                             unequal,
                                             &inputs,
                                             &before.bodies,
                                             &before.faces,
+                                            |why| {
+                                                let source = source?;
+                                                let found = own_results
+                                                    .entry(source.clone())
+                                                    .or_insert_with(|| {
+                                                        own(&source).map(std::sync::Arc::new)
+                                                    })
+                                                    .clone();
+                                                // Used when the cuts below succeed: only then
+                                                // did it decide a side.
+                                                if found.is_some() {
+                                                    from_stored = Some(why.to_owned());
+                                                }
+                                                found
+                                            },
                                         )
                                     })
                                     .transpose()?;
@@ -5955,6 +6003,11 @@ fn prove_blend_inputs(
                                     }
                                     None => false,
                                 };
+                                if let Some(why) = from_stored {
+                                    history.stored_side.get_or_insert_with(|| {
+                                        (pending.outcome, format!("{}: {why}", pending.subject))
+                                    });
+                                }
                                 Ok(Proven::Bodies {
                                     added,
                                     changed: flipped || unfilled,
@@ -9089,6 +9142,7 @@ mod tests {
                 },
                 |_, _, _| Ok(infer::Fit::Unknown),
                 |_, _| Err(String::new()),
+                |_| None,
             );
             let row = &mapping.features[0];
             let noted = mapping
@@ -9307,6 +9361,7 @@ mod tests {
                 },
                 |_, _, _| Ok(infer::Fit::Unknown),
                 |_, _| Err(String::new()),
+                |_| None,
             );
             let outcome = &mapping.features[1];
             if kept {
@@ -11948,6 +12003,7 @@ mod tests {
             |_, _, _, _| Ok(infer::Fit::Unknown),
             |_, _, _| Ok(infer::Fit::Unknown),
             |_, _| Err(String::new()),
+            |_| None,
         );
         assert_eq!(statuses(&mapping), [true; 3], "{:?}", mapping.features);
         assert_eq!(replays, 2);
@@ -11969,6 +12025,7 @@ mod tests {
             |_, _, _, _| Ok(infer::Fit::Unknown),
             |_, _, _| Ok(infer::Fit::Unknown),
             |_, _| Err(String::new()),
+            |_| None,
         );
         assert_eq!(statuses(&mapping), [true, true, false]);
         let reason = mapping.features[2].reason.as_deref().unwrap();
@@ -12019,6 +12076,7 @@ mod tests {
                 |_, _, _, _| Ok(infer::Fit::Unknown),
                 |_, _, _| Ok(infer::Fit::Unknown),
                 |_, _| Err(String::new()),
+                |_| None,
             );
             let kept = refusal.is_none();
             assert_eq!(statuses(&mapping), [true, true, kept], "{fit:?}");
@@ -12051,6 +12109,7 @@ mod tests {
             |_, _, _, _| Ok(infer::Fit::Unknown),
             |_, _, _| Ok(infer::Fit::Unknown),
             |_, _| Err(String::new()),
+            |_| None,
         );
         assert_eq!(statuses(&mapping), [true, false, false]);
         let reason = mapping.features[1].reason.as_deref().unwrap();
@@ -12336,6 +12395,7 @@ mod end_face_chain_tests {
             |_, _, _, _| Ok(infer::Fit::Unknown),
             no_checkpoint,
             |_, _| Err(String::new()),
+            |_| None,
         );
         assert!(
             mapping
@@ -12385,6 +12445,7 @@ mod end_face_chain_tests {
                 |_, _, _, _| Ok(infer::Fit::Unknown),
                 no_checkpoint,
                 |_, _| Err(String::new()),
+                |_| None,
             );
             // The recorded face is measured first, then the other end.
             assert_eq!(tried.len(), 2, "{tried:?}");
@@ -12414,6 +12475,7 @@ mod end_face_chain_tests {
             |_, _, _, _| Ok(infer::Fit::Unknown),
             no_checkpoint,
             |_, _| Err(String::new()),
+            |_| None,
         );
         for (row, status) in [(2, FeatureStatus::Blocked), (4, FeatureStatus::Blocked)] {
             let outcome = &mapping.features[row];
@@ -12445,6 +12507,7 @@ mod end_face_chain_tests {
             |_, _, _, _| Ok(infer::Fit::Unknown),
             no_checkpoint,
             |_, _| Err(String::new()),
+            |_| None,
         );
         let outcome = &mapping.features[2];
         assert_eq!(outcome.status, FeatureStatus::Blocked);

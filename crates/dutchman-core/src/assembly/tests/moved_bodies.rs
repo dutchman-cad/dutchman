@@ -123,6 +123,16 @@ fn part(model: &Model, definition: &str, body: &str) -> Model {
 
 /// The slice of the component `definition`, which holds `body`, and the steps left out of it.
 fn sliced(model: &Model, definition: &str, body: &str) -> (Model, Vec<String>) {
+    let (part, steps, _) = sliced_with_notes(model, definition, body);
+    (part, steps)
+}
+
+/// The same, and the notes on steps whose place isn't certain.
+fn sliced_with_notes(
+    model: &Model,
+    definition: &str,
+    body: &str,
+) -> (Model, Vec<String>, Vec<String>) {
     let mut document = placed_document(model);
     for row in document["model"]["features"].as_array_mut().unwrap() {
         // A sketch that a step owns has a row of its own, with an id made from the step's.
@@ -151,7 +161,10 @@ fn sliced(model: &Model, definition: &str, body: &str) -> (Model, Vec<String>) {
     let declined = slices.declined.lock().unwrap();
     let steps = declined.iter().map(|(_, step, _)| step.clone()).collect();
     drop(declined);
-    (part, steps)
+    let unsure = slices.unsure.lock().unwrap();
+    let notes = unsure.iter().map(|(_, note)| note.clone()).collect();
+    drop(unsure);
+    (part, steps, notes)
 }
 
 /// `model` with a step 4 of `component` after the move, drawn with the sketch of step 1. The
@@ -384,6 +397,34 @@ fn the_steps_go_along_into_a_component_that_stands_elsewhere() {
     let block = part(&design_with(MOVED), BLOCK, PASTED);
     let with = &block.configuration_geometry[crate::WITH_VISITING_STEPS];
     assert_eq!(with.design.evaluations.len(), 3);
+}
+
+#[test]
+fn a_moved_bodys_sketch_is_certain_though_a_later_step_can_move_the_components() {
+    let model = design_with(MOVED);
+    let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+    let mut position = design::feature(4, "Position", design::native("f3d:Position"));
+    position["component"] = json!(BLOCK);
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(position);
+    wire["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind": "feature", "value": design::feature_id(4)}));
+    let mut later = model.clone();
+    *later.ir = crate::test_products::read(&wire);
+    let (block, _, notes) = sliced_with_notes(&later, BLOCK, PASTED);
+    let with = &block.configuration_geometry[crate::WITH_VISITING_STEPS];
+    assert_eq!(bodies_of(with, 3), json!([]));
+    // The move states where the sketches go, not the places the components have now.
+    assert!(
+        !notes
+            .iter()
+            .any(|note| note.contains("uses a sketch of another component")),
+        "{notes:?}"
+    );
 }
 
 #[test]
