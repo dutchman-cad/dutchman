@@ -607,6 +607,15 @@ fn refuse_unmodeled(definition: &Value, kind: &str, groups: &[Value]) -> Result<
     Ok(())
 }
 
+/// The field that says what a round wider than the face beside its edge does at that face's far
+/// edge. SolidCraft reads a fillet without it as [`ROLL_PAST`] only until 2027-01-10, and as
+/// `keep_edges` after that, so every fillet says which it is.
+const OVERFLOW: &str = "overflow";
+
+/// The round runs on past the far edge, which is how SolidCraft built every fillet before it had
+/// the field.
+const ROLL_PAST: &str = "roll_past";
+
 /// What SolidCraft adds to the refusal of a blend when the tangent chains it ran the blend along
 /// reach past the picked edges.
 const CHAIN_HINT: &str = "with it off, tangent_chain: false, only the picked edges are blended";
@@ -1025,6 +1034,9 @@ fn group(
     let mut out = Map::new();
     out.insert("type".to_owned(), json!(kind));
     out.insert("suppressed".to_owned(), json!(false));
+    if kind == "fillet" && crate::VersionGate::FilletOverflow.supported(ctx.target_version) {
+        out.insert(OVERFLOW.to_owned(), json!(ROLL_PAST));
+    }
     let two_offsets = group.pointer("/radius/kind").and_then(Value::as_str) == Some("asymmetric");
     // A tangency weight of exactly 1 blends with a circular cross-section: the fillet's faces
     // are circular cylinders and tori, as an unweighted fillet's are.
@@ -6800,6 +6812,40 @@ mod tests {
             assert!(error.contains("cornerType"), "{error}");
             assert!(ctx.blends.is_empty());
         }
+    }
+
+    #[test]
+    fn every_fillet_says_that_its_round_runs_past_a_narrower_face() {
+        let chord = json!([{"edges": picks(&["a"]),
+            "radius": {"kind": "chordal", "chord_length": 2.0}}]);
+        let newest = crate::SolidCraftVersion::default();
+        let older: crate::SolidCraftVersion = "0.68.9".parse().unwrap();
+        for groups in [
+            json!([rounded(&["a"], 2.0)]),
+            json!([rounded(&["a"], 2.0), rounded(&["b"], 3.0)]),
+            chord,
+            two_offsets(&["a"], json!(1.0)),
+        ] {
+            let written = |target| {
+                let (main, mut all) =
+                    blend("fillet", groups.clone(), json!({}), Some(target)).unwrap();
+                all.push(main);
+                all
+            };
+            let stated = written(newest);
+            assert_eq!(stated.len(), groups.as_array().unwrap().len());
+            assert!(stated.iter().all(|f| f["overflow"] == "roll_past"));
+            // A release before the field's gate gets the fillet as it was written before.
+            let mut before = stated.clone();
+            for fillet in &mut before {
+                fillet.as_object_mut().unwrap().remove("overflow");
+            }
+            assert_eq!(written(older), before);
+        }
+        let chamfer = json!([{"edges": picks(&["a"]),
+            "spec": {"kind": "distance", "distance": 1.0}}]);
+        let (chamfer, _) = blend("chamfer", chamfer, json!({}), Some(newest)).unwrap();
+        assert!(chamfer.get("overflow").is_none());
     }
 
     #[test]

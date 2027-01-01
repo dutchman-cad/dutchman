@@ -484,6 +484,19 @@ mod tests {
     }
 
     #[test]
+    fn a_variable_fillet_says_that_its_round_runs_past_a_narrower_face() {
+        let edge = [straight("a", [0.0; 3], [10.0, 0.0, 0.0])];
+        for (target, stated) in [
+            (SolidCraftVersion::V0_60_0, None),
+            (SolidCraftVersion::default(), Some("roll_past")),
+        ] {
+            let law = stations([0.0; 3], &ENDS, "linear");
+            let (out, _) = fillet(&edge, &["a"], law, target).unwrap();
+            assert_eq!(out.get("overflow").and_then(Value::as_str), stated);
+        }
+    }
+
+    #[test]
     fn a_tangent_chain_is_ordered_from_the_start_whatever_its_stored_directions() {
         for (start, order) in [([0.0; 3], [true, false]), ([15.0, 5.0, 0.0], [false, true])] {
             let (out, pending) = fillet(

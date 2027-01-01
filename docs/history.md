@@ -614,6 +614,13 @@ FreeCAD signed horizontal and vertical sketch distances convert to positive dime
 magnitudes at their solved positions. Their signed parameters and expressions remain
 available; a dependent magnitude parameter drives each negative distance in SolidCraft.
 
+When a round is wider than the face beside its edge, SolidCraft can run it on past that face
+(`overflow: "roll_past"`) or end it on the face's far edge (`overflow: "keep_edges"`). Every
+fillet written for SolidCraft 0.69 or newer, of any style and from any format, says `roll_past`,
+which is how SolidCraft built a fillet without the field until now. SolidCraft plans to read such
+a fillet as `keep_edges` from 2027-01-10, which would change the shape of a design that leaves
+the field out. Older targets get no field, as before.
+
 Constant-radius fillets and equal-setback chamfers keep editable history when their own
 feature input topology supplies edge midpoints, tangents, and endpoints, and each midpoint
 can be proven to pick exactly one edge of the pre-feature body, whatever history builds it.
