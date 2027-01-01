@@ -667,6 +667,22 @@
     "source": "Converts native CAD designs into SolidCraft designs.",
     "text": "Konvertiert native CAD-Designs in SolidCraft-Designs."
   },
+  "header.update": {
+    "source": "Update",
+    "text": "Update"
+  },
+  "header.update_to": {
+    "source": "Update to {version}",
+    "text": "Update auf {version}"
+  },
+  "header.settings_update": {
+    "source": "Settings, update available",
+    "text": "Einstellungen, Update verfügbar"
+  },
+  "header.solidcraft_not_found": {
+    "source": "SolidCraft not found",
+    "text": "SolidCraft nicht gefunden"
+  },
   "result.rest_none": {
     "source": "No feature is editable; from {from} on, the part is one imported body.",
     "text": "Kein Feature ist bearbeitbar; ab {from} ist das Teil ein importierter Körper."
@@ -3477,7 +3493,7 @@
   },
   "ui.audit_15": {
     "source": "Onshape, public Fusion, or Google Drive file link",
-    "text": "Onshape-, öffentlicher Fusion- oder Google Drive-Dateilink"
+    "text": "Onshape-, Fusion- oder Google-Drive-Link"
   },
   "ui.audit_16": {
     "source": "Add link",
@@ -4790,5 +4806,89 @@
   "result.missing_parts": {
     "source": "Some part files are missing.",
     "text": "Einige Teiledateien fehlen."
+  },
+  "about.open": {
+    "source": "About Dutchman",
+    "text": "Über Dutchman"
+  },
+  "about.close": {
+    "source": "Close",
+    "text": "Schließen"
+  },
+  "about.name": {
+    "source": "Dutchman",
+    "text": "Dutchman"
+  },
+  "about.version": {
+    "source": "Version {version}",
+    "text": "Version {version}"
+  },
+  "about.license_heading": {
+    "source": "License",
+    "text": "Lizenz"
+  },
+  "about.license": {
+    "source": "Apache License 2.0",
+    "text": "Apache License 2.0"
+  },
+  "about.license_link": {
+    "source": "Read the license",
+    "text": "Lizenz lesen"
+  },
+  "about.credits_heading": {
+    "source": "Credits",
+    "text": "Mitwirkende"
+  },
+  "about.contributors": {
+    "source": "Dutchman contributors",
+    "text": "Dutchman-Mitwirkende"
+  },
+  "about.cadmpeg": {
+    "source": "cadmpeg, which reads the files",
+    "text": "cadmpeg, das die Dateien liest"
+  },
+  "about.network_heading": {
+    "source": "What leaves your computer",
+    "text": "Was deinen Computer verlässt"
+  },
+  "about.network_convert": {
+    "source": "Your designs are converted and checked on this computer. Converting a file sends nothing.",
+    "text": "Deine Designs werden auf diesem Computer konvertiert und geprüft. Beim Konvertieren einer Datei wird nichts gesendet."
+  },
+  "about.network_updates": {
+    "source": "With automatic update checks on, Dutchman asks GitHub at start and every hour for new releases of itself, of the Electronics module, and of CAD Lifeboat if you have it. At most once a day, it fetches report limits and the Discord invite link from dutchmancad.xyz. Like any website, these servers see your IP address.",
+    "text": "Wenn die automatische Suche nach Updates eingeschaltet ist, fragt Dutchman GitHub beim Start und jede Stunde nach neuen Versionen von sich selbst, vom Elektronikmodul und von CAD Lifeboat, falls du es hast. Höchstens einmal am Tag holt es die Grenzen für Berichte und den Discord-Einladungslink von dutchmancad.xyz. Wie jede Website sehen diese Server deine IP-Adresse."
+  },
+  "about.network_install": {
+    "source": "An update of Dutchman or a module is downloaded only when you choose to install it. Homebrew and Scoop updates also contact their own sources.",
+    "text": "Ein Update für Dutchman oder ein Modul wird nur heruntergeladen, wenn du es installieren willst. Updates über Homebrew und Scoop kontaktieren auch deren eigene Quellen."
+  },
+  "about.counts_on": {
+    "source": "Daily conversion counts are on: a random ID, versions, your system, and counts by format, outcome, kind of loss, size range, and time range go to dutchmancad.xyz. Never your files, file names, paths, or design content. While automatic update checks are off, nothing is sent.",
+    "text": "Die täglichen Konvertierungszahlen sind eingeschaltet: Eine zufällige ID, Versionen, dein System und Zahlen nach Format, Ergebnis, Art des Verlusts, Größenbereich und Zeitbereich gehen an dutchmancad.xyz. Nie deine Dateien, Dateinamen, Pfade oder Design-Inhalte. Solange die automatische Suche nach Updates aus ist, wird nichts gesendet."
+  },
+  "about.counts_off": {
+    "source": "Daily conversion counts are off, so none are sent. They are sent only if you switch them on in Settings > Privacy.",
+    "text": "Die täglichen Konvertierungszahlen sind ausgeschaltet, also werden keine gesendet. Sie werden nur gesendet, wenn du sie unter Einstellungen > Datenschutz einschaltest."
+  },
+  "about.network_reports": {
+    "source": "A report is sent only when you choose Send. A GitHub report button opens your browser with the form filled in from your anonymous report, so GitHub receives that text when the page opens.",
+    "text": "Ein Bericht wird nur gesendet, wenn du auf Senden klickst. Ein GitHub-Berichtsknopf öffnet deinen Browser mit einem Formular, das aus deinem anonymen Bericht ausgefüllt ist. GitHub erhält diesen Text also, sobald sich die Seite öffnet."
+  },
+  "about.network_onshape": {
+    "source": "Onshape is contacted only when you use it: when you test or save API keys, open the Onshape window with an account connected, or fetch a link.",
+    "text": "Onshape wird nur kontaktiert, wenn du es nutzt: wenn du API-Schlüssel testest oder speicherst, das Onshape-Fenster mit verbundenem Konto öffnest oder einen Link abrufst."
+  },
+  "about.network_links": {
+    "source": "A Fusion or Google Drive share link is downloaded as soon as you add it. For other download links, Dutchman first asks the server for the file size, and downloads only after you agree.",
+    "text": "Ein Freigabelink von Fusion oder Google Drive wird heruntergeladen, sobald du ihn hinzufügst. Bei anderen Download-Links fragt Dutchman den Server zuerst nach der Dateigröße und lädt erst herunter, wenn du zustimmst."
+  },
+  "about.network_downloads": {
+    "source": "Export add-ins, CAD Lifeboat, and community modules are downloaded from GitHub only when you choose to install, update, or repair them. Settings > Community modules fetches its list when you open it, and checking an add-in for updates asks GitHub for the latest version.",
+    "text": "Export-Add-ins, CAD Lifeboat und Community-Module werden nur dann von GitHub heruntergeladen, wenn du sie installieren, aktualisieren oder reparieren willst. Einstellungen > Community-Module holt die Liste, wenn du den Abschnitt öffnest, und die Update-Suche für ein Add-in fragt GitHub nach der neuesten Version."
+  },
+  "about.network_browser": {
+    "source": "Other links, such as Donate, Discord, and the ones here, open in your browser only when you click them.",
+    "text": "Andere Links, etwa Spenden, Discord und die Links hier, öffnen sich nur in deinem Browser, wenn du sie anklickst."
   }
 }

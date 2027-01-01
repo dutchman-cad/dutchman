@@ -109,10 +109,11 @@ pending counts and hides the first-start notice. Settings > Privacy says which o
 | Electronics module updates | The module's release manifest and archive on GitHub | Once per start with automatic checks on, and on **Check for update** in Settings | `DUTCHMAN_UPDATE_CHECK=0`; turn off automatic checks |
 | Community module list | `raw.githubusercontent.com/dutchman-cad/modules`; a module's release file on `github.com` (and the GitHub hosts it redirects to) | Only when you run `dutchman module list` or `dutchman module install`, or open Settings > Community modules or press a button in it; the list is fetched, and a module's file only for a module you chose to install and agreed to in the question | Do not run those commands or open that section; `DUTCHMAN_NO_DOWNLOADS=1` stops them |
 | Report-policy refresh | `https://dutchmancad.xyz/report-policy.json` (the invite link and report limits; the request says nothing about your files) | At most once a day, where update checks run | `DUTCHMAN_UPDATE_CHECK=0`; turn off automatic checks |
-| Fusion exporter | The pinned exporter release on GitHub, with its manifest | Only when you choose **Install the Fusion exporter** or **Repair** | Do not choose it |
-| Fusion share links | The allowlisted Autodesk HTTPS hosts the link names | Only for a link you paste, after you confirm | Do not paste links |
-| Pasted download links | The Google Drive, GitHub, or other supported host the link names | Only for a link you paste, after you confirm | Do not paste links |
-| Onshape | `cad.onshape.com`, with your own Onshape sign-in | Only when you fetch an Onshape document | Do not fetch; disconnect your account in the Onshape window |
+| CAD Lifeboat | Its releases on GitHub | The update check runs with the app's own, and only if CAD Lifeboat is installed; a download only when you choose to install or update it | `DUTCHMAN_UPDATE_CHECK=0`; turn off automatic checks; do not choose it |
+| Export add-ins | The add-in's release on GitHub, with its manifest | Only when you choose to install, update, or repair an add-in, or check it for updates | Do not choose it |
+| Fusion and Google Drive share links | The Autodesk or Google HTTPS hosts the link names | As soon as you add the link | Do not add links |
+| Other download links | The GitHub or other supported host the link names | The file's size as soon as you add the link; the file only after you agree | Do not add links |
+| Onshape | `cad.onshape.com`, with your own Onshape sign-in | When you test or save API keys, open the Onshape window with an account connected, or fetch a document | Do not fetch; disconnect your account in the Onshape window |
 | SolidCraft | The SolidCraft release links; finding a local SolidCraft is offline | A link opens only when you click it | Do not click it |
 | Report sending | Dutchman's report inbox, or Discord or GitHub in your browser | Only after you review a report and choose **Send** | Do not send |
 | Usage statistics | `dutchmancad.xyz/telemetry/v1/report` | Only if you said yes, as described above | See [How to stop it](#usage-statistics) |

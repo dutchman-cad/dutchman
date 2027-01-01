@@ -3722,8 +3722,10 @@ impl App {
                 "SolidCraft {}",
                 dutchman_solidcraft::solidcraft_minor(version).unwrap_or_default()
             ),
-            (None, true) => "not found".into(),
-            (None, false) => "SolidCraft not found".into(),
+            (None, true) => crate::i18n::current_text(crate::i18n::Text::SolidCraftNotFound).into(),
+            (None, false) => {
+                crate::i18n::current_text(crate::i18n::Text::HeaderSolidCraftNotFound).into()
+            }
         };
         let notice =
             dutchman::json::solidcraft_notice_for(&report, dutchman::json::Reader::Desktop);

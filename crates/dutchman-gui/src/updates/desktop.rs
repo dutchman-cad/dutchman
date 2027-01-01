@@ -91,7 +91,7 @@ impl Desktop {
             Arc::new(solidcraft::SolidCraft { installed: None }),
         ];
         Self {
-            locale: crate::i18n::Locale::default(),
+            locale: crate::i18n::current_locale(),
             scheduler: Scheduler::new(
                 Context {
                     clock: Arc::new(SystemClock),
