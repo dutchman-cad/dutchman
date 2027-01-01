@@ -10,6 +10,27 @@ use std::time::Duration;
 const PAST: f64 = 970.0;
 const KEPT: f64 = 985.0;
 
+/// The center of mass of the 10 mm cube once its rounds took `taken` mm³ each: the first off the
+/// edge at Y = 0 and Z = 10, the second off the one at Y = 10 and Z = 0. Each takes a wedge 10 mm
+/// long and 3 mm wide. A stored body only confirms a shape whose center is the same.
+fn center(taken: &[f64]) -> [f64; 3] {
+    let mut mass = 1000.0;
+    let mut moment = [5000.0; 3];
+    for (volume, first) in taken.iter().zip([true, false]) {
+        let (near, far) = (1.0, 10.0 - volume / 45.0);
+        let wedge = if first {
+            [5.0, near, far]
+        } else {
+            [5.0, 10.0 - near, 10.0 - far]
+        };
+        mass -= volume;
+        for (sum, at) in moment.iter_mut().zip(wedge) {
+            *sum -= volume * at;
+        }
+    }
+    moment.map(|sum| sum / mass)
+}
+
 /// Answers as SolidCraft does for a cube with one round. `source` is the volume of the
 /// original's final body.
 #[derive(Debug)]
@@ -36,7 +57,7 @@ impl SolidCraftEvaluator for Rounds {
         };
         Ok(
             json!({"bodies": [{"name": "unit cube", "volume_mm3": volume, "area_mm2": 600.0,
-                "faces": faces, "closed": true,
+                "faces": faces, "closed": true, "center_of_mass": center(&[1000.0 - volume]),
                 "bbox": {"min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, 10.0]}}],
                 "timeline": [], "total": {"faces": faces}}),
         )
@@ -238,14 +259,14 @@ impl SolidCraftEvaluator for TwoRounds {
                 timeline.push(json!({"name": "Edge treatment", "error": "Synthetic refusal"}));
             }
         }
-        let taken: f64 = rounds
+        let taken: Vec<f64> = rounds
             .iter()
             .map(|keeps| if *keeps { 15.0 } else { 30.0 })
-            .sum();
+            .collect();
         let faces = 6 + rounds.len();
         Ok(
-            json!({"bodies": [{"name": "unit cube", "volume_mm3": 1000.0 - taken,
-                "area_mm2": 600.0, "faces": faces, "closed": true,
+            json!({"bodies": [{"name": "unit cube", "volume_mm3": 1000.0 - taken.iter().sum::<f64>(),
+                "area_mm2": 600.0, "center_of_mass": center(&taken), "faces": faces, "closed": true,
                 "bbox": {"min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, 10.0]}}],
                 "timeline": timeline, "total": {"faces": faces}}),
         )
