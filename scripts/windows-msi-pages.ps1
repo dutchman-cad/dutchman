@@ -71,6 +71,32 @@ function Set-InstallerCheckbox([string]$Name, [bool]$Checked) {
 function Save-InstallerPage([string]$Name) {
     $window = Find-InstallerWindow
     Assert-True ($null -ne $window) "No installer window for $Name"
+    Save-Window $window $Name
+}
+function Save-AppWindow($App, [string]$Name) {
+    # A user who just pressed Finish has to see something: the app, or a message box that says
+    # why it can't open (a build machine may have no usable graphics driver).
+    $condition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $App.Id)
+    $find = {
+        $found = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst(
+            [System.Windows.Automation.TreeScope]::Children, $condition)
+        if ($found -and $found.Current.BoundingRectangle.Width -gt 0) { $found }
+    }
+    $deadline = [DateTime]::UtcNow.AddSeconds(60)
+    $window = $null
+    do {
+        Assert-True (!$App.HasExited) 'The app closed right after Finish without showing anything'
+        # A window that only flashes up is not one a user can read, so look again after a while.
+        if (& $find) { Start-Sleep -Seconds 3; $window = & $find }
+        if ($window) { break }
+        Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $deadline)
+    Assert-True ($null -ne $window) 'The app showed no lasting window within 60 seconds of Finish'
+    Write-Host "The app's first window: '$($window.Current.Name)'"
+    Save-Window $window $Name
+}
+function Save-Window($window, [string]$Name) {
     $rect = $window.Current.BoundingRectangle
     Assert-True ($rect.Width -gt 0 -and $rect.Height -gt 0) "No visible installer page for $Name"
     $picture = [Drawing.Bitmap]::new([int]$rect.Width, [int]$rect.Height,
@@ -151,6 +177,9 @@ function Run-InstallerPages([bool]$Launch) {
                 Start-Sleep -Milliseconds 100
             } while ([DateTime]::UtcNow -lt $deadline)
             Assert-True ($null -ne $launched) 'Finish did not open the installed Dutchman app'
+            # Open the handle while the app runs, so its end can still be seen afterwards.
+            $null = $launched.Handle
+            Save-AppWindow $launched "$label-06-app"
         } else {
             Assert-NoDutchman
             # Keep observing after msiexec exits to catch a detached launch.
