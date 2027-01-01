@@ -8963,6 +8963,123 @@ fn whole_regions_keep_their_boundaries_beside_a_notch_another_consumer_selects()
     assert_eq!(extrudes[0]["profiles"]["type"], "whole_boundaries");
 }
 
+/// One consumer takes a circle, or the ring between it and a smaller one; a later one takes the
+/// region between a chord and an arc that touches the circle from outside.
+fn circle_and_touching_arc_history(ring: bool) -> Model {
+    let (toward, from, to) = (0.53_f64, 2.2_f64, 5.0_f64);
+    let center = [3.0 + 5.0 * toward.cos(), 3.0 + 5.0 * toward.sin()];
+    let at = |angle: f64| [center[0] + 4.0 * angle.cos(), center[1] + 4.0 * angle.sin()];
+    let mut wire = cube_wire_with_history(2.0, whole_sketch(), None);
+    let m = &mut wire["model"];
+    m["sketch_entities"].as_array_mut().unwrap().extend([
+        circle(5, [3.0, 3.0], 1.0),
+        entity(
+            6,
+            json!({"kind": "arc", "center": {"u": center[0], "v": center[1]}, "radius": 4.0,
+                "start_angle": from, "end_angle": to}),
+        ),
+        line(7, at(to), at(from)),
+    ]);
+    if ring {
+        m["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(circle(8, [3.0, 3.0], 0.5));
+    }
+    let loops = m["sketches"][0]["profiles"].as_array_mut().unwrap();
+    loops.push(json!([{"entity": "f3d:model:sketch-entity#5", "reversed": false}]));
+    if ring {
+        loops.push(json!([{"entity": "f3d:model:sketch-entity#8", "reversed": false}]));
+    }
+    let holes = if ring { json!([2]) } else { json!([]) };
+    let boundary = |key: u32, range: [f64; 2]| json!({"entity": format!("f3d:model:sketch-entity#{key}"), "parameter_range": range, "reversed": false});
+    let mut beside = m["features"][1].clone();
+    beside["id"] = json!("synthetic:touching:feature#beside");
+    beside["name"] = json!("Beside");
+    beside["ordinal"] = json!(2);
+    beside["outputs"] = json!([]);
+    beside["definition"]["value"]["value"]["profile"]["value"] = json!({"kind": "sketch_regions", "value": {
+        "sketch": SKETCH, "regions": [{"kind": "trimmed", "outer_boundary": [
+            boundary(6, [from, to]), boundary(7, [0.0, 1.0])], "hole_boundaries": []}]}});
+    m["features"].as_array_mut().unwrap().push(beside);
+    // State the selection only after all of its synthetic boundaries exist.
+    wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] = json!({"kind": "planar",
+        "value": {"kind": "sketch_regions", "value": {"sketch": SKETCH,
+            "regions": [{"kind": "loops", "outer": 1, "holes": holes}]}}});
+    cube_model(&wire)
+}
+
+/// The first extrude of a converted history, and the sketches with the kinds of their solid curves.
+fn first_extrude_and_solid_curves(model: &Model) -> (Value, Vec<(Value, Vec<String>)>) {
+    let (document, report) = convert(
+        model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{report:?}"
+    );
+    let features = document["features"].as_array().unwrap();
+    let extrude = features.iter().find(|f| f["type"] == "extrude").unwrap();
+    let sketches = features
+        .iter()
+        .filter(|f| f["type"] == "sketch")
+        .map(|sketch| {
+            let solid = sketch["sketch"]["curves"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|curve| curve["construction"] != true)
+                .map(|curve| curve["type"].as_str().unwrap().to_owned())
+                .collect();
+            (sketch["id"].clone(), solid)
+        })
+        .collect();
+    (extrude.clone(), sketches)
+}
+
+#[test]
+fn a_ring_keeps_its_boundary_beside_an_arc_that_touches_it() {
+    let _integration_test = crate::parallel_test();
+    let (ring, sketches) = first_extrude_and_solid_curves(&circle_and_touching_arc_history(true));
+    assert_eq!(ring["profiles"]["type"], "whole_boundaries", "{ring}");
+    // The arc stays solid for the region beside the ring, and not for the ring.
+    let [(_, shared), (copy, own)] = sketches.as_slice() else {
+        panic!("{sketches:?}");
+    };
+    assert!(shared.iter().any(|kind| kind == "arc"), "{shared:?}");
+    assert_eq!(ring["sketch"], *copy);
+    assert_eq!(*own, ["circle", "circle"]);
+}
+
+#[test]
+fn a_circle_picked_by_its_curve_needs_no_copy_beside_an_arc_that_touches_it() {
+    let _integration_test = crate::parallel_test();
+    let (disc, sketches) = first_extrude_and_solid_curves(&circle_and_touching_arc_history(false));
+    assert_eq!(disc["profiles"]["type"], "curves", "{disc}");
+    let [(shared, solid)] = sketches.as_slice() else {
+        panic!("{sketches:?}");
+    };
+    assert!(solid.iter().any(|kind| kind == "arc"), "{solid:?}");
+    assert_eq!(disc["sketch"], *shared);
+}
+
+#[test]
+fn solidcraft_replays_a_ring_and_a_circle_beside_an_arc_that_touches_them() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let beside = 16.0 * (2.8 - 2.8_f64.sin());
+    for (ring, area) in [(true, 0.75), (false, 1.0)] {
+        let mut got = volumes(&cli, &written(&circle_and_touching_arc_history(ring)).0);
+        got.sort_by(f64::total_cmp);
+        let want = [2.0 * area * std::f64::consts::PI, beside];
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        for (got, want) in got.iter().zip(want) {
+            assert!((got - want).abs() / want < 1e-3, "{got} vs {want}");
+        }
+    }
+}
+
 #[test]
 fn solidcraft_replays_a_whole_region_beside_a_notch_of_the_same_source_sketch() {
     let _integration_test = crate::parallel_test();

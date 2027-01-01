@@ -641,7 +641,9 @@ When a complete-loop extrusion needs a region that solid curves it does not use 
 (those lines, or a notch drawn from the loop's edge that another feature's region keeps
 solid), it uses an editable profile copy of the sketch. The copy retains its points, curves,
 constraints, and parameter expressions, with every unused curve that touches, enters or
-crosses a selected loop as construction geometry. Trimmed selections
+crosses a selected loop as construction geometry. An arc or line that only touches a selected
+ring from outside counts too, because SolidCraft can then fail to recognize the ring's whole
+boundary. Only extrusions take such a copy. Trimmed selections
 continue to use the shared sketch. Each selected boundary must still match exactly one
 SolidCraft region; unavailable or ambiguous boundaries remain history blockers.
 
