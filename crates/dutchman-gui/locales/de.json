@@ -2415,6 +2415,10 @@
     "source": "Not checked yet",
     "text": "Noch nicht geprüft"
   },
+  "updates.no_version": {
+    "source": "Not installed, or its version can't be read",
+    "text": "Nicht installiert, oder die Version ist nicht lesbar"
+  },
   "updates.skipped": {
     "source": "Skipped {version}",
     "text": "{version} übersprungen"

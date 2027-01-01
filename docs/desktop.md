@@ -665,7 +665,7 @@ never check; only release-workflow builds enable this feature.
 Settings separates **Updates** from **Header buttons**. Each source has the same row: its
 bold name and installed → available versions on the left, the release summary in the middle,
 and its own **Update** and **Skip** buttons on the right, or its installed version and
-**Up to date**. The update window keeps each checkbox level with the first line of the summary.
+**Up to date**. A program whose version can't be read says so instead. The update window keeps each checkbox level with the first line of the summary.
 A summary is the release notes' first sentence, or their whole first paragraph when that is
 short; it is always shown in full over as many lines as it needs, never cut or ellipsized, and
 the complete notes are on hover. A generic message appears only when notes are absent. Rows
