@@ -737,6 +737,8 @@ pub enum VersionGate {
     /// SolidCraft has had both features longer; the gate starts at the default target, which is
     /// inside the support window. Older targets keep the original geometry.
     SeveralFaceMoves,
+    /// Offset Face of whole cylinders, proven on the replay before it.
+    OffsetCylinders,
     /// Linked Insert Design with cached bodies and a source file.
     LinkedDesign,
     /// Thin walls verified against the current SolidCraft document format.
@@ -910,6 +912,7 @@ impl VersionGate {
             Self::PathSquareCoil => SolidCraftVersion::V0_69_0,
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
+            Self::OffsetCylinders => SolidCraftVersion::V0_69_0,
             Self::MoveBody => SolidCraftVersion::V0_45_0,
             Self::Draft => SolidCraftVersion::V0_46_1,
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
@@ -3340,6 +3343,9 @@ pub(crate) struct Opened {
     /// The faces of the bodies that are open surfaces (neither closed nor with a volume);
     /// `None` when SolidCraft doesn't count them for every such body.
     pub open_faces: Option<u64>,
+    /// Those bodies' faces before merging, and their area; `None` when one has a face that isn't
+    /// flat, or SolidCraft doesn't say.
+    pub open_flat: Option<crate::missing::flat::Opened>,
     /// The bodies with faces that SolidCraft measured and calls open.
     pub open_surfaces: u64,
     /// The names of the bodies without a finite, positive volume, and whether SolidCraft calls
@@ -3408,6 +3414,7 @@ impl Opened {
             faces: Some(0),
             kernel_faces: Some(0),
             open_faces: Some(0),
+            open_flat: Some(Default::default()),
             omitted: eval.warnings.iter().any(|warning| omits_faces(warning)),
             refused: eval
                 .warnings
@@ -3448,6 +3455,12 @@ impl Opened {
                     .open_faces
                     .zip(body.faces)
                     .map(|(all, faces)| all.saturating_add(faces));
+                opened.open_flat = opened.open_flat.zip(body.flat).map(|(all, body)| {
+                    crate::missing::flat::Opened {
+                        held: all.held.saturating_add(body.held),
+                        area: all.area + body.area,
+                    }
+                });
             }
             opened.faces = opened
                 .faces
@@ -3860,6 +3873,8 @@ struct Measured {
     /// How many faces its shape has before SolidCraft merges those that share a surface, when it
     /// says.
     kernel_faces: Option<u64>,
+    /// Its faces before merging and its area, when SolidCraft calls every face flat.
+    flat: Option<crate::missing::flat::Opened>,
     /// Its area, when SolidCraft gives it.
     area: Option<f64>,
     /// The diagonal of its box, when SolidCraft gives it.
@@ -4896,6 +4911,16 @@ fn parse(value: &Value) -> Result<Eval, String> {
                 closed: body.get("closed").and_then(Value::as_bool),
                 faces: body.get("faces").and_then(Value::as_u64),
                 kernel_faces: body.pointer("/kernel/faces").and_then(Value::as_u64),
+                flat: body
+                    .get("face_types")
+                    .and_then(Value::as_object)
+                    .filter(|types| !types.is_empty() && types.keys().all(|kind| kind == "plane"))
+                    .and_then(|_| {
+                        Some(crate::missing::flat::Opened {
+                            held: body.pointer("/kernel/faces")?.as_u64()?,
+                            area: body.get("area_mm2")?.as_f64()?,
+                        })
+                    }),
                 area: body.get("area_mm2").and_then(Value::as_f64),
                 size: size.filter(|size| size.is_finite()),
                 center,
@@ -5756,6 +5781,7 @@ mod tests {
                 closed: None,
                 faces: None,
                 kernel_faces: None,
+                flat: None,
                 area: None,
                 size: None,
                 center: None,
@@ -5772,6 +5798,7 @@ mod tests {
             closed: None,
             faces: None,
             kernel_faces: None,
+            flat: None,
             area: Some(area),
             size: Some(size),
             center: None,
@@ -7134,6 +7161,7 @@ mod cli_tests {
                 faces: Some(15),
                 kernel_faces: None,
                 open_faces: Some(5),
+                open_flat: None,
                 open_surfaces: 1,
                 without_volume: vec![("Skin".to_owned(), true), (String::new(), false)],
                 volume: 1000.0,
@@ -7190,6 +7218,29 @@ mod cli_tests {
             split(serde_json::json!({"volume_mm3": 1.0, "faces": 6})),
             None
         );
+        // Faces and area of open surfaces count together only when all their faces are flat.
+        let flat = |types: serde_json::Value| {
+            let open = |types| {
+                serde_json::json!({"volume_mm3": null, "closed": false, "faces": 47,
+                    "face_types": types, "area_mm2": 30.0, "kernel": {"faces": 52, "shells": 1}})
+            };
+            let eval = parse(&serde_json::json!({"bodies": [
+                {"volume_mm3": 1.0, "closed": true, "faces": 6, "area_mm2": 6.0},
+                open(serde_json::json!({"plane": 47})),
+                open(types),
+            ]}))
+            .unwrap();
+            super::Opened::of(&eval).open_flat
+        };
+        assert_eq!(
+            flat(serde_json::json!({"plane": 47})),
+            Some(crate::missing::flat::Opened {
+                held: 104,
+                area: 60.0,
+            })
+        );
+        assert_eq!(flat(serde_json::json!({"plane": 46, "cylinder": 1})), None);
+        assert_eq!(flat(serde_json::Value::Null), None);
     }
 
     #[test]

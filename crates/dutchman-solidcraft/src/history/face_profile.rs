@@ -33,6 +33,7 @@ use crate::verify::{Replay, ReplayedEdge, ReplayedFace};
 pub(crate) mod carried;
 mod ellipse;
 pub(super) mod moved;
+pub(super) mod moved_cylinder;
 mod stated;
 
 /// Most faces one profile may select, and edges all of them may have.
@@ -3466,6 +3467,9 @@ fn prove_selected(
         }
     }
     let mirrored = sides.first().copied().ok_or("its face is not found")?;
+    if moved_cylinder::moves_others(proof, replay, &identities)? {
+        return Err(MOVE_NOT_FLAT.to_owned());
+    }
     if sides.iter().any(|side| *side != mirrored) {
         return Err("its faces do not face the same way".to_owned());
     }

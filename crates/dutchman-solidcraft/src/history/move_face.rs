@@ -257,6 +257,8 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
     };
     let mut proofs = Vec::new();
     let mut compared = false;
+    // Set when whole cylinders are offset, which SolidCraft's replay has to confirm.
+    let mut cylinders = None;
     let points = match selection.get("kind").and_then(Value::as_str) {
         Some("carrier_face") => {
             // Its points and body are those of the faces found on the rebuilt body.
@@ -275,20 +277,28 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
             let value = selection.get("value").unwrap_or(&Value::Null);
             face_profile::transform_points(feature, value, ctx)?
         }
-        Some("historical") if !VersionGate::SeveralFaceMoves.supported(ctx.target_version) => {
-            face_profile::offset_planar_points(
-                feature,
-                selection.get("value").unwrap_or(&Value::Null),
-                ctx,
-            )?
-        }
         Some("historical") => {
             let value = selection.get("value").unwrap_or(&Value::Null);
-            let edges_of = |face: &str| edges_around(feature, ctx, face);
-            let found = face_profile::moved::offset(feature, value, &edges_of, ctx)?;
-            proofs = found.proofs;
-            compared = found.compared;
-            found.points
+            let several = VersionGate::SeveralFaceMoves.supported(ctx.target_version);
+            // A selection of whole cylinders only has the stricter check: the distance has to
+            // leave a radius, and no other face may lie on a picked cylinder.
+            match face_profile::moved_cylinder::offset_points(feature, value, ctx, distance) {
+                Ok((points, Some(proof))) => {
+                    cylinders = Some(proof);
+                    points
+                }
+                Err(why) if !several || face_profile::moved_cylinder::leaves_no_radius(&why) => {
+                    return Err(why)
+                }
+                _ if !several => face_profile::offset_planar_points(feature, value, ctx)?,
+                _ => {
+                    let edges_of = |face: &str| edges_around(feature, ctx, face);
+                    let found = face_profile::moved::offset(feature, value, &edges_of, ctx)?;
+                    proofs = found.proofs;
+                    compared = found.compared;
+                    found.points
+                }
+            }
         }
         found @ Some("native" | "unresolved") => {
             return Err(super::unsupported_selection("face", found))
@@ -394,6 +404,12 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
         return Ok(Value::Object(fields));
     }
     let id = ctx.id();
+    if let Some(proof) = cylinders {
+        // The offset shows only in the result: check it against the stored bodies.
+        ctx.topological_replay_required = true;
+        ctx.offset_cylinders.push(id);
+        ctx.blends.push(proof);
+    }
     let mut out = Map::new();
     out.insert("type".to_owned(), json!("offset_face"));
     out.insert("suppressed".to_owned(), json!(false));

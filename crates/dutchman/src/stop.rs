@@ -6,6 +6,7 @@
 //! instead of running for hours and then running out. The message names the largest parts by
 //! their `dutchman diagnose` numbers and their share of the memory.
 
+use crate::choices::Preset;
 use dutchman_core::{parts, Model};
 
 /// What mapping and writing a decoded model needs on top of what it holds, as a share of it.
@@ -101,15 +102,16 @@ fn os_says_critical() -> bool {
 }
 
 /// The message to stop a running conversion with, when what all running conversions hold
-/// together (`total`) means they are what is using the memory.
-pub fn low_memory(total: u64, own: u64, available: Option<u64>) -> Option<String> {
+/// together (`total`) means they are what is using the memory. It advises a lighter preset only
+/// when this conversion's `preset` has one.
+pub fn low_memory(total: u64, own: u64, available: Option<u64>, preset: Preset) -> Option<String> {
     #[cfg(debug_assertions)]
     if std::env::var_os("DUTCHMAN_TEST_LOW_MEMORY").is_some() {
-        return Some(low_memory_message(2_000_000_000, 500_000_000));
+        return Some(low_memory_message(2_000_000_000, 500_000_000, preset));
     }
     let available = available?;
     (total >= MIN_HELD && (available < LOW_MEMORY_FLOOR || os_says_critical()))
-        .then(|| low_memory_message(own, available))
+        .then(|| low_memory_message(own, available, preset))
 }
 
 /// Which running conversion stops when memory runs low: the one holding the most, so the others
@@ -157,9 +159,14 @@ pub fn note_retried_alone(report: &mut serde_json::Value) {
     }
 }
 
-fn low_memory_message(held: u64, available: u64) -> String {
+fn low_memory_message(held: u64, available: u64, preset: Preset) -> String {
+    let otherwise = if preset.lighter().is_some() {
+        "use --preset fast"
+    } else {
+        "use a computer with more memory"
+    };
     format!(
-        "{LOW_MEMORY_STOP}: {:.1} GB left free while this conversion held {:.1} GB. Close other programs and try again, or use --preset fast",
+        "{LOW_MEMORY_STOP}: {:.1} GB left free while this conversion held {:.1} GB. Close other programs and try again, or {otherwise}",
         crate::choices::gb(available),
         crate::choices::gb(held)
     )
@@ -251,9 +258,10 @@ mod tests {
         const GB: u64 = 1 << 30;
         // Four workers under the floor each still add up to a conversion's worth.
         let small = GB * 9 / 10;
-        assert!(low_memory(small * 4, small, Some(GB / 2)).is_some());
-        assert!(low_memory(GB / 2, GB / 2, Some(GB / 2)).is_none());
-        assert!(low_memory(GB * 8, GB * 8, Some(GB)).is_none());
+        let low = |total, own, available| low_memory(total, own, Some(available), Preset::Standard);
+        assert!(low(small * 4, small, GB / 2).is_some());
+        assert!(low(GB / 2, GB / 2, GB / 2).is_none());
+        assert!(low(GB * 8, GB * 8, GB).is_none());
         let holders = [(10, GB), (11, 3 * GB), (12, 2 * GB)].into_iter().collect();
         assert_eq!(
             [10, 11, 12].map(|pid| stops_first(&holders, pid)),
@@ -261,6 +269,18 @@ mod tests {
         );
         let equal = [(10, GB), (11, GB)].into_iter().collect();
         assert_eq!([10, 11].map(|pid| stops_first(&equal, pid)), [true, false]);
+    }
+
+    #[test]
+    fn a_stop_for_low_memory_advises_a_lighter_preset_only_when_there_is_one() {
+        for (preset, advice) in [
+            (Preset::Full, "or use --preset fast"),
+            (Preset::Standard, "or use --preset fast"),
+            (Preset::Fast, "or use a computer with more memory"),
+        ] {
+            let message = low_memory(8 * GB, 8 * GB, Some(GB / 2), preset).unwrap();
+            assert!(message.ends_with(advice), "{message}");
+        }
     }
 
     fn part(number: usize, entities: u64, assembly: bool) -> parts::PartInfo {

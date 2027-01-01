@@ -11,6 +11,7 @@
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use cadmpeg_core::decode::{DecodeArena, DecodeContext, DecodePolicy, ResourceLimits};
@@ -31,7 +32,8 @@ use serde_json::Value;
 
 use super::qualified::{history_of, Assumed, At as AssumedAt, Qualifiers};
 use super::StateIndex;
-use crate::{Loss, Model};
+use crate::assembly::part_losses::PartLosses;
+use crate::{Loss, Model, Report};
 
 /// Ceilings against a hostile file, for a whole design: the records one state may hold, the
 /// records all states may hold together, and the faces measured over all of them. Past them a
@@ -130,6 +132,8 @@ pub struct StoredStep {
 /// a history often stops early, and the later states of its component are never looked at.
 pub struct DesignStates<'a> {
     design: &'a Model,
+    /// What the reader reported, by the part it is about.
+    losses: Arc<PartLosses>,
     qualifiers: Qualifiers,
     limits: Limits,
     measured: OnceLock<Measured>,
@@ -237,14 +241,32 @@ enum Owner {
 
 impl<'a> DesignStates<'a> {
     /// The states of `design`, qualified by what the reader reported in `losses`. `top` when it
-    /// is the converted design itself, not a file one refers to.
+    /// is the converted design itself, not a file one refers to. [`Self::losses_of`] gives nothing
+    /// for states made here, whatever `top` is; only [`Self::of_report`] sorts the losses.
     pub fn new(design: &'a Model, losses: &[Loss], top: bool) -> Self {
         Self {
             design,
+            losses: Arc::default(),
             qualifiers: Qualifiers::read(losses, &design.ir, &design.name, top),
             limits: LIMITS,
             measured: OnceLock::new(),
         }
+    }
+
+    /// The states of `design`, the converted design itself, with what `report` says was reported
+    /// while it was read.
+    pub fn of_report(design: &'a Model, report: &Report) -> Self {
+        Self {
+            losses: report.part_losses(design),
+            ..Self::new(design, report.losses(), true)
+        }
+    }
+
+    /// The losses the reader reported about `part`, a slice of the design: those that name one of
+    /// its steps or sketches, and those that can be about no other part. None for a part read
+    /// from a file of its own, or cut from one.
+    pub fn losses_of(&self, part: &Model) -> Vec<Loss> {
+        self.losses.of(part)
     }
 
     /// The bodies of `part` the source stores after `feature`. `part` is the design or a slice
@@ -299,6 +321,29 @@ impl<'a> DesignStates<'a> {
             complete,
             may_be_short: step.may_be_short,
         })
+    }
+
+    /// The records of the state the source stores after `feature`, only where [`Self::after`]
+    /// takes that state as evidence and counts all of it: nothing about it inferred, nothing it
+    /// is stated from stale, and no second state at its position. `fits` sees the records
+    /// before they are copied.
+    pub fn result_records(
+        &self,
+        part: &Model,
+        feature: &str,
+        fits: impl Fn(&Topology) -> bool,
+    ) -> Option<Rc<Topology>> {
+        let step = self.after(part, feature)?;
+        if !step.counted || step.may_be_short {
+            return None;
+        }
+        let index = StateIndex::new(&part.ir);
+        let place = index.outputs.places.get(feature)?;
+        let evaluation = index.pinned_evaluations.get(&place.after).copied()??;
+        if !fits(index.resolve(evaluation)?.state.records()) {
+            return None;
+        }
+        index.records(evaluation.id.as_str())
     }
 
     fn measured(&self) -> &Measured {

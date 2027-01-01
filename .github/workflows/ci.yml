@@ -42,6 +42,9 @@ env:
 # Rust build caches (Swatinem/rust-cache): every job names a shared-key per platform and profile,
 # so a pull request restores the cache main saved for the same job. Only pushes to main (and
 # runs started by hand on main) save, so pull requests and merge queue groups never evict each other's or main's cache.
+# GitHub keeps 10 GB per repository and drops the least used cache first. Linux, clippy, and macOS need
+# about 7 GB of it. Jobs that run mostly on main (Windows, Arm, plugin-host, msrv) save none: with
+# theirs, the Linux cache was gone before the next pull request could use it.
 
 jobs:
   # The light jobs (schedule-skip, changes, release-notes, ci-result) run on our small
@@ -661,7 +664,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.queue_checks == 'true' && needs.changes.outputs.code == 'true' && (needs.changes.outputs.full == 'true' || needs.changes.outputs.plugin == 'true')
     runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'plugin-host') && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
-    timeout-minutes: 90
+    timeout-minutes: 120
+    env:
+      # Incremental builds only fill the disk here; rust-cache turns them off in the other jobs.
+      CARGO_INCREMENTAL: "0"
     steps:
       # flyer is shared with other work: cap cargo's parallelism there. GitHub-hosted runners are untouched.
       - name: Cap cargo parallelism on the shared flyer runner
@@ -698,11 +704,6 @@ jobs:
           bash scripts/ci-keep-target.sh "target-$RUNNER_NAME-plugin-host"
           bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh target:wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        if: runner.environment == 'github-hosted'
-        with:
-          shared-key: plugin-host
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Add swap for the plugin build
         if: runner.environment == 'github-hosted'
         run: |
@@ -796,7 +797,7 @@ jobs:
           shared-key: test-${{ matrix.os }}-debug
           # Save the build even when a test fails, so the next run does not start cold.
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.os != 'windows-latest' }}
       # The desktop app's test seams (fixed checker text, previews, isolated folders) sit behind
       # its test-support feature. Turning it on in the workspace run tests them on every platform
       # in one build; a separate `-p dutchman-gui` run resolves its dependencies' features apart
@@ -889,6 +890,8 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 230
     env:
+      # Incremental builds only fill the disk here; rust-cache turns them off in the other jobs.
+      CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       # Two compile jobs at a time keep the build within the ARM runner's memory; with one per
@@ -910,11 +913,6 @@ jobs:
       - name: Check free disk space
         run: bash scripts/ci-disk-space.sh
       - uses: dtolnay/rust-toolchain@1.100.1
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: test-ubuntu-24.04-arm-debug
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
@@ -968,6 +966,8 @@ jobs:
       actions: read
       checks: read
     env:
+      # Incremental builds only fill the disk here; rust-cache turns them off in the other jobs.
+      CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       # Two compile jobs at a time keep the build within the ARM runner's memory; with one per
@@ -1011,10 +1011,6 @@ jobs:
       - name: Check free disk space
         run: bash scripts/ci-disk-space.sh
       - uses: dtolnay/rust-toolchain@1.100.1
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: test-ubuntu-24.04-arm-debug
-          save-if: false
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
@@ -1108,6 +1104,10 @@ jobs:
           save-if: false
       - run: "cargo test --locked -p dutchman --test all readme::"
       - run: cargo test --locked -p dutchman --test all cli::formats_markdown_matches_the_formats_page
+      - run: cargo test --locked -p dutchman --lib cli::guide_tests
+      - run: cargo test --locked -p dutchman --lib cli::documented_examples_tests
+      - run: cargo test --locked -p dutchman --lib cli::skill_options_tests
+      - run: "cargo test --locked -p dutchman-web --test all routes::"
 
   # macOS runs for Rust changes in the merge queue and on main, and for pull requests that touch
   # macOS-specific code or packaging. GitHub's hosted macOS capacity is small, so ordinary pull
@@ -1248,7 +1248,10 @@ jobs:
     # RUSTUP_TOOLCHAIN and never changes the box's default. GitHub-hosted otherwise.
     runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'msrv') && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
     # The check itself takes about 2 min; saving the cache on a busy hosted runner can take as long.
-    timeout-minutes: 10
+    timeout-minutes: 15
+    env:
+      # Incremental builds only fill the disk here; rust-cache turns them off in the other jobs.
+      CARGO_INCREMENTAL: "0"
     steps:
       # flyer is shared with other work: cap cargo's parallelism there. GitHub-hosted runners are untouched.
       - name: Cap cargo parallelism on the shared flyer runner
@@ -1278,11 +1281,6 @@ jobs:
           echo "RUSTUP_TOOLCHAIN=1.89" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-msrv" >> "$GITHUB_ENV"
           RUSTUP_TOOLCHAIN=1.89 bash scripts/ci-runner-toolchain.sh
-      - uses: Swatinem/rust-cache@v2
-        if: runner.environment == 'github-hosted'
-        with:
-          shared-key: msrv-linux-check
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --workspace --locked
 
   # Opens converted designs in the newest and oldest releases in the rolling 14-day

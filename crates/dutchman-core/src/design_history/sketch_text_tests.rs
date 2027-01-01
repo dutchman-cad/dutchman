@@ -96,6 +96,149 @@ fn a_text_with_every_field_becomes_the_row_the_writer_reads() {
     assert!(rows[0]["geometry"].get("vertical_alignment").is_none());
 }
 
+/// The text `content` in a frame of four lines, 20 mm by 8 mm from (1, 2), turned by `angle` with
+/// the text. Its anchor is the first corner.
+fn framed(mut content: Value, angle: f64) -> Vec<Value> {
+    content["angle"] = literal(angle);
+    let (sin, cos) = angle.sin_cos();
+    let corners = [[0.0, 0.0], [20.0, 0.0], [20.0, 8.0], [0.0, 8.0]].map(|[x, y]| {
+        let (u, v) = (1.0 + x * cos - y * sin, 2.0 + x * sin + y * cos);
+        json!({"u": u, "v": v})
+    });
+    let side = |k: usize| format!("test:design:sketch-entity#side{k}");
+    let mut entities = stated(content);
+    entities[0]["definition"]["value"]["form"]["value"]["layout"] =
+        json!({"kind": "frame", "value": [side(2), side(0), side(3), side(1)]});
+    for k in 0..4 {
+        let (mut start, mut end) = (&corners[k], &corners[(k + 1) % 4]);
+        // Two of the lines are drawn the other way.
+        if k % 2 == 1 {
+            std::mem::swap(&mut start, &mut end);
+        }
+        let mut line = entity(
+            &side(k),
+            json!({"kind": "free", "value": {"kind": "line",
+                "value": {"start": start, "end": end}}}),
+        );
+        line["construction"] = json!(true);
+        entities.push(line);
+    }
+    entities
+}
+
+#[test]
+fn a_text_in_a_frame_stands_where_its_alignment_puts_it_there() {
+    let at = |horizontal: &str, vertical: &str, angle: f64| {
+        let mut content = full();
+        content["horizontal"] = json!({"kind": horizontal});
+        content["vertical"] = json!({"kind": vertical});
+        let design = design(framed(content, angle));
+        let geometry = text_rows(&design).remove(0)["geometry"].clone();
+        let place = &geometry["placement"]["anchor"];
+        let place = ["u", "v"].map(|key| place[key].as_f64().unwrap());
+        (
+            place,
+            geometry["vertical_alignment"]["kind"].clone(),
+            whole(&design),
+        )
+    };
+    let near = |[a, b]: [f64; 2], [c, d]: [f64; 2]| (a - c).abs() < 1e-9 && (b - d).abs() < 1e-9;
+    for (horizontal, x) in [("start", 1.0), ("center", 11.0), ("end", 21.0)] {
+        for (vertical, y, side) in [
+            // The baseline, and not the descenders, on the lower side.
+            ("start", 2.0, Value::Null),
+            ("center", 6.0, json!("middle")),
+            // The top of the capitals, 4 mm over the baseline, on the upper side.
+            ("end", 6.0, Value::Null),
+        ] {
+            let (place, aligned, step) = at(horizontal, vertical, 0.0);
+            assert!(
+                near(place, [x, y]) && aligned == side,
+                "{place:?} {aligned}"
+            );
+            let refused = step.unwrap_err();
+            assert!(refused.contains("slightly to the side"), "{refused}");
+        }
+    }
+    // Turned by a quarter, the frame runs up from (1, 2) and to the left of it.
+    let (place, ..) = at("center", "center", std::f64::consts::FRAC_PI_2);
+    assert!(near(place, [-3.0, 12.0]), "{place:?}");
+    let (place, ..) = at("end", "start", std::f64::consts::FRAC_PI_2);
+    assert!(near(place, [1.0, 22.0]), "{place:?}");
+    // By a half, it runs to the left and hangs down.
+    let (place, ..) = at("start", "end", std::f64::consts::PI);
+    assert!(near(place, [1.0, -2.0]), "{place:?}");
+    // An alignment of another kind leaves the letters where they may not be.
+    let (place, _, step) = at("center", "native", 0.0);
+    assert!(near(place, [11.0, 2.0]), "{place:?}");
+    assert!(step.unwrap_err().contains("in its frame is not certain"));
+}
+
+#[test]
+fn a_frame_places_its_text_without_an_anchor_and_keeps_the_anchor_when_it_is_no_rectangle() {
+    let mut content = full();
+    content["vertical"] = json!({"kind": "center"});
+    let mut entities = framed(content, 0.0);
+    let anchored = entities.clone();
+    entities.remove(1);
+    let rows = text_rows(&design(entities.clone()));
+    assert_eq!(
+        rows[0]["geometry"]["placement"]["anchor"],
+        json!({"u": 1.0, "v": 6.0})
+    );
+    // One side is gone, or ends before its corner.
+    let broken = |mut entities: Vec<Value>, short: bool| {
+        let line = entities.last_mut().unwrap();
+        if short {
+            line["definition"]["value"]["value"]["end"]["v"] = json!(3.0);
+        } else {
+            line["definition"]["value"] = json!({"kind": "point", "value": {"u": 0.0, "v": 0.0}});
+        }
+        design(entities)
+    };
+    for short in [true, false] {
+        let design_with = broken(anchored.clone(), short);
+        let rows = text_rows(&design_with);
+        assert_eq!(
+            rows[0]["geometry"]["placement"]["anchor"],
+            json!({"u": 1.0, "v": 2.0})
+        );
+        let refused = whole(&design_with).unwrap_err();
+        assert!(refused.contains("its frame is not read"), "{refused}");
+        let reason = left_out(&broken(entities.clone(), short));
+        assert_eq!(
+            reason,
+            "stands in a frame that is not read as a rectangle along it"
+        );
+    }
+}
+
+#[test]
+fn a_framed_text_that_states_no_alignment_stays_at_its_anchor() {
+    let mut entities = framed(full(), 0.0);
+    // The anchor is no corner here.
+    entities[1]["definition"]["value"]["value"]["u"] = json!(4.0);
+    let design = design(entities);
+    let rows = text_rows(&design);
+    let anchor = &rows[0]["geometry"]["placement"]["anchor"];
+    assert_eq!(anchor, &json!({"u": 4.0, "v": 2.0}));
+    assert!(whole(&design).is_ok());
+}
+
+#[test]
+fn several_lines_in_a_frame_are_placed_with_a_note() {
+    let mut content = full();
+    content["content"] = json!("A\nb");
+    content["vertical"] = json!({"kind": "center"});
+    let design = design(framed(content, 0.0));
+    assert_eq!(text_rows(&design).len(), 1);
+    let refused = whole(&design).unwrap_err();
+    assert!(
+        refused.contains("its lines can sit differently"),
+        "{refused}"
+    );
+}
+
 #[test]
 fn a_missing_field_is_named_and_nothing_is_guessed() {
     for (key, reason) in [

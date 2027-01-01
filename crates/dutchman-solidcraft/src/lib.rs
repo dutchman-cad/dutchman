@@ -709,7 +709,7 @@ impl SolidCraftWriter {
                 &mut history_report,
                 self.resolved_version(),
                 self.sketches,
-                report.losses(),
+                &report.history_losses(),
                 self.plan_deadline,
                 &|| self.compares_copies(),
             )
@@ -931,6 +931,7 @@ impl SolidCraftWriter {
                     |_, _, _, _| Ok(history::infer::Fit::Unknown),
                     |_, _, _| Ok(history::infer::Fit::Unknown),
                     |_, _| Err(why.clone()),
+                    |_| None,
                 );
             }
         }
@@ -945,6 +946,7 @@ impl SolidCraftWriter {
         model: &Model,
         mapping: &mut history::Mapping,
         step: &str,
+        stored: &DesignStates<'_>,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<(), Error> {
         let remaining = self.timeout;
@@ -1254,6 +1256,7 @@ impl SolidCraftWriter {
                 let results = counted.run(&design, &script, remaining, "emboss face")?;
                 history::picked_name(&results)
             },
+            |feature| history::stored_result(stored, model, feature),
         );
         if let Ok(history) = &mapping.result {
             keep_listed_references(&history.features, &mut mapping.references, &listed);
@@ -2363,19 +2366,50 @@ impl SolidCraftWriter {
         evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
     ) -> Result<Check, Error> {
         let mut compared = Compared::default();
+        // What `partial_prefix` may cut, kept while an offset cylinder still needs confirming.
+        let before = mapping
+            .result
+            .as_ref()
+            .is_ok_and(|history| history.first_offset_cylinder(&Default::default()).is_some())
+            .then(|| mapping.clone());
+        let mut notes = Report::default();
         let mut check = self.partial_prefix(
             model,
             mapping,
             step,
             why,
-            report,
+            &mut notes,
             progress,
             evaluator,
             &mut compared,
         )?;
-        // Each cut takes at least that thread, so this ends.
+        let unconfirmed = before.and_then(|before| {
+            let history = before.result.as_ref().ok()?;
+            let (row, why) = history.first_offset_cylinder(&compared.confirmed)?;
+            Some((before, row, why))
+        });
+        if let Some((before, row, why)) = unconfirmed {
+            // The history stops before it, as before such offsets were written, and the
+            // steps before it are compared on their own.
+            *mapping = before;
+            history::shorten(mapping, row, why);
+            compared = Compared::default();
+            notes = Report::default();
+            check = self.partial_prefix(
+                model,
+                mapping,
+                step,
+                None,
+                &mut notes,
+                progress,
+                evaluator,
+                &mut compared,
+            )?;
+        }
+        // Each cut takes at least that step, so this ends.
         while matches!(check, Check::Partial(_))
-            && unconfirmed_resize_stop(mapping, &compared.confirmed)
+            && (unconfirmed_offset_stop(mapping, &compared.confirmed)
+                || unconfirmed_resize_stop(mapping, &compared.confirmed))
         {
             compared = Compared::default();
             check = self.partial_prefix(
@@ -2383,12 +2417,13 @@ impl SolidCraftWriter {
                 mapping,
                 step,
                 None,
-                report,
+                &mut notes,
                 progress,
                 evaluator,
                 &mut compared,
             )?;
         }
+        report.append(notes);
         let Check::Partial(message) = check else {
             return Ok(check);
         };
@@ -2440,12 +2475,55 @@ impl SolidCraftWriter {
         }))
     }
 
+    /// [`Self::partial_prefix_once`], keeping what the history held before a chamfer could take
+    /// its side from its stored state. Where the cut falls on such a chamfer or before it, the
+    /// history instead stops at the chamfer, as it did when that side was unknown, and is
+    /// checked again.
+    #[allow(clippy::too_many_arguments)]
+    fn partial_prefix(
+        &self,
+        model: &Model,
+        mapping: &mut history::Mapping,
+        step: &str,
+        why: Option<String>,
+        report: &mut Report,
+        progress: Option<&dutchman_core::Progress<'_>>,
+        evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
+        compared: &mut Compared,
+    ) -> Result<Check, Error> {
+        let before = mapping
+            .result
+            .as_ref()
+            .ok()
+            .and_then(|history| {
+                let stored = history.stored_side.clone()?;
+                history.keeps(stored.0).then_some(stored)
+            })
+            .map(|stored| (stored, mapping.clone()));
+        let mut notes = Report::default();
+        let check = self.partial_prefix_once(
+            model, mapping, step, why, &mut notes, progress, evaluator, compared,
+        )?;
+        if let Some(((row, reason), before)) = before {
+            if !mapping.result.as_ref().is_ok_and(|kept| kept.keeps(row)) {
+                *mapping = before;
+                history::shorten(mapping, row, reason);
+                *compared = Compared::default();
+                return self.partial_prefix_once(
+                    model, mapping, step, None, report, progress, evaluator, compared,
+                );
+            }
+        }
+        report.append(notes);
+        Ok(check)
+    }
+
     /// [`Self::partial`]'s check. `compared` takes the source rows whose bodies were measured
     /// against the source's: each step that matches the state stored after it, and all kept ones
     /// when every body they make matches the ones stored at that point. Replaying successfully
     /// cannot establish that a differing body is correct.
     #[allow(clippy::too_many_arguments)]
-    fn partial_prefix(
+    fn partial_prefix_once(
         &self,
         model: &Model,
         mapping: &mut history::Mapping,
@@ -3849,7 +3927,7 @@ impl SolidCraftWriter {
                 mapping.result = Err(why);
             }
         }
-        self.prove_blends(model, &mut mapping, step, progress)?;
+        self.prove_blends(model, &mut mapping, step, host.stored, progress)?;
         let Ok(history) = &mapping.result else {
             return Ok(None);
         };
@@ -4239,7 +4317,7 @@ impl SolidCraftWriter {
                     mapping.result = Err(why);
                 }
             }
-            self.prove_blends(model, &mut mapping, step, progress)?;
+            self.prove_blends(model, &mut mapping, step, host.stored, progress)?;
             // After the proofs, which replay the steps past the end too.
             if part {
                 mapping.switch_off_past_end();
@@ -5532,6 +5610,24 @@ fn keep_listed_references(features: &[Value], references: &mut history::History,
     }
 }
 
+/// Cuts the history before its first offset of whole cylinders that `confirmed` lacks. False
+/// when it has none.
+fn unconfirmed_offset_stop(
+    mapping: &mut history::Mapping,
+    confirmed: &std::collections::BTreeSet<usize>,
+) -> bool {
+    let stop = mapping
+        .result
+        .as_ref()
+        .ok()
+        .and_then(|history| history.first_offset_cylinder(confirmed));
+    let Some((row, why)) = stop else {
+        return false;
+    };
+    history::shorten(mapping, row, why);
+    true
+}
+
 /// Cuts the history before its first thread that resized a face only its input state gives.
 /// False when it has none.
 ///
@@ -6703,7 +6799,7 @@ impl SolidCraftWriter {
                 model,
                 &step,
                 &stored,
-                report.losses(),
+                &report.history_losses(),
                 false,
                 progress,
                 final_evaluator.as_ref(),
@@ -7263,6 +7359,7 @@ fn map_unreplayed(model: &Model, report: &mut Report) -> history::Mapping {
         |_, _, _, _| Ok(history::infer::Fit::Unknown),
         |_, _, _| Ok(history::infer::Fit::Unknown),
         |_, _| Err("only a SolidCraft design is replayed to name it".to_owned()),
+        |_| None,
     );
     mapping.withdraw_notes(report);
     for feature in &mut mapping.features {
