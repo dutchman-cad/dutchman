@@ -11007,7 +11007,7 @@ mod replace_screenshots {
         );
         let input = PathBuf::from("/home/you/Documents/bracket.step");
         let output = folder.join("bracket.sc");
-        let report = json!({
+        let report = serde_json::json!({
             "ok": true, "mode": "import", "losses": [],
             "input": {"path": input, "format": "step"},
             "output": {"path": output}
