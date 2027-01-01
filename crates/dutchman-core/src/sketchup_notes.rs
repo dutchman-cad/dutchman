@@ -101,7 +101,7 @@ pub const EMPTY: &str =
     "This SketchUp file has no faces or lines, so there is nothing to convert. Draw something in SketchUp, save the file, and convert it again.";
 /// The file holds something, but no face, line, or component left to place.
 pub const NO_FACES: &str =
-    "This SketchUp file has no faces or lines to convert. In SketchUp, add faces or lines to the model, save the file, and convert it again.";
+    "This SketchUp file has no faces or lines to convert. Add faces or lines to the model in SketchUp, save the file, and convert it again.";
 /// The file holds no face, and only edges that no sketch can state.
 pub const ONLY_EDGES: &str =
     "This SketchUp file has no faces to convert, and its edges have no length or no usable end. In SketchUp, draw them again, save the file, and convert it again.";

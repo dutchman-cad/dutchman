@@ -80,7 +80,7 @@ appearance scope not resolved
 This SketchUp file could not be read. Open it in SketchUp, save it again, and convert the new copy.
 This SketchUp file is not converted, as part of the design would be missing. Save it from a newer SketchUp and convert that copy.
 This SketchUp file has no faces or lines, so there is nothing to convert. Draw something in SketchUp, save the file, and convert it again.
-This SketchUp file has no faces or lines to convert. In SketchUp, add faces or lines to the model, save the file, and convert it again.
+This SketchUp file has no faces or lines to convert. Add faces or lines to the model in SketchUp, save the file, and convert it again.
 This SketchUp file has no faces to convert, and its edges have no length or no usable end. In SketchUp, draw them again, save the file, and convert it again.
 This SketchUp file has no faces or lines to convert, only components placed nowhere. In SketchUp, place the components in the model, save the file, and convert it again.
 This SketchUp file has no faces to convert, only edges with no length or no usable end, and components placed nowhere. In SketchUp, draw the edges again or place the components in the model, save the file, and convert it again.

@@ -332,7 +332,7 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
     ),
     coded(
         "sketchup/history-left-out",
-        "Some parts have no sketches and extrusions, because they aren't solid or aren't outlines pushed in one direction; their shape is complete, so there is nothing to do.",
+        "Some parts have no sketches and extrusions. Only solids that are an outline pushed in one direction get them; the shape is complete, so there is nothing to do.",
         Shown::Yes,
     ),
     coded(

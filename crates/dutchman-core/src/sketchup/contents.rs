@@ -34,7 +34,7 @@ pub(super) fn report(document: &Document, report: &mut Report) {
             "contents",
             DRAWN_NOT_WRITTEN,
             format!(
-                "drawn in the file and not in the converted design, counted once per component and size: {}",
+                "drawn in the file and not in the converted design, counted once for each size of a component: {}",
                 drawn.join(", ")
             ),
         );
@@ -126,7 +126,7 @@ mod tests {
         };
         assert_eq!(
             said(&document, DRAWN_NOT_WRITTEN),
-            ["drawn in the file and not in the converted design, counted once per component and size: 2 texts, 1 guide, 1 section plane"]
+            ["drawn in the file and not in the converted design, counted once for each size of a component: 2 texts, 1 guide, 1 section plane"]
         );
         assert!(said(&Document::default(), DRAWN_NOT_WRITTEN).is_empty());
     }

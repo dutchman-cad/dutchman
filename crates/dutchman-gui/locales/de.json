@@ -472,7 +472,7 @@
     "text": "Linien, die SketchUp ausblendet, liegen in eigenen Skizzen mit „hidden“ im Namen und können sichtbar sein; blenden Sie diese Skizzen in SolidCraft aus oder löschen Sie sie, wenn Sie sie nicht brauchen."
   },
   "result.sketchup_history_left_out": {
-    "source": "Some parts have no sketches and extrusions, because they aren't solid or aren't outlines pushed in one direction; their shape is complete, so there is nothing to do.",
+    "source": "Some parts have no sketches and extrusions. Only solids that are an outline pushed in one direction get them; the shape is complete, so there is nothing to do.",
     "text": "Einige Bauteile haben keine Skizzen und Extrusionen, weil sie keine Volumenkörper sind oder nicht aus in eine Richtung gezogenen Umrissen bestehen; ihre Form ist vollständig, Sie müssen nichts tun."
   },
   "result.sketchup_history_worked_out": {
@@ -544,7 +544,7 @@
     "text": "Diese SketchUp-Datei hat keine Flächen oder Linien, daher gibt es nichts zu konvertieren. Zeichnen Sie etwas in SketchUp, speichern Sie die Datei und konvertieren Sie sie erneut."
   },
   "refusal.sketchup_no_faces": {
-    "source": "This SketchUp file has no faces or lines to convert. In SketchUp, add faces or lines to the model, save the file, and convert it again.",
+    "source": "This SketchUp file has no faces or lines to convert. Add faces or lines to the model in SketchUp, save the file, and convert it again.",
     "text": "Diese SketchUp-Datei hat keine Flächen oder Linien zum Konvertieren. Fügen Sie dem Modell in SketchUp Flächen oder Linien hinzu, speichern Sie die Datei und konvertieren Sie sie erneut."
   },
   "refusal.sketchup_only_edges": {
