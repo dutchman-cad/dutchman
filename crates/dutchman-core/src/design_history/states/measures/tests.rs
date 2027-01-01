@@ -874,7 +874,12 @@ fn a_design_past_the_limits_leaves_its_earliest_states_unmeasured() {
 #[test]
 fn adjacent_faces_of_one_surface_count_once() {
     let ir = design(|_, _| Vec::new());
-    assert_eq!(super::face_counts(&ir.geometry)[CUBE], (6, 6));
+    let counted = |records: &super::Topology| {
+        super::counted_faces(records)
+            .get(CUBE)
+            .and_then(super::FaceCount::read)
+    };
+    assert_eq!(counted(&ir.geometry), Some((6, 6)));
     // Put another face on the first one's plane: where the two meet at an edge they are pieces
     // of one surface, as a Split Face leaves them.
     let shared = ir.geometry.faces[0].surface.clone();
@@ -897,14 +902,45 @@ fn adjacent_faces_of_one_surface_count_once() {
     let on = |at: usize| {
         let mut records = ir.geometry.clone();
         records.faces[at].surface = shared.clone();
-        super::face_counts(&records)[CUBE]
+        counted(&records).unwrap()
     };
     assert_eq!(on((1..6).find(|at| meets(*at)).unwrap()), (5, 6));
     // The opposite face shares no edge with it, so it stays a face of its own.
     assert_eq!(on((1..6).find(|at| !meets(*at)).unwrap()), (6, 6));
     let mut unread = ir.geometry.clone();
     unread.surfaces.retain(|surface| surface.id != shared);
-    assert!(super::face_counts(&unread).is_empty());
+    assert_eq!(counted(&unread), None);
+    assert_eq!(super::counted_faces(&unread)[CUBE].kinds, None);
+}
+
+#[test]
+fn the_faces_of_a_body_are_counted_by_kind_with_a_free_form_one() {
+    let mut ir = design(|_, _| Vec::new());
+    let kinds = |records: &super::Topology| super::counted_faces(records)[CUBE];
+    let flat = super::FaceKinds {
+        planes: 6,
+        ..Default::default()
+    };
+    assert_eq!(kinds(&ir.geometry).kinds, Some(flat));
+    let free: cadmpeg_ir::geometry::SurfaceGeometry = serde_json::from_value(json!({
+        "kind": "solved", "value": {"kind": "nurbs", "u_degree": 1, "v_degree": 1,
+            "u_knots": [0.0, 0.0, 1.0, 1.0], "v_knots": [0.0, 0.0, 1.0, 1.0],
+            "normal_reversed": false, "u_periodic": false, "v_periodic": false,
+            "poles": {"kind": "polynomial", "rows": [
+                [{"x": 0.0, "y": 0.0, "z": 0.0}, {"x": 0.0, "y": 10.0, "z": 0.0}],
+                [{"x": 10.0, "y": 0.0, "z": 0.0}, {"x": 10.0, "y": 10.0, "z": 0.1}]]}}
+    }))
+    .unwrap();
+    let on = ir.geometry.faces[0].surface.clone();
+    let mut surfaces = ir.geometry.surfaces.iter_mut();
+    surfaces.find(|row| row.id == on).unwrap().geometry = free;
+    let count = kinds(&ir.geometry);
+    let mixed = super::FaceKinds {
+        planes: 5,
+        others: 1,
+        ..Default::default()
+    };
+    assert_eq!((count.kinds, count.read()), (Some(mixed), None));
 }
 
 /// Fails when a new pin words a loss about the states in a way that isn't understood here, or has

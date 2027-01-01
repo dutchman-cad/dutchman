@@ -65,6 +65,17 @@ pub struct StoredBox {
     pub inner: Option<Corners>,
 }
 
+/// How many faces of a body lie on each kind of surface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FaceKinds {
+    pub planes: u64,
+    pub cylinders: u64,
+    pub cones: u64,
+    pub spheres: u64,
+    /// Free-form faces, and those of any other kind.
+    pub others: u64,
+}
+
 /// A solid or sheet body of a stored state. A measure that isn't known is `None`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeasuredBody {
@@ -74,6 +85,9 @@ pub struct MeasuredBody {
     /// The number of its faces with adjacent pieces of one surface counted once, and as stored.
     /// Known only for a body with nothing but planes, cylinders, cones and spheres.
     pub faces: Option<(u64, u64)>,
+    /// Its faces by kind, also for a body with free-form faces. Known only when every surface is
+    /// read and no two adjacent faces are pieces of one plane, cylinder, cone or sphere.
+    pub kinds: Option<FaceKinds>,
     /// The volume of a solid and the error stated for it, in cubic millimeters.
     pub volume: Option<(f64, f64)>,
     /// The center of mass of a solid and the error stated for it, in millimeters.
@@ -1078,7 +1092,7 @@ fn state_document(ir: &CadIr, records: Topology) -> CadIr {
 
 /// The measures of every body of `records`; each is unknown when cadmpeg can't make the pass.
 fn measure(ir: &CadIr, records: Topology) -> Vec<MeasuredBody> {
-    let faces = face_counts(&records);
+    let faces = counted_faces(&records);
     let whole = fully_stated(&records);
     let mut pieces: BTreeMap<String, usize> = BTreeMap::new();
     for region in &records.regions {
@@ -1099,7 +1113,11 @@ fn measure(ir: &CadIr, records: Topology) -> Vec<MeasuredBody> {
             MeasuredBody {
                 id: id.to_owned(),
                 bounds: row.bounds,
-                faces: faces.get(id).copied().filter(|_| known),
+                faces: faces.get(id).and_then(FaceCount::read).filter(|_| known),
+                kinds: faces
+                    .get(id)
+                    .filter(|count| known && count.joined == count.stored)
+                    .and_then(|count| count.kinds),
                 volume: row.volume.filter(|_| solid),
                 centroid: row.centroid.filter(|_| solid),
                 volume_computing: row.volume_computing,
@@ -1322,15 +1340,20 @@ fn near(a: [f64; 3], b: [f64; 3]) -> bool {
 }
 
 impl Carrier {
-    /// `None` for a free-form or other surface, whose pieces SolidCraft counts in its own way.
-    pub(super) fn of(geometry: &SolvedSurfaceGeometry) -> Option<Self> {
-        if !matches!(
+    /// Whether `geometry` is of one of these kinds.
+    fn holds(geometry: &SolvedSurfaceGeometry) -> bool {
+        matches!(
             geometry,
             SolvedSurfaceGeometry::Plane(_)
                 | SolvedSurfaceGeometry::Cylinder(_)
                 | SolvedSurfaceGeometry::Cone(_)
                 | SolvedSurfaceGeometry::Sphere(_)
-        ) {
+        )
+    }
+
+    /// `None` for a free-form or other surface, whose pieces SolidCraft counts in its own way.
+    pub(super) fn of(geometry: &SolvedSurfaceGeometry) -> Option<Self> {
+        if !Self::holds(geometry) {
             return None;
         }
         let row = serde_json::to_value(geometry).ok()?;
@@ -1411,9 +1434,27 @@ impl Carrier {
     }
 }
 
-/// Each body's face count, with adjacent faces of one surface counted once, and as stored. A
-/// body with any surface [`Carrier::of`] doesn't read has none.
-fn face_counts(records: &Topology) -> BTreeMap<String, (u64, u64)> {
+/// The faces of one body.
+#[derive(Clone, Copy, Debug)]
+struct FaceCount {
+    /// With adjacent faces of one surface counted once.
+    joined: u64,
+    stored: u64,
+    /// As stored. `None` when a surface is missing or can't be read.
+    kinds: Option<FaceKinds>,
+}
+
+impl FaceCount {
+    /// Both counts, for a body with no surface but planes, cylinders, cones and spheres.
+    fn read(&self) -> Option<(u64, u64)> {
+        self.kinds
+            .filter(|kinds| kinds.others == 0)
+            .map(|_| (self.joined, self.stored))
+    }
+}
+
+/// Counts the faces of each body.
+fn counted_faces(records: &Topology) -> BTreeMap<String, FaceCount> {
     let regions: BTreeMap<&str, &str> = records
         .regions
         .iter()
@@ -1429,15 +1470,16 @@ fn face_counts(records: &Topology) -> BTreeMap<String, (u64, u64)> {
         .iter()
         .filter_map(|surface| Some((surface.id.as_str(), surface.geometry.solved()?)))
         .collect();
-    let rows: Vec<(&str, Option<Carrier>)> = records
+    // The body, the surface when `Carrier` holds its kind, and whether it is of another kind.
+    let rows: Vec<(&str, Option<Carrier>, bool)> = records
         .faces
         .iter()
         .map(|face| {
+            let geometry = surfaces.get(face.surface.as_str());
             (
                 shells.get(face.shell.as_str()).copied().unwrap_or(""),
-                surfaces
-                    .get(face.surface.as_str())
-                    .and_then(|geometry| Carrier::of(geometry)),
+                geometry.and_then(|geometry| Carrier::of(geometry)),
+                geometry.is_some_and(|geometry| !Carrier::holds(geometry)),
             )
         })
         .collect();
@@ -1475,7 +1517,7 @@ fn face_counts(records: &Topology) -> BTreeMap<String, (u64, u64)> {
         for pair in slots.windows(2) {
             let [a, b] = pair else { continue };
             let one = match (rows.get(*a), rows.get(*b)) {
-                (Some((body, Some(first))), Some((other, Some(second)))) => {
+                (Some((body, Some(first), _)), Some((other, Some(second), _))) => {
                     body == other && first.same(second)
                 }
                 _ => false,
@@ -1489,19 +1531,30 @@ fn face_counts(records: &Topology) -> BTreeMap<String, (u64, u64)> {
             }
         }
     }
-    let mut counts: BTreeMap<String, (u64, u64)> = BTreeMap::new();
-    let mut unread: BTreeSet<&str> = BTreeSet::new();
-    for (slot, (body, carrier)) in rows.iter().enumerate() {
-        if carrier.is_none() {
-            unread.insert(*body);
-        }
-        let count = counts.entry((*body).to_owned()).or_default();
-        count.1 = count.1.saturating_add(1);
+    let mut counts: BTreeMap<String, FaceCount> = BTreeMap::new();
+    for (slot, (body, carrier, other)) in rows.iter().enumerate() {
+        let count = counts.entry((*body).to_owned()).or_insert(FaceCount {
+            joined: 0,
+            stored: 0,
+            kinds: Some(FaceKinds::default()),
+        });
+        count.stored = count.stored.saturating_add(1);
         if parent.get(slot) == Some(&slot) {
-            count.0 = count.0.saturating_add(1);
+            count.joined = count.joined.saturating_add(1);
         }
+        count.kinds = count.kinds.and_then(|mut kinds| {
+            let kind = match carrier {
+                Some(Carrier::Plane(..)) => &mut kinds.planes,
+                Some(Carrier::Cylinder(..)) => &mut kinds.cylinders,
+                Some(Carrier::Cone(..)) => &mut kinds.cones,
+                Some(Carrier::Sphere(..)) => &mut kinds.spheres,
+                None if *other => &mut kinds.others,
+                None => return None,
+            };
+            *kind = kind.saturating_add(1);
+            Some(kinds)
+        });
     }
-    counts.retain(|body, _| !unread.contains(body.as_str()));
     counts
 }
 

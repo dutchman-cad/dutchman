@@ -405,6 +405,7 @@ mod tests {
                 inner: Some(cube),
             }),
             faces: Some((6, 7)),
+            kinds: None,
             volume: Some((1000.0, 1e-3)),
             centroid: Some(([5.0; 3], 1e-6)),
             pieces: 1,

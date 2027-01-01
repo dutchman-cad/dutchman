@@ -3927,7 +3927,12 @@ impl history::infer::Host for Measuring<'_, '_> {
             let design = writer
                 .history_design(model, &prefix, step, Live::History, false)
                 .map_err(|why| format!("the history up to it could not be written: {why}"))?;
-            verify::states::shows(cli.as_ref(), writer.timeout, &design, &stored, every_face)
+            let (cli, time) = (cli.as_ref(), writer.timeout);
+            if every_face {
+                verify::states::shows_copies(cli, time, &design, &stored)
+            } else {
+                verify::states::shows(cli, time, &design, &stored, false)
+            }
         })
     }
 

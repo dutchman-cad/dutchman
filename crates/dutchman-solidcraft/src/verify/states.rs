@@ -3,7 +3,7 @@
 //! What either side doesn't say is unknown. It never counts as a match, nor as a difference.
 use super::*;
 use dutchman_core::design_history::states::measures::{
-    Corners, MeasuredBody, StoredBox, StoredStep,
+    Corners, FaceKinds, MeasuredBody, StoredBox, StoredStep,
 };
 
 /// The most bodies of a step to pair up; a step with more is unknown.
@@ -16,6 +16,9 @@ pub(crate) struct Replayed {
     /// The faces, with pieces of one surface counted once. `None` for a body with free-form or
     /// mesh faces, whose pieces SolidCraft and the source cut in their own ways.
     pub(crate) faces: Option<u64>,
+    /// The faces by kind, with pieces of one surface counted once, also for a body with free-form
+    /// ones.
+    pub(crate) kinds: Option<FaceKinds>,
     pub(crate) volume: f64,
     pub(crate) area: Option<f64>,
     pub(crate) centroid: Option<[f64; 3]>,
@@ -181,12 +184,32 @@ pub(super) fn read(eval: &Eval) -> Option<Vec<Replayed>> {
             Some(Replayed {
                 bounds: body.bounds?,
                 faces: body.faces.filter(|_| !own_way),
+                kinds: row.get("face_types").and_then(face_kinds),
                 volume: body.volume,
                 area: body.area,
                 centroid: super::evidence::vector(row.get("center_of_mass")),
             })
         })
         .collect()
+}
+
+/// The faces SolidCraft counts in `face_types`. `None` for a body with mesh faces, or when a count
+/// is no number.
+fn face_kinds(face_types: &Value) -> Option<FaceKinds> {
+    let mut kinds = FaceKinds::default();
+    for (kind, count) in face_types.as_object()? {
+        let count = count.as_u64()?;
+        let held = match kind.as_str() {
+            "plane" => &mut kinds.planes,
+            "cylinder" => &mut kinds.cylinders,
+            "cone" => &mut kinds.cones,
+            "sphere" => &mut kinds.spheres,
+            "mesh" if count > 0 => return None,
+            _ => &mut kinds.others,
+        };
+        *held = held.checked_add(count)?;
+    }
+    Some(kinds)
 }
 
 /// The bodies of `design` as SolidCraft replays it; `None` when it can't say.
@@ -224,6 +247,80 @@ pub(crate) fn shows(
     stored: &StoredStep,
     every_face: bool,
 ) -> Result<(), String> {
+    let replayed = same_bodies(cli, timeout, design, stored)?;
+    if every_face && !proves_holes(stored, &replayed) {
+        return Err(FACES_UNKNOWN.to_owned());
+    }
+    Ok(())
+}
+
+const FACES_UNKNOWN: &str =
+    "the number of faces of a body is not known there, so a small difference would not show";
+
+/// As [`shows`] with every face, for a step that repeats earlier ones, in a design whose stored
+/// shapes show that neither those steps nor this one made or took away a free-form face.
+///
+/// The number of faces of a body that has free-form ones from before can't be compared, because
+/// SolidCraft and the source may cut those in their own ways. What a repeated step does beyond the
+/// source's copies still shows: its faces are planes, cylinders, cones, and spheres, and the
+/// number of each has to be the same on both sides. The free-form ones are counted apart, and
+/// their number has to be the same too, so that no face of a hole hides among them.
+pub(crate) fn shows_copies(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    design: &[u8],
+    stored: &StoredStep,
+) -> Result<(), String> {
+    let replayed = same_bodies(cli, timeout, design, stored)?;
+    if proves_holes(stored, &replayed) || paired(stored, &replayed, same_kinds) {
+        return Ok(());
+    }
+    let total = |bodies: Vec<Option<FaceKinds>>| -> Option<FaceKinds> {
+        bodies
+            .into_iter()
+            .try_fold(FaceKinds::default(), |sum, kinds| {
+                let kinds = kinds?;
+                Some(FaceKinds {
+                    planes: sum.planes.checked_add(kinds.planes)?,
+                    cylinders: sum.cylinders.checked_add(kinds.cylinders)?,
+                    cones: sum.cones.checked_add(kinds.cones)?,
+                    spheres: sum.spheres.checked_add(kinds.spheres)?,
+                    others: sum.others.checked_add(kinds.others)?,
+                })
+            })
+    };
+    let want = total(stored.bodies.iter().map(|body| body.kinds).collect());
+    let got = total(replayed.iter().map(|body| body.kinds).collect());
+    let (Some(want), Some(got)) = (want, got) else {
+        return Err(FACES_UNKNOWN.to_owned());
+    };
+    let counts = |kinds: FaceKinds| {
+        format!(
+            "planes: {}, cylinders: {}, cones: {}, spheres: {}, others: {}",
+            kinds.planes, kinds.cylinders, kinds.cones, kinds.spheres, kinds.others
+        )
+    };
+    Err(format!(
+        "the faces of a body are not of the same kinds there: the replay has {}, and the design \
+         stores {}",
+        counts(got),
+        counts(want)
+    ))
+}
+
+/// Whether both bodies have as many faces of each kind, all of them known.
+fn same_kinds(want: &MeasuredBody, got: &Replayed) -> bool {
+    want.kinds.is_some() && want.kinds == got.kinds
+}
+
+/// The bodies of the replay of `design`, when they are the bodies `stored` as [`shows`] compares
+/// them, apart from face counts that are not known.
+fn same_bodies(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    design: &[u8],
+    stored: &StoredStep,
+) -> Result<Vec<Replayed>, String> {
     let eval = match evaluate(cli, timeout, "prefix", design) {
         Ok(Evaluation::Done(eval)) => eval,
         Ok(Evaluation::Failed(why)) | Err(why) => {
@@ -236,16 +333,7 @@ pub(crate) fn shows(
     }
     let replayed = read(&eval).ok_or("SolidCraft could not measure every body there")?;
     match compare(stored, &replayed) {
-        Agreement::Matches { shape: true } if closely(stored, &replayed) => {
-            if every_face && !proves_holes(stored, &replayed) {
-                return Err(
-                    "the number of faces of a body is not known there, so a small difference \
-                     would not show"
-                        .to_owned(),
-                );
-            }
-            Ok(())
-        }
+        Agreement::Matches { shape: true } if closely(stored, &replayed) => Ok(replayed),
         Agreement::Matches { shape: true } => {
             Err("the boxes of the bodies agree only roughly there".to_owned())
         }
@@ -269,6 +357,15 @@ pub(crate) fn shows(
 /// Whether each stored body has a replayed one of its own with the same shape in the same box,
 /// both boxes of the stored one within the allowance for a position.
 fn closely(stored: &StoredStep, replayed: &[Replayed]) -> bool {
+    paired(stored, replayed, |_, _| true)
+}
+
+/// As [`closely`], with a replayed body for each that is also the `same` in another way.
+fn paired(
+    stored: &StoredStep,
+    replayed: &[Replayed],
+    same: impl Fn(&MeasuredBody, &Replayed) -> bool,
+) -> bool {
     let same_box = |want: &MeasuredBody, got: &Replayed| {
         let allowed = position_allowance(diagonal(got.bounds));
         want.bounds.as_ref().is_some_and(|bounds| {
@@ -279,7 +376,10 @@ fn closely(stored: &StoredStep, replayed: &[Replayed]) -> bool {
     let mut free: Vec<&Replayed> = replayed.iter().collect();
     stored.bodies.iter().all(|want| {
         let found = free.iter().position(|got| {
-            conflict(want, got).is_none() && same_shape(want, got) && same_box(want, got)
+            conflict(want, got).is_none()
+                && same_shape(want, got)
+                && same_box(want, got)
+                && same(want, got)
         });
         found.map(|index| free.swap_remove(index)).is_some()
     })
@@ -702,6 +802,7 @@ fn together(bodies: &[&MeasuredBody]) -> Option<MeasuredBody> {
             inner: Some((low, high)),
         }),
         faces: None,
+        kinds: None,
         volume: Some((volume, volume_error)),
         centroid: Some((center, center_error)),
         volume_computing,
@@ -925,6 +1026,7 @@ mod tests {
         stored.bodies[0].faces = None;
         let time = Duration::from_secs(1);
         assert_eq!(shows(&same, time, b"design", &stored, false), Ok(()));
+        assert!(shows_copies(&same, time, b"design", &stored).is_err());
         // No answer, and a step that fails, with its name.
         refused(
             &Answer(Err("timed out".into())),
@@ -933,6 +1035,85 @@ mod tests {
         );
         let failed = serde_json::json!([{"name": "Fillet 2", "error": "no such edge"}]);
         refused(&answer(vec![cube(1000.0)], failed), |_| {}, "Fillet 2");
+    }
+
+    #[test]
+    fn copies_beside_free_form_faces_are_shown_by_the_kinds_of_the_others() {
+        // A body with two free-form faces, before or after a small extra hole.
+        let shown = |kinds: Value, want: Option<FaceKinds>| {
+            let row = serde_json::json!({"volume_mm3": 1000.0, "faces": 9, "face_types": kinds,
+                "center_of_mass": [5, 5, 5], "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}});
+            let cli = Answer(Ok(serde_json::json!({"bodies": [row], "timeline": []})));
+            let mut body = cube_at(0.0).0;
+            body.faces = None;
+            body.kinds = want;
+            let stored = StoredStep {
+                bodies: vec![body],
+                counted: true,
+                complete: true,
+                may_be_short: false,
+            };
+            let time = Duration::from_secs(1);
+            // The count of all faces never shows such a body.
+            let all = shows(&cli, time, b"design", &stored, true).unwrap_err();
+            assert!(all.contains("number of faces"), "{all}");
+            shows_copies(&cli, time, b"design", &stored)
+        };
+        let want = FaceKinds {
+            planes: 6,
+            cylinders: 1,
+            others: 2,
+            ..FaceKinds::default()
+        };
+        let same = serde_json::json!({"plane": 6, "cylinder": 1, "other": 1, "torus": 1});
+        assert_eq!(shown(same.clone(), Some(want)), Ok(()));
+        let refused = |kinds: Value, want: Option<FaceKinds>, part: &str| {
+            let why = shown(kinds, want).unwrap_err();
+            assert!(why.contains(part), "{why}");
+        };
+        // The wall of a hole, also where a free-form face less makes the total the same.
+        for other in [2, 1] {
+            let holed = serde_json::json!({"plane": 6, "cylinder": 2, "other": other});
+            refused(holed, Some(want), "not of the same kinds");
+        }
+        // A wall that is free-form itself.
+        let free = serde_json::json!({"plane": 6, "cylinder": 1, "other": 3});
+        refused(
+            free,
+            Some(want),
+            "the replay has planes: 6, cylinders: 1, cones: 0, spheres: 0, others: 3",
+        );
+        // Kinds either side doesn't say, or a mesh, show nothing.
+        refused(same, None, "number of faces");
+        refused(Value::Null, Some(want), "number of faces");
+        let mesh = serde_json::json!({"plane": 6, "cylinder": 1, "other": 2, "mesh": 1});
+        refused(mesh, Some(want), "number of faces");
+    }
+
+    #[test]
+    fn kinds_of_faces_are_compared_body_by_body() {
+        let kinds = |planes: u64, others: u64| {
+            Some(FaceKinds {
+                planes,
+                others,
+                ..FaceKinds::default()
+            })
+        };
+        let (mut first, mut one) = cube_at(0.0);
+        let (mut second, mut two) = cube_at(50.0);
+        (first.faces, second.faces, one.faces, two.faces) = (None, None, None, None);
+        (first.kinds, second.kinds) = (kinds(6, 1), kinds(7, 1));
+        let stored = StoredStep {
+            bodies: vec![first, second],
+            counted: true,
+            complete: true,
+            may_be_short: false,
+        };
+        (one.kinds, two.kinds) = (kinds(6, 1), kinds(7, 1));
+        assert!(paired(&stored, &[two, one], same_kinds));
+        // As many in all, but each body has the other's.
+        (one.kinds, two.kinds) = (kinds(7, 1), kinds(6, 1));
+        assert!(!paired(&stored, &[one, two], same_kinds));
     }
 
     const PLACE: Agreement = Agreement::Matches { shape: false };
@@ -986,6 +1167,7 @@ mod tests {
                     inner: Some(bounds),
                 }),
                 faces: Some((6, 6)),
+                kinds: None,
                 volume: Some((1000.0, 0.001)),
                 centroid: Some(([x + 5.0, 5.0, 5.0], 1e-6)),
                 pieces: 1,
@@ -994,6 +1176,7 @@ mod tests {
             Replayed {
                 bounds,
                 faces: Some(6),
+                kinds: None,
                 volume: 1000.0,
                 area: Some(600.0),
                 centroid: Some([x + 5.0, 5.0, 5.0]),
@@ -1054,6 +1237,7 @@ mod tests {
             id: "synthetic:body#unmeasured".to_owned(),
             bounds: None,
             faces: None,
+            kinds: None,
             volume: None,
             centroid: None,
             pieces: 1,
@@ -1177,6 +1361,7 @@ mod tests {
         let joined = Replayed {
             bounds: ([0.0; 3], [60.0, 10.0, 10.0]),
             faces: Some(12),
+            kinds: None,
             volume: 2000.0,
             area: Some(1200.0),
             centroid: Some([30.0, 5.0, 5.0]),
@@ -1240,6 +1425,7 @@ mod tests {
         let joined = Replayed {
             bounds: ([0.0; 3], [60.0, 10.0, 10.0]),
             faces: Some(12),
+            kinds: None,
             volume: 2000.0,
             area: Some(1200.0),
             centroid: Some([30.0, 5.0, 5.0]),
@@ -1290,6 +1476,7 @@ mod tests {
         let joined = Replayed {
             bounds: ([0.0; 3], [60.0, 10.0, 10.0]),
             faces: Some(12),
+            kinds: None,
             volume: 2000.0,
             area: Some(1200.0),
             centroid: Some([30.0, 5.0, 5.0]),
@@ -1474,6 +1661,7 @@ mod tests {
         let joined = Replayed {
             bounds: ([0.0; 3], [60.0, 10.0, 10.0]),
             faces: Some(12),
+            kinds: None,
             volume: 2000.0,
             area: Some(1200.0),
             centroid: Some([30.0, 5.0, 5.0]),

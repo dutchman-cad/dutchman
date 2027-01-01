@@ -722,8 +722,12 @@ shape has its copies too.
 Second, SolidCraft replays the history up to and including the pattern, since a repeated cut can
 do more at a copy's place than Fusion's copy did. Its bodies have to be the ones the design
 stores right after the pattern: as many, with the same boxes, volumes, centers of mass, and
-numbers of faces. As in the finished check, a very small difference in volume passes. The
-pattern is not kept when there is no SolidCraft to ask, when the replay
+numbers of faces. As in the finished check, a very small difference in volume passes. On a body
+with free-form faces from before, such as some chamfers of round edges, the number of planes, of
+cylinders, of cones, of spheres, and of all other faces each has to be the same: the first check
+shows that the copied steps made no free-form face, so a hole too many adds to one of the others.
+When these numbers differ, the message states both sides. The pattern is not kept when there is
+no SolidCraft to ask, when the replay
 fails (also at an earlier step, such as a fillet whose edges are only found later), when a stored
 body or its number of faces is not known exactly, or after four such replays, together with those
 for a [split by an assumed face](#split-body-history), while one history is mapped.
