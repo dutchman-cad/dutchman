@@ -11,7 +11,13 @@ use crate::json;
 pub use dutchman_dxf::Dimensions;
 
 /// Converts all selected pages, planning every filename and encoding before writing files.
-pub fn convert(input: &Path, output: &Path, page: Option<&str>, replace: bool) -> Value {
+pub fn convert(
+    input: &Path,
+    output: &Path,
+    page: Option<&str>,
+    dimensions: Dimensions,
+    replace: bool,
+) -> Value {
     match run(input, output, page, dimensions, replace, None) {
         Ok(value) => value,
         Err(error) => json::error(json::CONVERT, json::input(input), &error),
