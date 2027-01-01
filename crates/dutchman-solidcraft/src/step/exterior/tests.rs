@@ -142,27 +142,27 @@ fn the_cavities_keep_their_order_behind_the_exterior() {
     }
 }
 
-/// The shell of a hollow cube from 2 to 3, pressed to `height` along z, with one face turned over
+/// The shell of a hollow cube of 1 mm from `low` on, pressed to `height` along z, with one face turned over
 /// so that its volume can't be told.
-fn pressed(height: f64) -> Value {
-    fn press(value: &mut Value, height: f64) {
+fn pressed(low: f64, height: f64) -> Value {
+    fn press(value: &mut Value, low: f64, height: f64) {
         match value {
             Value::Object(fields) => {
                 for (key, child) in fields {
                     if key == "origin" || key == "position" {
                         let z = child["z"].as_f64().unwrap();
-                        child["z"] = json!((z - 2.0) * height + 2.0);
+                        child["z"] = json!((z - low) * height + low);
                     } else {
-                        press(child, height);
+                        press(child, low, height);
                     }
                 }
             }
-            Value::Array(rows) => rows.iter_mut().for_each(|row| press(row, height)),
+            Value::Array(rows) => rows.iter_mut().for_each(|row| press(row, low, height)),
             _ => {}
         }
     }
-    let mut rows = cube("pressed", 2.0, 1.0, true);
-    press(&mut rows, height);
+    let mut rows = cube("pressed", low, 1.0, true);
+    press(&mut rows, low, height);
     let upright: Vec<Value> = rows["curves"]
         .as_array()
         .unwrap()
@@ -198,13 +198,20 @@ fn a_gap_too_thin_to_measure_goes_behind_the_exterior() {
             .unwrap();
         !sides(ir, &shells).contains_key(gap)
     };
-    let thin = solid_of([pressed(5e-5), outer()]);
+    let thin = solid_of([pressed(2.0, 5e-5), outer()]);
     assert!(unmeasured(&thin));
     let ordered = first(&thin).unwrap();
     assert_eq!(order(&ordered), ["outer", "pressed"]);
     assert_eq!(answer(&ordered), Inside::Yes);
+    let behind = solid_of([outer(), pressed(2.0, 5e-5)]);
+    assert!(first(&behind).is_none());
+    assert_eq!(answer(&behind), Inside::Yes);
+    // Thin in one direction only, it can still lie outside the body.
+    let beside = solid_of([outer(), pressed(30.0, 5e-5)]);
+    assert!(unmeasured(&beside));
+    assert_eq!(answer(&beside), Inside::No);
     // A hollow that isn't thin stays where it was stored, and is reported.
-    let thick = solid_of([pressed(0.5), outer()]);
+    let thick = solid_of([pressed(2.0, 0.5), outer()]);
     assert!(unmeasured(&thick));
     assert!(first(&thick).is_none());
     assert_eq!(answer(&thick), Inside::No);
