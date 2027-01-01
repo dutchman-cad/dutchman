@@ -880,6 +880,10 @@ pub enum VersionGate {
     /// Several flat faces that one translation moves, as one Transform Face after another. New
     /// work, so it starts at the default target, inside the support window.
     FlatFaceMoves,
+    /// A sketch spline with its own knots, in a sketch that a loft runs through. SolidCraft had
+    /// them before the support window; as new work the gate starts at the default target. Older
+    /// targets keep the exact pieces, and the original geometry of the loft.
+    OwnKnotSpline,
 }
 
 impl VersionGate {
@@ -938,7 +942,8 @@ impl VersionGate {
             | Self::FlangeSetback
             | Self::SketchCircleDistance
             | Self::MiteredFlangeCorner
-            | Self::FlatFaceMoves => SolidCraftVersion::V0_69_0,
+            | Self::FlatFaceMoves
+            | Self::OwnKnotSpline => SolidCraftVersion::V0_69_0,
             Self::Emboss => SolidCraftVersion::V0_68_0,
         }
     }
@@ -7902,6 +7907,7 @@ mod version_tests {
             VersionGate::SlantedPlaneExtent,
             VersionGate::FlangeMaterialOutside,
             VersionGate::DatumPointedHoleEnd,
+            VersionGate::OwnKnotSpline,
         ] {
             assert!(!gate.supported(older));
             assert!(gate.supported(SolidCraftVersion::V0_69_0));

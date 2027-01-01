@@ -255,6 +255,9 @@ pub(crate) fn map(
     let crossing_count = crossing.len();
     crossing.extend(stray);
     let mut builder = Builder::on_plane([origin, x, y]);
+    // A loft takes each drawn curve as one: pieces of a spline would change its surface.
+    builder.own_knots = crate::VersionGate::OwnKnotSpline.supported(ctx.target_version)
+        && super::loft::runs_through(ctx, sketch_id);
     for source in &entities {
         let moved = turn.and_then(|turn| turned(source, turn));
         let entity: &Value = moved.as_ref().unwrap_or(source);
@@ -281,6 +284,9 @@ pub(crate) fn map(
         }
     }
     let id = ctx.id();
+    if builder.wrote_own_knots {
+        ctx.own_knot_sketches.insert(id);
+    }
     let name = name(feature)
         .map(str::to_owned)
         .unwrap_or_else(|| format!("Sketch{id}"));
@@ -953,6 +959,11 @@ pub(crate) struct Builder {
     pub(crate) frame: Option<[V3; 3]>,
     /// The fixed lines drawn to mirror about. They hold no profile to the sketch origin.
     pub(crate) axes: Vec<usize>,
+    /// Whether an open, smooth spline with uneven knots is written as one curve with its own
+    /// knots instead of exact pieces.
+    own_knots: bool,
+    /// Whether a curve written so far has its own knots.
+    wrote_own_knots: bool,
 }
 
 impl Default for Builder {
@@ -970,6 +981,8 @@ impl Default for Builder {
             no_length: Vec::new(),
             frame: None,
             axes: Vec::new(),
+            own_knots: false,
+            wrote_own_knots: false,
         }
     }
 }
@@ -1351,7 +1364,13 @@ impl Builder {
                     degree,
                     pieces,
                     smooth,
+                    whole,
                 }) => {
+                    let (pieces, smooth, knots) = match whole.filter(|_| self.own_knots) {
+                        Some((poles, knots)) => (vec![poles], Vec::new(), Some(knots)),
+                        None => (pieces, smooth, None),
+                    };
+                    self.wrote_own_knots |= knots.is_some();
                     let mut chain = Vec::new();
                     let mut previous_end = None;
                     let count = pieces.len();
@@ -1375,8 +1394,12 @@ impl Builder {
                                 }
                             })
                             .collect();
+                        let nurbs: Vec<_> = knots
+                            .iter()
+                            .map(|knots| ("nurbs", json!({"knots": knots})))
+                            .collect();
                         self.curve(source, "s", construction,
-                            json!({"type": "spline", "pts": points, "control": true, "degree": degree}), &[]);
+                            json!({"type": "spline", "pts": points, "control": true, "degree": degree}), &nurbs);
                         previous_end = points.last().copied();
                         if let Some(Shape::Curve(curve)) =
                             source.and_then(|id| self.shapes.get_mut(id))
@@ -1937,6 +1960,9 @@ pub(super) struct Spline {
     degree: u64,
     pub(super) pieces: Vec<Vec<P2>>,
     smooth: Vec<bool>,
+    /// The control points and clamped knots of the undivided curve, where it has pieces, is open
+    /// and has no joint that could be a corner.
+    whole: Option<(Vec<P2>, Vec<f64>)>,
 }
 
 /// A CADIR spline as one uniform control spline or exact Bézier pieces. Periodic
@@ -2039,6 +2065,7 @@ pub(super) fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline
             degree,
             pieces: vec![points],
             smooth: Vec::new(),
+            whole: None,
         });
     }
     // Decomposition requires actual clamping, without rounding endpoint knots.
@@ -2066,10 +2093,16 @@ pub(super) fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline
         );
     }
     let degree_usize = order - 1;
-    let smooth = interior
+    let smooth: Vec<bool> = interior
         .iter()
         .map(|(_, multiplicity)| *multiplicity < degree_usize)
         .collect();
+    let open = points
+        .first()
+        .zip(points.last())
+        .is_some_and(|(a, b)| distance(*a, *b) > GAP);
+    let whole = (!smooth.is_empty() && smooth.iter().all(|smooth| *smooth) && open)
+        .then(|| (points.clone(), knots.clone()));
     for (knot, multiplicity) in interior {
         if multiplicity > degree_usize {
             return Err("disconnected spline pieces are not supported yet".to_owned());
@@ -2088,6 +2121,7 @@ pub(super) fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline
         degree,
         pieces,
         smooth,
+        whole,
     })
 }
 
@@ -2784,6 +2818,44 @@ mod tests {
         assert!(spline(Some(&rational)).is_err());
         let wrong_count = nurbs(3, &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], &five);
         assert!(spline(Some(&wrong_count)).is_err());
+    }
+
+    #[test]
+    fn a_lofted_spline_keeps_its_own_knots_where_it_is_open_and_smooth() {
+        let five = [[0.0, 0.0], [1.0, 1.0], [2.0, 0.0], [3.0, 1.0], [4.0, 0.0]];
+        let uneven = [0.0, 0.0, 0.0, 0.0, 0.3, 1.0, 1.0, 1.0, 1.0];
+        let even = [0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+        let mut closed = five;
+        closed[4] = closed[0];
+        let corner = [0.0, 0.0, 0.0, 0.3, 0.3, 1.0, 1.0, 1.0];
+        let written = |own_knots: bool, curve: Value| {
+            let mut builder = Builder {
+                own_knots,
+                ..Builder::default()
+            };
+            let source = json!({"id": "side", "construction": false,
+                "geometry": {"kind": "nurbs", "curve": curve}});
+            builder.entity(&source, &mut Report::default()).unwrap();
+            (builder.curves, builder.positions, builder.wrote_own_knots)
+        };
+        let (curves, positions, own) = written(true, nurbs(3, &uneven, &five));
+        assert!(own);
+        assert_eq!(curves.len(), 1);
+        assert_eq!(curves[0]["nurbs"], json!({"knots": uneven}));
+        assert_eq!(curves[0]["pts"], json!([1, 2, 3, 4, 5]));
+        assert_eq!(positions[1..], five);
+        // No loft, a closed curve and a corner keep the pieces; even knots need none.
+        for (own_knots, curve, count) in [
+            (false, nurbs(3, &uneven, &five), 2),
+            (true, nurbs(3, &uneven, &closed), 2),
+            (true, nurbs(2, &corner, &five), 2),
+            (true, nurbs(3, &even, &five), 1),
+        ] {
+            let (curves, _, own) = written(own_knots, curve);
+            assert!(!own);
+            assert_eq!(curves.len(), count);
+            assert!(curves.iter().all(|curve| curve.get("nurbs").is_none()));
+        }
     }
 
     #[test]

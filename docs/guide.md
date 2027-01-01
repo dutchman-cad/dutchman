@@ -666,7 +666,10 @@ of exact spline pieces, up to 200 pieces, instead of leaving out the sketch. Per
 and unclamped splines are clamped first. Uniform splines stay one spline. Endpoints are shared, and
 profiles and sweep paths select the whole chain. Constraints that cannot apply to a chain
 are left out with an Info message; the solved geometry remains exact. A loft through such a
-chain is not mapped yet (more edges in a section would change the lofted surface).
+chain is not mapped yet (more edges in a section would change the lofted surface). On SolidCraft
+0.69 and newer, a sketch that a loft uses as a section or guide rail therefore keeps an open
+spline without corners as one curve with its own knots, and the loft stays editable when the
+rebuilt bodies match the source's. Closed splines and splines with corners stay chains.
 
 Fusion Remove features leave out a stored body only when no later active feature produces
 that body again. This preserves solids re-created under the same body identity.

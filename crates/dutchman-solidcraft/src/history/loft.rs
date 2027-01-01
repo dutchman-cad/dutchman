@@ -74,6 +74,39 @@ fn split_spline(sketch: &Mapped, ids: Option<&[&str]>) -> bool {
     })
 }
 
+/// Whether a loft that could be written takes `sketch` as a section or a guide rail.
+pub(super) fn runs_through(ctx: &Context, sketch: &str) -> bool {
+    ctx.arena("features").iter().any(|feature| {
+        if super::operation_kind(feature) != Some("loft")
+            || feature.get("suppressed").and_then(Value::as_bool) == Some(true)
+        {
+            return false;
+        }
+        let definition = super::operation(feature);
+        let guidance = definition.get("guidance");
+        let centerline =
+            guidance.and_then(|g| g.get("kind")).and_then(Value::as_str) == Some("centerline");
+        !centerline
+            // A thin loft draws its own sections.
+            && definition.get("wall").is_none_or(Value::is_null)
+            && definition.get("closed").and_then(Value::as_bool) != Some(true)
+            && [definition.get("sections"), guidance]
+                .into_iter()
+                .flatten()
+                .any(|operands| holds(operands, sketch))
+    })
+}
+
+/// Whether the text `id` stands anywhere in `value`.
+fn holds(value: &Value, id: &str) -> bool {
+    match value {
+        Value::String(text) => text == id,
+        Value::Array(items) => items.iter().any(|item| holds(item, id)),
+        Value::Object(fields) => fields.values().any(|item| holds(item, id)),
+        _ => false,
+    }
+}
+
 /// Whether a section or rail is curves picked in a 3D sketch.
 fn is_spatial(operand: &Value) -> bool {
     operand.get("kind").and_then(Value::as_str) == Some("spatial_sketch_curves")
@@ -434,8 +467,19 @@ pub(crate) fn map(
             fields.insert("targets".to_owned(), json!(targets));
         }
     }
+    // SolidCraft pairs the sections itself, and how the source pairs splines with unlike knots is
+    // not stated: the rebuilt body must confirm it.
+    let own_knots = out
+        .get("sections")
+        .into_iter()
+        .chain(out.get("rails"))
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|operand| operand.get("sketch").and_then(Value::as_u64))
+        .any(|id| ctx.own_knot_sketches.contains(&id));
     // The wall's thickness is laid out in the section planes; the rebuilt body must confirm it.
     ctx.native_loft_replay_required |= wall.is_some()
+        || own_knots
         || from_spatial
         || definition.get("native_option_names").is_some()
         || definition.get("unstated_body").is_some();
@@ -602,6 +646,31 @@ mod tests {
         assert!(!super::split_spline(&mapped, Some(&["l1"])));
         let plain = sketch(vec![("one", curve("s1", vec![]))]);
         assert!(!super::split_spline(&plain, None));
+    }
+
+    #[test]
+    fn a_sketch_is_lofted_only_by_a_loft_that_could_be_written() {
+        use serde_json::json;
+        let found = |kind: &str, change: &[(&str, serde_json::Value)]| {
+            let mut definition = json!({
+                "sections": [{"kind": "profile", "value": {"kind": "planar", "value":
+                    {"kind": "sketch_profiles", "value": {"sketch": "s", "profiles": [0]}}}}],
+                "guidance": {"kind": "guides", "value": [
+                    {"kind": "sketch_curves", "value": {"sketch": "rail", "curves": ["c"]}}]}});
+            for (key, value) in change {
+                definition[*key] = value.clone();
+            }
+            let model = json!({"features": [{"id": "f", "definition":
+                {"kind": "operation", "value": {"kind": kind, "value": definition}}}]});
+            let ctx = super::Context::testing(&model);
+            ["s", "rail", "other"].map(|sketch| super::runs_through(&ctx, sketch))
+        };
+        assert_eq!(found("loft", &[]), [true, true, false]);
+        assert_eq!(found("sweep", &[]), [false; 3]);
+        assert_eq!(found("loft", &[("closed", json!(true))]), [false; 3]);
+        assert_eq!(found("loft", &[("wall", json!({}))]), [false; 3]);
+        let along = json!({"kind": "centerline", "value": {"sketch": "rail"}});
+        assert_eq!(found("loft", &[("guidance", along)]), [false; 3]);
     }
 
     #[test]
