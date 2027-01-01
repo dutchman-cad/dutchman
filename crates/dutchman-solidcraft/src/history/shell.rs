@@ -9,6 +9,9 @@ use super::{face_profile, name, Context};
 /// Why a shell of several bodies is refused where its faces do not say which body each is on.
 const SEVERAL: &str = "shelling several bodies at once is not supported yet";
 
+/// A body to shell, where the step names one, and the points on its removed faces.
+type Opened = (Option<String>, Vec<V3>);
+
 pub(super) fn map(
     feature: &Value,
     definition: &Value,
@@ -68,7 +71,7 @@ pub(super) fn map(
     {
         return Err("this shell corner continuation is not supported yet".to_owned());
     }
-    let shells: Vec<(Option<String>, Vec<V3>)> = if carried {
+    let shells: Vec<Opened> = if carried {
         // The rebuilt body its faces are found on, written once they are.
         vec![(None, points)]
     } else if let Some(stated) = definition.get("bodies").filter(|v| !v.is_null()) {
@@ -123,7 +126,7 @@ fn each_body(
     points: Vec<V3>,
     stated: Option<&[String]>,
     ctx: &Context,
-) -> Result<Vec<(Option<String>, Vec<V3>)>, String> {
+) -> Result<Vec<Opened>, String> {
     /// The most bodies one step may shell.
     const MOST: usize = 64;
     let refused = || SEVERAL.to_owned();
@@ -142,7 +145,7 @@ fn each_body(
         .and_then(Value::as_array)
         .filter(|faces| faces.len() == points.len())
         .ok_or_else(refused)?;
-    let mut shells: Vec<(Option<String>, Vec<V3>)> = Vec::new();
+    let mut shells: Vec<Opened> = Vec::new();
     for (face, point) in faces.iter().zip(points) {
         let one = json!({"kind": "historical",
             "value": {"state": value.get("state"), "faces": [face]}});
