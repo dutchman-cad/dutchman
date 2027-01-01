@@ -316,7 +316,8 @@ The Windows installer checks cover quiet installs, saved desktop shortcut choice
 upgrades, repair, and shortcut removal on uninstall. The interactive check walks Welcome,
 License, options, progress, and finish with UI Automation, including Back and Next. It opens
 the app once from Finish and clears that checkbox once. It needs an interactive Windows
-desktop; every page wait has a deadline. Review the `windows-installer-pages` artifact for
+desktop; every page wait has a deadline. The app opened from Finish has to keep a window, or a
+message that says why it has none, on the screen. Review the `windows-installer-pages` artifact for
 layout and text, alongside `windows-installer-logs`; both are kept even when a check fails.
 Screenshots are under `dist/installer-pages/` before upload. To exercise the installer on
 Windows after building the programs, run:
