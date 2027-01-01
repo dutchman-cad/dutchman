@@ -9967,6 +9967,185 @@ mod tests {
         assert_eq!(kept, [crate::design_history::tests::feature_id(1)]);
     }
 
+    /// As [`consumed_history`], but `Tool` stores a whole solid and `between` stand before the
+    /// removal, which is the last step: the operation of each, and whether the states show that
+    /// it changes the body.
+    fn removed_after(between: &[(Value, bool)]) -> Model {
+        use crate::design_history::tests as design;
+        let last = 3 + u32::try_from(between.len()).unwrap();
+        let mut steps = vec![
+            design::feature(
+                1,
+                "Block",
+                design::extrude(1, Some(design::blind(5.0)), design::new_body()),
+            ),
+            design::feature(
+                2,
+                "Tool",
+                design::extrude(2, Some(design::blind(6.0)), design::new_body()),
+            ),
+        ];
+        for (n, (operation, _)) in (3..).zip(between) {
+            steps.push(design::feature(n, &format!("Step{n}"), operation.clone()));
+        }
+        steps.push(design::feature(last, "Last", removal("")));
+        let mut model = component_histories(
+            design::two_scopes(
+                steps,
+                vec![design::square_sketch(1, 1), design::square_sketch(2, 2)],
+                &(2..=last).collect::<Vec<_>>(),
+            ),
+            "other",
+            false,
+            0,
+        );
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        // The cube under ids of its own, without the body that component_histories adds.
+        let mut gone = wire["geometry"].clone();
+        gone["bodies"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|body| body["id"] == "synthetic:cube:body#0");
+        let gone: Value = serde_json::from_str(
+            &gone
+                .to_string()
+                .replace("synthetic:cube:body#0", GONE)
+                .replace("synthetic:cube:", "synthetic:gone:"),
+        )
+        .unwrap();
+        let removed: Vec<Value> = gone
+            .as_object()
+            .unwrap()
+            .iter()
+            .flat_map(|(arena, rows)| {
+                let kind = match arena.as_str() {
+                    "bodies" => "body",
+                    "vertices" => "vertex",
+                    other => other.strip_suffix('s').unwrap(),
+                };
+                let rows = rows.as_array().unwrap().iter();
+                rows.map(move |row| json!({"kind": kind, "value": row["id"]}))
+            })
+            .collect();
+        let nothing = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+        let scope = wire["design"]["scopes"][1]["definition"].clone();
+        let state = |n: u32, records: &Value, removed: Value| {
+            let base = if n == 2 {
+                json!({"kind":"empty"})
+            } else {
+                json!({"kind":"evaluation","value":format!("test:design:evaluation#{}", n - 1)})
+            };
+            json!({"id":format!("test:design:evaluation#{n}"),"scope":scope,"status":"current",
+                "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":design::feature_id(n)}}},
+                "content":{"base":base,"delta":{"records":records,"removed":removed,"names":[],
+                    "owners":{},"members":{},"instance_bodies":[],"poses":[]}}})
+        };
+        let mut evaluations = vec![state(2, &gone, json!([]))];
+        for (n, (_, changes)) in (3..).zip(between) {
+            let mut records = nothing.clone();
+            if *changes {
+                let mut body = gone["bodies"][0].clone();
+                body["name"] = json!(format!("After step {n}"));
+                records["bodies"] = json!([body]);
+            }
+            evaluations.push(state(n, &records, json!([])));
+        }
+        evaluations.push(state(last, &nothing, json!(removed)));
+        wire["design"]["evaluations"] = json!(evaluations);
+        *model.ir = crate::test_products::read(&wire);
+        model
+    }
+
+    /// A body that `Other`'s timeline made and no state holds.
+    const PIECE: &str = "synthetic:step:body#piece";
+
+    /// The loss that says so of `bodies`, as cadmpeg words it for a body no component takes.
+    fn omitting(bodies: &str) -> (&'static str, String) {
+        (
+            "f3d/history.state-body-omitted",
+            format!("the states after its timeline items omit the bodies {bodies} of the head of Design/BREP.x: no body-map pair of the current model or of a consuming scope names them, and the current bodies of that history have no one owner."),
+        )
+    }
+
+    /// Gives `model` what the reader reported of `Other`'s states.
+    fn reported(model: &mut Model, losses: &[(&str, String)]) {
+        let mut report = Report::default();
+        for (code, text) in losses {
+            report.push_coded(
+                Severity::Degraded,
+                "history",
+                *code,
+                format!("scope f3d:model:component#other: {text}"),
+            );
+        }
+        model.ir.read_doubts(report.losses());
+    }
+
+    #[test]
+    fn a_step_that_may_have_made_a_body_the_states_omit_is_needed() {
+        // A cut of the body, which is removed after it.
+        let cut = json!({"kind":"combine","value":{"target":body_pick(GONE),
+            "tools":body_pick("synthetic:cube:body#0"),"op":{"kind":"cut"},"tools_after":"kept",
+            "native_options":{},"source_settings":{}}});
+        let steps = |losses: &[(&str, String)]| {
+            let mut model = removed_after(&[(cut.clone(), true)]);
+            reported(&mut model, losses);
+            unclaimed(&model, &[2, 3, 4])
+        };
+        for step in steps(&[]) {
+            assert!(!step.needed, "{step:?}");
+        }
+        // It left a second piece, which only the loss tells of. Which one need not be said.
+        for bodies in [PIECE, "synthetic:step:body#piece and 2 more"] {
+            let found = steps(&[omitting(bodies)]);
+            for step in found {
+                assert!(step.needed, "{step:?}");
+                assert!(!step.reason.contains("no other step"), "{step:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_that_only_moves_or_removes_other_bodies_stays_settled_beside_an_omitted_one() {
+        let moved = |mode: &str| {
+            json!({"kind":"transform_bodies","value":{"bodies":body_pick(GONE),
+                "transformation":{"steps":[{"kind":"fixed","value":[
+                    [1.0,0.0,0.0,0.0],[0.0,1.0,0.0,2.0],[0.0,0.0,1.0,0.0]]}]},
+                "mode":{"kind":mode},"native_options":{},"source_settings":{}}})
+        };
+        let settled = |operation: Value, losses: &[(&str, String)]| {
+            let mut model = removed_after(&[(operation, true)]);
+            reported(&mut model, losses);
+            let index = stored_states::Index::doubting(&model.ir, model.ir.doubts()).unwrap();
+            [2, 3, 4].map(|n| {
+                let step = crate::design_history::tests::feature_id(n);
+                index.settled.contains(&step)
+            })
+        };
+        assert_eq!(settled(moved("move"), &[]), [true; 3]);
+        // `Tool` extrudes, so it may have made the piece; the other two can't have.
+        let named = [omitting(PIECE)];
+        assert_eq!(settled(moved("move"), &named), [false, true, true]);
+        assert_eq!(settled(moved("copy"), &named), [false, false, true]);
+        // The loss names no body, or the very one they work on.
+        for bodies in ["synthetic:step:body#piece and 2 more", GONE] {
+            assert_eq!(settled(moved("move"), &[omitting(bodies)]), [false; 3]);
+        }
+    }
+
+    #[test]
+    fn a_body_omitted_from_another_timeline_unsettles_no_step() {
+        let mut model = removed_after(&[]);
+        let mut report = Report::default();
+        let (code, text) = omitting(PIECE);
+        let text = format!("scope f3d:model:component#block: {text}");
+        report.push_coded(Severity::Degraded, "history", code, text);
+        model.ir.read_doubts(report.losses());
+        for step in unclaimed(&model, &[2, 3]) {
+            assert!(!step.needed, "{step:?}");
+        }
+    }
+
     #[test]
     fn a_body_the_design_still_has_at_its_end_was_not_removed() {
         let model = consumed_history(removal, false, 0.0);

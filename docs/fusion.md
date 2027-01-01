@@ -1316,7 +1316,10 @@ transform, and each component as a product definition.
   used the body up as a tool, the steps that made the tool go into that part with it if their
   component is at the same place. Otherwise the step stays refused, and the report names the step
   that uses its body. A step also stays refused when its body is still in the design but no part
-  owns it, or when the stored states don't show what became of the body.
+  owns it, or when the stored states don't show what became of the body. When cadmpeg says that
+  the states of a component leave bodies out (`history.state-body-omitted`), any step there can
+  have made one of them. Only a removal or a move of other, named bodies still counts as fully
+  known then, and an import of the bodies it lists.
 - **When it does not,** the design converts as stored and the report says so (Degraded,
   `components`): the geometry is written once, so a placement whose geometry the file does
   not store separately is not shown.

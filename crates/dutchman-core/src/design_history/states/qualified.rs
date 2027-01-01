@@ -81,6 +81,9 @@ const FAMILIES: [&str; 4] = [
 /// another history's. The loss names the step by its source record and no design scope.
 const DERIVED_BASE: &str = "f3d/history.derived-base-history-assumed";
 
+/// Bodies exist that no state of a scope holds.
+const OMITTED: &str = "f3d/history.state-body-omitted";
+
 /// Every code of those families that cadmpeg 0.7.11 has (`cadmpeg-codec-f3d`, `loss.rs`; the
 /// texts are in `design_v11/states.rs`, `design_v11/mod.rs` and `f3z.rs`).
 fn reading(code: &str) -> Option<Reading> {
@@ -180,7 +183,7 @@ fn reading(code: &str) -> Option<Reading> {
                 )]
             },
         ),
-        "f3d/history.state-body-omitted" => Reading::Named(
+        OMITTED => Reading::Named(
             const {
                 &[
                     form(
@@ -285,9 +288,73 @@ pub(crate) struct Doubts {
     /// Where a timeline's rollback marker stands is not known, nor then which of its last steps
     /// the current state holds. The state stored after a step is that step's all the same.
     marker_unread: bool,
+    /// The bodies the states leave out, one entry for each loss that says so.
+    omitted: Vec<Omission>,
     /// What else is not certain of the design itself, and of the designs merged into it.
     own: Unproven,
     merged: Unproven,
+}
+
+/// What one loss says that the states of a scope leave out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Omission {
+    /// The scope; `None` when the design has none of that name, so that any can be meant.
+    scope: Option<String>,
+    /// The bodies; `None` when the loss doesn't name them all.
+    bodies: Option<BTreeSet<String>>,
+}
+
+impl Omission {
+    fn read(text: &str, ir: &CadIr) -> Self {
+        let (scope, text) = text
+            .strip_prefix("scope ")
+            .and_then(|text| text.split_once(": "))
+            .unwrap_or_default();
+        let bodies = text
+            .strip_prefix("the states after its timeline items omit the bodies ")
+            .and_then(|text| text.split_once(" of the head of "))
+            .map(|(ids, _)| ids.split(", ").map(str::to_owned).collect::<BTreeSet<_>>())
+            // No id has a space: a list cut short ends in a count of the others.
+            .filter(|ids| {
+                ids.iter()
+                    .all(|id| !id.is_empty() && !id.contains(char::is_whitespace))
+            });
+        let known = ir
+            .design
+            .scopes
+            .iter()
+            .any(|known| known.definition.as_str() == scope);
+        Self {
+            scope: known.then(|| scope.to_owned()),
+            bodies,
+        }
+    }
+}
+
+/// The bodies that exist while no state of a scope holds them. A step can have made or changed
+/// one without a trace in the states around it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LeftOut<'a> {
+    /// The reader reported none.
+    Nothing,
+    Bodies(BTreeSet<&'a str>),
+    /// Some, and it doesn't say which.
+    Unknown,
+}
+
+impl LeftOut<'_> {
+    pub(crate) fn is_nothing(&self) -> bool {
+        matches!(self, Self::Nothing)
+    }
+
+    /// Whether `body` can be one of them.
+    pub(crate) fn may_be(&self, body: &str) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::Bodies(bodies) => bodies.contains(body),
+            Self::Unknown => true,
+        }
+    }
 }
 
 /// What the reader says of the states of a design as a whole. The steps are told apart by their
@@ -410,6 +477,10 @@ impl Doubts {
                 &mut read.own
             };
             unproven.take(code, text);
+            if code == OMITTED {
+                read.omitted.push(Omission::read(text, ir));
+                continue;
+            }
             if code == DERIVED_BASE {
                 let merged = from.is_some();
                 match derived_base_step(text, ir, |step| of_merged_design(step) == merged) {
@@ -463,6 +534,30 @@ impl Doubts {
         self.unusable.extend(other.unusable);
         self.nothing_usable |= other.nothing_usable;
         self.marker_unread |= other.marker_unread;
+        self.omitted.extend(other.omitted);
+    }
+
+    /// The bodies the reader says the states of `scope` leave out.
+    pub(crate) fn left_out(&self, scope: &str) -> LeftOut<'_> {
+        let mut found = LeftOut::Nothing;
+        for omission in &self.omitted {
+            if omission
+                .scope
+                .as_deref()
+                .is_some_and(|named| named != scope)
+            {
+                continue;
+            }
+            let Some(bodies) = &omission.bodies else {
+                return LeftOut::Unknown;
+            };
+            let bodies = bodies.iter().map(String::as_str);
+            match &mut found {
+                LeftOut::Bodies(held) => held.extend(bodies),
+                _ => found = LeftOut::Bodies(bodies.collect()),
+            }
+        }
+        found
     }
 
     /// What is not certain of the states around `feature`, for a use that needs them proven.

@@ -305,6 +305,45 @@ fn removes(row: &Value) -> Vec<&str> {
         .collect()
 }
 
+/// Whether the step moves or removes the bodies it names and does nothing else, so that it makes
+/// none, and none of them is one `left_out` accepts.
+pub(super) fn only_moves_or_removes(row: &Value, left_out: &dyn Fn(&str) -> bool) -> bool {
+    let text = |path: &str| row.pointer(path).and_then(Value::as_str);
+    let keeps_to_them = match text("/operation/kind") {
+        Some("delete_bodies") => text("/operation/value/retain") == Some("delete_selected"),
+        Some("transform_bodies") => text("/operation/value/mode/kind") == Some("move"),
+        _ => false,
+    };
+    let options = row
+        .pointer("/operation/value/native_options")
+        .and_then(Value::as_object);
+    if !keeps_to_them || options.is_some_and(|options| !options.is_empty()) || leaves_open(row) {
+        return false;
+    }
+    if text("/operation/value/bodies/picks/kind") != Some("named") {
+        return false;
+    }
+    let picks = row
+        .pointer("/operation/value/bodies/picks/value")
+        .and_then(Value::as_array);
+    picks.is_some_and(|picks| {
+        !picks.is_empty()
+            && picks.iter().all(|pick| {
+                let found = pick.get("resolved").and_then(Value::as_array);
+                found.is_some_and(|found| {
+                    !found.is_empty()
+                        && found.iter().all(|entity| {
+                            entity.get("kind").and_then(Value::as_str) == Some("body")
+                                && entity
+                                    .get("value")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|body| !left_out(body))
+                        })
+                })
+            })
+    })
+}
+
 /// The number of members of `history` up to and with `position`.
 fn rank(history: &ScopeHistory, position: &Position) -> Option<usize> {
     match position {

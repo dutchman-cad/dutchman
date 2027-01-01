@@ -38,7 +38,8 @@ pub(super) struct Index {
     /// another component than the one that holds the body.
     pub evidence: BTreeMap<String, super::profile_frame::Evidence>,
     /// The steps whose whole change is known: the states on both sides of them are complete, or
-    /// they state every body they add.
+    /// they state every body they add. Where the reader says that the states leave bodies out, a
+    /// step can have made one of those, unless it only moves or removes others.
     pub settled: BTreeSet<String>,
     /// The bodies the history made that are gone at its end, and the steps that use them.
     pub consumed: super::consumed::Consumed,
@@ -486,6 +487,7 @@ impl Index {
         }
         let mut lives = super::consumed::Lives::default();
         for history in &histories {
+            let left_out = doubts.left_out(&history.definition);
             let ranks: BTreeMap<&str, usize> = history
                 .members
                 .iter()
@@ -581,7 +583,21 @@ impl Index {
                     .iter()
                     .filter(|(id, r)| ends.contains(*r) || between.contains(*id))
                     .any(|(id, _)| stored.rests_on_assumed(id));
-                if alone && state.complete && from_complete && !assumed {
+                let made_none_left_out = || {
+                    left_out.is_nothing()
+                        || ir
+                            .design
+                            .features
+                            .iter()
+                            .find(|step| step.id.as_str() == feature)
+                            .and_then(|step| serde_json::to_value(&step.definition).ok())
+                            .is_some_and(|row| {
+                                super::consumed::only_moves_or_removes(&row, &|body| {
+                                    left_out.may_be(body)
+                                })
+                            })
+                };
+                if alone && state.complete && from_complete && !assumed && made_none_left_out() {
                     self.settled.insert(feature.to_owned());
                 }
                 // A body the reader only assumed on one side shows nothing about the step.
