@@ -917,8 +917,10 @@ component that only a motion link moves gets no note. When the position isn't ce
 - **For a sketch,** see [the rules for each component's history](#components). When a stored result
   shows the sketch for one step and a joint or captured position stands between that step and
   another one that uses it, the report names the other step (`history/foreign-plane-unsure`).
-  A hole with a single bore never shows the sketch for another step, because the sketch can have
-  been turned about that bore.
+  A hole shows the sketch for another step only when it has two bores beside each other that end at
+  a bottom at the stated depth, counted from the sketch's plane. The sketch can have been turned
+  about a single bore, and the walls of a through hole start where the body does, also when the
+  sketch lay above it.
   It also names a step whose sketch the part holds at the sketch's own coordinates, as it can with
   one of the design's root, while the two components aren't at one place now.
 

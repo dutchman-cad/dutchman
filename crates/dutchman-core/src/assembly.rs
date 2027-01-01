@@ -11629,12 +11629,14 @@ mod tests {
     }
 
     #[test]
-    fn a_single_bore_does_not_show_the_place_for_another_step() {
+    fn only_two_blind_bores_show_the_place_for_another_step() {
         use crate::design_history::tests as design;
         const LEVEL: Option<[f64; 2]> = Some([0.0, -4.0]);
-        for (points, named) in [
-            (&[[3.0, 4.0]][..], true),
-            (&[[3.0, 4.0], [7.0, 4.0]][..], false),
+        for (points, through, named) in [
+            (&[[3.0, 4.0]][..], false, true),
+            (&[[3.0, 4.0], [7.0, 4.0]][..], false, false),
+            // Their walls start where the body does, also under a sketch that lay higher up.
+            (&[[3.0, 4.0], [7.0, 4.0]][..], true, true),
         ] {
             let again = design::feature(
                 4,
@@ -11643,10 +11645,19 @@ mod tests {
             );
             // Nothing can have moved Layout between the two steps.
             let model = on_a_layout_sketch(0.0, 30.0, vec![again, captured()], true);
-            let model = drilled(model, points, &[upright(3.0, LEVEL), upright(7.0, LEVEL)]);
+            let mut model = drilled(model, points, &[upright(3.0, LEVEL), upright(7.0, LEVEL)]);
+            if through {
+                let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+                let steps = wire["design"]["features"].as_array_mut().unwrap();
+                let id = json!(design::feature_id(1));
+                let step = steps.iter_mut().find(|row| row["id"] == id).unwrap();
+                step["definition"]["operation"]["value"]["extent"] = json!({"kind": "through_all"});
+                model.ir = crate::ir_wire::from_value(wire).unwrap().into();
+            }
             let (x, notes) = corner_and_notes(&model);
             assert!(x.abs() < 1e-9, "{points:?}: {x}");
-            assert_eq!(notes.len(), usize::from(named), "{points:?}: {notes:?}");
+            let count = usize::from(named);
+            assert_eq!(notes.len(), count, "{points:?} {through}: {notes:?}");
             assert!(
                 notes
                     .iter()

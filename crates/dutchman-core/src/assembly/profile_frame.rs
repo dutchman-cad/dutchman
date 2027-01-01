@@ -247,9 +247,9 @@ impl Evidence {
     }
 
     /// Whether a step that settles where its sketch lies does so for other steps on that sketch
-    /// too. A single bore leaves open how the sketch is turned about its axis.
+    /// too. Most holes don't, see [`Bores::hold_the_sketch`].
     pub fn vouches(&self) -> bool {
-        self.bores.as_ref().is_none_or(Bores::hold_the_turn)
+        self.bores.as_ref().is_none_or(Bores::hold_the_sketch)
     }
 
     /// Whether the sketch, moved by `by`, lies on the body: a face on its plane, or the two end

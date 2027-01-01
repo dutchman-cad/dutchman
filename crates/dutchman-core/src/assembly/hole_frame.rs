@@ -27,7 +27,8 @@ const MAX_WALLS: usize = 2_000;
 /// What shows how far along its axis a hole starts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Along {
-    /// The edge where the bore starts, which is at the sketch's plane.
+    /// The edge where the bore starts, at the sketch's plane. A sketch above the body drills the
+    /// same bore, so this shows a place for the hole and not for other steps.
     Start,
     /// A bottom of its own, this far from the sketch's plane, and with `start` that edge as well.
     Bottom { depth: f64, start: bool },
@@ -169,8 +170,14 @@ impl Bores {
         })
     }
 
-    /// Whether the hole has two bores beside each other. The sketch can turn about the axis of one.
-    pub fn hold_the_turn(&self) -> bool {
+    /// Whether bores that [`Self::prove`] a place show it for other steps on the sketch too. The
+    /// sketch can turn about the axis of a single bore, so that takes two beside each other. And
+    /// it takes a bottom at a depth counted from the sketch's plane: without one, the walls start
+    /// where the body does, also when the sketch lay above it.
+    pub fn hold_the_sketch(&self) -> bool {
+        if !matches!(self.along, Along::Bottom { start: false, .. }) {
+            return false;
+        }
         let Some(first) = self.points.first() else {
             return false;
         };
@@ -727,6 +734,31 @@ pub(super) mod tests {
         assert!(level.proves(&turn) && !level.settles(&IDENTITY, Some(&turn)));
         let both = step(&[POINT, [8.0, 4.0, 0.0]], 0.0);
         assert!(!both.proves(&turn) && both.settles(&IDENTITY, Some(&turn)));
-        assert!(both.vouches() && !level.vouches());
+        // They are through holes, whose walls start where the body does.
+        assert!(!both.vouches() && !level.vouches());
+    }
+
+    #[test]
+    fn only_two_bottoms_at_a_depth_from_the_sketch_show_it_for_other_steps() {
+        const BESIDE: Vector = [8.0, 4.0, 0.0];
+        let mut records = cube();
+        // Two faces of the cube that share no edge.
+        for (face, [x, y, _]) in [(0, POINT), (2, BESIDE)] {
+            bore(&mut records, face, ([x, y, 9.0], UP), Some([0.0, -4.0]));
+        }
+        let mut elsewhere = hole(blind());
+        elsewhere["start"] = json!({"picks": "another face"});
+        let through = hole(json!({"kind": "through_all"}));
+        for (hole, points, vouches) in [
+            (&hole(blind()), &[POINT, BESIDE][..], true),
+            (&hole(blind()), &[POINT][..], false),
+            (&elsewhere, &[POINT, BESIDE][..], false),
+            (&through, &[POINT, BESIDE][..], false),
+        ] {
+            let found = bores(hole, points, &nothing(), &records);
+            let step = Evidence::drilled("sketch", [0.0; 3], UP, found);
+            assert!(step.settles(&IDENTITY, None), "{hole}");
+            assert_eq!(step.vouches(), vouches, "{hole} {points:?}");
+        }
     }
 }
