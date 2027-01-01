@@ -275,6 +275,9 @@ in Fusion and in SolidCraft. Its copy gets a name for later steps, on SolidCraft
 the mirror adds that one body and changes no other in the stored states, and SolidCraft's replay up
 to the mirror makes the copy where the file has it, without what the later steps did to the body.
 Without that proof the copy has no name, and the history stops at a step that picks it.
+When a history stops at a step that picks a body without a name, the reason says why no replay
+showed the one piece a cut left or the one copy of a mirrored step. It names the step when
+another component made the body.
 A generated selection can resolve through its earlier producer when that
 producer has one declared result body and one named output. Ambiguous generated
 results, historical selections, and native body references remain blockers.

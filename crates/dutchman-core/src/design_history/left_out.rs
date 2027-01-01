@@ -1,5 +1,5 @@
-//! The planes and sketches of other components that a part's steps use and that could not be
-//! brought into the part, each with why.
+//! The planes, sketches and bodies of other components that a part's steps use and that could not
+//! be brought into the part, each with why.
 //!
 //! The assembly cuts a design into parts before their histories are read, so the reason has to
 //! travel with the part for the step that stops to be able to name it.
@@ -27,7 +27,7 @@ pub(crate) fn record(ir: &mut CadIr, reasons: &BTreeMap<String, String>) {
     source.attributes.insert(key, value);
 }
 
-/// Why each plane or sketch left out of `ir` isn't in it, by id.
+/// Why each plane, sketch or body left out of `ir` isn't in it, by id.
 pub(super) fn reasons(ir: &CadIr) -> BTreeMap<String, String> {
     ir.source
         .as_ref()

@@ -293,6 +293,12 @@ pub(super) fn untold(step: &str, ctx: &Context) -> String {
     why.cloned().unwrap_or_else(|| NOT_YET.to_owned())
 }
 
+/// Why the one body that the step `step` made has no name, where a replay was to show it: a piece a
+/// cut left, or the copy of a mirrored step.
+pub(super) fn untold_sole<'c>(step: &str, ctx: &'c Context) -> Option<&'c String> {
+    ctx.untold.get(step)
+}
+
 /// Names the bodies `feature` made together after the solids they are, when a later step picks
 /// one of them. `feature` was just written as the last of `history`'s features, the first of
 /// them at `first`; `unnamed` is whether a body made before it has no name.

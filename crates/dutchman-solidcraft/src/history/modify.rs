@@ -378,8 +378,9 @@ fn made_bodies(
     Some(found)
 }
 
-/// Which selected body is one of several that an earlier step made at once, for the refusal:
-/// nothing then says which of the step's solids it is.
+/// What is known of the selected body that has no name, for the refusal: that another component
+/// made it, that a replay did not show the one body a step made, or that it is one of several an
+/// earlier step made at once, where nothing says which of the step's solids it is.
 fn made_together(source: &Value, selection: &Value, ctx: &Context) -> Option<String> {
     let selected = selection.pointer("/value/bodies")?.as_array()?;
     selected.iter().take(MAX_HELD).find_map(|body| {
@@ -387,6 +388,16 @@ fn made_together(source: &Value, selection: &Value, ctx: &Context) -> Option<Str
         // One that has a name isn't what stops the step.
         if ctx.generated_bodies.iter().any(|((_, id), _)| id == body) {
             return None;
+        }
+        // The first step of this part with a stored state after the body was made seems to have
+        // made it, so this comes first.
+        let elsewhere = ctx.source.and_then(|source| {
+            dutchman_core::design_history::made_elsewhere(&source.ir, body)
+        });
+        if let Some(why) = elsewhere {
+            return Some(format!(
+                "it picks a body that no step of this part makes; {why}"
+            ));
         }
         let step = maker(source, body, ctx)?;
         let made: std::collections::BTreeSet<&str> = ctx
@@ -404,6 +415,12 @@ fn made_together(source: &Value, selection: &Value, ctx: &Context) -> Option<Str
             .filter_map(|member| member.get("id").and_then(Value::as_str))
             .collect();
         let name = ctx.feature_names.get(step)?;
+        if made.len() == 1 {
+            let why = super::made_together::untold_sole(step, ctx)?;
+            return Some(format!(
+                "it picks the body {name} made, and the source does not say what SolidCraft calls it; {why}"
+            ));
+        }
         (made.len() > 1).then(|| {
             format!(
                 "it picks one of the {} bodies {name} made together, and the source does not say which is which; {}",
@@ -4126,6 +4143,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_picked_body_without_a_name_says_why_it_has_none() {
+        use crate::history::made_together::tests::{step, LEFT, RIGHT};
+        let model = json!({"features": [
+                {"id": step(1), "ordinal": 1}, {"id": step(2), "ordinal": 2}],
+            "feature_result_topologies": [{"id": "result", "output_of": step(1),
+                "members": [{"kind": "body", "id": RIGHT}]}]});
+        let mut wire = dutchman_core::ir_wire::to_value(&crate::testing::cube().ir).unwrap();
+        let said = json!({RIGHT: "\"Tool\" of another component makes it"}).to_string();
+        wire["source"] = json!({"identity": {"kind": "unclassified", "format": "f3d"},
+            "attributes": {"dutchman.left-out-references": said}});
+        let mut part = crate::testing::cube();
+        *part.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let why = |untold: Option<&str>, source: Option<&dutchman_core::Model>| {
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+            ctx.source = source;
+            ctx.feature_names.insert(step(1), "Cut1".into());
+            if let Some(untold) = untold {
+                ctx.untold.insert(step(1), untold.to_owned());
+            }
+            let held = [LEFT.to_owned(), RIGHT.to_owned()];
+            names_among(&model["features"][1], &held, &held[1..], &ctx).unwrap_err()
+        };
+        // Nothing is known of it.
+        assert!(why(None, None).ends_with("holds several bodies"));
+        // The one body of a step that a replay was to show.
+        let untold = why(Some("no replay showed it"), None);
+        assert!(untold.contains("it picks the body Cut1 made"), "{untold}");
+        assert!(untold.ends_with("; no replay showed it"), "{untold}");
+        // Another component made it, whatever step of the part seems to have.
+        let elsewhere = why(Some("no replay showed it"), Some(&part));
+        assert!(
+            elsewhere.contains("no step of this part makes"),
+            "{elsewhere}"
+        );
+        assert!(
+            elsewhere.ends_with("\"Tool\" of another component makes it"),
+            "{elsewhere}"
+        );
     }
 
     #[test]

@@ -591,6 +591,61 @@ impl Consumed {
         found
     }
 
+    /// For each used-up body that a step of a part names and a step outside the part made: why the
+    /// part has no step that makes it. `kept` says whether a step is in the part, `elsewhere`
+    /// whether another component has it, and `settled` holds the steps whose whole change is known.
+    pub fn made_elsewhere(
+        &self,
+        design: &cadmpeg_ir::document::Design,
+        changed: &BTreeMap<String, BTreeSet<String>>,
+        settled: &BTreeSet<String>,
+        kept: &dyn Fn(&str) -> bool,
+        elsewhere: &dyn Fn(&str) -> bool,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let mut out = BTreeMap::new();
+        if self.users.is_empty() {
+            return Ok(out);
+        }
+        for feature in design.features.iter().filter(|row| kept(row.id.as_str())) {
+            let row = serde_json::to_value(&feature.definition).map_err(|err| err.to_string())?;
+            let mut named = Vec::new();
+            strings(&row, &mut named);
+            for body in named {
+                let Some(users) = self.users.get(body).filter(|_| !out.contains_key(body)) else {
+                    continue;
+                };
+                // They are in the order of the timeline: the first that changed the body made it.
+                let maker = users.iter().find(|user| {
+                    user.stated
+                        && !user.drawn
+                        && changed
+                            .get(&user.step)
+                            .is_some_and(|bodies| bodies.contains(body))
+                });
+                let Some(maker) = maker
+                    .map(|user| user.step.as_str())
+                    .filter(|step| settled.contains(*step) && !kept(step) && elsewhere(step))
+                else {
+                    continue;
+                };
+                let name = design
+                    .features
+                    .iter()
+                    .find(|row| row.id.as_str() == maker)
+                    .and_then(|row| row.name.as_deref());
+                let step = name.map_or_else(
+                    || "a step of another component".to_owned(),
+                    |name| format!("\"{name}\" of another component"),
+                );
+                out.insert(
+                    body.to_owned(),
+                    format!("{step} makes it, and using a body of another component here is not supported yet"),
+                );
+            }
+        }
+        Ok(out)
+    }
+
     /// The steps that made a tool a step of the part with `bodies` used up, together with that
     /// step: they give the part's shape only as a whole. `fits` says whether a step can go into
     /// the part, `settled` whether everything it changed is known. A group that reaches beyond

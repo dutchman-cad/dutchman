@@ -121,6 +121,12 @@ pub(crate) use split::{
 };
 pub use stated::StatedFeature;
 
+/// Why no step of the part `ir` makes the body `body` that one of its steps uses, when a step of
+/// another component makes it. `None` for any other body, and where the design doesn't show that.
+pub fn made_elsewhere(ir: &CadIr, body: &str) -> Option<String> {
+    left_out::reasons(ir).remove(body)
+}
+
 /// The design parameters of every scope the design layer states completely, scope by scope.
 pub fn parameters(ir: &CadIr) -> Vec<Parameter> {
     let Ok(view) = crate::ir_read::ReadView::new(ir) else {
