@@ -724,14 +724,17 @@ impl Updater {
     pub fn header(&mut self, ui: &mut egui::Ui, narrow: bool) {
         if self.offered(now()) {
             let label = if narrow {
-                "Update".into()
+                i18n::current_text(Text::HeaderUpdate).to_owned()
             } else {
-                format!(
-                    "Update to {}",
-                    self.release
-                        .as_ref()
-                        .map(|r| r.tag.trim_start_matches('v'))
-                        .unwrap_or("")
+                let version = self
+                    .release
+                    .as_ref()
+                    .map(|r| r.tag.trim_start_matches('v'))
+                    .unwrap_or("");
+                i18n::format(
+                    i18n::current_locale(),
+                    Text::HeaderUpdateTo,
+                    &[("version", version)],
                 )
             };
             if crate::theme::header_button(ui, label).clicked() {
@@ -756,7 +759,7 @@ impl Updater {
             painter.circle_filled(center, 6.5, ui.visuals().panel_fill);
             painter.circle_filled(center, 5.0, ui.visuals().hyperlink_color);
             settings.ctx.accesskit_node_builder(settings.id, |node| {
-                node.set_label("Settings, update available");
+                node.set_label(i18n::current_text(Text::HeaderSettingsUpdate));
             });
         }
         if settings.clicked() {

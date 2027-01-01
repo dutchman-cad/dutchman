@@ -55,7 +55,7 @@ impl Privacy {
     ) -> Self {
         let mut privacy = Self {
             env,
-            locale: Locale::default(),
+            locale: i18n::current_locale(),
             view: View::default(),
             loaded: None,
             notice_hidden: false,

@@ -667,6 +667,22 @@
     "source": "Converts native CAD designs into SolidCraft designs.",
     "text": "Konvertiert native CAD-Designs in SolidCraft-Designs."
   },
+  "header.update": {
+    "source": "Update",
+    "text": "Update"
+  },
+  "header.update_to": {
+    "source": "Update to {version}",
+    "text": "Update auf {version}"
+  },
+  "header.settings_update": {
+    "source": "Settings, update available",
+    "text": "Einstellungen, Update verfügbar"
+  },
+  "header.solidcraft_not_found": {
+    "source": "SolidCraft not found",
+    "text": "SolidCraft nicht gefunden"
+  },
   "result.rest_none": {
     "source": "No feature is editable; from {from} on, the part is one imported body.",
     "text": "Kein Feature ist bearbeitbar; ab {from} ist das Teil ein importierter Körper."
