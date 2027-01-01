@@ -204,12 +204,7 @@ fn opens_only_its_own_faces(row: &Value) -> bool {
     let text = |path: &str| row.pointer(path).and_then(Value::as_str);
     let in_sets = match text("/operation/kind") {
         Some("delete_faces" | "move_faces") => false,
-        Some("offset") => {
-            if text("/operation/value/result/kind") != Some("move") {
-                return false;
-            }
-            true
-        }
+        Some("offset") if text("/operation/value/result/kind") == Some("move") => true,
         _ => return false,
     };
     let mut rest = row.clone();

@@ -10074,7 +10074,7 @@ mod tests {
             report.push_coded(
                 Severity::Degraded,
                 "history",
-                *code,
+                code,
                 format!("scope f3d:model:component#other: {text}"),
             );
         }
