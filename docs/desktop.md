@@ -379,7 +379,7 @@ the full panel and its three numbered cards at the end of the page; you can also
 yourself. The route is there before a run, while files convert, and after, whatever the cards
 say: Dutchman never
 decides for you that a result has no problem. **Report a problem**, at the top right beside
-the **System / Day / Night** theme switch, brings the same panel into view.
+the **System / Day / Night** theme switch (the filled one is on), brings the same panel into view.
 For a drawing whose sheets are not read yet, the panel's first line names the app from the file's
 format, for example "Dutchman doesn't read Inventor drawings yet. If you can share the file, these steps send it privately; you don't have to:".
 

@@ -239,7 +239,8 @@ fn visuals(theme: Theme, p: &Palette) -> Visuals {
         Theme::Light => Visuals::light(),
         Theme::Dark => Visuals::dark(),
     };
-    v.override_text_color = Some(p.ink);
+    // No text color for everything: each widget below says ink, and a selected one on its
+    // filled ground needs its own (`selection.stroke`).
     v.panel_fill = p.surface;
     v.window_fill = p.surface;
     v.window_stroke = Stroke::new(1.0_f32, p.hairline);
@@ -331,6 +332,32 @@ mod tests {
             }
         };
         (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn a_selected_button_reads_on_its_fill_and_everything_else_is_ink() {
+        for (theme, p) in [(Theme::Light, &DAY), (Theme::Dark, &NIGHT)] {
+            let v = visuals(theme, p);
+            let drawn = |selected: bool| {
+                let context = egui::Context::default();
+                context.set_visuals_of(theme, v.clone());
+                context.set_theme(theme);
+                let output = context.run(egui::RawInput::default(), |context| {
+                    egui::CentralPanel::default().show(context, |ui| {
+                        ui.add(egui::Button::selectable(selected, "Day"));
+                    });
+                });
+                output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.fallback_color),
+                    _ => None,
+                })
+            };
+            assert_eq!(drawn(true), Some(p.on_spectre));
+            assert_eq!(drawn(false), Some(p.ink));
+            assert_eq!(v.text_color(), p.ink);
+            assert_eq!(v.strong_text_color(), p.ink);
+            assert!(contrast(v.selection.stroke.color, v.selection.bg_fill) >= 4.5);
+        }
     }
 
     #[test]
