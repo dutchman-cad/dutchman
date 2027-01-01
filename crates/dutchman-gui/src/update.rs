@@ -446,11 +446,15 @@ pub(crate) fn fetch_with(
 fn permitted(release_build: bool, env: Option<&str>) -> bool {
     release_build && env != Some("0")
 }
+/// Whether this is a build we publish, not one for tests or development.
+pub(crate) fn release_build() -> bool {
+    option_env!("DUTCHMAN_RELEASE_BUILD") == Some("1") && !cfg!(debug_assertions)
+}
 /// Whether this build may reach the network on its own: a release build, unless
 /// `DUTCHMAN_UPDATE_CHECK=0`.
 pub(crate) fn network_allowed() -> bool {
     permitted(
-        option_env!("DUTCHMAN_RELEASE_BUILD") == Some("1") && !cfg!(debug_assertions),
+        release_build(),
         std::env::var("DUTCHMAN_UPDATE_CHECK").ok().as_deref(),
     )
 }

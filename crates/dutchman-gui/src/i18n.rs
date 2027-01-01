@@ -304,6 +304,7 @@ texts! {
     UpdatesCurrent => "updates.current",
     UpdatesCurrentRecommended => "updates.current_recommended" [version],
     UpdatesUnchecked => "updates.unchecked",
+    UpdatesNoVersion => "updates.no_version",
     UpdatesSkipped => "updates.skipped" [version],
     // The update check's and the CAD Lifeboat update's own reasons; a system reason inside
     // one stays English.

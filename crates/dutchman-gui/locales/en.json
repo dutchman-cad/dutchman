@@ -443,6 +443,7 @@
   "updates.current": "Up to date",
   "updates.current_recommended": "Up to date ({version} is the recommended version)",
   "updates.unchecked": "Not checked yet",
+  "updates.no_version": "Not installed, or its version can't be read",
   "updates.skipped": "Skipped {version}",
   "updates.check_failed": "The update check could not finish: {reason} Try again later.",
   "updates.check_timed_out": "The update check timed out. Try again later.",

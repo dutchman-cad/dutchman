@@ -143,6 +143,9 @@ pub(crate) fn show(
                             super::prompt::summary_label(ui, &summary, notes);
                         } else if id == "lifeboat" && snapshot.installed(id) == "—" {
                             ui.label(i18n::text(locale, Text::UpdatesLifeboatUnknown));
+                        } else if snapshot.generation > 0 && snapshot.installed(id) == "—" {
+                            // Nothing was compared, so this must not say "Up to date".
+                            ui.label(i18n::text(locale, Text::UpdatesNoVersion));
                         } else if snapshot.generation > 0 && (id != "app" || allowed) {
                             let recommended = (id == "solidcraft")
                                 .then(|| {
@@ -389,6 +392,14 @@ mod tests {
         h.run_steps(3);
         assert_eq!(h.state().1, Some(Action::Skip("electronics".into())));
         h.state_mut().0.offers.clear();
+        h.run_steps(3);
+        // No version is known for the module and SolidCraft here.
+        let unknown = "Not installed, or its version can't be read";
+        assert_eq!(h.query_all_by_label("Up to date").count(), 2);
+        assert_eq!(h.query_all_by_label(unknown).count(), 2);
+        for id in ["electronics", "solidcraft"] {
+            h.state_mut().0.installed.insert(id.into(), "0.1.4".into());
+        }
         h.run_steps(3);
         assert_eq!(h.query_all_by_label("Up to date").count(), 4);
         assert_eq!(h.query_all_by_label_contains("Update ").count(), 0);
