@@ -10291,6 +10291,29 @@ mod tests {
     }
 
     #[test]
+    fn historical_component_keeps_a_body_that_moved_into_it_and_not_one_that_moved_out() {
+        use super::consumed_component_fixture as fixture;
+        for (first, then, kept) in [
+            (Some(fixture::B), Some(fixture::A), true),
+            (None, Some(fixture::A), true),
+            (Some(fixture::A), Some(fixture::B), false),
+            (Some(fixture::A), None, false),
+        ] {
+            let mut wire = fixture::wire();
+            for (state, owner) in [first, then].into_iter().enumerate() {
+                let owners = wire["design"]["evaluations"][state]["content"]["delta"]["owners"]
+                    .as_object_mut()
+                    .unwrap();
+                owners.remove(fixture::BOX);
+                owners.extend(owner.map(|owner| (fixture::BOX.to_owned(), json!(owner))));
+            }
+            let model = historical_component_model(wire);
+            let part = historical_component(&model, fixture::A, "Box".to_owned()).unwrap();
+            assert_eq!(part.is_some(), kept, "{first:?} {then:?}");
+        }
+    }
+
+    #[test]
     fn historical_component_refuses_missing_ambiguous_stale_and_unowned_states() {
         use super::consumed_component_fixture as fixture;
         for problem in [

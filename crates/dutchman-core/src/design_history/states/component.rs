@@ -26,14 +26,18 @@ impl<'a> LastBodies<'a> {
 
 impl<'a> StateIndex<'a> {
     /// The evaluation with the last own body of each component that has exactly one. Timelines
-    /// are independent: two possible last states give a component no last shape.
+    /// are independent: two possible last states give a component no last shape. Neither has a
+    /// component whose body a later state gives to another one: a body no state entry and no
+    /// component names belongs to the whole file, so an entry that is missing reads as a move.
     fn last_component_states(&self) -> Option<BTreeMap<String, &'a Evaluation>> {
         if self.doubts.owners_unsure {
             return None;
         }
         let ir = self.ir;
         let inactive = crate::design_history::inactive(&ir.design);
-        let mut last = BTreeMap::<String, BTreeMap<_, (_, &'a Evaluation, usize)>>::new();
+        let mut last = BTreeMap::<String, BTreeMap<_, (_, &'a Evaluation, Vec<String>)>>::new();
+        // Where each body was last seen with each of its owners.
+        let mut seen = BTreeMap::<String, BTreeMap<(String, _), _>>::new();
         for evaluation in &ir.design.evaluations {
             let Evaluated::State(Position::After(Member::Feature(feature))) = &evaluation.of else {
                 continue;
@@ -56,28 +60,39 @@ impl<'a> StateIndex<'a> {
                 return None;
             }
             let owners = state.state.owners();
-            let mut own = BTreeMap::<&str, usize>::new();
-            for body in &state.state.records().bodies {
-                *own.entry(owners.get(&body.id)?.as_str()).or_default() += 1;
-            }
             let rank = *self.outputs.positions.get(&place.after)?;
-            for (definition, count) in own {
-                let entry = last
-                    .entry(definition.to_owned())
+            let timeline = (evaluation.scope.as_str(), place.timeline);
+            let mut own = BTreeMap::<&str, Vec<String>>::new();
+            for body in &state.state.records().bodies {
+                let owner = owners.get(&body.id)?.as_str();
+                let id = body.id.as_str().to_owned();
+                let at = seen
+                    .entry(id.clone())
                     .or_default()
-                    .entry((evaluation.scope.as_str(), place.timeline))
-                    .or_insert((rank, evaluation, count));
-                if rank > entry.0 {
-                    *entry = (rank, evaluation, count);
+                    .entry((owner.to_owned(), timeline))
+                    .or_insert(rank);
+                *at = rank.max(*at);
+                own.entry(owner).or_default().push(id);
+            }
+            for (definition, bodies) in own {
+                let timelines = last.entry(definition.to_owned()).or_default();
+                if timelines.get(&timeline).is_none_or(|held| rank > held.0) {
+                    timelines.insert(timeline, (rank, evaluation, bodies));
                 }
             }
         }
         Some(
             last.into_iter()
                 .filter_map(|(definition, timelines)| {
-                    let mut candidates = timelines.into_values();
-                    let (_, evaluation, count) = candidates.next()?;
-                    (candidates.next().is_none() && count == 1).then_some((definition, evaluation))
+                    let mut candidates = timelines.into_iter();
+                    let (timeline, (rank, evaluation, bodies)) = candidates.next()?;
+                    let [body] = bodies.as_slice() else {
+                        return None;
+                    };
+                    let given_away = seen.get(body)?.iter().any(|((owner, at), last_seen)| {
+                        *owner != definition && (*at != timeline || *last_seen > rank)
+                    });
+                    (candidates.next().is_none() && !given_away).then_some((definition, evaluation))
                 })
                 .collect(),
         )

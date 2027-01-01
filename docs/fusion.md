@@ -198,7 +198,8 @@ historical output, including its own bodies when it also holds child components.
 The design layer must state exactly one last body and its component owner. Missing,
 ambiguous, or unread states leave the component empty. The retained shape is a hidden
 reference part with a suppressed Import in SolidCraft, so it adds no body or volume
-to the finished design. RemoveBody mapping stays unchanged.
+to the finished design. A component whose body
+a later step gives to another component stays empty. RemoveBody mapping stays unchanged.
 Where the reader states that the stored states leave out the bodies of part of
 the history, such a state proves no body absent and none the only one. A body or
 face it does hold is still used.
