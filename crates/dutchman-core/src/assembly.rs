@@ -6618,7 +6618,7 @@ fn slice(
                     drawn.get(step).is_some_and(|by| poses::close(by, &held.by))
                         || results.flatten().any(|result| {
                             result.sketch == held.sketch
-                                && result.fits(&held.by)
+                                && result.shows(&held.by, &IDENTITY)
                                 && (at_now || held.now.is_none_or(|now| !result.fits(&now)))
                         })
                 })
@@ -11422,6 +11422,88 @@ mod tests {
             .map(|loss| loss.detail.clone())
             .collect();
         (x, notes)
+    }
+
+    /// Where Block holds the corner of Layout's sketch, and the notes, for a hole of 4 mm at the
+    /// `points` of that sketch. Layout stood at the origin and stands at x = 30 now; a position
+    /// is captured after the hole. The state after the hole has a wall about the line through
+    /// `at` along `axis`, 2 mm from it, when there is a `wall`.
+    fn drilled_on_a_layout_sketch(
+        points: &[[f64; 2]],
+        wall: Option<([f64; 3], [f64; 3])>,
+    ) -> (f64, Vec<String>) {
+        use crate::design_history::tests as design;
+        let model = on_a_layout_sketch(0.0, 30.0, vec![captured()], true);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let mut picks = Vec::new();
+        for (k, [u, v]) in points.iter().enumerate() {
+            let id = format!("test:design:sketch-entity#center{k}");
+            picks.push(json!({"target": {"kind": "sketch_entity", "value": id}}));
+            let entities = wire["design"]["sketch_entities"].as_array_mut().unwrap();
+            entities.push(json!({"id": id, "sketch": design::sketch_id(2),
+                "definition": {"kind": "free",
+                    "value": {"kind": "point", "value": {"u": u, "v": v}}},
+                "roles": [], "native_options": {}, "source_settings": {}}));
+        }
+        let step = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == json!(design::feature_id(1)))
+            .unwrap();
+        step["definition"]["operation"] = json!({"kind": "hole", "value": {
+            "positions": {"kind": "points", "value": {"points": {"at": {"kind": "input"},
+                "picks": {"kind": "named", "value": picks}}}},
+            "direction": {"inputs": [], "after": [], "resolved_in": {},
+                "resolved": design::xyz([0.0, 0.0, -1.0])},
+            "shape": {"kind": "bore", "diameter": {"kind": "literal", "value": 4.0}},
+            "extent": {"kind": "through_all"},
+            "series": [], "native_options": {}, "source_settings": {}}});
+        if let Some((at, [x, y, z])) = wall {
+            let round = json!({"kind": "solved", "value": {"kind": "cylinder",
+                "origin": design::xyz(at), "axis": design::xyz([x, y, z]),
+                "ref_direction": design::xyz([y, z, x]), "radius": 2.0}});
+            wire["geometry"]["surfaces"][0]["geometry"] = round.clone();
+            let state = &mut wire["design"]["evaluations"][0]["content"]["delta"]["records"];
+            state["surfaces"][0]["geometry"] = round;
+        }
+        let model = Model {
+            ir: crate::ir_wire::from_value(wire).unwrap().into(),
+            ..model
+        };
+        corner_and_notes(&model)
+    }
+
+    #[test]
+    fn the_wall_of_a_hole_shows_where_another_components_sketch_was() {
+        const UP: [f64; 3] = [0.0, 0.0, 1.0];
+        let one = [[3.0, 4.0]];
+        let two = [[3.0, 4.0], [7.0, 4.0]];
+        for (points, wall, x, named) in [
+            // Drilled before Layout moved, and where Layout stands now.
+            (&one[..], Some(([3.0, 4.0, 9.0], UP)), 0.0, false),
+            (&one[..], Some(([33.0, 4.0, 9.0], UP)), 30.0, false),
+            // No wall about the point at either place, or no wall at all.
+            (&one[..], Some(([8.0, 4.0, 0.0], UP)), 30.0, true),
+            (&one[..], None, 30.0, true),
+            // A wall about only one of two points.
+            (&two[..], Some(([3.0, 4.0, 9.0], UP)), 30.0, true),
+            // Layout moved along the hole, so the wall fits both places.
+            (
+                &one[..],
+                Some(([0.0, 4.0, 0.0], [1.0, 0.0, 0.0])),
+                30.0,
+                true,
+            ),
+        ] {
+            let (corner, notes) = drilled_on_a_layout_sketch(points, wall);
+            assert!((corner - x).abs() < 1e-9, "{points:?} {wall:?}: {corner}");
+            assert_eq!(
+                notes.len(),
+                usize::from(named),
+                "{points:?} {wall:?}: {notes:?}"
+            );
+        }
     }
 
     #[test]

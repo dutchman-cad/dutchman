@@ -1252,9 +1252,11 @@ transform, and each component as a product definition.
   When this component moved after the feature was made, for example through a later joint, the
   sketch stays where it was drawn. The stored result of the feature decides this where it shows
   the place: the body then has faces on the sketch's plane and along the profile, or a cylinder
-  and a flat face about a revolve's axis. Without that, the feature has to add material, the
-  sketch as drawn has to put the whole profile on the part, and the component's current place has
-  to put it beside the part, seen along the sketch's normal.
+  and a flat face about a revolve's axis. For a hole at points of the sketch, every point has to
+  be on the axis of a wall that the hole made, as wide as its bore, and that at one of the two
+  places only. Without that, the feature has to add material, the sketch as drawn has to put the
+  whole profile on the part, and the component's current place has to put it beside the part,
+  seen along the sketch's normal.
   A step owned by a component without bodies goes to the part whose body it changed when the
   stored result shows where the step was made: a fillet, chamfer, shell, face offset, or face
   removal works on the body's own faces, an extrude must have a face on its sketch plane and
