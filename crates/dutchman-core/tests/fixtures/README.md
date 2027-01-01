@@ -836,3 +836,12 @@ shared box edges, outward face loops, one closed solid shell, and separate open 
 shells. No CAD file or geometry from an example or private design is copied. The core,
 CLI, and SolidCraft tests use this generator for source-kind reporting and repeated,
 translated, and rotated assembly placements.
+
+- `dutchman-solidcraft/tests/all/moved_bodies.rs` builds a 10 mm cube and its
+  sliced extrude history in code, using cadmpeg's example cube. A quarter turn
+  about Z followed by a (30, 30, 0) mm shift puts its center at (25, 35, 5) mm.
+  Its volume is 1000 mm³. The matching history keeps the extrude editable; a
+  sketch shifted another 10 mm along X must keep the stored solid instead.
+  These writer tests supply the ordinary and visiting histories directly;
+  they do not test component slicing. No CAD file is read. The operations used
+  are available in SolidCraft 0.18.2.

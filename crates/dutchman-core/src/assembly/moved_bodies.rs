@@ -140,8 +140,16 @@ pub(super) fn find(ir: &CadIr, histories: &[ScopeHistory], shown: &Shown<'_, '_>
     if pastes.is_empty() {
         return out;
     }
+    let rows: BTreeMap<&str, Option<Value>> = ir
+        .design
+        .features
+        .iter()
+        .map(|feature| {
+            (feature.id.as_str(), serde_json::to_value(&feature.definition).ok())
+        })
+        .collect();
     for paste in &pastes {
-        let found = follow(ir, histories, shown, &pastes, paste);
+        let found = follow(ir, histories, shown, &pastes, paste, &rows);
         let reason = match found {
             // The body it was copied from keeps its steps.
             Ok(None) => continue,
@@ -232,6 +240,7 @@ fn follow(
     shown: &Shown<'_, '_>,
     pastes: &[Paste<'_>],
     paste: &Paste<'_>,
+    rows: &BTreeMap<&str, Option<Value>>,
 ) -> Result<Option<Move>, &'static str> {
     let from = paste.from.clone()?;
     match shown.stored.replaced(paste.id, &from, &paste.to) {
@@ -363,8 +372,8 @@ fn follow(
                     | FeatureOperation::Fillet(_)
                     | FeatureOperation::Chamfer(_)
             );
-            let row = serde_json::to_value(&feature.definition).map_err(|_| ELSEWHERE)?;
-            if !carried || owner(step) != home || has_coordinates(&row) {
+            let row = rows.get(step).and_then(Option::as_ref).ok_or(ELSEWHERE)?;
+            if !carried || owner(step) != home || has_coordinates(row) {
                 return Err(ELSEWHERE);
             }
         }
@@ -415,9 +424,9 @@ fn follow(
                 return Err(if after { WITH_OTHERS } else { OTHER_TIMELINE });
             }
         }
-        let row = serde_json::to_value(&feature.definition).map_err(|_| USED)?;
+        let row = rows.get(id).and_then(Option::as_ref).ok_or(USED)?;
         let mut named = Vec::new();
-        strings(&row, &mut named);
+        strings(row, &mut named);
         let uses = named.iter().any(|name| {
             steps.contains(*name)
                 || sketches.contains(*name)

@@ -45,8 +45,32 @@ fn extrude(n: usize, cut: bool) -> Value {
 fn part(cuts: &[bool], state: bool) -> Model {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
-    let mut model =
+    let model =
         dutchman_core::read(Format::FusionArchive, &path, &mut Report::default()).unwrap();
+    fill_part(model, cuts, state)
+}
+
+fn synthetic_part() -> Model {
+    let model = Model {
+        ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
+        fidelity: None,
+        name: "Moved block".to_owned(),
+        source_file: Some("moved.f3d".to_owned()),
+        source_step: None,
+        configuration_geometry: Default::default(),
+        preview: None,
+        linked_copies: Default::default(),
+        merge_bodies: false,
+        openscad: None,
+        assembly: None,
+    };
+    fill_part(model, &[false], false)
+}
+
+#[path = "moved_bodies.rs"]
+mod moved_bodies;
+
+fn fill_part(mut model: Model, cuts: &[bool], state: bool) -> Model {
     let cube = cadmpeg_ir::examples::unit_cube().unwrap();
     let mut wire = dutchman_core::ir_wire::to_value(&cube).unwrap();
     let geometry = wire["geometry"].clone();

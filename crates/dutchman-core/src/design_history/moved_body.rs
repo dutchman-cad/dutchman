@@ -52,8 +52,8 @@ impl Moved {
 #[must_use]
 pub fn moved(feature: &Feature) -> Option<Moved> {
     if !matches!(
-        feature.definition.operation,
-        FeatureOperation::Stored { .. }
+        &feature.definition.operation,
+        FeatureOperation::Stored { bodies: Some(bodies), .. } if bodies.is_empty()
     ) {
         return None;
     }
@@ -311,6 +311,16 @@ mod tests {
         assert!(within(&feature));
         let row = serde_json::to_value(&feature.definition).unwrap();
         assert_eq!(kept_solid(&row["operation"]), Some("the reason"));
+    }
+
+    #[test]
+    fn a_stored_body_with_a_move_setting_is_not_a_followed_move() {
+        let mut operation = linked(resolved(&["test:model:body#a"]));
+        set(&mut operation["value"], SETTING, &serde_json::to_string(&Moved::default()).unwrap())
+            .unwrap();
+        let feature: Feature = serde_json::from_value(design::feature(1, "Stored", operation))
+            .unwrap();
+        assert_eq!(moved(&feature), None);
     }
 
     #[test]
