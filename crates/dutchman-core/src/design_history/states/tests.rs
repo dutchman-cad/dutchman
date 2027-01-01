@@ -4470,6 +4470,44 @@ fn only_copies(wire: &mut Value, copied: &[usize]) {
     records["faces"][0]["id"] = first;
 }
 
+/// A free-form surface.
+pub(super) fn free_form() -> Value {
+    json!({"kind": "solved", "value": {"kind": "nurbs", "u_degree": 1, "v_degree": 1,
+        "u_knots": [0.0, 0.0, 1.0, 1.0], "v_knots": [0.0, 0.0, 1.0, 1.0],
+        "normal_reversed": false, "u_periodic": false, "v_periodic": false,
+        "poles": {"kind": "polynomial", "rows": [
+            [{"x": 0.0, "y": 0.0, "z": 0.0}, {"x": 0.0, "y": 10.0, "z": 0.0}],
+            [{"x": 10.0, "y": 0.0, "z": 0.0}, {"x": 10.0, "y": 10.0, "z": 0.1}]]}}})
+}
+
+#[test]
+fn a_free_form_face_from_before_has_to_stay_as_it_is() {
+    for trimmed in [false, true] {
+        let (row, report) = face_pattern_of([2, 4, 4], &[2, 3], &[], 0.0, |wire| {
+            let states = wire["design"]["evaluations"].as_array_mut().unwrap();
+            for state in states.iter_mut() {
+                let records = &mut state["content"]["delta"]["records"];
+                let id = records["faces"][0]["surface"].clone();
+                let mut surfaces = records["surfaces"].as_array_mut().unwrap().iter_mut();
+                surfaces.find(|row| row["id"] == id).unwrap()["geometry"] = free_form();
+            }
+            if trimmed {
+                let records = &mut states[2]["content"]["delta"]["records"];
+                add_whole_copies(records, &[2, 3], 3.0, 0.0);
+            } else {
+                only_copies(wire, &[2, 3]);
+            }
+        });
+        let seed = row.pointer("/definition/value/value/seeds/0").unwrap();
+        if trimmed {
+            let reason = seed["reason"].as_str().unwrap();
+            assert!(reason.contains("can't be compared"), "{reason}");
+        } else {
+            assert_eq!(seed["kind"], "feature", "{row} {report}");
+        }
+    }
+}
+
 #[test]
 fn a_pattern_of_every_face_a_cut_made_repeats_the_cut() {
     let (row, report) = face_pattern_of([2, 4, 4], &[2, 3], &[], 0.0, |wire| {

@@ -1424,8 +1424,74 @@ fn a_step_is_not_shown_without_a_replay_and_a_stored_state() {
             clock: Default::default(),
             shown: Default::default(),
         };
-        let shown = measuring.shows_step(&history, "synthetic:design:feature#9", true);
+        let shown = measuring.shows_step(&history, "synthetic:design:feature#9", Some(&history));
         assert!(shown.unwrap_err().contains(why));
+    }
+}
+
+/// Only a step that repeats others is compared by the kinds of its faces.
+#[test]
+fn the_faces_of_a_step_that_repeats_others_are_compared() {
+    use crate::history::infer::Host as _;
+    use crate::testing::design;
+    #[derive(Debug)]
+    struct Replay(Value);
+    impl SolidCraftEvaluator for Replay {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            Ok(json!({"bodies": [self.0], "timeline": []}))
+        }
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            panic!("no commands are needed")
+        }
+    }
+    let (cube, step, history) = fixture();
+    let source = cube.ir.source.clone();
+    let outline = json!({"kind": "sketch", "value": design::sketch_id(1)});
+    let block = design::extrude(1, Some(design::blind(10.0)), design::new_body());
+    let features = vec![
+        design::feature(1, "Outline", outline),
+        design::feature(2, "Block", block),
+    ];
+    let sketches = vec![design::square_sketch(1, 1, 10.0)];
+    let mut model = design::with_design(cube, features, sketches, vec![]);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    wire["design"]["evaluations"] = json!([{"id": "synthetic:design:evaluation#2",
+        "scope": scope, "status": "current",
+        "of": {"kind": "state", "value": {"kind": "after",
+            "value": {"kind": "feature", "value": design::feature_id(2)}}},
+        "content": {"base": {"kind": "empty"}, "delta": {"records": wire["geometry"],
+            "removed": [], "names": [], "owners": {}, "members": {},
+            "instance_bodies": [], "poses": []}}}]);
+    *model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model.ir.source = source;
+    let stored = DesignStates::new(&model, &[], true);
+    let bodies = stored.after(&model, &design::feature_id(2)).unwrap().bodies;
+    let (low, high) = bodies[0].bounds.unwrap().outer;
+    let planes = bodies[0].kinds.unwrap().planes;
+    for (more, repeats, kept) in [(0, true, true), (1, true, false), (1, false, true)] {
+        // Without the count of all faces, only the kinds can show a difference.
+        let replay = Replay(json!({"volume_mm3": bodies[0].volume.unwrap().0,
+            "center_of_mass": bodies[0].centroid.unwrap().0,
+            "face_types": {"plane": planes + more}, "bbox": {"min": low, "max": high}}));
+        let writer = SolidCraftWriter::new()
+            .target_version(Some(SolidCraftVersion::default()))
+            .evaluator(std::sync::Arc::new(replay));
+        let mut measuring = Measuring {
+            writer: &writer,
+            model: &model,
+            step: &step,
+            progress: None,
+            stored: &stored,
+            search: None,
+            rejected: None,
+            choices: Default::default(),
+            clock: Default::default(),
+            shown: Default::default(),
+        };
+        let before = repeats.then_some(&history);
+        let shown = measuring.shows_step(&history, &design::feature_id(2), before);
+        assert_eq!(shown.is_ok(), kept, "{more} {repeats} {shown:?}");
     }
 }
 

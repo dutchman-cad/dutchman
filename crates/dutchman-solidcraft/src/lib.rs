@@ -3904,7 +3904,7 @@ impl history::infer::Host for Measuring<'_, '_> {
         &mut self,
         prefix: &history::History,
         feature: &str,
-        every_face: bool,
+        before: Option<&history::History>,
     ) -> Result<(), String> {
         let (writer, model, step) = (self.writer, self.model, self.step);
         if let Some(why) = writer.memory_refusal() {
@@ -3913,26 +3913,38 @@ impl history::infer::Host for Measuring<'_, '_> {
         let cli = writer
             .selected_evaluator(&writer.verification)
             .map_err(|_| history::infer::NOT_REPLAYED.to_owned())?;
-        let stored = self
-            .stored
+        let states = self.stored;
+        let stored = states
             .after(model, feature)
             .ok_or("the design stores no bodies that can be compared there")?;
         let progress = self.progress;
-        self.shown.of(prefix, feature, || {
-            let _measuring = progress.map(|p| p.measuring());
+        let written = |prefix: &history::History| -> Result<Vec<u8>, String> {
             // Imported steps are still without their shapes while the timeline is mapped.
             let mut prefix = prefix.clone();
             history::base::restate(&mut prefix, model)
                 .map_err(|_| "an earlier imported body could not be written for it".to_owned())?;
-            let design = writer
+            writer
                 .history_design(model, &prefix, step, Live::History, false)
-                .map_err(|why| format!("the history up to it could not be written: {why}"))?;
-            let (cli, time) = (cli.as_ref(), writer.timeout);
-            if every_face {
-                verify::states::shows_copies(cli, time, &design, &stored)
-            } else {
-                verify::states::shows(cli, time, &design, &stored, false)
+                .map_err(|why| format!("the history up to it could not be written: {why}"))
+        };
+        let (cli, time) = (cli.as_ref(), writer.timeout);
+        let Some(before) = before else {
+            let shown = self.shown.of(prefix, feature, || {
+                let _measuring = progress.map(|p| p.measuring());
+                verify::states::shows(cli, time, &written(prefix)?, &stored)?;
+                Ok(verify::states::Fewer::new())
+            });
+            return shown.map(|_| ());
+        };
+        self.shown.copies(prefix, before, feature, |part, earlier| {
+            let _measuring = progress.map(|p| p.measuring());
+            if !earlier {
+                return verify::states::shows_copies(cli, time, &written(part)?, &stored);
             }
+            let stored = states
+                .before(model, feature)
+                .ok_or("the design stores no bodies that can be compared there")?;
+            verify::states::shows_copies(cli, time, &written(part)?, &stored)
         })
     }
 

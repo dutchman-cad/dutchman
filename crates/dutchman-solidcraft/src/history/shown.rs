@@ -7,6 +7,7 @@
 use serde_json::Value;
 
 use super::{infer, Context, History};
+use crate::verify::states::Fewer;
 
 /// How many of these replays one mapping of a history may take. Each holds every step up to the
 /// one it has to show, so a history with many such steps would take much longer than its finished
@@ -27,7 +28,7 @@ struct Known {
     features: Vec<Value>,
     params: Vec<Value>,
     sheet_rules: Vec<Value>,
-    found: Result<(), String>,
+    found: Result<Fewer, String>,
 }
 
 impl Replays {
@@ -42,8 +43,8 @@ impl Replays {
         &mut self,
         prefix: &History,
         step: &str,
-        run: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(), String> {
+        run: impl FnOnce() -> Result<Fewer, String>,
+    ) -> Result<Fewer, String> {
         if self.asked >= MAX_REPLAYS {
             return Err("the replays allowed for such steps of one history are used up".to_owned());
         }
@@ -66,6 +67,34 @@ impl Replays {
             found: found.clone(),
         });
         found
+    }
+
+    /// Shows the step `step` at the end of `prefix`, which repeats steps of `before`, the history
+    /// right before it. `run` replays one of the two and compares it with the shape stored there;
+    /// it is told whether that is `before`.
+    ///
+    /// SolidCraft can hold the free-form faces of an earlier step in fewer pieces than the source
+    /// does. But a repeated step that does more than the source's copy can also take such a face
+    /// away. So fewer are right only where just as many were missing before the step.
+    pub(crate) fn copies(
+        &mut self,
+        prefix: &History,
+        before: &History,
+        step: &str,
+        run: impl Fn(&History, bool) -> Result<Fewer, String>,
+    ) -> Result<(), String> {
+        let fewer = self.of(prefix, step, || run(prefix, false))?;
+        if fewer.is_empty() {
+            return Ok(());
+        }
+        let why = match self.of(before, step, || run(before, true)) {
+            Ok(earlier) if earlier == fewer => return Ok(()),
+            Ok(_) => "the difference is another one right before the step".to_owned(),
+            Err(why) => format!("the shape right before the step does not explain that: {why}"),
+        };
+        Err(format!(
+            "the replay has fewer free-form faces than the design stores, and {why}"
+        ))
     }
 }
 
@@ -128,7 +157,7 @@ pub(super) fn split(
 ) -> Result<(), String> {
     let source = feature.get("id").and_then(Value::as_str);
     let source = source.ok_or("it has no id")?;
-    check.shows_step(&up_to(mapped, ctx, history, params), source, false)
+    check.shows_step(&up_to(mapped, ctx, history, params), source, None)
 }
 
 /// Checks a pattern of faces whose copies were taken for copies of the steps that made them.
@@ -151,7 +180,8 @@ pub(super) fn pattern(
         check.assumed_step(source);
         return Ok(());
     }
-    let shown = check.shows_step(&up_to(mapped, ctx, history, params), source, true);
+    let before = infer::replayable(history.clone(), ctx, params);
+    let shown = check.shows_step(&up_to(mapped, ctx, history, params), source, Some(&before));
     shown.map_err(|why| {
         format!(
             "patterns of faces are supported only where SolidCraft's replay shows the same bodies \
@@ -182,7 +212,7 @@ mod tests {
             for n in 0..MAX_REPLAYS {
                 let found = match n {
                     0 => Err("another body".to_owned()),
-                    _ => Ok(()),
+                    _ => Ok(Fewer::new()),
                 };
                 let shown = replays.of(&step(n), "step", || {
                     runs += 1;
@@ -190,7 +220,7 @@ mod tests {
                 });
                 assert_eq!(shown, found);
             }
-            let past = replays.of(&step(99), "step", || Ok(()));
+            let past = replays.of(&step(99), "step", || Ok(Fewer::new()));
             assert!(past.unwrap_err().contains("used up"));
         }
         assert_eq!(runs, MAX_REPLAYS);
@@ -199,13 +229,54 @@ mod tests {
     #[test]
     fn a_replay_answers_only_for_the_step_it_was_made_for() {
         let mut replays = Replays::default();
-        assert_eq!(replays.of(&step(1), "one", || Ok(())), Ok(()));
+        let same = || Ok(Fewer::new());
+        assert_eq!(replays.of(&step(1), "one", same), same());
         assert_eq!(
             replays.of(&step(1), "one", || Err("run".to_owned())),
-            Ok(())
+            same()
         );
         assert!(replays
             .of(&step(1), "two", || Err("run".to_owned()))
             .is_err());
+    }
+
+    #[test]
+    fn fewer_free_form_faces_need_a_replay_of_the_steps_before() {
+        let fewer = |count: u64| Fewer::from([("body".to_owned(), count)]);
+        // What the replay of the step and the one before it find, and how many are run.
+        let run = |replays: &mut Replays, after: Fewer, before: Result<Fewer, String>| {
+            let runs = std::cell::Cell::new(0);
+            let shown = replays.copies(&step(2), &step(1), "step", |history, earlier| {
+                runs.set(runs.get() + 1);
+                assert_eq!(history.features, step(if earlier { 1 } else { 2 }).features);
+                if earlier {
+                    before.clone()
+                } else {
+                    Ok(after.clone())
+                }
+            });
+            (shown, runs.get())
+        };
+        let fresh = |after, before| run(&mut Replays::default(), after, before);
+        // As many faces on both sides need no second replay.
+        let unasked = || Err("not asked".to_owned());
+        assert_eq!(fresh(Fewer::new(), unasked()), (Ok(()), 1));
+        assert_eq!(fresh(fewer(2), Ok(fewer(2))), (Ok(()), 2));
+        let other = Fewer::from([("other".to_owned(), 2)]);
+        for before in [Ok(Fewer::new()), Ok(fewer(1)), Ok(other), unasked()] {
+            let (shown, runs) = fresh(fewer(2), before);
+            assert!(shown.unwrap_err().contains("fewer free-form faces"));
+            assert_eq!(runs, 2);
+        }
+        // Both count against the allowance.
+        let mut replays = Replays::default();
+        for n in 1..MAX_REPLAYS {
+            assert!(replays
+                .of(&step(10 + n), "step", || Ok(Fewer::new()))
+                .is_ok());
+        }
+        let (shown, runs) = run(&mut replays, fewer(2), Ok(fewer(2)));
+        assert!(shown.unwrap_err().contains("used up"));
+        assert_eq!(runs, 1);
     }
 }

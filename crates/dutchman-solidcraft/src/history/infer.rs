@@ -143,13 +143,14 @@ pub(crate) trait Host {
 
     /// Whether SolidCraft's replay of `prefix`, which ends with this source feature id, makes the
     /// bodies the design stores right after it. The error says what is missing, and no answer is
-    /// an error too. With `every_face` the number of faces of each body has to be known and the
-    /// same as well. It has an allowance of its own.
+    /// an error too. For a step that repeats others, `before` is the history right before it, and
+    /// the faces of each body have to agree by kind as well. Where the replay has fewer free-form
+    /// ones, a replay of `before` has to lack as many. It has an allowance of its own.
     fn shows_step(
         &mut self,
         _prefix: &History,
         _feature: &str,
-        _every_face: bool,
+        _before: Option<&History>,
     ) -> Result<(), String> {
         Err(NOT_REPLAYED.to_owned())
     }

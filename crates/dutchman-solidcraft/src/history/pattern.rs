@@ -1410,13 +1410,15 @@ mod tests {
             &mut self,
             prefix: &History,
             feature: &str,
-            every_face: bool,
+            before: Option<&History>,
         ) -> Result<(), String> {
-            assert!(every_face);
             // The pattern ends what is replayed, and nothing after it is there yet.
             let last = prefix.features.last().unwrap();
             assert_eq!(last["type"], "pattern");
             assert_eq!(last["name"], "Copies");
+            let before = before.unwrap().features.iter();
+            assert!(before.clone().all(|row| row["type"] != "pattern"));
+            assert!(before.count() < prefix.features.len());
             self.asked.push(feature.to_owned());
             self.answer.clone()
         }

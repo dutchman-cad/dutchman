@@ -922,15 +922,7 @@ fn the_faces_of_a_body_are_counted_by_kind_with_a_free_form_one() {
         ..Default::default()
     };
     assert_eq!(kinds(&ir.geometry).kinds, Some(flat));
-    let free: cadmpeg_ir::geometry::SurfaceGeometry = serde_json::from_value(json!({
-        "kind": "solved", "value": {"kind": "nurbs", "u_degree": 1, "v_degree": 1,
-            "u_knots": [0.0, 0.0, 1.0, 1.0], "v_knots": [0.0, 0.0, 1.0, 1.0],
-            "normal_reversed": false, "u_periodic": false, "v_periodic": false,
-            "poles": {"kind": "polynomial", "rows": [
-                [{"x": 0.0, "y": 0.0, "z": 0.0}, {"x": 0.0, "y": 10.0, "z": 0.0}],
-                [{"x": 10.0, "y": 0.0, "z": 0.0}, {"x": 10.0, "y": 10.0, "z": 0.1}]]}}
-    }))
-    .unwrap();
+    let free = serde_json::from_value(crate::design_history::states::tests::free_form()).unwrap();
     let on = ir.geometry.faces[0].surface.clone();
     let mut surfaces = ir.geometry.surfaces.iter_mut();
     surfaces.find(|row| row.id == on).unwrap().geometry = free;
@@ -941,6 +933,44 @@ fn the_faces_of_a_body_are_counted_by_kind_with_a_free_form_one() {
         ..Default::default()
     };
     assert_eq!((count.kinds, count.read()), (Some(mixed), None));
+    // A surface that is not read could be of any kind.
+    let unknown = serde_json::from_value(json!({"kind": "solved", "value": {"kind": "unknown"}}));
+    let mut surfaces = ir.geometry.surfaces.iter_mut();
+    surfaces.find(|row| row.id == on).unwrap().geometry = unknown.unwrap();
+    assert_eq!(kinds(&ir.geometry).kinds, None);
+}
+
+#[test]
+fn the_kinds_of_a_face_in_two_adjacent_pieces_are_unknown() {
+    let mut ir = design(|_, _| Vec::new());
+    let first = ir.geometry.faces[0].surface.clone();
+    let measured = |ir: &CadIr| super::measure(ir, ir.geometry.clone()).remove(0);
+    assert_eq!(measured(&ir).kinds.unwrap().planes, 6);
+    // Of the other five faces, four meet the first at an edge.
+    for face in &mut ir.geometry.faces[1..3] {
+        face.surface = first.clone();
+    }
+    let body = measured(&ir);
+    assert!(body.faces.is_none_or(|(joined, stored)| joined < stored));
+    assert_eq!(body.kinds, None);
+}
+
+#[test]
+fn the_state_before_a_step_is_the_one_its_input_follows() {
+    let part = model(chain());
+    let states = states(&part, &[]);
+    for n in [2, 3] {
+        let before = states.before(&part, &feature_id(n));
+        assert!(before.is_some());
+        assert_eq!(before, states.after(&part, &feature_id(n - 1)));
+    }
+    assert_eq!(states.before(&part, &feature_id(1)), None);
+    // The step before it stores no state.
+    let part = model(design(|_, nothing| vec![state(3, nothing, &current())]));
+    assert_eq!(
+        DesignStates::new(&part, &[], true).before(&part, &feature_id(3)),
+        None
+    );
 }
 
 /// Fails when a new pin words a loss about the states in a way that isn't understood here, or has

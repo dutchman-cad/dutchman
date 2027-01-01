@@ -72,7 +72,7 @@ pub struct FaceKinds {
     pub cylinders: u64,
     pub cones: u64,
     pub spheres: u64,
-    /// Free-form faces, and those of any other kind.
+    /// Free-form faces and tori.
     pub others: u64,
 }
 
@@ -85,8 +85,9 @@ pub struct MeasuredBody {
     /// The number of its faces with adjacent pieces of one surface counted once, and as stored.
     /// Known only for a body with nothing but planes, cylinders, cones and spheres.
     pub faces: Option<(u64, u64)>,
-    /// Its faces by kind, also for a body with free-form faces. Known only when every surface is
-    /// read and no two adjacent faces are pieces of one plane, cylinder, cone or sphere.
+    /// Its faces by kind, also for a body with free-form faces. Known only when every surface is of
+    /// one of these kinds and no two adjacent faces are pieces of one plane, cylinder, cone or
+    /// sphere.
     pub kinds: Option<FaceKinds>,
     /// The volume of a solid and the error stated for it, in cubic millimeters.
     pub volume: Option<(f64, f64)>,
@@ -131,6 +132,8 @@ pub struct DesignStates<'a> {
 struct Measured {
     /// By the feature the state comes after.
     steps: BTreeMap<String, Step>,
+    /// For a feature, the one whose end state is the state right before it.
+    inputs: BTreeMap<String, String>,
 }
 
 #[derive(Debug)]
@@ -232,6 +235,12 @@ impl<'a> DesignStates<'a> {
         })
     }
 
+    /// The bodies of `part` the source stores right before `feature`, as [`Self::after`] gives
+    /// them for the step that left them so.
+    pub fn before(&self, part: &Model, feature: &str) -> Option<StoredStep> {
+        self.after(part, self.measured().inputs.get(feature)?)
+    }
+
     fn measured(&self) -> &Measured {
         self.measured.get_or_init(|| {
             let ir = &self.design.ir;
@@ -320,7 +329,14 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
         .map(|body| body.id.as_str().to_owned())
         .collect();
     let (mut records_left, mut faces_left) = (limits.records, limits.faces);
-    let mut out = Measured::default();
+    let inputs = index.outputs.places.iter().filter_map(|(feature, place)| {
+        let input = place.input_after.as_ref()?;
+        Some((feature.clone(), input.as_str().to_owned()))
+    });
+    let mut out = Measured {
+        inputs: inputs.collect(),
+        ..Measured::default()
+    };
     // The bodies each resolved state holds, whether or not it turns out to be evidence.
     let mut present: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut at: Option<At<'_>> = None;
@@ -1340,20 +1356,15 @@ fn near(a: [f64; 3], b: [f64; 3]) -> bool {
 }
 
 impl Carrier {
-    /// Whether `geometry` is of one of these kinds.
-    fn holds(geometry: &SolvedSurfaceGeometry) -> bool {
-        matches!(
+    /// `None` for a free-form or other surface, whose pieces SolidCraft counts in its own way.
+    pub(super) fn of(geometry: &SolvedSurfaceGeometry) -> Option<Self> {
+        if !matches!(
             geometry,
             SolvedSurfaceGeometry::Plane(_)
                 | SolvedSurfaceGeometry::Cylinder(_)
                 | SolvedSurfaceGeometry::Cone(_)
                 | SolvedSurfaceGeometry::Sphere(_)
-        )
-    }
-
-    /// `None` for a free-form or other surface, whose pieces SolidCraft counts in its own way.
-    pub(super) fn of(geometry: &SolvedSurfaceGeometry) -> Option<Self> {
-        if !Self::holds(geometry) {
+        ) {
             return None;
         }
         let row = serde_json::to_value(geometry).ok()?;
@@ -1440,7 +1451,7 @@ struct FaceCount {
     /// With adjacent faces of one surface counted once.
     joined: u64,
     stored: u64,
-    /// As stored. `None` when a surface is missing or can't be read.
+    /// As stored. `None` when a surface is missing, can't be read, or is of no kind counted.
     kinds: Option<FaceKinds>,
 }
 
@@ -1470,7 +1481,7 @@ fn counted_faces(records: &Topology) -> BTreeMap<String, FaceCount> {
         .iter()
         .filter_map(|surface| Some((surface.id.as_str(), surface.geometry.solved()?)))
         .collect();
-    // The body, the surface when `Carrier` holds its kind, and whether it is of another kind.
+    // The body, the surface when `Carrier` holds its kind, and whether it is free-form or a torus.
     let rows: Vec<(&str, Option<Carrier>, bool)> = records
         .faces
         .iter()
@@ -1479,7 +1490,12 @@ fn counted_faces(records: &Topology) -> BTreeMap<String, FaceCount> {
             (
                 shells.get(face.shell.as_str()).copied().unwrap_or(""),
                 geometry.and_then(|geometry| Carrier::of(geometry)),
-                geometry.is_some_and(|geometry| !Carrier::holds(geometry)),
+                geometry.is_some_and(|geometry| {
+                    matches!(
+                        geometry,
+                        SolvedSurfaceGeometry::Nurbs(_) | SolvedSurfaceGeometry::Torus(_)
+                    )
+                }),
             )
         })
         .collect();
