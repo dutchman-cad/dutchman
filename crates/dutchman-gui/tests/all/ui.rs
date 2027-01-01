@@ -9870,6 +9870,7 @@ fn settings_updates_screenshots() {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--ignored", "--exact", "ui::settings_updates_screenshots"])
                 .env("DUTCHMAN_SETTINGS_SHOTS_CHILD", locale)
+                .env("DUTCHMAN_LANGUAGE", locale)
                 .env("LANG", format!("{locale}.UTF-8"))
                 .env("LC_ALL", format!("{locale}.UTF-8"))
                 .envs(screenshot_state.env())
@@ -9927,7 +9928,11 @@ fn settings_updates_screenshots() {
             h.run_steps(2);
             h.drop_at(egui::pos2(870.0, 118.0));
             h.run_steps(4);
-            h.get_by_label("Electronics module");
+            h.get_by_label(if locale == "de-DE" {
+                "Elektronikmodul"
+            } else {
+                "Electronics module"
+            });
             h.get_by_label(text);
             shot(
                 &mut h,

@@ -4857,7 +4857,7 @@
   },
   "about.network_updates": {
     "source": "With automatic update checks on, Dutchman asks GitHub at start and every hour for new releases of itself, of the Electronics module, and of CAD Lifeboat if you have it. At most once a day, it fetches report limits and the Discord invite link from dutchmancad.xyz. Like any website, these servers see your IP address.",
-    "text": "Wenn die automatische Suche nach Updates eingeschaltet ist, fragt Dutchman GitHub beim Start und jede Stunde nach neuen Versionen von sich selbst, vom Elektronik-Modul und von CAD Lifeboat, falls du es hast. Höchstens einmal am Tag holt es die Grenzen für Berichte und den Discord-Einladungslink von dutchmancad.xyz. Wie jede Website sehen diese Server deine IP-Adresse."
+    "text": "Wenn die automatische Suche nach Updates eingeschaltet ist, fragt Dutchman GitHub beim Start und jede Stunde nach neuen Versionen von sich selbst, vom Elektronikmodul und von CAD Lifeboat, falls du es hast. Höchstens einmal am Tag holt es die Grenzen für Berichte und den Discord-Einladungslink von dutchmancad.xyz. Wie jede Website sehen diese Server deine IP-Adresse."
   },
   "about.network_install": {
     "source": "An update of Dutchman or a module is downloaded only when you choose to install it. Homebrew and Scoop updates also contact their own sources.",
