@@ -50,7 +50,7 @@ pub(super) fn read(
             "arrangements",
             "publications",
         ] {
-            for row in scope.design.rows(arena) {
+            for row in scope.design.rows(arena)? {
                 if rows.len() >= MAX_RECORDS {
                     return Err("retention record limit reached".into());
                 }
@@ -69,7 +69,7 @@ pub(super) fn read(
         // Model and geometry references are part of a reproduction too. Design rows
         // restate model identities and take precedence over those legacy rows.
         let mut model_rows = BTreeMap::new();
-        for arena in scope.model.arenas() {
+        for arena in scope.model.arenas()? {
             for row in arena {
                 let id = row
                     .get("id")
@@ -84,7 +84,7 @@ pub(super) fn read(
             }
         }
         for layer in [scope.model, scope.geometry] {
-            for arena in layer.arenas() {
+            for arena in layer.arenas()? {
                 for row in arena {
                     let id = row
                         .get("id")
@@ -112,7 +112,7 @@ pub(super) fn read(
         }
         let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for (arena, parent) in [("regions", "body"), ("faces", "shell")] {
-            for row in scope.geometry.rows(arena) {
+            for row in scope.geometry.rows(arena)? {
                 if let (Some(parent), Some(id)) = (
                     row.get(parent).and_then(Value::as_str),
                     row.get("id").and_then(Value::as_str),
@@ -129,7 +129,7 @@ pub(super) fn read(
             "spatial_sketch_entities",
             "spatial_sketch_constraints",
         ] {
-            for row in scope.design.rows(arena) {
+            for row in scope.design.rows(arena)? {
                 if let (Some(sketch), Some(id)) = (
                     row.get("sketch").and_then(Value::as_str),
                     row.get("id").and_then(Value::as_str),

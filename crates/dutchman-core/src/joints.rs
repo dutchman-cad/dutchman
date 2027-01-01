@@ -45,10 +45,11 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                 order.fallback
             ));
         }
-        let features = index(scope.design.rows("features"))?;
-        let occurrences = index(scope.model.rows("occurrences"))?;
-        let keys = members::Keys::new(view, scope.model.rows("product_definitions"), &occurrences);
-        let configurations: Vec<&Value> = scope.design.rows("configurations").iter().collect();
+        let features = index(scope.design.rows("features")?)?;
+        let occurrences = index(scope.model.rows("occurrences")?)?;
+        let keys =
+            members::Keys::new(view, scope.model.rows("product_definitions")?, &occurrences)?;
+        let configurations: Vec<&Value> = scope.design.rows("configurations")?.iter().collect();
         if let Some(reason) =
             crate::design_history::configuration::overridden(&configurations, record)
         {
@@ -57,7 +58,7 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
         if record.get("active_arrangements").is_some_and(nonempty) {
             return Err("joint scope active_arrangements resolution is not supported yet".into());
         }
-        let definitions = scope.model.rows("product_definitions");
+        let definitions = scope.model.rows("product_definitions")?;
         let mut out = Vec::new();
         let mut mates = mates::Mates::default();
         for timeline in order.rows {

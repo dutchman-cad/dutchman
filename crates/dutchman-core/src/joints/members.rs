@@ -30,7 +30,7 @@ impl<'a> Keys<'a> {
         view: &'a ReadView,
         definitions: &'a [Value],
         occurrences: &BTreeMap<&'a str, &'a Value>,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let mut records = BTreeMap::new();
         for (arena, key) in [
             ("design_component_occurrences", "/occurrence_guid"),
@@ -41,7 +41,7 @@ impl<'a> Keys<'a> {
             ),
         ] {
             records.extend(
-                view.native_rows("f3d", arena).iter().filter_map(|row| {
+                view.native_rows("f3d", arena)?.iter().filter_map(|row| {
                     Some((row.get("id")?.as_str()?, row.pointer(key)?.as_str()?))
                 }),
             );
@@ -54,7 +54,7 @@ impl<'a> Keys<'a> {
             })
             .filter_map(|row| row.get("id")?.as_str())
             .collect();
-        Self {
+        Ok(Self {
             definitions: definitions
                 .iter()
                 .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
@@ -62,7 +62,7 @@ impl<'a> Keys<'a> {
             roots,
             occurrences: occurrences.clone(),
             records,
-        }
+        })
     }
 
     /// The member that `listing` names, seen from the definition `owner`. A listing is either

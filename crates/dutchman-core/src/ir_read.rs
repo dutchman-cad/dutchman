@@ -37,6 +37,7 @@ const PARAMETER_ARENAS: &[&str] = &[
 pub(crate) struct Layer<'a> {
     value: Option<&'a Value>,
     left_out: LeftOut,
+    name: &'static str,
 }
 
 /// What a layer lacks because its view was made without it.
@@ -51,10 +52,8 @@ enum LeftOut {
 }
 
 impl LeftOut {
-    /// A debug build panics here, so that a test shows a reader that takes rows which were left
-    /// out for rows the document doesn't have.
-    fn assert_has(self, arena: Option<&str>) {
-        let asked_for_it = match self {
+    fn require(self, layer: &str, arena: Option<&str>) -> Result<(), String> {
+        let missing = match self {
             Self::Nothing => false,
             Self::StoredStates => arena.is_none_or(|arena| arena == "evaluations"),
             Self::OtherThanParameters => {
@@ -62,32 +61,37 @@ impl LeftOut {
             }
             Self::Everything => true,
         };
-        debug_assert!(
-            !asked_for_it,
-            "this view was made without it: {}",
-            arena.unwrap_or("every arena of a layer")
-        );
+        if missing {
+            let what = arena.map_or_else(|| layer.to_owned(), |arena| format!("{layer}.{arena}"));
+            Err(format!(
+                "cannot read {what}: this view left out its records; use the full document"
+            ))
+        } else {
+            Ok(())
+        }
     }
 }
 
 impl<'a> Layer<'a> {
-    pub(crate) fn arenas(self) -> impl Iterator<Item = &'a [Value]> {
-        self.left_out.assert_has(None);
-        self.value
+    pub(crate) fn arenas(self) -> Result<impl Iterator<Item = &'a [Value]>, String> {
+        self.left_out.require(self.name, None)?;
+        Ok(self
+            .value
             .and_then(Value::as_object)
             .into_iter()
             .flat_map(|map| map.values())
             .filter_map(Value::as_array)
-            .map(Vec::as_slice)
+            .map(Vec::as_slice))
     }
 
     /// An absent arena is empty; a scalar or map is not interpreted as an arena.
-    pub(crate) fn rows(self, arena: &str) -> &'a [Value] {
-        self.left_out.assert_has(Some(arena));
-        self.value
+    pub(crate) fn rows(self, arena: &str) -> Result<&'a [Value], String> {
+        self.left_out.require(self.name, Some(arena))?;
+        Ok(self
+            .value
             .and_then(|value| value.get(arena))
             .and_then(Value::as_array)
-            .map_or(&[], Vec::as_slice)
+            .map_or(&[], Vec::as_slice))
     }
 }
 
@@ -124,6 +128,11 @@ pub struct Scope<'a> {
     pub(crate) geometry: Layer<'a>,
 }
 
+/// A document of the design rows alone. `json!` would copy them.
+fn design_only(design: Value) -> Value {
+    Value::Object(serde_json::Map::from_iter([("design".to_owned(), design)]))
+}
+
 impl ReadView {
     #[cfg(test)]
     pub fn from_test_document(document: Value) -> Self {
@@ -142,21 +151,15 @@ impl ReadView {
     }
 
     /// The document this view reads.
-    pub(crate) fn document(&self) -> &Value {
-        debug_assert!(
-            self.holds == Holds::Document,
-            "this view has design rows only"
-        );
-        &self.document
+    pub(crate) fn document(&self) -> Result<&Value, String> {
+        self.require_whole("the full document")?;
+        Ok(&self.document)
     }
 
     /// The document, handed back.
-    pub(crate) fn into_document(self) -> Value {
-        debug_assert!(
-            self.holds == Holds::Document,
-            "this view has design rows only"
-        );
-        self.document
+    pub(crate) fn into_document(self) -> Result<Value, String> {
+        self.require_whole("the full document")?;
+        Ok(self.document)
     }
 
     /// A view of the design rows of `ir`, for the readers of its steps and parameters. They use
@@ -165,7 +168,7 @@ impl ReadView {
     pub(crate) fn new(ir: &CadIr) -> Result<Self, serde_json::Error> {
         let design = crate::design_history::history_design(ir)?;
         Ok(Self {
-            document: serde_json::json!({ "design": design }),
+            document: design_only(design),
             holds: Holds::DesignRows,
         })
     }
@@ -186,7 +189,7 @@ impl ReadView {
             ..Default::default()
         };
         Ok(Self {
-            document: serde_json::json!({ "design": design }),
+            document: design_only(serde_json::to_value(design)?),
             holds: Holds::ParameterRows,
         })
     }
@@ -199,25 +202,30 @@ impl ReadView {
         self.layer("design")
     }
 
-    pub(crate) fn has_native_namespace(&self, name: &str) -> bool {
-        self.document
+    pub(crate) fn has_native_namespace(&self, name: &str) -> Result<bool, String> {
+        self.require_whole(&format!("native.{name}"))?;
+        Ok(self
+            .document
             .get("native")
             .and_then(|native| native.get(name))
-            .is_some()
+            .is_some())
     }
 
     /// The rows of one arena of a format's native namespace.
-    pub(crate) fn native_rows(&self, format: &str, arena: &str) -> &[Value] {
-        self.document
+    pub(crate) fn native_rows(&self, format: &str, arena: &str) -> Result<&[Value], String> {
+        self.require_whole(&format!("native.{format}.{arena}"))?;
+        Ok(self
+            .document
             .get("native")
             .and_then(|native| native.get(format))
             .and_then(|namespace| namespace.get(arena))
             .and_then(Value::as_array)
-            .map_or(&[], Vec::as_slice)
+            .map_or(&[], Vec::as_slice))
     }
 
-    fn layer(&self, name: &str) -> Layer<'_> {
+    fn layer(&self, name: &'static str) -> Layer<'_> {
         Layer {
+            name,
             value: self.document.get(name),
             left_out: match (self.holds, name) {
                 (Holds::Document, _) => LeftOut::Nothing,
@@ -237,6 +245,14 @@ impl ReadView {
         }
     }
 
+    fn require_whole(&self, what: &str) -> Result<(), String> {
+        if self.holds == Holds::Document {
+            Ok(())
+        } else {
+            Err(format!("cannot read {what}: this view left out model, geometry, native records, and stored states; use the full document"))
+        }
+    }
+
     /// A complete-read transaction for exactly one definition.
     ///
     /// The design reader receives the unique scope record and must validate all
@@ -250,10 +266,14 @@ impl ReadView {
         design: impl FnOnce(Scope<'a>, &'a Value) -> Result<Vec<T>, E>,
     ) -> ScopeRead<T, E> {
         let scope = self.scope(definition);
-        let mut matching = scope
-            .design
-            .rows("scopes")
-            .iter()
+        // Every constructor includes scopes, even the design-only view. No omitted arena
+        // is read through this private access.
+        let mut matching = self
+            .document
+            .pointer("/design/scopes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
             .filter(|row| row.get("definition").and_then(Value::as_str) == Some(definition));
         let fallback = match (matching.next(), matching.next()) {
             (None, _) => Fallback::MissingScope,

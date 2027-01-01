@@ -403,6 +403,13 @@ struct At<'a> {
     next: HashMap<&'a str, Option<String>>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Visits include refused states, so a repeated refused request is checked too.
+    static STATE_VISITS: std::cell::RefCell<BTreeMap<String, usize>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
 /// Reads every stored state of `ir`, from the last step back. Fusion states each state as a
 /// change of the next later one, so each is one change away from the state just resolved, and
 /// only the bodies the change touches need measuring.
@@ -446,6 +453,13 @@ fn read_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured {
     let finished: OnceCell<Holders<'_>> = OnceCell::new();
     let mut steps = steps.into_iter().peekable();
     while let Some((rank, feature, evaluation)) = steps.next() {
+        #[cfg(test)]
+        STATE_VISITS.with(|visits| {
+            *visits
+                .borrow_mut()
+                .entry(evaluation.id.as_str().to_owned())
+                .or_default() += 1;
+        });
         // Decided on the stated sizes: resolving a state copies all of its records.
         let size = stated_size(&index, evaluation, &mut sizes);
         let fits = size <= limits.state_records && size <= records_left;

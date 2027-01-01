@@ -36,7 +36,7 @@ pub struct Parameter {
 
 pub(crate) fn read(view: &ReadView, definition: &str) -> ScopeRead<Parameter, String> {
     view.read_design_first(definition, |scope, record| {
-        let configurations: Vec<&Value> = scope.design.rows("configurations").iter().collect();
+        let configurations: Vec<&Value> = scope.design.rows("configurations")?.iter().collect();
         if let Some(reason) = super::configuration::overridden(&configurations, record) {
             return Err(reason);
         }
@@ -53,8 +53,8 @@ pub(crate) fn read(view: &ReadView, definition: &str) -> ScopeRead<Parameter, St
 }
 
 fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, String> {
-    let rows = scope.design.rows("parameters");
-    if rows.len() > MAX_RECORDS || scope.design.rows("features").len() > MAX_RECORDS {
+    let rows = scope.design.rows("parameters")?;
+    if rows.len() > MAX_RECORDS || scope.design.rows("features")?.len() > MAX_RECORDS {
         return Err("the design has too many parameter records".into());
     }
     // Index once: a scope may hold many parameters and features.
@@ -63,7 +63,7 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
         ranks.entry(member.as_str()).or_insert(index);
     }
     let mut features: BTreeMap<&str, (usize, Option<&str>)> = BTreeMap::new();
-    for feature in scope.design.rows("features") {
+    for feature in scope.design.rows("features")? {
         if let Some(id) = text(feature, "id") {
             let entry = features.entry(id).or_insert((0, text(feature, "name")));
             entry.0 = entry.0.saturating_add(1);
@@ -71,7 +71,7 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
     }
     // The container a parameter may be owned by, in arena order: after every feature.
     let mut containers: BTreeMap<&str, (usize, Option<&str>)> = BTreeMap::new();
-    for (index, container) in scope.design.rows("containers").iter().enumerate() {
+    for (index, container) in scope.design.rows("containers")?.iter().enumerate() {
         let container = payload(container);
         if let Some(id) = text(container, "id") {
             containers.insert(id, (index, text(container, "name")));
@@ -79,7 +79,7 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
     }
     // The address of each spreadsheet cell, by the parameter that holds it.
     let mut cells: BTreeMap<&str, &str> = BTreeMap::new();
-    for sheet in scope.design.rows("spreadsheets") {
+    for sheet in scope.design.rows("spreadsheets")? {
         let list = sheet
             .get("cells")
             .and_then(Value::as_array)
@@ -143,12 +143,12 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
     ordered.sort_by_key(|(rank, position, id, _, _)| (*rank, *position, *id));
     // Unlabeled positional sketch dimensions still have an identity. Give
     // them the conventional one-based constraint label without reading native bytes.
-    if scope.design.rows("sketches").len() > MAX_RECORDS {
+    if scope.design.rows("sketches")?.len() > MAX_RECORDS {
         return Err("the design has too many sketch records".into());
     }
     let sketch_owners: BTreeSet<_> = scope
         .design
-        .rows("sketches")
+        .rows("sketches")?
         .iter()
         .filter_map(|sketch| text(sketch, "owner"))
         .collect();

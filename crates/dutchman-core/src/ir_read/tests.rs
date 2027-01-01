@@ -33,7 +33,7 @@ fn view() -> ReadView {
 fn both_layers_cannot_double_count() {
     let view = view();
     let read = view.read_design_first(A, |scope, _| {
-        Ok::<Vec<Value>, String>(scope.design.rows("features").to_vec())
+        Ok::<Vec<Value>, String>(scope.design.rows("features").unwrap().to_vec())
     });
     assert_eq!(read.source, Source::Design);
     assert_eq!(read.rows.len(), 1);
@@ -44,7 +44,7 @@ fn both_layers_cannot_double_count() {
 fn empty_design_falls_back_for_only_that_scope() {
     let view = view();
     let a = view.read_design_first(A, |scope, _| {
-        Ok::<Vec<Value>, String>(scope.design.rows("features").to_vec())
+        Ok::<Vec<Value>, String>(scope.design.rows("features").unwrap().to_vec())
     });
     let b = view.read_design_first(B, |_, _| Ok::<Vec<Value>, String>(vec![]));
     assert_eq!(a.source, Source::Design);
@@ -57,7 +57,7 @@ fn empty_design_falls_back_for_only_that_scope() {
 fn a_failed_prefix_is_discarded_as_a_whole() {
     let view = view();
     let read = view.read_design_first(A, |scope, _| {
-        let mut prefix = scope.design.rows("features").to_vec();
+        let mut prefix = scope.design.rows("features").unwrap().to_vec();
         prefix.push(json!({"id": "partial"}));
         // A later operand is not supported yet: none of this prefix is usable.
         assert_eq!(prefix.len(), 2);
@@ -113,7 +113,7 @@ fn a_design_only_scope_never_needs_legacy_rows() {
     let mut view = view();
     view.document["model"]["features"] = json!([]);
     let read = view.read_design_first(A, |scope, _| {
-        Ok::<Vec<Value>, String>(scope.design.rows("features").to_vec())
+        Ok::<Vec<Value>, String>(scope.design.rows("features").unwrap().to_vec())
     });
     assert_eq!(read.source, Source::Design);
     assert_eq!(read.rows.len(), 1);
@@ -141,7 +141,7 @@ fn decoded_design_records_survive_the_read_boundary_and_wire() {
     let view = ReadView::new(&decoded).unwrap();
     let read = view.read_design_first(definition, |scope, record| {
         assert_eq!(record["definition"], definition);
-        Ok::<Vec<Value>, String>(scope.design.rows("features").to_vec())
+        Ok::<Vec<Value>, String>(scope.design.rows("features").unwrap().to_vec())
     });
     assert_eq!(read.source, Source::Design);
     assert_eq!(read.rows[0]["id"], feature);
@@ -161,6 +161,7 @@ fn collecting_a_scope_refuses_every_row_when_a_later_row_fails() {
         scope
             .design
             .rows("features")
+            .unwrap()
             .iter()
             .map(|row| {
                 if row.get("supported").and_then(Value::as_bool) == Some(true) {
@@ -198,53 +199,65 @@ fn a_view_of_a_document_has_its_design_rows() {
     let wire = ReadView::from_document(json!({
         "design": serde_json::to_value(&ir.design).unwrap()
     }));
-    let arenas = wire.document()["design"].as_object().unwrap();
+    let arenas = wire.document().unwrap()["design"].as_object().unwrap();
     assert!(arenas.contains_key("scopes") && arenas.contains_key("evaluations"));
     for arena in arenas.keys().filter(|arena| *arena != "evaluations") {
         assert_eq!(
-            view.design().rows(arena),
-            wire.design().rows(arena),
+            view.design().rows(arena).unwrap(),
+            wire.design().rows(arena).unwrap(),
             "{arena}"
         );
     }
 }
 
-/// What a view of a document leaves out is never an empty answer.
+/// Omission is a checked error in release builds too, never an empty arena.
 #[test]
-#[cfg(debug_assertions)]
 fn asking_a_view_of_a_document_for_what_it_leaves_out_is_an_error() {
-    let refused = |ask: fn(&ReadView)| {
-        let view = ReadView::new(&document()).unwrap();
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ask(&view))).is_err()
+    let view = ReadView::new(&document()).unwrap();
+    for arena in ["tessellations", "occurrences"] {
+        let why = view.model().rows(arena).unwrap_err();
+        assert!(why.contains(&format!("model.{arena}")), "{why}");
+    }
+    assert!(view.model().arenas().err().unwrap().contains("model"));
+    assert!(view.design().arenas().err().unwrap().contains("design"));
+    assert!(view.document().unwrap_err().contains("stored states"));
+    assert!(view
+        .native_rows("f3d", "states")
+        .unwrap_err()
+        .contains("native.f3d.states"));
+    assert!(view
+        .has_native_namespace("f3d")
+        .unwrap_err()
+        .contains("native.f3d"));
+    assert!(view.design().rows("features").is_ok());
+    assert!(view.into_document().unwrap_err().contains("stored states"));
+}
+
+#[test]
+fn a_step_requesting_omitted_stored_states_is_refused_without_a_prefix() {
+    let view = view();
+    let read = view.read_design_first(A, |scope, _| {
+        let mut rows = scope.design.rows("features")?.to_vec();
+        rows.extend_from_slice(scope.design.rows("evaluations")?);
+        Ok::<_, String>(rows)
+    });
+    assert!(read.rows.is_empty());
+    let Some(Fallback::Incomplete(why)) = read.fallback else {
+        panic!("missing refusal")
     };
-    assert!(refused(|view| {
-        let _ = view.model().rows("tessellations").len();
-    }));
-    assert!(refused(|view| {
-        let _ = view.model().rows("occurrences").len();
-    }));
-    assert!(refused(|view| {
-        let _ = view.model().arenas().count();
-    }));
-    assert!(refused(|view| {
-        let _ = view.design().rows("evaluations").len();
-    }));
-    assert!(refused(|view| {
-        let _ = view.design().arenas().count();
-    }));
-    assert!(refused(|view| {
-        let _ = view.document().is_null();
-    }));
-    assert!(!refused(|view| {
-        let _ = view.design().rows("features").len();
-    }));
+    assert!(
+        why.contains("design.evaluations") && why.contains("left out"),
+        "{why}"
+    );
 }
 
 #[test]
 fn a_view_of_a_written_document_has_all_of_it() {
     let wire = crate::ir_wire::to_value(&document()).unwrap();
     let view = ReadView::from_document(wire.clone());
-    assert!(view.model().arenas().count() > 0 && view.design().arenas().count() > 0);
-    assert!(view.design().rows("evaluations").is_empty());
-    assert_eq!(view.into_document(), wire);
+    assert!(
+        view.model().arenas().unwrap().count() > 0 && view.design().arenas().unwrap().count() > 0
+    );
+    assert!(view.design().rows("evaluations").unwrap().is_empty());
+    assert_eq!(view.into_document().unwrap(), wire);
 }

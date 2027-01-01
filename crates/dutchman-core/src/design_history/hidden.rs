@@ -14,7 +14,7 @@ pub struct Hidden {
 
 pub(super) fn read(view: &ReadView, definition: &str) -> ScopeRead<Hidden, String> {
     view.read_design_first(definition, |scope, record| {
-        if view.has_native_namespace("fcstd") {
+        if view.has_native_namespace("fcstd")? {
             return Err("native container visibility is not supported yet".into());
         }
         let mut strings = Vec::new();
@@ -37,7 +37,7 @@ pub(super) fn read(view: &ReadView, definition: &str) -> ScopeRead<Hidden, Strin
         let mut bodies = BTreeSet::new();
         let owned = scope
             .model
-            .rows("product_definitions")
+            .rows("product_definitions")?
             .iter()
             .find(|row| row.get("id").and_then(Value::as_str) == Some(definition))
             .and_then(|row| row.get("bodies"))
@@ -53,7 +53,7 @@ pub(super) fn read(view: &ReadView, definition: &str) -> ScopeRead<Hidden, Strin
         if owned_ids.len() != owned.len() {
             return Err("a body membership is repeated".into());
         }
-        let geometry = scope.geometry.rows("bodies");
+        let geometry = scope.geometry.rows("bodies")?;
         if geometry.len() > 100_000 {
             return Err("visibility body limit reached".into());
         }
@@ -85,7 +85,7 @@ pub(super) fn read(view: &ReadView, definition: &str) -> ScopeRead<Hidden, Strin
         }
         let instances: Vec<_> = scope
             .model
-            .rows("occurrences")
+            .rows("occurrences")?
             .iter()
             .filter(|row| {
                 row.pointer("/prototype/definition").and_then(Value::as_str) == Some(definition)
@@ -113,7 +113,7 @@ pub(super) fn read(view: &ReadView, definition: &str) -> ScopeRead<Hidden, Strin
             .flat_map(|r| r.members.iter())
             .collect();
         let mut suppressed_features = BTreeSet::new();
-        for feature in scope.design.rows("features") {
+        for feature in scope.design.rows("features")? {
             let id = feature
                 .get("id")
                 .and_then(Value::as_str)
@@ -138,7 +138,7 @@ pub(super) fn read(view: &ReadView, definition: &str) -> ScopeRead<Hidden, Strin
 
 /// Resolve the complete occurrence graph before exposing any inherited state.
 fn occurrence_visibility(scope: Scope<'_>, overrides: &Value) -> Result<BTreeSet<String>, String> {
-    let rows = scope.model.rows("occurrences");
+    let rows = scope.model.rows("occurrences")?;
     if rows.len() > 100_000 {
         return Err("visibility occurrence limit reached".into());
     }

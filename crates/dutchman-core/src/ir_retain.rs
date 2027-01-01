@@ -192,7 +192,7 @@ const CARRIERS: [&str; 6] = [
 ];
 
 /// Takes everything out of `value` that holds no text, and says whether anything is left.
-fn keep_names(value: &mut serde_json::Value) -> bool {
+pub(crate) fn keep_names(value: &mut serde_json::Value) -> bool {
     match value {
         serde_json::Value::String(_) => true,
         serde_json::Value::Array(values) => {
