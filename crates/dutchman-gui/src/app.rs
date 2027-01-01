@@ -10996,6 +10996,52 @@ mod replace_screenshots {
 
     #[test]
     #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn long_path_screenshots() {
+        use egui_kittest::kittest::Queryable;
+        let Some(dir) = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").map(PathBuf::from) else {
+            return;
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = PathBuf::from(
+            "/home/you/Documents/Projects/Workshop/Machines/Milling machine/Spindle/Drawings and models/Converted",
+        );
+        let input = PathBuf::from("/home/you/Documents/bracket.step");
+        let output = folder.join("bracket.sc");
+        let report = json!({
+            "ok": true, "mode": "import", "losses": [],
+            "input": {"path": input, "format": "step"},
+            "output": {"path": output}
+        });
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(move |cc| {
+                crate::set_diagnostics_folder(PathBuf::from("/tmp/demo/diagnostics"));
+                let mut app = App::new(cc);
+                app.sync_state_path = None;
+                app.preview_solidcraft(Some("0.74.0"));
+                app.inputs = vec![input.clone()];
+                app.size_inputs = Some(app.inputs.clone());
+                app.out_dir = Some(folder);
+                app.rows = vec![Row {
+                    input,
+                    output: Some(output),
+                    status: Status::Converted,
+                    progress: None,
+                    job: None,
+                    size: Some(100_000),
+                    report: Some(report),
+                }];
+                app.estimate_key = Some(app.current_estimate_key());
+                app
+            });
+        h.ctx.set_theme(egui::Theme::Light);
+        h.run_steps(16);
+        assert!(h.query_by_label_contains("bracket.sc").is_some());
+        h.render().unwrap().save(dir.join("long-path.png")).unwrap();
+    }
+
+    #[test]
+    #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
     fn solidcraft_flatpak_screenshots() {
         use egui_kittest::kittest::Queryable;
 
