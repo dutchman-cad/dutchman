@@ -28,6 +28,7 @@ mod draft;
 mod edge_path;
 mod emboss;
 pub(crate) use emboss::{naming_script, picked_name};
+mod extended_end;
 mod extrude;
 mod face_profile;
 pub(crate) mod faces;
@@ -4228,10 +4229,15 @@ fn map_into(
 
                 // One check of the result, after the face proofs, where a split extrude has
                 // not asked for one already.
-                if history
+                let extended = history
                     .features
-                    .get(main)
-                    .is_some_and(|built| built.get(extrude::CURVED_OFFSET_RESULT).is_some())
+                    .get_mut(before..)
+                    .is_some_and(extended_end::collect);
+                if (extended
+                    || history
+                        .features
+                        .get(main)
+                        .is_some_and(|built| built.get(extrude::CURVED_OFFSET_RESULT).is_some()))
                     && !ctx
                         .blends
                         .iter()
@@ -5363,7 +5369,8 @@ fn prove_blend_inputs(
         // A face proof of a marked feature leaves the result check to the pending made for it.
         let result_marked = marked(extrude::OUTSIDE_RESULT)
             || marked(extrude::SPLIT_RESULT)
-            || marked(extrude::CURVED_OFFSET_RESULT);
+            || marked(extrude::CURVED_OFFSET_RESULT)
+            || marked(extended_end::EXTENDED_END);
         let result_only = result_marked && pending.result_only();
         let outside = result_only && marked(extrude::OUTSIDE_RESULT);
         let result_waits = result_marked && !result_only;
@@ -5799,6 +5806,27 @@ fn prove_blend_inputs(
                 fields.remove(extrude::SPLIT_RESULT);
                 fields.remove(extrude::CURVED_OFFSET_RESULT);
             }
+        }
+        // Which end it has is settled before its result is compared for anything else.
+        if result_only
+            && extended_end::settle(
+                history,
+                at,
+                &pending.subject,
+                &mut mapping.notes,
+                &mut *result,
+            )
+            && index.saturating_add(1) < blends.len()
+        {
+            let remaining: Vec<u64> = after
+                .iter()
+                .skip(index.saturating_add(1))
+                .flatten()
+                .copied()
+                .collect();
+            let later = blends.get(index.saturating_add(1)..).unwrap_or_default();
+            replayed = replay_for(&mut replay, history, &remaining, later);
+            step = 0;
         }
         let shape_result = history
             .features

@@ -610,6 +610,10 @@ There is one exception: where an extrusion ends at a picked face and the faces b
 ends it at the picked face. The faces beside it matter only where the profile runs past the picked
 face. The shapes the file stores after that step, after a later one, or at the end have to match.
 Otherwise the history stops at that step.
+An extrusion to a face that Fusion extends past its edges also ends there in SolidCraft when the
+face is at a slant to the sketch and the body stored right after the step shows it. Otherwise it
+ends at the face as it is, and the report says so
+([details](history.md#stored-body-fallback)).
 A terminating face with arcs, circles, or inner loops in its outline is mapped when SolidCraft's
 replay before the hole contains exactly that face.
 Later features rebuild when the hole maps. A refused hole still stops body-building
