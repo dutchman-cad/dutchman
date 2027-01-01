@@ -144,6 +144,7 @@ fn a_text_in_a_frame_stands_where_its_alignment_puts_it_there() {
             // The baseline, and not the descenders, on the lower side.
             ("start", 2.0, Value::Null),
             ("center", 6.0, json!("middle")),
+            ("end", 10.0, json!("top")),
         ] {
             let (place, aligned, step) = at(horizontal, vertical, 0.0);
             assert!(
@@ -156,9 +157,9 @@ fn a_text_in_a_frame_stands_where_its_alignment_puts_it_there() {
     // Turned by a quarter, the frame runs up from (1, 2) and to the left of it.
     let (place, ..) = at("center", "center", std::f64::consts::FRAC_PI_2);
     assert!(near(place, [-3.0, 12.0]), "{place:?}");
-    // The upper side was not measured, so no step takes those letters.
-    let (place, aligned, step) = at("center", "end", 0.0);
-    assert!(near(place, [11.0, 10.0]) && aligned == "top");
+    // An alignment of another kind leaves the letters where they may not be.
+    let (place, _, step) = at("center", "native", 0.0);
+    assert!(near(place, [11.0, 2.0]), "{place:?}");
     assert!(step.unwrap_err().contains("in its frame is not certain"));
 }
 

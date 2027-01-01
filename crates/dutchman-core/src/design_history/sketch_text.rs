@@ -138,8 +138,9 @@ struct Framed {
 
 impl Framed {
     /// The place of a text with this `content` in the box from `low` to `high`. Fusion puts the
-    /// baseline on the lower side, or the band from the baseline to the top of the capitals in the
-    /// middle, and leaves no margin. That was measured in Fusion 2706.1.17 on texts of one line.
+    /// baseline on the lower side, the top of the capitals on the upper one, or the band between
+    /// the two in the middle, and leaves no margin. That was measured on bodies that Fusion made
+    /// from texts of one line.
     fn new(content: &Value, letters: &str, [low, high]: [[f64; 2]; 2]) -> Self {
         let side = |key: &str| content.get(key).and_then(kind);
         let ([left, lower], [right, upper]) = (low, high);
@@ -152,7 +153,7 @@ impl Framed {
         let (up, sure) = match side("vertical") {
             Some("start") => (lower, true),
             Some("center") => (f64::midpoint(lower, upper), true),
-            Some("end") => (upper, false),
+            Some("end") => (upper, true),
             _ => (lower, false),
         };
         let unsure = if !known || !sure {
@@ -182,7 +183,7 @@ const FRAME_OFF: f64 = 1e-6;
 impl Sketches<'_> {
     /// The box that the four sides `frame` of a text form, as its low and high corners along the
     /// text, which runs at `rotation`, and square to it. `None` when they are no such rectangle.
-    fn frame(&self, frame: &Value, sketch: &str, rotation: f64) -> Option<[[f64; 2]; 2]> {
+    fn frame_box(&self, frame: &Value, sketch: &str, rotation: f64) -> Option<[[f64; 2]; 2]> {
         let sides = frame.as_array().filter(|sides| sides.len() == 4)?;
         let (sin, cos) = rotation.sin_cos();
         let corner = |line: &Value, end: &str| -> Option<[f64; 2]> {
@@ -334,7 +335,7 @@ impl Sketches<'_> {
         }
         // The sides of the frame it stands in decide its place, not the corner that anchors it.
         let within = frame.and_then(|frame| {
-            let box_of = self.frame(payload(frame), sketch, rotation)?;
+            let box_of = self.frame_box(payload(frame), sketch, rotation)?;
             Some(Framed::new(content, letters, box_of))
         });
         let position = match &within {
