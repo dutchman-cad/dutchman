@@ -6,8 +6,12 @@ use super::live::Slot;
 use super::sketch::{number, V3};
 use super::{face_profile, name, Context};
 
-/// Why a shell of several bodies is refused where its faces do not say which body each is on.
+/// What [`target`] answers where the removed faces are on several bodies.
 const SEVERAL: &str = "shelling several bodies at once is not supported yet";
+
+/// Why a shell of several bodies is refused where nothing says which body each face is on.
+const UNPLACED: &str = "shelling several bodies at once is not supported yet where the file does \
+not say which earlier named body holds each removed face";
 
 /// A body to shell, where the step names one, and the points on its removed faces.
 type Opened = (Option<String>, Vec<V3>);
@@ -129,7 +133,7 @@ fn each_body(
 ) -> Result<Vec<Opened>, String> {
     /// The most bodies one step may shell.
     const MOST: usize = 64;
-    let refused = || SEVERAL.to_owned();
+    let refused = || UNPLACED.to_owned();
     if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
         return Err(format!(
             "shelling several bodies at once needs SolidCraft 0.69 or newer (target {})",
@@ -149,7 +153,7 @@ fn each_body(
     for (face, point) in faces.iter().zip(points) {
         let one = json!({"kind": "historical",
             "value": {"state": value.get("state"), "faces": [face]}});
-        let names = super::draft::face_bodies(feature, &one, ctx, SEVERAL)?;
+        let names = super::draft::face_bodies(feature, &one, ctx, UNPLACED)?;
         let [name] = names.as_slice() else {
             return Err(refused());
         };
@@ -383,6 +387,22 @@ mod tests {
         let older = crate::SolidCraftVersion::V0_68_0;
         let why = run(names, Value::Null, older).unwrap_err();
         assert!(why.contains("needs SolidCraft 0.69"), "{why}");
+        // Stated bodies, and a face whose owner the state leaves out.
+        let mut unowned = model.clone();
+        unowned["feature_input_topologies"][0]["face_owners"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        let mut ctx = Context::testing(&unowned);
+        ctx.target_version = newest;
+        for (id, name) in ["a", "b", "c"].into_iter().zip(names) {
+            ctx.named_bodies.push((id.to_owned(), name.to_owned()));
+        }
+        let definition = json!({"bodies": picked(&["a", "b"]), "thickness": 1.0,
+            "outward": false, "removed_faces": {"kind": "historical",
+                "value": {"state": "s", "faces": ["f", "g", "h"]}}});
+        let why = map(&json!({"id": "shell"}), &definition, &mut ctx, &[]).unwrap_err();
+        assert!(why.contains("which earlier named body holds"), "{why}");
     }
 
     #[test]
