@@ -610,8 +610,10 @@ pub(crate) fn judge(before: &Before, after: &StoredStep, replayed: &[Replayed]) 
 /// records of it before and after the step, and the replay has a body in its place that measures
 /// the same before and after it. All the others are compared as ever, and have to be as many.
 ///
-/// `stored` and `replayed` are the bodies before the step and after it. This never refutes: which
-/// replayed body stands for one that isn't known can be a wrong guess.
+/// The first pair holds the stored bodies before the step and after it, the last one the replay's.
+/// The two have to agree before the step as well: a body the replay lacks there would leave its
+/// place to one that the step should have used up. This never refutes: which replayed body stands
+/// for one that isn't known can be a wrong guess.
 pub(crate) fn judge_beside(
     (stored, after): (&StoredStep, &StoredStep),
     untouched: &BTreeSet<String>,
@@ -627,6 +629,7 @@ pub(crate) fn judge_beside(
     if aside.is_empty()
         || rest.is_empty()
         || after.bodies.len() != replayed.len()
+        || stored.bodies.len() != earlier.len()
         || replayed.len().max(earlier.len()) > MAX_BODIES
     {
         return Verdict::Silent;
@@ -686,14 +689,20 @@ pub(crate) fn judge_beside(
         step
     };
     let (stored, after) = (without(stored), without(after));
-    let before = if known(&stored).is_some() {
-        Before::Stored(&stored)
+    let confirms = |before: &Before| judge(before, &after, &others) == Verdict::Confirms;
+    // The replay's own step has to make the change, not one before it.
+    if !confirms(&Before::Replayed(&was)) {
+        return Verdict::Silent;
+    }
+    // What the source has there counts too, where it is known.
+    let agrees = known(&stored).is_none()
+        || (stored.bodies.len() == was.len()
+            && (was.is_empty() || matches!(compare(&stored, &was), Agreement::Matches { .. }))
+            && confirms(&Before::Stored(&stored)));
+    if agrees {
+        Verdict::Confirms
     } else {
-        Before::Replayed(&was)
-    };
-    match judge(&before, &after, &others) {
-        Verdict::Confirms => Verdict::Confirms,
-        Verdict::Silent | Verdict::Refutes(_) => Verdict::Silent,
+        Verdict::Silent
     }
 }
 
@@ -1314,6 +1323,29 @@ mod tests {
         // One body too many, or too few.
         assert_eq!(judged(&before, &[other, is, other]), Verdict::Silent);
         assert_eq!(judged(&before, &[is]), Verdict::Silent);
+
+        // The source's step uses up a third body. The replay lacks the one that can't be measured
+        // and keeps the third instead, which then stands in its place, untouched.
+        let (used, kept) = cube_at(500.0);
+        let using = step(&[&beside, &whole, &used]);
+        let lacking = judge_beside((&using, &after), &alone, (&[was, kept], &[is, kept]));
+        assert_eq!(lacking, Verdict::Silent);
+        // With every body there before the step, one too many is left after it.
+        let keeping = (&[other, was, kept][..], &[other, is, kept][..]);
+        let found = judge_beside((&using, &after), &alone, keeping);
+        assert_eq!(found, Verdict::Silent);
+        let right = (&[other, was, kept][..], &[other, is][..]);
+        let found = judge_beside((&using, &after), &alone, right);
+        assert_eq!(found, Verdict::Confirms);
+        // As many bodies before the step, but one of them is not the source's.
+        let (_, elsewhere) = cube_at(300.0);
+        let strange = (&[other, was, elsewhere][..], &[other, is][..]);
+        let found = judge_beside((&using, &after), &alone, strange);
+        assert_eq!(found, Verdict::Silent);
+        // A step before already made the change, and this one does nothing.
+        let idle = (&[other, is][..], &[other, is][..]);
+        let found = judge_beside((&before, &after), &alone, idle);
+        assert_eq!(found, Verdict::Silent);
 
         // Nothing shows that the source's step left the body alone.
         let ends = (&[other, was][..], &[other, is][..]);

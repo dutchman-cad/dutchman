@@ -19,9 +19,13 @@ use cadmpeg_ir::design::evaluation::{Evaluation, EvaluationStatus, StateBase, St
 use cadmpeg_ir::design::feature::{Feature, FeatureOperation, OperationFamily};
 use cadmpeg_ir::design::refs::RecordRef;
 use cadmpeg_ir::document::Topology;
-use cadmpeg_ir::geometry::SolvedSurfaceGeometry;
+use cadmpeg_ir::geometry::procedural_curves::ProceduralCurveDefinition;
+use cadmpeg_ir::geometry::procedural_surfaces::ProceduralSurfaceDefinition;
+use cadmpeg_ir::geometry::{
+    CurveGeometry, SolvedCurveGeometry, SolvedSurfaceGeometry, SurfaceGeometry,
+};
 use cadmpeg_ir::schema::EntitySchema;
-use cadmpeg_ir::topology::BodyKind;
+use cadmpeg_ir::topology::{BodyKind, FaceLoops};
 use cadmpeg_ir::units::FinitePoint3;
 use cadmpeg_ir::CadIr;
 use cadmpeg_measure::value::{BoxKind, BoxValue, Quantity, Reading};
@@ -140,7 +144,7 @@ struct Held {
     /// The feature after which it first exists, when that is certain.
     born: Option<String>,
     /// See [`Known::reading`].
-    reading: usize,
+    reading: Option<usize>,
     body: MeasuredBody,
 }
 
@@ -150,8 +154,9 @@ struct Known {
     body: MeasuredBody,
     /// The pass over the body's records that gave its measures. Where a state's change touches no
     /// record of the body, the state before it has the same one. So two states with one reading of
-    /// a body hold the very same records of it, also when nothing could be measured.
-    reading: usize,
+    /// a body hold the very same records of it, also when nothing could be measured. `None` when
+    /// the records leave a part of the body open ([`open_bodies`]): it can change and they don't.
+    reading: Option<usize>,
 }
 
 /// Whose bodies of a state to keep.
@@ -231,7 +236,8 @@ impl<'a> DesignStates<'a> {
     }
 
     /// The bodies that the states after the features `earlier` and `later` hold with the very same
-    /// records: no step between the two touched them. Also bodies that can't be measured.
+    /// records: no step between the two touched them. Also bodies that can't be measured, but none
+    /// of which the reader left a part open, as a change of that part wouldn't show.
     pub fn untouched(&self, earlier: &str, later: &str) -> BTreeSet<String> {
         let steps = &self.measured().steps;
         let (Some(earlier), Some(later)) = (steps.get(earlier), steps.get(later)) else {
@@ -240,12 +246,14 @@ impl<'a> DesignStates<'a> {
         let before: BTreeMap<&str, usize> = earlier
             .bodies
             .iter()
-            .map(|held| (held.body.id.as_str(), held.reading))
+            .filter_map(|held| Some((held.body.id.as_str(), held.reading?)))
             .collect();
         later
             .bodies
             .iter()
-            .filter(|held| before.get(held.body.id.as_str()) == Some(&held.reading))
+            .filter(|held| {
+                held.reading.is_some() && before.get(held.body.id.as_str()).copied() == held.reading
+            })
             .map(|held| held.body.id.clone())
             .collect()
     }
@@ -819,9 +827,10 @@ fn step(
         });
         crate::ir_retain::drop_unowned_shells(&mut fresh);
         *faces_left = faces_left.checked_sub(fresh.faces.len())?;
+        let open = open_bodies(records);
         for body in measure(ir, fresh) {
             *readings = readings.saturating_add(1);
-            let reading = *readings;
+            let reading = (!open.contains(&body.id)).then_some(*readings);
             known.insert(body.id.clone(), Known { body, reading });
         }
     }
@@ -1271,6 +1280,91 @@ fn fully_stated(records: &Topology) -> BTreeSet<String> {
         .filter(|body| body.unstated.is_none() && !partial.contains(body.id.as_str()))
         .map(|body| body.id.as_str().to_owned())
         .collect()
+}
+
+/// The bodies of which `records` leave a part open: a region, shell, face or face boundary that the
+/// reader didn't state, or a surface or curve it couldn't decode. Such a record holds no shape, only
+/// at most the place of the source's own one, so it stays the same when the shape changes. Every
+/// body, when it can't be told whose such a surface or curve is.
+fn open_bodies(records: &Topology) -> BTreeSet<String> {
+    let unread_surfaces = records.surfaces.iter().filter(|surface| {
+        let unread = |solved: &SolvedSurfaceGeometry| {
+            let mut solved = solved;
+            while let SolvedSurfaceGeometry::Transformed(placed) = solved {
+                solved = placed.basis();
+            }
+            matches!(solved, SolvedSurfaceGeometry::Unknown { .. })
+        };
+        match &surface.geometry {
+            SurfaceGeometry::Solved(solved) => unread(solved),
+            SurfaceGeometry::Procedural { cache, .. } => cache.as_ref().is_some_and(unread),
+        }
+    });
+    let unread_curves = records.curves.iter().filter(|curve| {
+        let unread = |solved: &SolvedCurveGeometry| {
+            let mut solved = solved;
+            while let SolvedCurveGeometry::Transformed(placed) = solved {
+                solved = placed.basis();
+            }
+            matches!(solved, SolvedCurveGeometry::Unknown { .. })
+        };
+        match &curve.geometry {
+            CurveGeometry::Solved(solved) => unread(solved),
+            CurveGeometry::Procedural { cache, .. } => cache.as_ref().is_some_and(unread),
+        }
+    });
+    let unread_constructions = records
+        .procedural_surfaces
+        .iter()
+        .filter(|made| {
+            matches!(
+                made.definition(),
+                ProceduralSurfaceDefinition::Unknown { .. }
+            )
+        })
+        .map(|made| made.id.as_str())
+        .chain(
+            records
+                .procedural_curves
+                .iter()
+                .filter(|made| {
+                    matches!(made.definition(), ProceduralCurveDefinition::Unknown { .. })
+                })
+                .map(|made| made.id.as_str()),
+        );
+    let unbounded = records.faces.iter().filter(|face| {
+        matches!(
+            face.loops,
+            FaceLoops::PartialUnspecified { .. } | FaceLoops::PartialClassified { .. }
+        )
+    });
+    let unread: Vec<&str> = unread_surfaces
+        .map(|surface| surface.id.as_str())
+        .chain(unread_curves.map(|curve| curve.id.as_str()))
+        .chain(unread_constructions)
+        .chain(unbounded.map(|face| face.id.as_str()))
+        .collect();
+    let stated = fully_stated(records);
+    let all = || {
+        records
+            .bodies
+            .iter()
+            .map(|body| body.id.as_str().to_owned())
+    };
+    let mut open: BTreeSet<String> = all().filter(|body| !stated.contains(body)).collect();
+    if unread.is_empty() {
+        return open;
+    }
+    let held = holders(records);
+    for id in unread {
+        match held.get(id) {
+            Some(Some(body)) => {
+                open.insert((*body).to_owned());
+            }
+            Some(None) | None => return all().collect(),
+        }
+    }
+    open
 }
 
 /// A surface as numbers that are the same for every way of storing the same carrier.
