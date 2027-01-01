@@ -379,6 +379,9 @@ and machine software skip real dimensions, and then the drawing shows none of th
 program, convert with `--plain-dimensions`: it writes every dimension as plain lines and text in
 the same place.
 
+FreeCAD does not save the drawn edges of a view in its file. The DXF of such a page has the
+dimensions, notes, and frame, but not the part's outline, and the report says so for each view.
+
 One ASCII DXF R2000 (`AC1015`) is written per page with `$INSUNITS=4` (mm) and
 metric measurement. Names are `part-<object name>.dxf`, in source page order;
 `--page` uses the source object name, not its displayed label. Names are limited
