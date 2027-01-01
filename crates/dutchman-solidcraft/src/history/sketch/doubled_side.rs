@@ -26,6 +26,9 @@ const CROSSES: f64 = 1e-6;
 /// The most pairs of lines that are compared in one sketch.
 const MOST_PAIRS: usize = 1_000_000;
 
+/// The most pairs of doubled lines for which the stored shapes are read in one sketch.
+const MOST_PROOFS: usize = 64;
+
 /// A sketch as it is written.
 pub(super) struct Drawn<'a> {
     pub sketch: &'a str,
@@ -102,6 +105,9 @@ pub(super) fn close(
                     };
                     if !tried.insert((stays, moves)) {
                         continue;
+                    }
+                    if tried.len() > MOST_PROOFS {
+                        return widest;
                     }
                     let Some(places) = places(at, line, &lines, builder) else {
                         continue;
@@ -283,7 +289,7 @@ impl Line {
 }
 
 /// How far apart two parallel lines are that run beside each other, when that is a gap the source
-/// takes for none.
+/// takes for none and SolidCraft doesn't.
 fn apart(at: &Line, line: &Line) -> Option<f64> {
     let (first, from) = at.measure(line.start);
     let (second, to) = at.measure(line.end);
@@ -292,7 +298,7 @@ fn apart(at: &Line, line: &Line) -> Option<f64> {
     let beside = cross2(at.along, line.along).abs() <= PARALLEL
         && (first - second).abs() <= ON_LINE
         && shared > GAP;
-    (beside && gap > ON_LINE && gap < GAP).then_some(gap)
+    (beside && gap > COINCIDENT && gap < GAP).then_some(gap)
 }
 
 /// Where the ends of `line` go for it to lie on `at`: each along another line that ends there, so
@@ -355,9 +361,18 @@ fn fits(
         return false;
     }
     let by_curve: BTreeMap<usize, &Line> = lines.values().map(|line| (line.curve, line)).collect();
+    // What the source fixes stays where it is, even if no constraint was written for it.
+    let fixed = |row: &Value| row.get("fixed").and_then(Value::as_bool) == Some(true);
+    let held = |point: usize| builder.points.get(point).is_none_or(fixed);
+    if places.iter().any(|(point, _)| held(*point)) {
+        return false;
+    }
     for (index, curve) in builder.curves.iter().enumerate() {
         if !places.iter().any(|(point, _)| names_point(curve, *point)) {
             continue;
+        }
+        if fixed(curve) {
+            return false;
         }
         // Only a straight line is known to keep its shape.
         let Some(line) = by_curve.get(&index) else {
@@ -653,7 +668,7 @@ mod tests {
 
     #[test]
     fn a_side_drawn_twice_takes_the_place_of_the_stored_face() {
-        for gap in [FOUND, 5e-7] {
+        for gap in [FOUND, 5e-5] {
             let model = model(gap, &Value::Null, &json!([]));
             let today = written(&model, None).0;
             // Once the face is on the strip's line, once on the rectangle's own.
@@ -720,6 +735,11 @@ mod tests {
             Some(&of(&plate(21.0 - 2e-4))),
             "a gap above the tolerance",
         );
+        check(
+            5e-7,
+            Some(&of(&plate(21.0 - 5e-7))),
+            "a gap that SolidCraft closes itself",
+        );
     }
 
     #[test]
@@ -771,13 +791,18 @@ mod tests {
         let (moved, count) = changed(&wide);
         assert!(!moved);
         assert_eq!(count, 2);
+        // A fixed line has no constraint of its own, and its neighbor ends on it.
+        for line in ["line2", "line1"] {
+            let fixed = json!([row(1, json!({"kind": "fixed", "entity": line}))]);
+            assert!(!changed(&fixed).0, "{line}");
+        }
     }
 
     /// The whole design: both regions swept 20 mm, then a block of 4 mm joined below, with the
     /// shape stored after each step.
-    fn design() -> Model {
+    fn design(gap: f64) -> Model {
         use crate::testing::{cube, design_feature, designed};
-        let inner = 21.0 - FOUND;
+        let inner = 21.0 - gap;
         let sketch_id = |n: u32| format!("test:design:sketch#{n}");
         let id = |n: u32, key: usize| format!("test:design:sketch-entity#{n}{key}");
         let xyz = |v: V3| json!({"x": v[0], "y": v[1], "z": v[2]});
@@ -893,10 +918,6 @@ mod tests {
 
     #[test]
     fn solidcraft_builds_one_face_on_a_side_drawn_twice() {
-        use std::io::{Cursor, Read};
-
-        use dutchman_core::Writer;
-
         let Some(cli) = std::env::var_os(crate::CLI_ENV).map(std::path::PathBuf::from) else {
             eprintln!("skipped: set {} to replay in SolidCraft", crate::CLI_ENV);
             return;
@@ -906,11 +927,22 @@ mod tests {
             eprintln!("skipped: this replay needs SolidCraft 0.69 or newer");
             return;
         }
+        // As found, and wider than the distance at which SolidCraft takes two lines for one.
+        for gap in [FOUND, 5e-5] {
+            replay_one_face(&cli, gap);
+        }
+    }
+
+    fn replay_one_face(cli: &std::path::Path, gap: f64) {
+        use std::io::{Cursor, Read};
+
+        use dutchman_core::Writer;
+
         let (mut bytes, mut report) = (Vec::new(), Report::default());
         crate::SolidCraftWriter::new()
             .target_version(Some(crate::SolidCraftVersion::V0_69_0))
             .verification(crate::Verification::Off)
-            .write(&design(), &mut bytes, &mut report)
+            .write(&design(gap), &mut bytes, &mut report)
             .unwrap();
         let mut text = String::new();
         zip::ZipArchive::new(Cursor::new(&bytes))
@@ -934,7 +966,7 @@ mod tests {
         let path = dir.path().join("design.solidcraft");
         std::fs::write(&path, &bytes).unwrap();
         let run = |name: &str, script: &[Value]| {
-            crate::verify::run_script_until(&cli, None, dir.path(), name, &path, script).unwrap()
+            crate::verify::run_script_until(cli, None, dir.path(), name, &path, script).unwrap()
         };
         let inspect = json!({"command": "document.inspect", "params": {"measure": true}});
         let bodies = run("bodies", &[inspect])[0]["bodies"].clone();

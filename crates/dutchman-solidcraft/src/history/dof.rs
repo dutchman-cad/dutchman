@@ -364,7 +364,8 @@ pub(super) fn still_hold(
     active.all(|constraint| {
         let (Some(was), Some(is)) = (
             residuals(&before, constraint, &before.start),
-            residuals(&after, constraint, &after.start),
+            // A fixed point is held where it was before the move.
+            residuals(&before, constraint, &after.start),
         ) else {
             return false;
         };
@@ -560,6 +561,14 @@ mod tests {
 
     fn point(id: &str, x: f64, y: f64) -> Value {
         json!({"id": id, "pos": [x, y], "fixed": id == "origin"})
+    }
+
+    #[test]
+    fn a_fixed_point_does_not_hold_once_it_is_moved() {
+        let at = |x: f64| vec![point("origin", 0.0, 0.0), point("p1", x, 2.0)];
+        let fix = [json!({"type": "fix", "p": 1})];
+        assert!(still_hold(&at(4.0), &at(4.0), &[], &fix));
+        assert!(!still_hold(&at(4.0), &at(4.000_005), &[], &fix));
     }
 
     #[test]
