@@ -43,6 +43,15 @@ fn moved_part(wrong: bool) -> Model {
     dutchman_core::state_parts::unshare(&mut wire);
     shift(&mut wire["geometry"]);
     let mut visiting = wire.clone();
+    // The fixture's sketch holds a second square, which the stored cube does not have.
+    visiting["design"]["sketches"][0]["loops"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    visiting["design"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(4);
     let plane = &mut visiting["design"]["sketches"][0]["plane"]["resolved"];
     plane["origin"] = json!({"x": if wrong { 40.0 } else { 30.0 }, "y": 30.0, "z": 0.0});
     plane["x_axis"] = json!({"x": 0.0, "y": 1.0, "z": 0.0});
@@ -91,6 +100,22 @@ fn moved_part(wrong: bool) -> Model {
     model
 }
 
+/// What the writer says of the carried steps when they are the part's only history.
+fn carried_alone(wrong: bool, cli: &Path) -> Vec<dutchman_core::Loss> {
+    let mut part = moved_part(wrong);
+    let carried = part
+        .configuration_geometry
+        .remove(dutchman_core::WITH_VISITING_STEPS)
+        .unwrap();
+    part.ir = carried.as_ref().clone().into();
+    let mut report = Report::default();
+    SolidCraftWriter::new()
+        .verification(Verification::With(cli.to_path_buf()))
+        .write(&part, &mut Vec::new(), &mut report)
+        .unwrap();
+    report.losses().to_vec()
+}
+
 fn check(wrong: bool) {
     let _integration_test = crate::parallel_test();
     let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
@@ -114,8 +139,9 @@ fn check(wrong: bool) {
             .iter()
             .any(|loss| loss.code.as_deref() == Some("history/visiting-step-unmatched")),
         wrong,
-        "{:?}",
-        report.losses()
+        "{:?}\nwith the carried steps alone: {:?}",
+        report.losses(),
+        carried_alone(wrong, &cli)
     );
     let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
     let doc: Value = serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
