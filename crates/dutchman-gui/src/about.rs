@@ -23,8 +23,6 @@ pub(crate) struct About {
     open: bool,
     /// Give Close the keyboard focus on the first frame.
     focus: bool,
-    /// The window icon as a texture, made when the window first opens.
-    icon: Option<egui::TextureHandle>,
 }
 
 impl About {
@@ -42,10 +40,6 @@ impl About {
         if !self.open {
             return;
         }
-        if self.icon.is_none() {
-            self.icon = icon(ctx);
-        }
-        let texture = self.icon.as_ref().map(egui::TextureHandle::id);
         let screen = ctx.content_rect();
         let width = WIDTH.min(screen.width() - 48.0).max(200.0);
         let height = (screen.height() - AROUND).max(120.0);
@@ -57,7 +51,7 @@ impl About {
                 .id_salt("about-contents")
                 .max_height(height)
                 .auto_shrink([false, true])
-                .show(ui, |ui| contents(ui, locale, sharing, texture));
+                .show(ui, |ui| contents(ui, locale, sharing));
             ui.separator();
             let button = ui.button(i18n::text(locale, Text::AboutClose));
             if focus {
@@ -78,18 +72,6 @@ impl About {
     }
 }
 
-/// The icon the app gives its own window.
-fn icon(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    let icon = crate::icon()?;
-    let width = usize::try_from(icon.width).ok()?;
-    let height = usize::try_from(icon.height).ok()?;
-    if width.checked_mul(height)?.checked_mul(4)? != icon.rgba.len() {
-        return None;
-    }
-    let image = egui::ColorImage::from_rgba_unmultiplied([width, height], &icon.rgba);
-    Some(ctx.load_texture("about-icon", image, egui::TextureOptions::LINEAR))
-}
-
 fn heading(ui: &mut egui::Ui, locale: Locale, text: Text) {
     ui.add_space(theme::SPACE_2);
     let heading = ui.heading(i18n::text(locale, text));
@@ -99,12 +81,16 @@ fn heading(ui: &mut egui::Ui, locale: Locale, text: Text) {
     });
 }
 
-fn contents(ui: &mut egui::Ui, locale: Locale, sharing: bool, icon: Option<egui::TextureId>) {
+fn contents(ui: &mut egui::Ui, locale: Locale, sharing: bool) {
     let t = |text| i18n::text(locale, text);
+    // The same mark as in the header: its dark hull has a light copy for the night theme.
+    let mark = if ui.visuals().dark_mode {
+        egui::include_image!("../assets/dutchman-mark-night.svg")
+    } else {
+        egui::include_image!("../assets/dutchman-mark.svg")
+    };
     ui.horizontal(|ui| {
-        if let Some(icon) = icon {
-            ui.add(egui::Image::new((icon, egui::vec2(48.0, 48.0))));
-        }
+        ui.add(egui::Image::new(mark).fit_to_exact_size(egui::vec2(48.0, 48.0)));
         ui.vertical(|ui| {
             // The product's name is the same in every language.
             ui.heading(t(Text::AboutName));
