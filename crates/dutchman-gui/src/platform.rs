@@ -454,13 +454,18 @@ mod tests {
     #[test]
     fn a_line_shows_the_end_of_a_path_and_reads_all_of_it() {
         use eframe::egui::{self, accesskit};
-        let path = format!("/home/{}/part.sc", "folder/".repeat(40));
+        let path = format!("/home/{}part.sc", "folder/".repeat(40));
         let drawn = |width: f32| {
             let context = egui::Context::default();
             context.enable_accesskit();
-            let output = context.run(egui::RawInput::default(), |context| {
+            // A panel keeps its full width, so the window itself has to be this narrow.
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 200.0));
+            let input = egui::RawInput {
+                screen_rect: Some(window),
+                ..Default::default()
+            };
+            let output = context.run(input, |context| {
                 egui::CentralPanel::default().show(context, |ui| {
-                    ui.set_max_width(width);
                     super::path_line(ui, &path, |path| {
                         egui::RichText::new(format!("Saved to {path}"))
                     });
