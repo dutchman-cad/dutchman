@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::{sketch_instance, slicing, stored_states, strings};
+use super::{foreign, sketch_instance, slicing, stored_states, strings};
 use super::{HistoryOwner, NOT_GEOMETRY};
 use crate::design_history::ScopeHistory;
 use crate::placement::{compose, inverse, Placement3x4, IDENTITY};
@@ -38,6 +38,7 @@ pub(super) struct Part<'a> {
     pub world: &'a dyn Fn(&str) -> Option<Placement3x4>,
     /// The design's own definition of each feature.
     pub stated: &'a BTreeMap<&'a str, &'a cadmpeg_ir::design::feature::Feature>,
+    pub lookup: &'a foreign::Lookup,
 }
 
 /// The slice with the visiting steps: its rows, the sketches it moves, and the features it takes.
@@ -45,6 +46,9 @@ pub(super) struct Extended<'s> {
     pub keep: BTreeMap<&'s str, ()>,
     pub carried: BTreeMap<String, Placement3x4>,
     pub carried_features: BTreeSet<String>,
+    /// The visiting steps with a sketch of another component at the place it has now, when the
+    /// components can have moved since and the step's result doesn't show the sketch there.
+    pub unshown: BTreeSet<String>,
 }
 
 /// Adds the visiting steps of `part` to the slice of `keep`, in the order of the history, up to
@@ -101,7 +105,9 @@ pub(super) fn extend<'s>(
         keep: keep.clone(),
         carried: carried.clone(),
         carried_features: carried_features.clone(),
+        unshown: BTreeSet::new(),
     };
+    let tree = foreign::Tree::new(part.occurrences);
     let mut taken_from = None;
     let mut taken = 0usize;
     'histories: for (at, history) in part.histories.iter().enumerate() {
@@ -112,7 +118,7 @@ pub(super) fn extend<'s>(
             let ordered =
                 home.iter().all(|home| *home == at) && taken_from.is_none_or(|from| from == at);
             let added = if ordered {
-                add(slices, part, &mut out, id)?
+                add(slices, part, &tree, &mut out, id)?
             } else {
                 Err("its timeline is not the one holding the part's own steps, so its place among them is not stated")
             };
@@ -150,6 +156,7 @@ fn has_coordinates(value: &Value) -> bool {
 fn add<'s>(
     slices: &'s slicing::Index<'_>,
     part: &Part<'_>,
+    tree: &foreign::Tree<'_>,
     out: &mut Extended<'s>,
     id: &str,
 ) -> Result<Result<(), &'static str>, String> {
@@ -230,6 +237,7 @@ fn add<'s>(
     let mut carried_features = out.carried_features.clone();
     let mut queue: Vec<&'s str> = vec![id.as_str()];
     let mut builders_of_used: BTreeSet<&str> = BTreeSet::new();
+    let mut unshown = false;
     for sketch in sketches {
         let builders = part.binders.get(sketch).map_or(&[][..], Vec::as_slice);
         builders_of_used.extend(builders.iter().copied());
@@ -274,6 +282,19 @@ fn add<'s>(
                 "the component its sketch is in has no one place"
             }));
         };
+        if sketch_owner.as_deref() != Some(part.frame) {
+            let evidence = part.states.evidence.get(id);
+            let shown =
+                evidence.is_some_and(|result| result.sketch == *sketch && result.fits(&movement));
+            let builder = builders.first().copied().unwrap_or(sketch.as_str());
+            unshown |= !shown
+                && part.lookup.met_since(
+                    part.histories,
+                    tree,
+                    (id.as_str(), builder),
+                    [Some(part.frame), sketch_owner.as_deref()],
+                );
+        }
         let unmoved = super::poses::close(&movement, &IDENTITY);
         if keep.contains_key(sketch.as_str()) {
             let held = carried.get(sketch.as_str()).copied().unwrap_or(IDENTITY);
@@ -348,5 +369,8 @@ fn add<'s>(
     out.keep = keep;
     out.carried = carried;
     out.carried_features = carried_features;
+    if unshown {
+        out.unshown.insert(id.clone());
+    }
     Ok(Ok(()))
 }

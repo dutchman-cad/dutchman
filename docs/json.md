@@ -374,9 +374,12 @@ the file states for the face.
 over from another component with fixed curves, because the sketch's dimensions depend on other
 geometry of that component.
 `history/foreign-plane-unsure` (Degraded, subject `components`) names a part and a step that uses a
-plane, axis, or point of another component where the step states it or where the components are
-now, and says why that isn't certain to be its place. The step doesn't stop for this, but it can
-for another reason: a revolve that ends at a plane isn't supported yet.
+sketch, plane, axis, or point of another component where the step states it, where the components
+are now, or where another step shows it, and says why that isn't certain to be its place. The step
+doesn't stop for this, but it can for another reason: a revolve that ends at a plane isn't supported
+yet.
+Both of these begin with the name of the component they are about, or of the design for its own
+bodies.
 `history/body-shown` (Degraded, subject `history`) names the bodies of a finished assembly that are
 the original ones at their place and are shown, though the original hides them.
 `history/body-hidden` says the same of bodies that are hidden, though the original shows them.
@@ -905,6 +908,8 @@ editable history when the source's final body proves which face takes the distan
 Straight edges need a retained planar chamfer face; closed circles need a plane and a
 coaxial cylinder in the replay and both resulting circles in the source. Each body's
 chamfer is replayed in both face orders when needed and kept only where its cut matches.
+Where the final body shows neither order, the state a Fusion design stores just after the
+chamfer is looked at, when the file states it (see history.md).
 Missing evidence keeps the original geometry with a specific history reason. Existing
 history statuses, counts, and report fields are unchanged.
 
@@ -2115,7 +2120,9 @@ view of its own.
 `partial_lines_and_text` when some have only text or are omitted, `text_only`
 when all dimensions have labels but no lines, `partial_text_only` when some labels
 are omitted and none have lines, `omitted_missing_ir` when none can be written,
-or `none` when the page has no visible dimension), and
+or `none` when the page has no visible dimension; a dimension with lines is one DXF
+DIMENSION entity, counted once in `entities_per_layer`, or with `--plain-dimensions` its
+lines and texts, each counted), and
 `losses` with the same fields as conversion losses. Info notes describe kept content;
 Degraded notes describe presentation changes; Dropped notes name unavailable view,
 dimension and template content and unmapped metadata/resources. IR gaps use

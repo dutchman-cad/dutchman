@@ -223,6 +223,7 @@ fn written_in(
         |_, _, _, _| Ok(infer::Fit::Unknown),
         |_, _, _| Ok(infer::Fit::Unknown),
         |_, _| Err(String::new()),
+        |_| None,
     );
     let history = mapping.result.unwrap();
     match mapping.features[1].reason.clone() {

@@ -45,13 +45,15 @@
 //!   distances then trade faces, which the order proof below settles from the source's body.
 //!
 //! A chamfer with unequal setbacks also needs the face its distance runs along. The source
-//! does not say which; [`cuts`] takes the order that puts the chamfer where the source's final
+//! does not say which; [`ordered_cuts`] takes the order that puts the chamfer where the source's final
 //! body has it: for a straight edge, its face on a planar face of that body, between that
 //! face's boundary edges; for a full circle between a plane square to its axis and a coaxial
 //! cylinder, its two edges on circles of that body. SolidCraft takes the face facing up most
 //! first unless the chamfer is flipped, so the history then replays each body's chamfer and
 //! keeps whichever way puts its edges there, on that body and along its input edges
-//! ([`cut_as`]).
+//! ([`cut_as`]). Where the final body shows neither order, a later step may have changed it: the
+//! state the source stores just after the chamfer is then looked at, where it is evidence
+//! ([`stored_result`]). The final body decides wherever it shows an order.
 //!
 //! A two-offset fillet (tangency weight 1) is SolidCraft's `two_distance` fillet, whose section
 //! is the same tangent conic between square faces. CADIR binds its first offset to the forward coedge face, or the first face set.
@@ -64,7 +66,9 @@ mod order;
 mod pick_order;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
+use dutchman_core::design_history::states::measures::DesignStates;
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Map, Value};
 
@@ -118,6 +122,8 @@ const OFFSET_SQUARE: &str = "its chamfer distances offset the faces, and SolidCr
 const OFFSET_BESIDE_CURVE: &str = "offset-face chamfers on straight edges beside curved edges need SolidCraft 0.46.1 or newer; choose a newer target to keep this feature editable";
 const UNSHOWN: &str = "the source's final body has no chamfer face where either face order puts it, so which face takes the distance cannot be proven yet";
 const BOTH: &str = "the source's final body has a chamfer face both ways round, so which face takes the distance cannot be proven yet";
+const STORED_UNSHOWN: &str = "neither the source's final body nor the chamfer's stored result has a chamfer face where either face order puts it, so which face takes the distance cannot be proven yet";
+const STORED_BOTH: &str = "the source's final body has no chamfer face where either face order puts it, and the chamfer's stored result has one both ways round, so which face takes the distance cannot be proven yet";
 /// Set by [`map`] on an edge group whose source set blends only the edges it lists.
 const LISTED: &str = "dutchman_listed_only";
 const TWO_OFFSET_WEIGHT: &str =
@@ -164,7 +170,7 @@ pub(crate) struct Pending {
     /// ([`crate::VersionGate::SquareFaceChamfer`]), with every edge its tangent chain carries
     /// it on to; otherwise a straight edge needs square straight neighbors.
     pub(super) square_faces: bool,
-    /// A chamfer with unequal setbacks, whose faces wait for [`cuts`] and SolidCraft's cut.
+    /// A chamfer with unequal setbacks, whose faces wait for [`ordered_cuts`] and SolidCraft's cut.
     pub(super) unequal: Option<Unequal>,
     /// For an extrude of a face of the model as it was earlier, instead of a blend: the face
     /// to find ([`super::face_profile`]); `edges` is then empty.
@@ -275,6 +281,16 @@ pub(crate) struct Unequal {
     pub(super) fillet: bool,
     pub(super) evidence: &'static str,
     binding: Option<Result<OffsetSides, String>>,
+    /// An unequal chamfer's own stored result, read by [`cuts_with_result`] only once the
+    /// final body shows neither order.
+    own: Option<Arc<OwnResult>>,
+}
+
+/// The planar faces and circles of the state stored just after a chamfer.
+#[derive(Debug)]
+pub(crate) struct OwnResult {
+    faces: Vec<SourceFace>,
+    circles: Vec<CutCircle>,
 }
 
 /// Circle geometry used to locate an unequal chamfer's resulting edges.
@@ -1301,6 +1317,7 @@ fn group(
                 fillet: two_offsets,
                 evidence: if two_offsets { "schema convention" } else { evidence },
                 binding: two_offsets.then(|| order::binding(feature, group, ctx, &inputs)),
+                own: None,
             })
         }
         None => None,
@@ -2937,7 +2954,7 @@ fn picked<'a>(
     Ok(found)
 }
 
-/// The input edges [`cuts`] works from: those the source stored, or, for edges picked by their
+/// The input edges [`ordered_cuts`] works from: those the source stored, or, for edges picked by their
 /// faces or a witness carrier, the rebuilt edges `selections` chose, which must be straight.
 pub(super) fn cut_inputs(
     pending: &Pending,
@@ -3208,17 +3225,54 @@ fn partition(
     Ok(chains.pop())
 }
 
-/// Which face of each input edge an unequal chamfer takes its distance on. Of the two faces on
-/// either side of the edge, as SolidCraft rebuilt them before the chamfer, exactly one order must
-/// put the chamfer where the source's final body has it: its face on a planar face of that body,
-/// between boundary edges along both of its lines; or, around a full circle, both its edges on
-/// circles of that body. `faces` are each body's faces, in the order of `bodies`.
-pub(crate) fn cuts(
+#[cfg(test)]
+fn cuts(
     unequal: &Unequal,
     inputs: &[Input],
     bodies: &ReplayedBodies,
     faces: &[Vec<ReplayedFace>],
 ) -> Result<Vec<Cut>, String> {
+    ordered_cuts(unequal, inputs, bodies, faces).map_err(Refused::why)
+}
+
+/// Why [`ordered_cuts`] settles no order.
+enum Refused {
+    /// The source's final body shows neither order, so another state of the source may.
+    NeitherShown(String),
+    Other(String),
+}
+
+impl Refused {
+    fn why(self) -> String {
+        match self {
+            Self::NeitherShown(why) | Self::Other(why) => why,
+        }
+    }
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Self {
+        Self::Other(why)
+    }
+}
+
+impl From<&str> for Refused {
+    fn from(why: &str) -> Self {
+        Self::Other(why.to_owned())
+    }
+}
+
+/// Which face of each input edge an unequal chamfer takes its distance on. Of the two faces on
+/// either side of the edge, as SolidCraft rebuilt them before the chamfer, exactly one order must
+/// put the chamfer where the source's final body has it: its face on a planar face of that body,
+/// between boundary edges along both of its lines; or, around a full circle, both its edges on
+/// circles of that body. `faces` are each body's faces, in the order of `bodies`.
+fn ordered_cuts(
+    unequal: &Unequal,
+    inputs: &[Input],
+    bodies: &ReplayedBodies,
+    faces: &[Vec<ReplayedFace>],
+) -> Result<Vec<Cut>, Refused> {
     let through = |input: &Input, edge: &ReplayedEdge| match &input.circle {
         Some((circle, _)) => circle.interval(edge).is_some(),
         None => straight(edge) && on_segment(input.point, (edge.start, edge.end)),
@@ -3230,7 +3284,7 @@ pub(crate) fn cuts(
         .filter(|input| {
             !unequal.fillet || input.straight || input.circle.is_some() || input.is_closed()
         })
-        .map(|input| {
+        .map(|input| -> Result<Cut, Refused> {
             let (index, body, edge, edges) = bodies
                 .iter()
                 .enumerate()
@@ -3255,50 +3309,68 @@ pub(crate) fn cuts(
                 _ => sides(edge, edges).ok_or(SIDES)?,
             };
             if unequal.fillet && dot(a, b).abs() > ANGLE {
-                return Err(TWO_OFFSET_SQUARE.to_owned());
+                return Err(TWO_OFFSET_SQUARE.into());
             }
             if let Some(binding) = &unequal.binding {
                 let binding = binding.as_ref().map_err(Clone::clone)?;
                 let mut directions = binding.iter().filter(|(point, _)| near(*point, input.point));
                 let (_, first) = directions.next().ok_or(order::UNRESOLVED)?;
-                if directions.next().is_some() { return Err(order::UNRESOLVED.to_owned()); }
+                if directions.next().is_some() { return Err(order::UNRESOLVED.into()); }
                 let agrees = |side| dot(*first, side) >= 1.0 - ANGLE;
                 let (first, second) = match (agrees(a), agrees(b)) {
                     (true, false) => (a, b),
                     (false, true) => (b, a),
-                    _ => return Err("the source offset sides do not match SolidCraft's input faces".to_owned()),
+                    _ => return Err("the source offset sides do not match SolidCraft's input faces".into()),
                 };
                 let cut = unequal.cut(input, body, first, second).ok_or(order::UNRESOLVED)?;
                 let opposite = unequal.cut(input, body, second, first).ok_or(order::UNRESOLVED)?;
                 if !cut.shown(unequal) && opposite.shown(unequal) {
-                    return Err("the fillet's stored-result or final-face evidence contradicts the schema offset side convention".to_owned());
+                    return Err("the fillet's stored-result or final-face evidence contradicts the schema offset side convention".into());
                 }
                 return Ok(cut);
             }
-            let mut orders: Vec<Cut> = [(a, b), (b, a)]
+            let both: Vec<Cut> = [(a, b), (b, a)]
                 .into_iter()
                 .filter(|(first, second)| unequal.follows_reference(input, *first, *second))
                 .filter_map(|(first, second)| unequal.cut(input, body, first, second))
-                .filter(|cut| cut.shown(unequal))
                 .collect();
+            let mut orders: Vec<Cut> = both
+                .iter()
+                .filter(|cut| cut.shown(unequal))
+                .cloned()
+                .collect();
+            // A later step can change what the final body shows of this chamfer. Its own
+            // stored result, where the file has one, is from before that step.
+            let mut stored = false;
+            if let (true, Some(own)) = (orders.is_empty(), &unequal.own) {
+                stored = true;
+                orders = both
+                    .into_iter()
+                    .filter(|cut| cut.shown_in(None, &own.faces, &own.circles))
+                    .collect();
+            }
             // Equal offsets put the same lines on the faces either way round.
             let equal = unequal.fillet
                 && matches!(unequal.second, Second::Distance(second)
                     if (second - unequal.distance).abs() <= PLANE);
             if orders.len() > 1 && !equal {
                 return Err(if unequal.fillet {
-                    TWO_OFFSET_BOTH.to_owned()
+                    TWO_OFFSET_BOTH.into()
+                } else if stored {
+                    unequal.unsettled(STORED_BOTH).into()
                 } else {
-                    unequal.unsettled(BOTH)
+                    unequal.unsettled(BOTH).into()
                 });
             }
             orders.pop().ok_or_else(|| {
                 if unequal.fillet {
-                    TWO_OFFSET_UNSHOWN.to_owned()
+                    TWO_OFFSET_UNSHOWN.into()
                 } else if unequal.firsts.iter().any(|(at, ..)| near(*at, input.point)) {
-                    unequal.contradiction(input, body, [a, b])
+                    unequal.contradiction(input, body, [a, b]).into()
+                } else if stored {
+                    unequal.unsettled(STORED_UNSHOWN).into()
                 } else {
-                    unequal.unsettled(UNSHOWN)
+                    Refused::NeitherShown(unequal.unsettled(UNSHOWN))
                 }
             })
         })
@@ -3745,22 +3817,29 @@ impl Cut {
     /// Whether the source's final body shows this cut: on one of its planar faces, or around
     /// a circle, both its edges on circles of that body.
     fn shown(&self, unequal: &Unequal) -> bool {
+        self.shown_in(self.supports, &unequal.faces, &unequal.circles)
+    }
+
+    /// [`Cut::shown`] on the given planar `faces` and `circles`.
+    fn shown_in(
+        &self,
+        supports: Option<[V3; 2]>,
+        faces: &[SourceFace],
+        circles: &[CutCircle],
+    ) -> bool {
         match self.around {
-            None => match self.supports {
-                None => unequal.faces.iter().any(|face| self.on_face(face)),
+            None => match supports {
+                None => faces.iter().any(|face| self.on_face(face)),
                 Some(supports) => self.points.iter().zip(supports).all(|(&point, toward)| {
-                    unequal.faces.iter().any(|face| {
+                    faces.iter().any(|face| {
                         dot(face.normal, toward).abs() <= ANGLE && self.on_line(face, point)
                     })
                 }),
             },
             Some((circle, outward)) => self.points.iter().all(|&point| {
-                circle.ring(point, outward).is_some_and(|ring| {
-                    unequal
-                        .circles
-                        .iter()
-                        .any(|source| ring.same(source, PLANE))
-                })
+                circle
+                    .ring(point, outward)
+                    .is_some_and(|ring| circles.iter().any(|source| ring.same(source, PLANE)))
             }),
         }
     }
@@ -3855,6 +3934,60 @@ fn result_context<'a>(
         contexts.push(local);
     }
     Ok((contexts, "own result state"))
+}
+
+/// [`ordered_cuts`], reading the chamfer's own stored result when the final body shows neither
+/// order. `own` takes the reason the chamfer is refused for without that result.
+pub(crate) fn cuts_with_result(
+    unequal: &Unequal,
+    inputs: &[Input],
+    bodies: &ReplayedBodies,
+    faces: &[Vec<ReplayedFace>],
+    own: impl FnOnce(&str) -> Option<Arc<OwnResult>>,
+) -> Result<Vec<Cut>, String> {
+    let why = match ordered_cuts(unequal, inputs, bodies, faces) {
+        Ok(cuts) => return Ok(cuts),
+        Err(Refused::Other(why)) => return Err(why),
+        Err(Refused::NeitherShown(why)) => why,
+    };
+    let Some(own) = own(&why) else {
+        return Err(why);
+    };
+    let mut with = unequal.clone();
+    with.own = Some(own);
+    ordered_cuts(&with, inputs, bodies, faces).map_err(Refused::why)
+}
+
+/// The state the source stores just after `feature` of `part`, where it is evidence and within
+/// the bounds an unequal chamfer is looked for in.
+pub(crate) fn stored_result(
+    stored: &DesignStates<'_>,
+    part: &dutchman_core::Model,
+    feature: &str,
+) -> Option<OwnResult> {
+    let records = stored.result_records(part, feature, |records| {
+        records.faces.len() <= PLANES && records.coedges.len() <= LINES
+    })?;
+    own_result(&records)
+}
+
+/// The planar faces and circles of `records`, unless a body is placed by a transform of its
+/// own: its records are then in other coordinates than the input edges.
+fn own_result(records: &cadmpeg_ir::document::Topology) -> Option<OwnResult> {
+    let identity = cadmpeg_ir::transform::Transform::identity();
+    if records
+        .bodies
+        .iter()
+        .any(|body| body.transform.is_some_and(|t| t != identity))
+    {
+        return None;
+    }
+    let value = serde_json::to_value(records).ok()?;
+    let local = Context::new(&value).with_geometry(&value);
+    Some(OwnResult {
+        faces: source_faces(&local).ok()?,
+        circles: source_circles(&local).ok()?,
+    })
 }
 
 /// The source's final planar faces with their straight boundary edges.
@@ -7493,7 +7626,85 @@ mod tests {
             fillet: false,
             evidence: "final faces",
             binding: None,
+            own: None,
         }
+    }
+
+    #[test]
+    fn an_unequal_chamfer_a_later_step_changed_takes_the_order_of_its_own_result() {
+        let inputs = [top_front(0.0)];
+        let bodies = vec![cube("A", 0.0)];
+        let order = |chamfer: &super::Unequal| {
+            super::cuts(chamfer, &inputs, &bodies, &[]).map(|cuts| format!("{cuts:?}"))
+        };
+        let second = super::Second::Distance(3.0);
+        let shown = order(&unequal(second, vec![top_first(0.0)])).unwrap();
+        // With the final body showing neither order, the stored result is asked.
+        let with = |chamfer: &super::Unequal, own: Option<Vec<super::SourceFace>>| {
+            let asked = std::cell::Cell::new(false);
+            let cuts = super::cuts_with_result(chamfer, &inputs, &bodies, &[], |_| {
+                asked.set(true);
+                own.map(|faces| {
+                    std::sync::Arc::new(super::OwnResult {
+                        faces,
+                        circles: Vec::new(),
+                    })
+                })
+            });
+            (cuts.map(|cuts| format!("{cuts:?}")), asked.get())
+        };
+        let lost = unequal(second, Vec::new());
+        assert_eq!(
+            with(&lost, Some(vec![top_first(0.0)])),
+            (Ok(shown.clone()), true)
+        );
+        assert_eq!(with(&lost, None), (Err(super::UNSHOWN.to_owned()), true));
+        assert_eq!(
+            with(&lost, Some(Vec::new())),
+            (Err(super::STORED_UNSHOWN.to_owned()), true)
+        );
+        // A stored result that shows both orders proves neither, and is what gets blamed.
+        assert_eq!(
+            with(&lost, Some(vec![top_first(0.0), front_first(0.0)])),
+            (Err(super::STORED_BOTH.to_owned()), true)
+        );
+        // Where the final body shows an order, the stored result is not read.
+        let found = unequal(second, vec![top_first(0.0)]);
+        assert_eq!(
+            with(&found, Some(vec![front_first(0.0)])),
+            (Ok(shown), false)
+        );
+        assert!(order(&lost).unwrap_err().contains("no chamfer face"));
+        // A reference face that cannot be read changes the words of the refusal, not its kind.
+        let mut unread = lost.clone();
+        unread.unnamed = true;
+        assert_ne!(order(&unread).unwrap_err(), super::UNSHOWN);
+        assert_eq!(
+            with(&unread, Some(vec![top_first(0.0)])),
+            (Ok(order(&found).unwrap()), true)
+        );
+    }
+
+    #[test]
+    fn a_chamfers_stored_result_is_read_as_faces_and_their_edges() {
+        let mut records = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+        let read = |records: &cadmpeg_ir::document::Topology| {
+            super::own_result(records).map(|own| {
+                let lines: Vec<usize> = own.faces.iter().map(|face| face.lines.len()).collect();
+                (lines, own.circles.len())
+            })
+        };
+        assert_eq!(read(&records), Some((vec![4; 6], 0)));
+        // A body placed by its own transform is in other coordinates than the input edges.
+        records.bodies[0].transform = Some(
+            serde_json::from_value(json!([
+                [1.0, 0.0, 0.0, 5.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0]
+            ]))
+            .unwrap(),
+        );
+        assert_eq!(read(&records), None);
     }
 
     /// `body` as SolidCraft rebuilds it after its top front edge is cut along these lines at
@@ -8140,6 +8351,7 @@ mod tests {
             fillet: false,
             evidence: "final faces",
             binding: None,
+            own: None,
         };
         let cuts = |unequal: &super::Unequal, faces: &[Vec<crate::verify::ReplayedFace>]| {
             super::cuts(
@@ -8219,6 +8431,7 @@ mod tests {
             fillet: false,
             evidence: "final faces",
             binding: None,
+            own: None,
         };
         pending.unequal = Some(unequal.clone());
         let before = vec![
