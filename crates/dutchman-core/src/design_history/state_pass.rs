@@ -435,17 +435,19 @@ pub(super) fn read(
                 if plan.named_targets(id).next().is_some() {
                     step_changes.insert(id.clone(), index.changed_bodies(id));
                 }
-                if plan.only_works_on_bodies(id) {
-                    if let Some(added) = index.idle(id) {
-                        idle_steps.insert(id.clone(), added);
-                    }
-                }
-                let unchanged = may_be_empty.contains(id)
-                    && if plan.removes_component(id) {
-                        index.unchanged_past_sketches(id)
+                if !plan.is_part() {
+                    let added = if plan.removes_component(id) {
+                        index.removes_nothing(id).then(BTreeSet::new)
+                    } else if plan.only_works_on_bodies(id) {
+                        index.idle(id)
                     } else {
-                        index.unchanged(id)
+                        None
                     };
+                    idle_steps.extend(added.map(|added| (id.clone(), added)));
+                }
+                // The Remove of a component needs more than equal states.
+                let unchanged =
+                    may_be_empty.contains(id) && !plan.removes_component(id) && index.unchanged(id);
                 let (step, bodies) = step(index, id, unchanged);
                 result_bodies.insert(at, bodies);
                 steps.insert(id.clone(), step);

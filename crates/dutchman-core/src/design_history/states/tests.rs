@@ -1525,6 +1525,125 @@ fn a_different_or_doubtful_state_does_not_prove_a_step_idle() {
 }
 
 #[test]
+fn a_state_with_a_part_that_was_not_read_proves_no_step_idle() {
+    let whole = |_: &mut Value| {};
+    let body = |records: &mut Value| records["bodies"][0]["unstated"] = json!("members");
+    let region = |records: &mut Value| {
+        records["regions"][0]["unstated"] = json!({"kind": "voids"});
+    };
+    let shell = |records: &mut Value| records["shells"][0]["unstated"] = json!("members");
+    let loops = |records: &mut Value| {
+        records["faces"][0]["loops"] = json!({"kind": "partial_unspecified", "loops": []});
+    };
+    type Change<'a> = &'a dyn Fn(&mut Value);
+    let cases: [(&str, Change<'_>, bool); 5] = [
+        ("whole", &whole, true),
+        ("body", &body, false),
+        ("region", &region, false),
+        ("shell", &shell, false),
+        ("loops", &loops, false),
+    ];
+    for (case, change, proven) in cases {
+        let ir = history(|cube, _| {
+            let mut records = cube.clone();
+            change(&mut records);
+            vec![state(1, 1, &records), state(2, 2, &records)]
+        });
+        let index = super::StateIndex::new(&ir);
+        let step = feature_id(2);
+        assert_eq!(index.idle(&step).is_some(), proven, "{case}");
+        assert_eq!(index.removes_nothing(&step), proven, "{case}");
+    }
+}
+
+#[test]
+fn a_component_remove_needs_states_that_miss_no_change() {
+    let ir = history(|cube, _| vec![state(1, 1, cube), state(2, 2, cube)]);
+    let step = feature_id(2);
+    for (code, detail, proven) in [
+        // What the reader says of every such step.
+        (
+            "f3d/history.state-held",
+            format!("features {step} store no history state: the state after each is taken to be the state that each history holds at it."),
+            true,
+        ),
+        (
+            "f3d/history.state-poses-assumed",
+            format!("features {step} each remove an occurrence of a component: every state takes the current occurrence membership."),
+            true,
+        ),
+        // The body of the component can be the one that no state holds.
+        (
+            "f3d/history.state-body-omitted",
+            "the states after its timeline items omit the bodies synthetic:lost:body#0 of the head of a/BREP.1.smbh: the owner of their body-map pairs is not known.".to_owned(),
+            false,
+        ),
+        (
+            "f3d/history.state-inferred",
+            format!("the state after feature {step} is taken to be state 7 of a/BREP.1.smbh: x."),
+            false,
+        ),
+        (
+            "f3d/history.state-unread",
+            format!("the state after feature {step} is not stated: x."),
+            false,
+        ),
+        (
+            "f3d/history.state-unread",
+            format!("the state before feature {step} is not stated: x."),
+            false,
+        ),
+        (
+            "f3d/history.states-unread",
+            "the stored states do not establish production of bodies synthetic:lost:body#0".to_owned(),
+            false,
+        ),
+    ] {
+        let mut index = super::StateIndex::new(&ir);
+        assert!(index.removes_nothing(&step));
+        index.doubt(doubts(&ir, code, &format!("scope {SCOPE}: {detail}")));
+        assert_eq!(index.removes_nothing(&step), proven, "{detail}");
+    }
+}
+
+/// cadmpeg gives what it says of a linked design the ids it has in the merged one.
+#[test]
+fn a_doubt_about_one_linked_design_leaves_the_others() {
+    let ir = crate::design_history::tests::two_scopes(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Linked", extrude(2, Some(blind(5.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        &[2],
+    );
+    let [own, linked] = [0, 1].map(|at| ir.design.scopes[at].definition.as_str().to_owned());
+    assert_ne!(own, linked);
+    let held = format!("features {} store no history state: x.", feature_id(2));
+    let omitted = "the states after its timeline items omit the bodies x of the head of y: z.";
+    for from in ["", "xref \"Linked\": "] {
+        let read = |code: &str, scope: &str, text: &str| {
+            doubts(&ir, code, &format!("{from}scope {scope}: {text}"))
+        };
+        let found = read("f3d/history.state-held", &linked, &held);
+        assert!(found.stores_no_state(&feature_id(2)), "{from}");
+        assert!(!found.may_hide_change(&feature_id(1), &own), "{from}");
+        // A text that doesn't read puts its own scope in doubt.
+        for (code, text) in [
+            ("f3d/history.state-body-omitted", omitted),
+            ("f3d/history.state-held", "worded in another way."),
+        ] {
+            let found = read(code, &linked, text);
+            assert!(found.may_hide_change(&feature_id(2), &linked), "{from}");
+            assert!(!found.may_hide_change(&feature_id(1), &own), "{from}");
+        }
+        // A scope this design doesn't have can be any.
+        let found = read("f3d/history.state-held", "f3d:other#1", &held);
+        assert!(found.may_hide_change(&feature_id(1), &own), "{from}");
+    }
+}
+
+#[test]
 fn a_state_the_reader_filled_in_does_not_prove_a_step_idle() {
     let ir = history(|cube, _| vec![state(1, 1, cube), state(2, 2, cube)]);
     let of = |step: u32| feature_id(step);

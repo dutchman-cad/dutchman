@@ -55,6 +55,7 @@ mod helix;
 pub mod hidden;
 mod hole;
 mod hole_controls;
+pub(crate) mod idle_steps;
 mod imported;
 mod json;
 pub(crate) mod left_out;
@@ -669,6 +670,9 @@ fn project_planned<'a>(
         result_topologies,
         entities,
     } = state_pass::read(&mut plan, &outputs_index, &may_be_empty);
+    if plan.is_part() {
+        plan.idle_steps = idle_steps::recorded(ir);
+    }
     plan.base_copies = plan
         .order
         .members
@@ -723,7 +727,12 @@ fn project_planned<'a>(
     }
     let body_targets = body_targets::settle(&mut plan, &rewritten.every_body);
     let mut out = Rows {
-        idle: std::mem::take(&mut plan.idle_steps),
+        idle: plan
+            .idle_steps
+            .iter()
+            .filter(|id| !plan.removes_component(id))
+            .cloned()
+            .collect(),
         ..Rows::default()
     };
     plan.result_topologies = result_topologies;
@@ -751,11 +760,16 @@ fn project_planned<'a>(
         .order
         .members
         .iter()
-        .filter(|id| plan.removes_component(id) && idle(&plan, id))
+        .filter(|id| {
+            plan.removes_component(id)
+                && may_be_empty.contains(*id)
+                && plan.idle_steps.contains(*id)
+                && !plan.order.refusals.contains_key(*id)
+        })
         .cloned()
         .collect();
     for id in &plan.order.members {
-        let geometry_free = idle(&plan, id) && !plan.idle_removes.contains(id);
+        let geometry_free = idle(&plan, id);
         if geometry_free {
             report.push_coded(
                 Severity::Info,
@@ -966,8 +980,8 @@ struct Plan<'a> {
     idle_meshes: BTreeSet<String>,
     /// The Removes of a component whose states show that they changed no body.
     idle_removes: BTreeSet<String>,
-    /// The steps on bodies whose states show that they changed none, and of which nothing else in
-    /// the design uses anything.
+    /// The steps on bodies, and the Removes of a component, whose states show that they changed
+    /// nothing, and of which nothing else in the design uses anything.
     idle_steps: BTreeSet<String>,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
@@ -1193,6 +1207,11 @@ impl<'a> Plan<'a> {
         })
     }
 
+    /// Whether this is a part cut out of a design, whose states do not decide what a step did.
+    fn is_part(&self) -> bool {
+        self.sliced || self.split_out
+    }
+
     /// Whether the Fusion feature `id` works on bodies and on nothing else, so that it does
     /// nothing at all where every body stays as it was. One that was not read counts by its
     /// family. A thread is none: it can state a thread on a face that stays the same.
@@ -1243,7 +1262,7 @@ impl<'a> Plan<'a> {
     }
 
     /// Those of `idle`, steps with the records each added, of which nothing else in the design
-    /// names the step or such a record.
+    /// names the step, by its id or its native record, or such a record.
     fn unused_steps(&self, idle: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<String> {
         let mut unused: BTreeSet<String> = idle.keys().cloned().collect();
         if unused.is_empty() {
@@ -1251,7 +1270,9 @@ impl<'a> Plan<'a> {
         }
         let mut steps: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for (step, added) in idle {
-            for name in added.iter().chain(std::iter::once(step)) {
+            let native = self.features.get(step).and_then(|f| text(f, "native_ref"));
+            let names = added.iter().chain(std::iter::once(step));
+            for name in names.map(String::as_str).chain(native) {
                 steps.entry(name).or_default().push(step);
             }
         }
@@ -2060,7 +2081,7 @@ impl<'a> Plan<'a> {
                 .get_mut("source_properties")
                 .and_then(Value::as_object_mut)
             {
-                properties.insert("occurrence_only".into(), json!("true"));
+                properties.insert(idle_steps::OCCURRENCE_ONLY.into(), json!("true"));
             }
             let item = text(payload(operation), "kind").unwrap_or_default();
             set_operation(&mut row, native_operation(item));

@@ -122,7 +122,7 @@ pub(super) fn saved_wires(records: &Topology) -> BTreeSet<&str> {
 /// Whether the records say, or show, that a part of a body could not be read: one that is marked
 /// as not stated, a face without its whole boundary or without a body, or a body that holds
 /// nothing.
-fn lacks_records(records: &Topology) -> bool {
+pub(super) fn lacks_records(records: &Topology) -> bool {
     if records.bodies.iter().any(|body| body.unstated.is_some())
         || records
             .regions

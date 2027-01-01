@@ -14,10 +14,10 @@ use cadmpeg_ir::design::selection::OccurrencePath;
 use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::topology::Face;
 
-use super::hole_change::saved_wires;
-use super::{body_records, same_shape, too_large, BodyRecords, StateIndex};
+use super::hole_change::{lacks_records, saved_wires};
+use super::{body_records, same_shape, too_large, BodyRecords, Place, StateIndex};
 
-impl StateIndex<'_> {
+impl<'a> StateIndex<'a> {
     /// The records of the saved edges that `feature` added, when the stored states prove that it
     /// changed nothing else: the same bodies with the same records and names, each of the same
     /// owner, and the same placements. `None` is no proof: a state that is missing, stale,
@@ -29,13 +29,11 @@ impl StateIndex<'_> {
             let mut stored = self.evaluations.states_at(scope, at);
             stored.any(|evaluation| evaluation.content.is_none())
         });
+        // A step without a state of its own is given the one before it.
         if unstated
             || self.evaluations.any_stale(scope)
-            || !self.usable(feature)
-            || self
-                .doubts
-                .may_hide_change(feature, scope.definition.as_str())
-            || self.rests_on_unproven(feature, place)
+            || self.doubts.stores_no_state(feature)
+            || self.may_miss_a_change(feature, place)
         {
             return None;
         }
@@ -48,6 +46,8 @@ impl StateIndex<'_> {
         // Most steps change a face, which shows without reading every record.
         if too_large(before.records())
             || too_large(after.records())
+            || lacks_records(before.records())
+            || lacks_records(after.records())
             || faces(before.records()) != faces(after.records())
             || before.members() != after.members()
             || before.poses() != after.poses()
@@ -69,6 +69,37 @@ impl StateIndex<'_> {
             return None;
         }
         Some(added.into_iter().map(str::to_owned).collect())
+    }
+
+    /// Whether the states around `feature`, the Remove of a component, prove that it changed no
+    /// body. Only sketches may stand between it and the state before it. Such a step stores no
+    /// state: the reader gives it the one before it, unless a stored state is left over for it.
+    /// So both have to be equal in everything, and nothing else may be in doubt: the body of the
+    /// component can be one that no state holds.
+    pub(in crate::design_history) fn removes_nothing(&self, feature: &str) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        let read_whole = || {
+            self.evaluations
+                .only(place.scope, &place.after)
+                .and_then(|evaluation| self.resolve(evaluation))
+                .is_some_and(|after| !lacks_records(after.state.records()))
+        };
+        !self.may_miss_a_change(feature, place)
+            && self.equal_around(place, self.before_sketches(place))
+            && read_whole()
+            && !self.rests_on_assumed(feature)
+    }
+
+    /// Whether the states around `feature` can be equal although it changed a body, for what the
+    /// reader says of them.
+    fn may_miss_a_change(&self, feature: &str, place: &Place<'a>) -> bool {
+        !self.usable(feature)
+            || self
+                .doubts
+                .may_hide_change(feature, place.scope.definition.as_str())
+            || self.rests_on_unproven(feature, place)
     }
 }
 

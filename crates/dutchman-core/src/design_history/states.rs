@@ -2107,15 +2107,6 @@ impl<'a> StateIndex<'a> {
             .is_some_and(|place| self.equal_around(place, &place.before))
     }
 
-    /// As [`Self::unchanged`], where sketches may stand between `feature` and the state before it.
-    /// A sketch stores no state and changes no body.
-    pub(super) fn unchanged_past_sketches(&self, feature: &str) -> bool {
-        self.outputs
-            .places
-            .get(feature)
-            .is_some_and(|place| self.equal_around(place, self.before_sketches(place)))
-    }
-
     /// The position before the sketches directly before `place`, up to the first position with a
     /// stored state. Any other step ends the walk.
     fn before_sketches<'p>(&'p self, place: &'p Place<'a>) -> &'p Position {

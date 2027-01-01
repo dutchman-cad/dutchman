@@ -5386,6 +5386,48 @@ fn a_step_whose_result_a_later_step_uses_is_not_marked_as_idle() {
 }
 
 #[test]
+fn a_later_step_can_name_an_idle_one_by_its_native_record() {
+    const RECORD: &str = "f3d:Design/BulkStream.dat:design-parameter-scope#7";
+    let unread = json!({"kind":"unresolved","value":{"family":"extrude","native_options":{},
+        "source_settings":{}}});
+    for (named, idle) in [(RECORD, false), ("another record", true)] {
+        let mut ir = with_missed_step(unread.clone(), false, |later| {
+            later["value"]["native_options"] = json!({"f3d:source": {"kind": "text",
+                "value": {"kind": "literal", "value": named}}});
+        });
+        let features = ir.design.features.iter_mut();
+        for feature in features.filter(|feature| feature.name.as_deref() == Some("Missed")) {
+            feature.native_ref = Some(cadmpeg_ir::ids::Identity::new(RECORD).unwrap());
+        }
+        assert_eq!(marked_idle(&missed_row(&ir).0), idle, "{named}");
+    }
+}
+
+/// The states of a part stand under the names of the steps it keeps, so they prove nothing.
+#[test]
+fn a_part_takes_what_changes_nothing_from_the_whole_design() {
+    let step = extrude(2, Some(blind(2.0)), cut());
+    let whole = with_missed_step(step, true, |_| {});
+    assert!(marked_idle(&missed_row(&whole).0));
+    let mut wire = crate::ir_wire::to_value(&whole).unwrap();
+    wire["source"] =
+        json!({"identity": {"kind": "unclassified", "format": "f3d"}, "attributes": {}});
+    let text = wire.to_string().replace(
+        &json!(TIMELINE).to_string(),
+        "\"dutchman:slice:container#timeline\"",
+    );
+    let mut part = crate::ir_wire::from_str(&text).unwrap();
+    assert!(crate::assembly::is_slice(&part.design));
+    assert!(!marked_idle(&missed_row(&part).0));
+    let id = feature_id(2).replace("test:", "f3d:");
+    super::idle_steps::record(&mut part, &BTreeSet::from([id.as_str()]));
+    assert!(marked_idle(&missed_row(&part).0));
+    // What a design says of its steps doesn't stay with a part it proves nothing for.
+    super::idle_steps::record(&mut part, &BTreeSet::new());
+    assert!(!marked_idle(&missed_row(&part).0));
+}
+
+#[test]
 fn only_a_fusion_sketch_item_that_places_no_sketch_stays_a_sketch_row() {
     let operation = json!({"kind":"unresolved",
         "value":{"family":"sketch","native_options":{},"source_settings":{}}});

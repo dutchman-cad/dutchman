@@ -6305,6 +6305,15 @@ fn typed_part(
         }
     }
     crate::design_history::left_out::record(&mut ir, &taken.left_out);
+    let idle = ir
+        .design
+        .features
+        .iter()
+        .filter_map(|feature| slices.rows.get_key_value(feature.id.as_str()))
+        .filter(|(_, entry)| crate::design_history::idle_steps::is_marked(entry.row))
+        .map(|(id, _)| id.as_str())
+        .collect();
+    crate::design_history::idle_steps::record(&mut ir, &idle);
     let sketch_ids: BTreeSet<&str> = ir
         .design
         .sketches
@@ -12234,6 +12243,89 @@ mod tests {
         let index = crate::design_history::states::StateIndex::new(&part.ir);
         let topology = index.input_topology(&design::feature_id(3)).unwrap();
         assert_eq!(topology["bodies"], json!([block]));
+    }
+
+    /// Block's cut follows a step of Other, which the part Block leaves out. Its state then
+    /// stands after Block's own sketch there, without what the reader said of it.
+    #[test]
+    fn a_part_has_an_idle_step_only_where_the_whole_design_shows_it() {
+        use crate::design_history::tests as design;
+        for (inferred, idle) in [(false, true), (true, false)] {
+            let extrude =
+                |sketch, boolean| design::extrude(sketch, Some(design::blind(2.0)), boolean);
+            let ir = design::scopes(
+                vec![
+                    design::feature(1, "Base", extrude(1, design::new_body())),
+                    design::feature(
+                        2,
+                        "Profile",
+                        json!({"kind": "sketch", "value": design::sketch_id(2)}),
+                    ),
+                    design::feature(3, "Theirs", extrude(3, design::new_body())),
+                    design::feature(4, "Missed", extrude(2, design::cut())),
+                ],
+                vec![
+                    design::square_sketch(1, 1),
+                    design::square_sketch(2, 2),
+                    design::square_sketch(3, 3),
+                ],
+                &[],
+            );
+            let cube = serde_json::to_value(&ir.geometry).unwrap();
+            let mut model = component_histories(ir, "other", true, 0);
+            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+            let definitions = wire["model"]["product_definitions"].clone();
+            for (at, owner) in [(0, 0), (1, 0), (2, 1), (3, 0)] {
+                wire["design"]["features"][at]["component"] = definitions[owner]["id"].clone();
+            }
+            let root = json!("synthetic:fixture:definition#file");
+            wire["design"]["scopes"][0]["definition"] = root.clone();
+            let mut before = cube.clone();
+            before["points"][0]["position"]["x"] = json!(-4.0);
+            let state = |n: u32, records: &Value| {
+                json!({"id": format!("test:design:evaluation#after-{n}"), "scope": root,
+                    "status": "current", "of": {"kind": "state", "value": {"kind": "after",
+                        "value": {"kind": "feature", "value": design::feature_id(n)}}},
+                    "content": {"base": {"kind": "empty"}, "delta": {"records": records,
+                        "removed": [], "names": [], "owners": {}, "members": {},
+                        "instance_bodies": [], "poses": []}}})
+            };
+            wire["design"]["evaluations"] =
+                json!([state(1, &before), state(3, &cube), state(4, &cube)]);
+            let text = wire
+                .to_string()
+                .replace("test:design:feature#", "f3d:design:feature#");
+            *model.ir = crate::test_products::read(&serde_json::from_str(&text).unwrap());
+            if inferred {
+                let mut report = Report::default();
+                report.push_coded(
+                    Severity::Info,
+                    "history",
+                    "f3d/history.state-inferred",
+                    "scope synthetic:fixture:definition#file: the state after feature f3d:design:feature#3 is taken to be state 7 of a/BREP.1.smbh: x.",
+                );
+                model.ir.read_doubts(report.losses());
+            }
+            let (assembly, _) = local_components_with_threads(
+                &model,
+                &BTreeMap::new(),
+                1,
+                crate::PartPositions::LastShown,
+                &mut Report::default(),
+            )
+            .unwrap()
+            .unwrap();
+            let part = assembly
+                .parts
+                .iter()
+                .find(|part| part.name == "Block")
+                .unwrap();
+            let history = part.ir.history();
+            let rows = history.rows().unwrap()["features"].as_array().unwrap();
+            let row = rows.iter().find(|row| row["name"] == "Missed").unwrap();
+            let marked = crate::design_history::idle_steps::is_marked(row);
+            assert_eq!(marked, idle, "inferred {inferred}: {row}");
+        }
     }
 
     /// A slice of steps 1 and 4 keeps the sketch of step 2, which another component's step 3
