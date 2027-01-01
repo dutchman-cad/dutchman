@@ -885,7 +885,7 @@ makes one flat face there, while SolidCraft leaves a narrow step, so that no lat
 face again. When the shape stored right after the step has one flat face along that whole side, at
 the place of one of the lines, Dutchman writes the other line there too, and the report says so.
 Both lines stay in the sketch, and the lines that end on the moved one keep their direction. This is
-for straight, parallel lines between 0.000001 and 0.0001 mm apart; SolidCraft closes smaller gaps
+for straight, parallel lines between 0.000001 and 0.00001 mm apart; SolidCraft closes smaller gaps
 itself. The sketch stays as it was drawn when no
 such shape is stored, when the shape has two faces there, when another step that uses these curves
 doesn't show the same place, or when a dimension or constraint of the sketch holds the line where

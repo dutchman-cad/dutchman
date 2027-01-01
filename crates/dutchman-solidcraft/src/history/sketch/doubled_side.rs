@@ -20,6 +20,10 @@ use super::{COINCIDENT, GAP, P2, PARALLEL};
 /// How far (mm) a point may be from a line and still be exactly on it.
 const ON_LINE: f64 = 1e-9;
 
+/// The widest gap (mm) between two lines that are one side. Regions whose lines end further apart
+/// aren't joined when they are read.
+const WIDEST: f64 = 1e-5;
+
 /// The least sine of the angle at which a line that ends on the moved one sets where.
 const CROSSES: f64 = 1e-6;
 
@@ -298,7 +302,7 @@ fn apart(at: &Line, line: &Line) -> Option<f64> {
     let beside = cross2(at.along, line.along).abs() <= PARALLEL
         && (first - second).abs() <= ON_LINE
         && shared > GAP;
-    (beside && gap > COINCIDENT && gap < GAP).then_some(gap)
+    (beside && gap > COINCIDENT && gap < WIDEST).then_some(gap)
 }
 
 /// Where the ends of `line` go for it to lie on `at`: each along another line that ends there, so
@@ -668,7 +672,7 @@ mod tests {
 
     #[test]
     fn a_side_drawn_twice_takes_the_place_of_the_stored_face() {
-        for gap in [FOUND, 5e-5] {
+        for gap in [FOUND, 8e-6] {
             let model = model(gap, &Value::Null, &json!([]));
             let today = written(&model, None).0;
             // Once the face is on the strip's line, once on the rectangle's own.
@@ -731,9 +735,9 @@ mod tests {
         let low = prism(&[[1.0, 1.0], [21.0, 1.0], [21.0, 19.0], [1.0, 19.0]], 20.0);
         check(FOUND, Some(&of(&low)), "a face along a part of the side");
         check(
-            2e-4,
-            Some(&of(&plate(21.0 - 2e-4))),
-            "a gap above the tolerance",
+            2e-5,
+            Some(&of(&plate(21.0 - 2e-5))),
+            "a gap above the widest",
         );
         check(
             5e-7,
@@ -927,8 +931,8 @@ mod tests {
             eprintln!("skipped: this replay needs SolidCraft 0.69 or newer");
             return;
         }
-        // As found, and wider than the distance at which SolidCraft takes two lines for one.
-        for gap in [FOUND, 5e-5] {
+        // As found, and near the widest gap.
+        for gap in [FOUND, 8e-6] {
             replay_one_face(&cli, gap);
         }
     }
