@@ -1921,6 +1921,13 @@ The removal of a component gives no body to another component, so it leaves no d
 the bodies of the earlier steps belong to. That doesn't show that it changes no body. Between two
 stored states it counts as a step that may have.
 
+Dutchman reports the removal as not needed, and the history goes on, only when the states before and
+after it are equal. Only sketches may stand between it and the state before it, because a sketch
+changes no body. The file stores no state for such a step. cadmpeg from #4727 on takes the state
+after it to be the one before it, unless a stored state is left over that only the removal can
+account for. If that state changes a body, the history stops at the removal. A removal with no state
+at all is skipped as an unidentified operation, and later history goes on.
+
 A box, cylinder, cone, sphere, or torus can also go to a part that sits elsewhere or is placed
 several times. Every face of the one body it made must then lie exactly where the step's own
 position puts it. A cone that ends in a point states no direction this way and isn't given to

@@ -434,7 +434,13 @@ pub(super) fn read(
                 if plan.named_targets(id).next().is_some() {
                     step_changes.insert(id.clone(), index.changed_bodies(id));
                 }
-                let (step, bodies) = step(index, id, may_be_empty.contains(id));
+                let unchanged = may_be_empty.contains(id)
+                    && if plan.removes_component(id) {
+                        index.unchanged_past_sketches(id)
+                    } else {
+                        index.unchanged(id)
+                    };
+                let (step, bodies) = step(index, id, unchanged);
                 result_bodies.insert(at, bodies);
                 steps.insert(id.clone(), step);
             }
@@ -826,8 +832,7 @@ fn pinned_rows(
 }
 
 /// What the states say of the step `id`, and the bodies of its result.
-fn step(index: &StateIndex<'_>, id: &str, may_be_empty: bool) -> (Step, Vec<String>) {
-    let unchanged = may_be_empty && index.unchanged(id);
+fn step(index: &StateIndex<'_>, id: &str, unchanged: bool) -> (Step, Vec<String>) {
     let final_outputs = index.final_outputs(id);
     let named_outputs = if final_outputs.is_empty() {
         index.named_outputs(id)

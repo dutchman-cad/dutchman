@@ -5105,6 +5105,151 @@ fn geometry_free_native_requires_equal_stored_states_and_no_consumers() {
 }
 
 #[test]
+fn a_component_remove_passes_only_where_its_states_are_equal() {
+    let kind = "f3d:D3DC9613-9714-4DBE-99C4-0A76DB3327F1";
+    let mut remove = feature(1, "Remove", native(kind));
+    remove.as_object_mut().unwrap().remove("name");
+    let ir = design_only(
+        vec![remove, feature(2, "Later", native("test:tree_node"))],
+        vec![],
+        None,
+    );
+    let records = serde_json::to_value(&ir.geometry).unwrap();
+    let nothing = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+    let state = |n: u32, at: Value, records: &Value| {
+        json!({"id":format!("test:design:evaluation#{n}"),"scope":SCOPE,
+            "status":"current","of":{"kind":"state","value":at},
+            "content":{"base":{"kind":"empty"},"delta":{
+                "records":records,"removed":[],"names":[],"owners":{},
+                "members":{},"instance_bodies":[],"poses":[]}}})
+    };
+    let before = state(1, json!({"kind":"start","value":TIMELINE}), &records);
+    let end = json!({"kind":"after","value":{"kind":"feature","value":feature_id(1)}});
+    for (case, after) in [
+        ("equal", Some(&records)),
+        ("different", Some(&nothing)),
+        ("missing", None),
+    ] {
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        let mut evaluations = vec![before.clone()];
+        evaluations.extend(after.map(|records| state(2, end.clone(), records)));
+        wire["design"]["evaluations"] = json!(evaluations);
+        let ir = crate::ir_wire::from_value(wire).unwrap();
+        let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
+        let row = &rows["features"][0];
+        assert_eq!(row["id"], feature_id(1), "{case}");
+        let marked = |property: &str| row["source_properties"][property] == "true";
+        let refused = operation(row)
+            .to_string()
+            .contains("the source states only its own kind");
+        // Its own state can change a body: then the step stays one that is not read and stops the
+        // history. Without a state it is skipped like any unnamed step the reader can't tell.
+        let found = (
+            marked("occurrence_only"),
+            refused,
+            marked("skipped_opaque_fusion"),
+        );
+        assert_eq!(
+            found,
+            (case == "equal", case == "different", case == "missing"),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn only_sketches_may_stand_between_a_component_remove_and_the_state_before_it() {
+    let sketch = |n: u32| {
+        feature(
+            n,
+            "Sketch",
+            json!({"kind": "sketch", "value": sketch_id(n)}),
+        )
+    };
+    let plane = datum(
+        3,
+        "Plane",
+        "plane",
+        construction(
+            json!({"origin": xyz([0.0; 3]), "normal": xyz([0.0, 0.0, 1.0]),
+            "x_axis": xyz([1.0, 0.0, 0.0])}),
+        ),
+    );
+    let records =
+        serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+    let nothing = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+    let state = |n: u32, records: &Value| {
+        json!({"id":format!("test:design:evaluation#{n}"),"scope":SCOPE,"status":"current",
+            "of":{"kind":"state","value":{"kind":"after",
+                "value":{"kind":"feature","value":feature_id(n)}}},
+            "content":{"base":{"kind":"empty"},"delta":{
+                "records":records,"removed":[],"names":[],"owners":{},
+                "members":{},"instance_bodies":[],"poses":[]}}})
+    };
+    let all = [(1, &records), (4, &records)];
+    for (case, third, states, passes) in [
+        ("two sketches", sketch(3), all.to_vec(), true),
+        ("a plane", plane, all.to_vec(), false),
+        (
+            "an unread step",
+            feature(3, "Shape", native("test:Shape")),
+            all.to_vec(),
+            false,
+        ),
+        (
+            "another state before the sketches",
+            sketch(3),
+            vec![(1, &nothing), (4, &records)],
+            false,
+        ),
+        (
+            "a state of its own at a sketch",
+            sketch(3),
+            vec![(1, &records), (2, &nothing), (4, &records)],
+            false,
+        ),
+        (
+            "no state before the sketches",
+            sketch(3),
+            vec![(4, &records)],
+            false,
+        ),
+    ] {
+        let mut remove = feature(4, "", native("f3d:D3DC9613-9714-4DBE-99C4-0A76DB3327F1"));
+        remove.as_object_mut().unwrap().remove("name");
+        let mut sketches = vec![square_sketch(1, 1), square_sketch(2, 2)];
+        if third["definition"]["operation"]["kind"] == "sketch" {
+            sketches.push(square_sketch(3, 3));
+        }
+        let ir = design_only(
+            vec![
+                feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
+                sketch(2),
+                third,
+                remove,
+            ],
+            sketches,
+            None,
+        );
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["evaluations"] = states
+            .iter()
+            .map(|(n, records)| state(*n, records))
+            .collect();
+        let ir = crate::ir_wire::from_value(wire).unwrap();
+        let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
+        let row = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == feature_id(4))
+            .unwrap();
+        let marked = row["source_properties"]["occurrence_only"] == "true";
+        assert_eq!(marked, passes, "{case}");
+    }
+}
+
+#[test]
 fn only_a_fusion_sketch_item_that_places_no_sketch_stays_a_sketch_row() {
     let operation = json!({"kind":"unresolved",
         "value":{"family":"sketch","native_options":{},"source_settings":{}}});

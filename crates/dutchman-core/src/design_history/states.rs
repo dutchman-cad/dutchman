@@ -2099,9 +2099,50 @@ impl<'a> StateIndex<'a> {
     /// Exact equality of two uniquely stored, current states, including topology,
     /// names, ownership, membership, and placements. Missing content is no proof.
     pub(super) fn unchanged(&self, feature: &str) -> bool {
-        let Some(place) = self.outputs.places.get(feature) else {
-            return false;
-        };
+        self.outputs
+            .places
+            .get(feature)
+            .is_some_and(|place| self.equal_around(place, &place.before))
+    }
+
+    /// As [`Self::unchanged`], where sketches may stand between `feature` and the state before it.
+    /// A sketch stores no state and changes no body.
+    pub(super) fn unchanged_past_sketches(&self, feature: &str) -> bool {
+        self.outputs
+            .places
+            .get(feature)
+            .is_some_and(|place| self.equal_around(place, self.before_sketches(place)))
+    }
+
+    /// The position before the sketches directly before `place`, up to the first position with a
+    /// stored state. Any other step ends the walk.
+    fn before_sketches<'p>(&'p self, place: &'p Place<'a>) -> &'p Position {
+        let mut at = &place.before;
+        for _ in 0..=self.outputs.places.len() {
+            if self.evaluations.states_at(place.scope, at).next().is_some() {
+                break;
+            }
+            let Position::After(Member::Feature(id)) = at else {
+                break;
+            };
+            let sketch = self.outputs.bodyless.contains(id.as_str())
+                && self.ir.design.features.iter().any(|feature| {
+                    feature.id == *id
+                        && matches!(feature.definition.operation, FeatureOperation::Sketch(_))
+                });
+            let earlier = self.outputs.places.get(id.as_str()).filter(|earlier| {
+                sketch && earlier.scope.definition == place.scope.definition && earlier.after == *at
+            });
+            let Some(earlier) = earlier else {
+                break;
+            };
+            at = &earlier.before;
+        }
+        at
+    }
+
+    /// Whether the states stored at `before` and after `place` are equal.
+    fn equal_around(&self, place: &Place<'a>, before: &Position) -> bool {
         // A stale base is not evidence, even if the endpoint claims to be current.
         if self.evaluations.any_stale(place.scope) {
             return false;
@@ -2111,10 +2152,10 @@ impl<'a> StateIndex<'a> {
                 .only(place.scope, position)
                 .and_then(|evaluation| self.resolve(evaluation))
         };
-        if self.omits_around(place) {
+        if self.omits_at(place.scope, before) || self.omits_at(place.scope, &place.after) {
             return false;
         }
-        match (unique(&place.before), unique(&place.after)) {
+        match (unique(before), unique(&place.after)) {
             (Some(before), Some(after)) => before.state == after.state,
             _ => false,
         }

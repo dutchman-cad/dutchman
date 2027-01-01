@@ -7784,13 +7784,18 @@ fn is_assembly_feature(feature: &Value) -> bool {
     }
 }
 
-/// A native timeline item that works on component occurrences only, as cadmpeg names it.
+/// A native timeline item that works on component occurrences only, as cadmpeg names it, or as
+/// the states around it show.
 fn is_occurrence_item(feature: &Value) -> bool {
     operation_kind(feature) == Some("native")
-        && operation(feature)
-            .get("kind")
+        && (feature
+            .pointer("/source_properties/occurrence_only")
             .and_then(Value::as_str)
-            .is_some_and(dutchman_core::is_native_occurrence_item)
+            == Some("true")
+            || operation(feature)
+                .get("kind")
+                .and_then(Value::as_str)
+                .is_some_and(dutchman_core::is_native_occurrence_item))
 }
 
 /// The tagged operation enum, looking through the definition wrapper.
@@ -9997,9 +10002,17 @@ mod tests {
                 "{kind}"
             );
         }
-        for kind in ["f3d:CutPasteBodies", "other:Ground"] {
+        let remove = "f3d:D3DC9613-9714-4DBE-99C4-0A76DB3327F1";
+        for kind in ["f3d:CutPasteBodies", "other:Ground", remove] {
             assert_eq!(shapeless(&row(kind)), None, "{kind}");
         }
+        // The Remove of a component, where its stored states show that it changed no body.
+        let mut shown = row(remove);
+        shown["source_properties"] = json!({"occurrence_only": "true"});
+        assert_eq!(
+            shapeless(&shown),
+            Some((FeatureStatus::NotNeeded, "changes no shape"))
+        );
     }
 
     #[test]

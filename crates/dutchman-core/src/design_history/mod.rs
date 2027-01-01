@@ -737,10 +737,19 @@ fn project_planned<'a>(
     let binder = parameters::Binder::new(design);
     plan.stored_regions = stored_profile::collect(&plan, &sketches, &binder, &outputs_index);
     outputs_index.release_states();
+    // A step refused since the states were read stays, with its reason.
+    let idle = |plan: &Plan<'_>, id: &String| {
+        steps.get(id).is_some_and(|step| step.unchanged) && !plan.order.refusals.contains_key(id)
+    };
+    plan.idle_removes = plan
+        .order
+        .members
+        .iter()
+        .filter(|id| plan.removes_component(id) && idle(&plan, id))
+        .cloned()
+        .collect();
     for id in &plan.order.members {
-        // A step refused since the states were read stays, with its reason.
-        let geometry_free = steps.get(id).is_some_and(|step| step.unchanged)
-            && !plan.order.refusals.contains_key(id);
+        let geometry_free = idle(&plan, id) && !plan.idle_removes.contains(id);
         if geometry_free {
             report.push_coded(
                 Severity::Info,
@@ -949,6 +958,8 @@ struct Plan<'a> {
     references: BTreeMap<String, Result<String, String>>,
     /// The steps of meshes only that no later step can use.
     idle_meshes: BTreeSet<String>,
+    /// The Removes of a component whose states show that they changed no body.
+    idle_removes: BTreeSet<String>,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
     /// Unread joins whose stored input state holds a body, cannot be read or is ambiguous.
@@ -1159,6 +1170,20 @@ impl<'a> Plan<'a> {
         })
     }
 
+    /// Whether the feature `id` is the Remove of a component.
+    fn removes_component(&self, id: &str) -> bool {
+        self.features.get(id).is_some_and(|feature| {
+            feature
+                .pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                == Some("native")
+                && feature
+                    .pointer("/definition/operation/value/kind")
+                    .and_then(Value::as_str)
+                    .is_some_and(states::measures::removes_component)
+        })
+    }
+
     /// Whether a native feature nothing refers to may be left out, once the states before and
     /// after it are shown to be equal.
     fn may_make_no_geometry(
@@ -1176,6 +1201,9 @@ impl<'a> Plan<'a> {
                     .pointer("/definition/operation/value/kind")
                     .and_then(Value::as_str)
                     .is_some_and(|kind| {
+                        if states::measures::removes_component(kind) {
+                            return true;
+                        }
                         // Specific native handlers in ops::project keep the first chance,
                         // including handlers that explain why replay must stop.
                         kind.starts_with("sldprt:")
@@ -1455,6 +1483,7 @@ impl<'a> Plan<'a> {
             body_targets: body_targets::BodyTargets::default(),
             references: BTreeMap::new(),
             idle_meshes: BTreeSet::new(),
+            idle_removes: BTreeSet::new(),
             result_topologies: Vec::new(),
             made_flats: BTreeMap::new(),
             positions,
@@ -1914,6 +1943,20 @@ impl<'a> Plan<'a> {
         // A step of meshes only, of which no later step can make a solid, builds nothing to
         // report, like a captured position.
         if self.idle_meshes.contains(id) {
+            return;
+        }
+        // The row stays under its own kind, marked, so that the history goes on past it.
+        if self.idle_removes.contains(id) {
+            let mut row = out.row(&header);
+            if let Some(properties) = row
+                .get_mut("source_properties")
+                .and_then(Value::as_object_mut)
+            {
+                properties.insert("occurrence_only".into(), json!("true"));
+            }
+            let item = text(payload(operation), "kind").unwrap_or_default();
+            set_operation(&mut row, native_operation(item));
+            out.features.push(row);
             return;
         }
         // Fusion's component marker owns no body geometry. Keep the same assembly

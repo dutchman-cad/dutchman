@@ -599,8 +599,8 @@ const COMPONENT_REMOVE: &str = "D3DC9613-9714-4DBE-99C4-0A76DB3327F1";
 /// Whether a native timeline item of this kind is the Remove of a component. It takes one
 /// occurrence away and gives no body to another component. That is no proof that it left every
 /// body as it was: cadmpeg can find a state for it that no other step accounts for. So it is none
-/// of [`OCCURRENCE_ITEMS`].
-fn removes_component(kind: &str) -> bool {
+/// of [`OCCURRENCE_ITEMS`], and only equal states around it let the history pass it.
+pub(in crate::design_history) fn removes_component(kind: &str) -> bool {
     kind.strip_prefix("f3d:")
         .is_some_and(|kind| kind.eq_ignore_ascii_case(COMPONENT_REMOVE))
 }
