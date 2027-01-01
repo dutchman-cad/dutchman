@@ -622,7 +622,16 @@ pub(crate) fn judge_later(after: &StoredStep, replayed: &[Replayed]) -> Verdict 
 /// bodies in the replay, since STEP brings each piece in by itself, so no difference is certain
 /// with one. A state that may be short of its last changes excuses a difference already, so there
 /// the bodies are only counted, and never taken together.
+///
+/// A replay can also be what confirms the side the faces of a stored body declare. Such a body
+/// counts only where the whole step then agrees in shape, and is as unknown as before otherwise.
 pub(crate) fn compare(stored: &StoredStep, replayed: &[Replayed]) -> Agreement {
+    if let Some(stored) = as_declared(stored) {
+        let shape = Agreement::Matches { shape: true };
+        if compare_whole(&stored, replayed) == shape {
+            return shape;
+        }
+    }
     match compare_whole(stored, replayed) {
         Agreement::Differs(_) | Agreement::Together { .. }
             if stored.bodies.iter().any(|body| body.pieces > 1) =>
@@ -632,6 +641,30 @@ pub(crate) fn compare(stored: &StoredStep, replayed: &[Replayed]) -> Agreement {
         Agreement::Together { apart, .. } if stored.may_be_short => Agreement::Differs(apart),
         agreement => agreement,
     }
+}
+
+/// `stored` with the measures its bodies have when their faces cover what the file declares.
+/// `None` when no body needs that, or when the other reading of one would hardly show in its
+/// volume, so that no replay could tell which of the two is right.
+fn as_declared(stored: &StoredStep) -> Option<StoredStep> {
+    let needed = |body: &MeasuredBody| body.volume.is_none() && body.declared.is_some();
+    if stored.bodies.len() > MAX_BODIES || !stored.bodies.iter().any(needed) {
+        return None;
+    }
+    let mut step = stored.clone();
+    for body in step.bodies.iter_mut().filter(|body| needed(body)) {
+        let declared = body.declared?;
+        let (volume, error) = declared.volume;
+        let apart = (volume - declared.otherwise).abs();
+        if volume <= 0.0 || !apart.is_finite() || apart <= OPEN_VOLUME * volume + error.max(0.0) {
+            return None;
+        }
+        body.bounds = Some(declared.bounds);
+        body.volume = Some(declared.volume);
+        body.centroid = Some(declared.centroid);
+        body.volume_computing = declared.volume_computing;
+    }
+    Some(step)
 }
 
 fn compare_whole(stored: &StoredStep, replayed: &[Replayed]) -> Agreement {
@@ -834,6 +867,7 @@ fn together(bodies: &[&MeasuredBody]) -> Option<MeasuredBody> {
         volume: Some((volume, volume_error)),
         centroid: Some((center, center_error)),
         volume_computing,
+        declared: None,
         pieces: bodies.iter().map(|body| body.pieces).sum(),
         as_it_ends: false,
     })
@@ -947,6 +981,7 @@ fn place(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
     use super::*;
+    use dutchman_core::design_history::states::measures::Declared;
 
     const PLACE: Agreement = Agreement::Matches { shape: false };
     const SHAPE: Agreement = Agreement::Matches { shape: true };
@@ -1146,6 +1181,7 @@ mod tests {
         (
             MeasuredBody {
                 volume_computing: 0.0,
+                declared: None,
                 id: format!("synthetic:body#{x}"),
                 bounds: Some(StoredBox {
                     outer: bounds,
@@ -1218,6 +1254,7 @@ mod tests {
         let (want, got) = cube_at(0.0);
         let unmeasured = MeasuredBody {
             volume_computing: 0.0,
+            declared: None,
             id: "synthetic:body#unmeasured".to_owned(),
             bounds: None,
             faces: None,
@@ -1582,6 +1619,46 @@ mod tests {
         assert_eq!(against(&[loose], &[got]), PLACE);
         want.volume = Some((2.16, 0.003));
         assert_eq!(against(&[want], &[got]), PLACE);
+    }
+
+    #[test]
+    fn a_replay_confirms_the_side_a_face_declares_and_never_differs_from_it() {
+        let (known, got) = cube_at(0.0);
+        let mut want = known.clone();
+        let declared = Declared {
+            bounds: known.bounds.unwrap(),
+            volume: known.volume.unwrap(),
+            centroid: known.centroid.unwrap(),
+            volume_computing: 0.0,
+            otherwise: 1100.0,
+        };
+        (want.bounds, want.faces, want.volume) = (None, None, None);
+        (want.centroid, want.volume_computing) = (None, f64::INFINITY);
+        let mut with = |declared: Option<Declared>, got: Replayed| {
+            want.declared = declared;
+            against(std::slice::from_ref(&want), &[got])
+        };
+        assert_eq!(with(None, got), Agreement::Unknown);
+        assert_eq!(with(Some(declared), got), SHAPE);
+        // Another volume, center or place is no difference: the face may cover the other region.
+        for change in [
+            |got: &mut Replayed| got.volume = 1100.0,
+            |got: &mut Replayed| got.volume = 1000.5,
+            |got: &mut Replayed| got.centroid = Some([5.0, 5.0, 5.5]),
+            |got: &mut Replayed| got.bounds.1[2] = 20.0,
+        ] {
+            let mut other = got;
+            change(&mut other);
+            assert_eq!(with(Some(declared), other), Agreement::Unknown);
+        }
+        // Where both regions give nearly one volume, the replay can't tell them apart.
+        for otherwise in [1000.5, f64::NAN] {
+            let near = Declared {
+                otherwise,
+                ..declared
+            };
+            assert_eq!(with(Some(near), got), Agreement::Unknown);
+        }
     }
 
     #[test]

@@ -631,6 +631,7 @@ fn stated_fixture() -> (Model, String, history::History) {
             StoredStep {
                 bodies: vec![MeasuredBody {
                     volume_computing: 0.0,
+                    declared: None,
                     id: "synthetic:body#1".into(),
                     bounds: Some(StoredBox {
                         outer: cube,

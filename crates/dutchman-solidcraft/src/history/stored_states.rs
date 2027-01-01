@@ -603,6 +603,7 @@ mod tests {
         let cube = ([0.0; 3], [10.0; 3]);
         let body = MeasuredBody {
             volume_computing: 0.0,
+            declared: None,
             id: "synthetic:body#1".to_owned(),
             bounds: Some(StoredBox {
                 outer: cube,

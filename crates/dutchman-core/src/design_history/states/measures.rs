@@ -24,7 +24,9 @@ use cadmpeg_ir::schema::EntitySchema;
 use cadmpeg_ir::topology::BodyKind;
 use cadmpeg_ir::units::FinitePoint3;
 use cadmpeg_ir::CadIr;
-use cadmpeg_measure::value::{BoxKind, BoxValue, Quantity, Reading};
+use cadmpeg_measure::reason::UnavailableReason;
+use cadmpeg_measure::report::BodyMeasures;
+use cadmpeg_measure::value::{BoxKind, BoxValue, Candidate, Quantity, Reading};
 use cadmpeg_measure::{MeasureInput, MeasureOptions, Measurer, Selection, WorkProfile};
 use serde_json::Value;
 
@@ -81,10 +83,29 @@ pub struct MeasuredBody {
     /// The part of the volume's error that comes from computing it. The rest is what the file
     /// leaves open: the tolerances it declares, and gaps and offsets between its faces and edges.
     pub volume_computing: f64,
+    /// The measures of a solid that has none of the above because a face takes its side from what
+    /// the file declares and nothing in the file confirms it.
+    pub declared: Option<Declared>,
     /// The number of separate pieces the body has.
     pub pieces: usize,
     /// The design ends with this body exactly as it is here: no later step changes it.
     pub as_it_ends: bool,
+}
+
+/// The measures of a solid when every face covers what the file declares. A loop on a closed
+/// surface like a torus bounds two regions, and only the direction stored with it says which one is
+/// the face. That is enough to agree with a shape known from elsewhere, and not to differ from one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Declared {
+    pub bounds: StoredBox,
+    /// The volume and the error stated for it, in cubic millimeters.
+    pub volume: (f64, f64),
+    /// The center of mass and the error stated for it, in millimeters.
+    pub centroid: ([f64; 3], f64),
+    /// The part of the volume's error that comes from computing it.
+    pub volume_computing: f64,
+    /// The volume if those faces covered the other region instead.
+    pub otherwise: f64,
 }
 
 /// The bodies a design stores after one step.
@@ -1103,6 +1124,7 @@ fn measure(ir: &CadIr, records: Topology) -> Vec<MeasuredBody> {
                 volume: row.volume.filter(|_| solid),
                 centroid: row.centroid.filter(|_| solid),
                 volume_computing: row.volume_computing,
+                declared: row.declared.filter(|_| solid),
                 pieces: pieces.get(id).copied().unwrap_or(0),
                 as_it_ends: false,
             }
@@ -1117,6 +1139,7 @@ struct Row {
     volume: Option<(f64, f64)>,
     centroid: Option<([f64; 3], f64)>,
     volume_computing: f64,
+    declared: Option<Declared>,
 }
 
 fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
@@ -1175,6 +1198,7 @@ fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
                         volume,
                         centroid,
                         volume_computing,
+                        declared: declared(row),
                     },
                 )
             })
@@ -1182,14 +1206,56 @@ fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
     )
 }
 
+/// The measures of a body whose volume is withheld only because nothing confirms the side some of
+/// its faces declare. `None` when the two ways to read those faces' loops disagree.
+fn declared(row: &BodyMeasures) -> Option<Declared> {
+    let volumes = withheld(row.volume().as_ref()?)?;
+    let centroids = withheld(row.centroid().as_ref()?)?;
+    let volume = reading(volumes, Reading::FaceSense)?;
+    let value = volume.value().value.get();
+    let computing = volume.numeric_error().get();
+    let wound = reading(volumes, Reading::LoopWinding)?.value().value.get();
+    if (wound - value).abs() > computing {
+        return None;
+    }
+    let center = reading(centroids, Reading::FaceSense)?;
+    let point = center.value().value.get();
+    Some(Declared {
+        bounds: box_value(row.bbox().measured()?.value()),
+        volume: (value, computing + volume.model_uncertainty().get()),
+        centroid: (
+            [point.x, point.y, point.z],
+            center.numeric_error().get() + center.model_uncertainty().get(),
+        ),
+        volume_computing: computing,
+        otherwise: reading(volumes, Reading::Complement)?.value().value.get(),
+    })
+}
+
+/// The values a quantity would have, when only an unconfirmed orientation withholds it.
+fn withheld<T>(quantity: &Quantity<T>) -> Option<&[Candidate<T>]> {
+    match quantity {
+        Quantity::Unavailable(missing)
+            if missing.reason() == UnavailableReason::VolumeOrientationUnverified =>
+        {
+            Some(missing.candidates())
+        }
+        _ => None,
+    }
+}
+
+fn reading<T>(candidates: &[Candidate<T>], wanted: Reading) -> Option<&Candidate<T>> {
+    candidates.iter().find(|one| one.reading() == wanted)
+}
+
 /// The box as far as it is known; `None` when it rests on a face orientation nothing confirms,
 /// because the body can then reach outside it.
 fn stored_box(quantity: &Quantity<BoxValue>) -> Option<StoredBox> {
     let measured = quantity.measured()?;
-    if measured.reading() == Some(Reading::Declared) {
-        return None;
-    }
-    let value = measured.value();
+    (measured.reading() != Some(Reading::Declared)).then(|| box_value(measured.value()))
+}
+
+fn box_value(value: &BoxValue) -> StoredBox {
     let corner = |point: FinitePoint3| {
         let point = point.get();
         [point.x, point.y, point.z]
@@ -1201,7 +1267,7 @@ fn stored_box(quantity: &Quantity<BoxValue>) -> Option<StoredBox> {
             .boundary
             .map(|boundary| (corner(boundary.min), corner(boundary.max))),
     };
-    Some(StoredBox { outer, inner })
+    StoredBox { outer, inner }
 }
 
 /// The bodies the source states with all their regions and shells.

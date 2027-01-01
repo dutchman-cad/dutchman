@@ -907,6 +907,100 @@ fn adjacent_faces_of_one_surface_count_once() {
     assert!(super::face_counts(&unread).is_empty());
 }
 
+/// The cube's body as a ring instead, 20 mm across its center line and 6 mm thick, cut into an
+/// upper and a lower face along the two circles at half its height.
+fn ring() -> Value {
+    let id = |kind: &str, key: &str| format!("synthetic:cube:{kind}#{key}");
+    let mut records = serde_json::to_value(&design(|_, _| Vec::new()).geometry).unwrap();
+    let shell = records["shells"][0]["id"].clone();
+    let point = |x: f64| json!({"x": x, "y": 0.0, "z": 0.0});
+    let (up, along) = (json!({"x": 0.0, "y": 0.0, "z": 1.0}), point(1.0));
+    records["surfaces"] = json!([{"id": id("surface", "ring"), "geometry": {"kind": "solved",
+        "value": {"kind": "torus", "center": point(0.0), "axis": up, "ref_direction": along,
+            "major_radius": 10.0, "minor_radius": 3.0}}}]);
+    for arena in [
+        "points", "vertices", "curves", "edges", "faces", "loops", "coedges", "pcurves",
+    ] {
+        records[arena] = json!([]);
+    }
+    let mut add = |arena: &str, row: Value| records[arena].as_array_mut().unwrap().push(row);
+    for (key, radius) in [("outer", 13.0), ("inner", 7.0)] {
+        add(
+            "points",
+            json!({"id": id("point", key), "position": point(radius)}),
+        );
+        add(
+            "vertices",
+            json!({"id": id("vertex", key), "point": id("point", key)}),
+        );
+        add(
+            "curves",
+            json!({"id": id("curve", key), "geometry": {"kind": "solved", "value":
+                {"kind": "circle", "center": point(0.0), "axis": up, "ref_direction": along,
+                    "radius": radius}}}),
+        );
+        add(
+            "edges",
+            json!({"id": id("edge", key), "carrier": {"curve": id("curve", key),
+                "param_range": [0.0, std::f64::consts::TAU]},
+                "ends": {"start": id("vertex", key), "end": id("vertex", key)}}),
+        );
+    }
+    for (half, other, senses) in [
+        ("upper", "lower", ["forward", "reversed"]),
+        ("lower", "upper", ["reversed", "forward"]),
+    ] {
+        let named = |half: &str, circle: &str| format!("{half}-{circle}");
+        let loops = ["outer", "inner"].map(|circle| id("loop", &named(half, circle)));
+        add(
+            "faces",
+            json!({"id": id("face", half), "shell": shell, "surface": id("surface", "ring"),
+                "sense": "forward", "loops": {"kind": "unspecified", "loops": loops}}),
+        );
+        for (circle, sense) in ["outer", "inner"].into_iter().zip(senses) {
+            let coedge = id("coedge", &named(half, circle));
+            add(
+                "loops",
+                json!({"id": id("loop", &named(half, circle)), "face": id("face", half),
+                    "boundary": {"kind": "ring", "coedges": [coedge], "vertex_uses": []}}),
+            );
+            add(
+                "coedges",
+                json!({"id": coedge, "owner_loop": id("loop", &named(half, circle)),
+                    "edge": id("edge", circle), "sense": sense, "pcurves": [],
+                    "radial_next": id("coedge", &named(other, circle))}),
+            );
+        }
+    }
+    records
+}
+
+#[test]
+fn a_solid_whose_faces_only_declare_their_side_keeps_what_they_declare_apart() {
+    let mut ir = design(|_, _| Vec::new());
+    ir.geometry = serde_json::from_value(ring()).unwrap();
+    let row = super::passed(&ir).unwrap().remove(CUBE).unwrap();
+    assert!(row.bounds.is_none() && row.volume.is_none() && row.centroid.is_none());
+    let declared = row.declared.unwrap();
+    // 2 * pi^2 * 10 * 3^2. The other region of each face is the other half, turned inside out.
+    let volume = 180.0 * std::f64::consts::PI.powi(2);
+    assert!((declared.volume.0 - volume).abs() < 1e-6, "{declared:?}");
+    assert!((declared.otherwise + volume).abs() < 1e-6, "{declared:?}");
+    assert!(declared.volume_computing < 1e-6);
+    assert!(declared.centroid.0.iter().all(|at| at.abs() < 1e-6));
+    let (low, high) = declared.bounds.outer;
+    for (at, want) in low.iter().zip([-13.0, -13.0, -3.0]) {
+        assert!((at - want).abs() < 1e-6, "{declared:?}");
+    }
+    for (at, want) in high.iter().zip([13.0, 13.0, 3.0]) {
+        assert!((at - want).abs() < 1e-6, "{declared:?}");
+    }
+    // A body whose measures are all known has nothing to declare.
+    let cube = design(|_, _| Vec::new());
+    let row = super::passed(&cube).unwrap().remove(CUBE).unwrap();
+    assert!(row.volume.is_some() && row.declared.is_none());
+}
+
 /// Fails when a new pin words a loss about the states in a way that isn't understood here, or has
 /// a new code for one: the states would then quietly stop being used.
 #[test]
