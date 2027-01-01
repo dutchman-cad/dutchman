@@ -1,5 +1,6 @@
 //! The parts that solid curves divide a picked region into. SolidCraft finds each part as a
-//! profile of its own, so naming the whole region takes a point in every one of them.
+//! profile of its own, so naming the whole region takes a point in every one of them. What a
+//! closed curve inside the region holds is a part too, unless the region states it as a hole.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -137,9 +138,10 @@ pub(in crate::history) fn drawn(entity: &Value) -> Option<Drawn> {
 
 /// What divides a region.
 enum Parts {
-    /// Nothing: a point anywhere in it, outside closed curves that float in it, names it.
+    /// Nothing, and nothing closes by itself in it: a point anywhere in it names it.
     Whole,
-    /// The outlines of its parts, and those of what closes by itself in them.
+    /// The outlines of its parts, and those of what closes by itself in them. The one part of a
+    /// region that only holds such closed curves is the region.
     Divided {
         parts: Vec<Vec<P2>>,
         floating: Vec<Vec<P2>>,
@@ -216,9 +218,9 @@ fn near<'a>(p: P2, rings: impl Iterator<Item = &'a [P2]>, reach: f64) -> bool {
 }
 
 /// The parts that `curves` divide the region inside `outer` and outside `holes` into. A curve
-/// that only ends in the region divides nothing, nor do curves that close by themselves and meet
-/// the boundaries at one place at most. `error` is how far the boundaries can lie from their
-/// points. `None` when there is too much to compare: more than `left` allows.
+/// that only ends in the region divides nothing. Curves that close by themselves and meet the
+/// boundaries at one place at most float in a part. `error` is how far the boundaries can lie
+/// from their points. `None` when there is too much to compare: more than `left` allows.
 fn parts(
     outer: &[P2],
     holes: &[Vec<P2>],
@@ -272,8 +274,15 @@ fn parts(
         let steps = curve.points.iter().zip(curve.points.iter().skip(1));
         pieces.extend(steps.map(|(a, b)| piece((*a, *b), true)));
     }
+    let undivided = |floating: Vec<Vec<P2>>| {
+        if floating.is_empty() {
+            return Parts::Whole;
+        }
+        let parts = vec![outer.to_vec()];
+        Parts::Divided { parts, floating }
+    };
     if pieces.len() == boundary {
-        return Some(Parts::Whole);
+        return Some(undivided(floating));
     }
     if pieces.len() > MAX_PIECES {
         return None;
@@ -331,10 +340,10 @@ fn parts(
             bounding.extend(block);
         }
     }
-    if !divides {
-        return Some(Parts::Whole);
-    }
     floating.extend(faces(&nodes.points, &apart)?);
+    if !divides {
+        return Some(undivided(floating));
+    }
     let traced = faces(&nodes.points, &bounding)?;
     let mut parts = Vec::with_capacity(traced.len());
     for face in traced {
@@ -356,7 +365,7 @@ fn parts(
     Some(if parts.len() > 1 {
         Parts::Divided { parts, floating }
     } else {
-        Parts::Whole
+        undivided(floating)
     })
 }
 
@@ -378,22 +387,37 @@ fn rides(
     Some(along.all(|p| near(p, rings(), reach)))
 }
 
-/// A point in each part of the region inside `outer` and outside `holes`, when `curves` divide
-/// it ([`parts`]). A point stays clear of all curves by how far they and the boundaries can be
-/// off, and by `moved` more where there is room. `None` when nothing divides the region, when
-/// there is too much to compare, or when a part has no such point.
+/// Points that together name one region.
+pub(in crate::history) struct Named {
+    /// One in each part that curves divide the region into, or one in the whole of it.
+    pub parts: Vec<P2>,
+    /// One in each area that a closed curve holds in the region.
+    pub closed: Vec<P2>,
+}
+
+/// A point in each part of the region inside `outer` and outside `holes`, and in each area that a
+/// closed curve holds there, when `curves` divide it or close in it ([`parts`]). A point stays
+/// clear of all curves by how far they and the boundaries can be off, and by `moved` more where
+/// there is room. `None` when one point names the region, when there is too much to compare, or
+/// when a part has no such point.
 pub(in crate::history) fn points_in_parts(
     outer: &[P2],
     holes: &[Vec<P2>],
     curves: &[Drawn],
     (error, moved): (f64, f64),
     left: &mut usize,
-) -> Option<Vec<P2>> {
+) -> Option<Named> {
     let Parts::Divided { parts, floating } = parts(outer, holes, curves, error, left)? else {
         return None;
     };
-    let mut out = Vec::with_capacity(parts.len());
-    for part in &parts {
+    let mut named = Named {
+        parts: Vec::with_capacity(parts.len()),
+        closed: Vec::with_capacity(floating.len()),
+    };
+    // The region states all of its holes, so what another closed curve holds belongs to it. The
+    // parts come first, as they may not go without a point.
+    let all = parts.iter().map(|part| (part, false));
+    for (part, closed) in all.chain(floating.iter().map(|ring| (ring, true))) {
         // Parts around a hole can lie inside another part, as holes and closed curves do.
         let area = super::ring_area(part);
         let nested = parts.iter().filter(|other| super::ring_area(other) < area);
@@ -415,12 +439,23 @@ pub(in crate::history) fn points_in_parts(
             })
             .collect();
         others.extend(walked.iter().map(Vec::as_slice));
-        let bound = 2.0 * loose.iter().map(|curve| curve.error).fold(error, f64::max);
+        // The outline of such an area is a curve, and can be off as that one is.
+        let outlines = curves
+            .iter()
+            .filter(|curve| closed && !super::disjoint(&curve.points, part, 0.0));
+        let off = loose.iter().copied().chain(outlines);
+        let bound = 2.0 * off.map(|curve| curve.error).fold(error, f64::max);
         let point = super::narrow_interior_point(part, &others, bound + moved, left)
-            .or_else(|| super::narrow_interior_point(part, &others, bound, left))?;
-        out.push(point);
+            .or_else(|| super::narrow_interior_point(part, &others, bound, left));
+        match point {
+            Some(point) if closed => named.closed.push(point),
+            Some(point) => named.parts.push(point),
+            // Two curves that nearly run along each other can close around next to nothing.
+            None if closed => {}
+            None => return None,
+        }
     }
-    Some(out)
+    (named.parts.len() > 1 || !named.closed.is_empty()).then_some(named)
 }
 
 /// Whether a closed curve stays in the region, meets its boundaries at one place at most, and
@@ -706,7 +741,7 @@ fn faces(points: &[P2], links: &BTreeSet<(usize, usize)>) -> Option<Vec<Vec<P2>>
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
-    use super::{parts, points_in_parts, Drawn, Parts, P2};
+    use super::{parts, points_in_parts, Drawn, Named, Parts, P2};
 
     const SQUARE: [P2; 4] = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
 
@@ -732,6 +767,7 @@ mod tests {
     fn divided(holes: &[Vec<P2>], curves: &[Drawn]) -> (Vec<f64>, usize) {
         match parts(&SQUARE, holes, curves, 0.0, &mut 100_000_000).unwrap() {
             Parts::Whole => (Vec::new(), 0),
+            Parts::Divided { parts, floating } if parts.len() == 1 => (Vec::new(), floating.len()),
             Parts::Divided { parts, floating } => {
                 let mut areas: Vec<f64> = parts
                     .iter()
@@ -884,7 +920,12 @@ mod tests {
 
     /// The points that name the parts of the square.
     fn named(holes: &[Vec<P2>], curves: &[Drawn], moved: f64) -> Vec<P2> {
-        points_in_parts(&SQUARE, holes, curves, (0.0, moved), &mut 100_000_000).unwrap()
+        let found = points_in_parts(&SQUARE, holes, curves, (0.0, moved), &mut 100_000_000);
+        all(found.unwrap())
+    }
+
+    fn all(found: Named) -> Vec<P2> {
+        found.parts.into_iter().chain(found.closed).collect()
     }
 
     #[test]
@@ -909,6 +950,45 @@ mod tests {
         let points = named(&[ring(9.2, 5.0)], &[circle(5.0, 5.0, 4.5)], 0.0);
         let inner = |p: &&P2| (p[0] - 5.0).hypot(p[1] - 5.0) < 4.5;
         assert_eq!(points.iter().filter(inner).count(), points.len() - 1);
+    }
+
+    #[test]
+    fn what_a_closed_curve_holds_is_named_unless_it_is_a_hole() {
+        let at = |points: &[P2], center: P2, radius: f64| {
+            let inner = |p: &&P2| (p[0] - center[0]).hypot(p[1] - center[1]) < radius;
+            points.iter().filter(inner).count()
+        };
+        // A disc in the middle of the square, where a single point would lie.
+        let disc = || circle(5.0, 5.0, 1.0);
+        let points = named(&[], &[disc()], 0.0);
+        assert_eq!((points.len(), at(&points, [5.0, 5.0], 1.0)), (2, 1));
+        // One in the other, and one joined to a side by a single line.
+        let points = named(&[], &[circle(5.0, 5.0, 3.0), disc()], 0.0);
+        assert_eq!(points.len(), 3);
+        assert_eq!(at(&points, [5.0, 5.0], 1.0), 1);
+        assert_eq!(at(&points, [5.0, 5.0], 3.0), 2);
+        let stalk = line(&[[5.0, 0.0], [5.0, 4.0]]);
+        let points = named(&[], &[disc(), stalk], 0.0);
+        assert_eq!((points.len(), at(&points, [5.0, 5.0], 1.0)), (2, 1));
+        // A triangle of three lines, beside a line that divides the square.
+        let triangle = [[6.0, 4.0], [8.0, 4.0], [7.0, 6.0]];
+        let mut curves: Vec<Drawn> = (0..3)
+            .map(|k: usize| line(&[triangle[k], triangle[(k + 1) % 3]]))
+            .collect();
+        curves.push(line(&[[3.0, 0.0], [3.0, 10.0]]));
+        let points = named(&[], &curves, 0.0);
+        let inner = |p: &&P2| super::inside(**p, &triangle);
+        assert_eq!((points.len(), points.iter().filter(inner).count()), (3, 1));
+        // A hole is not taken, also inside a closed curve that is none.
+        let hole = || vec![disc().points[..64].to_vec()];
+        let only = |curves: &[Drawn]| {
+            points_in_parts(&SQUARE, &hole(), curves, (0.0, 0.0), &mut 100_000_000)
+        };
+        assert!(only(&[disc()]).is_none());
+        let points = all(only(&[disc(), circle(5.0, 5.0, 3.0)]).unwrap());
+        assert_eq!(points.len(), 2);
+        assert_eq!(at(&points, [5.0, 5.0], 1.0), 0);
+        assert_eq!(at(&points, [5.0, 5.0], 3.0), 1);
     }
 
     #[test]

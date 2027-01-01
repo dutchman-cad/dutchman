@@ -2383,7 +2383,8 @@ fn picked_loops_touch(regions: &[Value], ctx: &Context, sketch: &str) -> bool {
 
 /// Each region named by a point strictly inside its trimmed boundary, clear of holes
 /// and of the possible chord error. A boundary that does not resolve is refused. A region that
-/// other solid curves divide is named by a point in each of its parts.
+/// other solid curves divide, or that holds closed ones which are not its holes, is named by a
+/// point in each of its parts.
 fn region_points(
     regions: &[Value],
     ctx: &Context,
@@ -2459,9 +2460,10 @@ fn region_rings(
 }
 
 /// `points`, one for each of `regions`, with a point in every part of a region that solid curves
-/// of the written sketch divide: SolidCraft takes only the part around a point. Where a curve
-/// that can reach the region cannot be followed, they are too many to compare, or a part is too
-/// narrow for a point, the one point stays.
+/// of the written sketch divide: SolidCraft takes only the part around a point. What a closed
+/// curve inside the region holds is such a part too, unless the region states it as a hole.
+/// Where a curve that can reach the region cannot be followed, they are too many to compare, or
+/// a part is too narrow for a point, the one point stays.
 fn in_every_part(
     regions: &[Value],
     points: Vec<P2>,
@@ -2526,12 +2528,14 @@ fn in_every_part(
                         .any(|hole| super::crossing::inside(*point, hole))
             })
         };
-        out.extend(
-            named
-                .into_iter()
-                .filter(|point| !covered(point))
-                .map(&frame),
-        );
+        let (whole, mut closed) = (named.parts.len() == 1, named.closed);
+        closed.retain(|point| !covered(point));
+        if whole && closed.is_empty() {
+            out.push(point);
+            continue;
+        }
+        let parts = named.parts.into_iter().filter(|point| !covered(point));
+        out.extend(parts.chain(closed).map(&frame));
     }
     Some(out)
 }
@@ -3393,7 +3397,9 @@ mod tests {
             {"entity": "pin", "parameter_range": [0.0, std::f64::consts::PI], "reversed": false}], "hole_boundaries": []});
         let picked = selected(&model, mapped, json!([notch_region(), unrelated]));
         assert_eq!(picked["type"], "points", "{picked}");
-        assert!(picked["points"][1][1].as_f64().unwrap() > 0.0, "{picked}");
+        // The first region holds the other half of the pin's circle too, so it has more points.
+        let last = picked["points"].as_array().unwrap().last().unwrap();
+        assert!(last[1].as_f64().unwrap() > 0.0, "{picked}");
     }
 
     #[test]
