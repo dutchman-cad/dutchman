@@ -440,6 +440,31 @@ jobs:
             "dist/${name}-aarch64-apple-darwin" "dist/${name}-x86_64-apple-darwin" "dist/$dmg"
           (cd dist && shasum -a 256 "$dmg" > "$dmg.sha256")
           echo "VERSION=$version" >> "$GITHUB_ENV"
+      # Somebody looks at the window people see before a release goes out. A Mac without a usable
+      # screen must not hold a release, so this step never fails the build.
+      - name: Take pictures of the disk image window
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          mkdir -p dist/installer-pages
+          for look in light dark; do
+            [[ $look == dark ]] && dark=true || dark=false
+            osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $dark" || true
+            sleep 3
+            volume=$(hdiutil attach -readonly "dist/dutchman-${VERSION}-macos-universal.dmg" | grep -o '/Volumes/.*')
+            open "$volume"
+            sleep 12
+            screencapture -x "dist/installer-pages/$look.png" || true
+            osascript -e 'tell application "Finder" to close every window' || true
+            hdiutil detach "$volume" || hdiutil detach -force "$volume" || true
+          done
+      - name: Keep the disk image pictures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-installer-pages
+          path: dist/installer-pages/*.png
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         with:
           name: dutchman-${{ env.VERSION }}-macos
