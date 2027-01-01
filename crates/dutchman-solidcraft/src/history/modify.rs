@@ -3116,6 +3116,21 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_edge_beside_the_pieces_is_no_piece() {
+        let newest = crate::SolidCraftVersion::V0_69_0;
+        let mut source = stored_split(-10.0, &[0.0]);
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        // The reader keeps an edge that a pick was saved with as a wire body of its own.
+        wire["design"]["evaluations"][1]["content"]["delta"]["records"]["bodies"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "synthetic:saved:body#edge", "kind": "wire"}));
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let out = split_by_line(&source, "line", newest).unwrap();
+        assert_eq!(out["type"], "split");
+    }
+
+    #[test]
     fn a_sketch_line_the_stored_pieces_do_not_meet_on_splits_nothing() {
         let newest = crate::SolidCraftVersion::V0_69_0;
         for (kept, others) in [
