@@ -7943,13 +7943,14 @@ mod tests {
             (*cached_part(&mut SolidWorksReads::new(), &std::cell::Cell::new(0))).clone();
         model.ir = cadmpeg_ir::examples::unit_cube().unwrap().into();
         let full = serde_json::to_value(&model.ir.geometry).unwrap();
-        assert!(full["points"][0]["position"]["x"].is_number());
         let rows = crate::ir_wire::body_rows(&model.ir).unwrap();
-        assert!(rows.document()["geometry"]["points"][0]
-            .get("position")
-            .is_none());
+        assert!(full["surfaces"][0].is_object());
+        assert_ne!(
+            rows.document()["geometry"]["surfaces"][0],
+            full["surfaces"][0]
+        );
         let index = rows.index().unwrap();
-        let number = "geometry.points.position.x";
+        let number = "geometry.surfaces";
         let why = index.require_numbers(number).unwrap_err();
         assert!(why.contains(number), "{why}");
         let why = slice(

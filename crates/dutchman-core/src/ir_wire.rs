@@ -47,26 +47,21 @@ fn history_rows(ir: &crate::ModelIr) -> Option<Value> {
 pub(crate) use crate::assembly::slicing::BodyRows;
 
 /// The rows of [`shapes_to_value`], to look up which of them some bodies are made of. The rows
-/// of the geometry and of the attributes hold their texts only: they are followed by the names
-/// in them, and the part is built from the typed document.
+/// of surfaces, curves and attributes keep only what names something: they are followed by the
+/// names in them, and the part is built from the typed document.
 ///
 /// # Errors
 /// Returns an error if the document cannot be serialized.
 pub(crate) fn body_rows(ir: &CadIr) -> Result<BodyRows, serde_json::Error> {
     let mut model = serde_json::to_value(&ir.model)?;
     if let Some(Value::Array(rows)) = model.get_mut("attributes") {
-        let whole = std::mem::take(rows);
-        *rows = whole
-            .into_iter()
-            .filter_map(crate::ir_texts::only_texts)
-            .collect();
+        rows.retain_mut(crate::ir_retain::keep_names);
     }
     // Values are moved in: `json!` would copy each of them.
     let mut document = serde_json::Map::new();
     document.insert(
         "geometry".to_owned(),
-        crate::ir_texts::to_texts(&ir.geometry)?
-            .unwrap_or_else(|| Value::Object(Default::default())),
+        crate::ir_retain::references(&ir.geometry)?,
     );
     document.insert("model".to_owned(), model);
     Ok(BodyRows::new(Value::Object(document)))
@@ -555,13 +550,13 @@ mod tests {
             let reduced = body_rows(&model.ir).unwrap();
             let rows = reduced.document();
             // Every row names what it names in the whole document.
-            let texts = crate::ir_texts::only_texts(whole["geometry"].clone())
-                .unwrap_or_else(|| serde_json::json!({}));
-            assert_eq!(rows["geometry"], texts, "{name}");
+            let (mut names, mut all) = (rows["geometry"].clone(), whole["geometry"].clone());
+            crate::ir_retain::keep_names(&mut names);
+            crate::ir_retain::keep_names(&mut all);
+            assert_eq!(names, all, "{name}");
             assert!(rows.get("native").is_none() && rows.get("design").is_none());
             if let Some(rows) = whole["model"].get_mut("attributes") {
-                let texts = crate::ir_texts::only_texts(rows.take());
-                *rows = texts.unwrap_or_else(|| serde_json::json!([]));
+                crate::ir_retain::keep_names(rows);
             }
             // The history rows of the whole document are not among them.
             for (arena, rows) in rows["model"].as_object().unwrap() {
