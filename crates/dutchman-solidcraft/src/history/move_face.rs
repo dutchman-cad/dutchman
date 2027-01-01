@@ -813,6 +813,24 @@ mod tests {
             "face_geometry": [{"face": "wall", "surface": {"kind": "cylinder"}}]}]})
     }
 
+    /// The input of [`hole`] with the flat top `a` of a block beside it.
+    fn hole_and_top() -> Value {
+        let mut model = hole();
+        let mut tops = two_tops();
+        for list in ["edge_geometry", "face_geometry"] {
+            let rows = tops["feature_input_topologies"][0][list].take();
+            let rows = rows.as_array().unwrap().iter().filter(|row| {
+                row["face"] == "a" || row["faces"].as_array().is_some_and(|f| f[0] == "a")
+            });
+            model["feature_input_topologies"][0][list]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.cloned());
+        }
+        model["feature_input_topologies"][0]["faces"] = json!(["wall", "a"]);
+        model
+    }
+
     fn rebuilt_hole(radius: f64) -> Replay {
         let edges = [0.0, 10.0]
             .into_iter()
@@ -876,6 +894,8 @@ mod tests {
         let (mut ctx, row) = mapped(model, definition, "0.69.0");
         let row = row?;
         let step = row["id"].as_u64().unwrap();
+        // Whole cylinders on their own are confirmed on the finished history.
+        let later = ctx.offset_cylinders.contains(&step);
         let mut features = vec![json!({"id": BLOCK, "name": "Block", "type": "extrude"})];
         features.append(&mut ctx.extra);
         features.push(row);
@@ -942,7 +962,8 @@ mod tests {
             return Err(reason);
         }
         // One comparison, after the whole step.
-        assert_eq!(compared, [(step, true, ResultCheck::Shape)]);
+        let expected = [(step, true, ResultCheck::Shape)];
+        assert_eq!(compared, if later { &[][..] } else { &expected[..] });
         for row in &history.features {
             let fields = row.as_object().unwrap();
             assert!(fields.keys().all(|key| !key.starts_with('_')), "{row}");
@@ -960,23 +981,29 @@ mod tests {
     #[test]
     fn a_hole_wall_moves_along_its_outward_normal_when_the_result_matches() {
         // The normal of the wall points at the axis, so 1 mm along it leaves a radius of 3.
-        let smaller = picked(&["wall"], json!({"kind": "offset", "distance": 1.0}));
-        let features = written(&hole(), &smaller, |_| rebuilt_hole(4.0), matches()).unwrap();
-        let step = &features[1];
-        assert_eq!(step["type"], "offset_face");
-        assert_eq!(step["distance"], "1 mm");
-        assert_eq!(step["body"], "Body 1");
-        let at: V3 = serde_json::from_value(step["faces"][0].clone()).unwrap();
-        assert!((at[0].hypot(at[1]) - 4.0).abs() < 1e-9 && (at[2] - 5.0).abs() < 1e-9);
-        let larger = picked(&["wall"], json!({"kind": "offset", "distance": -1.0}));
-        let features = written(&hole(), &larger, |_| rebuilt_hole(4.0), matches()).unwrap();
-        assert_eq!(features[1]["distance"], "-1 mm");
+        for (model, faces) in [
+            (hole(), &["wall"][..]),
+            (hole_and_top(), &["wall", "a"][..]),
+        ] {
+            for (distance, text) in [(1.0, "1 mm"), (-1.0, "-1 mm")] {
+                let step = picked(faces, json!({"kind": "offset", "distance": distance}));
+                let features = written(&model, &step, |_| rebuilt_hole(4.0), matches()).unwrap();
+                let step = &features[1];
+                assert_eq!(step["type"], "offset_face");
+                assert_eq!(step["distance"], text);
+                assert_eq!(step["body"], "Body 1");
+                assert_eq!(step["faces"].as_array().unwrap().len(), faces.len());
+                let at: V3 = serde_json::from_value(step["faces"][0].clone()).unwrap();
+                assert!((at[0].hypot(at[1]) - 4.0).abs() < 1e-9 && (at[2] - 5.0).abs() < 1e-9);
+            }
+        }
     }
 
     #[test]
     fn a_round_offset_without_its_wall_or_a_matching_result_is_refused() {
-        let step = picked(&["wall"], json!({"kind": "offset", "distance": 1.0}));
-        let reason = written(&hole(), &step, |_| rebuilt_hole(4.5), matches()).unwrap_err();
+        let step = picked(&["wall", "a"], json!({"kind": "offset", "distance": 1.0}));
+        let model = hole_and_top();
+        let reason = written(&model, &step, |_| rebuilt_hole(4.5), matches()).unwrap_err();
         assert!(!reason.contains("moved faces"), "{reason}");
         for (fit, expected) in [
             (
@@ -986,7 +1013,7 @@ mod tests {
             (Ok(infer::Fit::Unknown), "unavailable"),
             (Err("nothing stored".to_owned()), "nothing stored"),
         ] {
-            let reason = written(&hole(), &step, |_| rebuilt_hole(4.0), fit).unwrap_err();
+            let reason = written(&model, &step, |_| rebuilt_hole(4.0), fit).unwrap_err();
             assert!(
                 reason.contains("moved faces") && reason.contains(expected),
                 "{reason}"
@@ -1009,7 +1036,8 @@ mod tests {
         };
         assert!(written(&model, &step, barrel, matches()).is_err());
         let (_, row) = mapped(&model, &step, "0.68.0");
-        assert!(row.unwrap_err().contains("not planar"));
+        let reason = row.unwrap_err();
+        assert!(reason.contains("needs SolidCraft 0.69"), "{reason}");
     }
 
     #[test]

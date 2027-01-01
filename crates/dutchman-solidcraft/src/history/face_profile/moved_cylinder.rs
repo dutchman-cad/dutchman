@@ -118,7 +118,8 @@ pub(in crate::history) fn offset_points(
 /// Whether the input state says the cylinder `face` faces its own axis, as a hole's wall does.
 fn is_hole(value: &Value, face: Option<&str>, ctx: &Context) -> Option<bool> {
     let state = value.get("state").and_then(Value::as_str)?;
-    ctx.row("feature_input_topologies", state)?
+    let state = ctx.whole(ctx.row("feature_input_topologies", state)?);
+    state
         .get("face_geometry")?
         .as_array()?
         .iter()

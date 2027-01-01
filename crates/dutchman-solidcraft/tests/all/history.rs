@@ -40143,13 +40143,6 @@ fn a_pulled_round_wall_needs_a_comparison_with_the_source() {
         "{}",
         history_line(&report)
     );
-    // The file states no surface for the wall, but its two circles are read: the step waits only
-    // for SolidCraft.
-    assert!(
-        !history_line(&report).contains("not planar"),
-        "{}",
-        history_line(&report)
-    );
 }
 
 #[test]
