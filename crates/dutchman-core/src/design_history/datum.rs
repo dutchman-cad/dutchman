@@ -21,6 +21,29 @@ const PLANE_CONSTRUCTION_KEYS: [&str; 5] = [
     "solidedge:plane-third-parent-object",
 ];
 
+/// Where on its picks Fusion made a work axis, and how. The line it states is the result.
+const AXIS_CONSTRUCTION_KEYS: [&str; 8] = [
+    "f3d:bounding_box_index",
+    "f3d:reference_type",
+    "f3d:point_parameter_0",
+    "f3d:point_parameter_1",
+    "f3d:tangent_prefix",
+    "f3d:tangent_0",
+    "f3d:tangent_1",
+    "f3d:tangent_2",
+];
+
+/// Whether the datum is an axis that states the line it lies on.
+fn has_stated_line(datum: &Value) -> bool {
+    datum.pointer("/element/kind").and_then(Value::as_str) == Some("axis")
+        && ["origin", "direction"].iter().all(|field| {
+            datum
+                .pointer("/element/value/resolved")
+                .and_then(|resolved| resolved.get(field))
+                .is_some_and(|value| !value.is_null())
+        })
+}
+
 /// Whether the datum is a plane whose own record states an origin and a normal.
 fn has_stated_plane(datum: &Value) -> bool {
     datum.pointer("/element/kind").and_then(Value::as_str) == Some("plane")
@@ -124,7 +147,10 @@ fn row(feature: &Value) -> Result<Datum, String> {
                     && value
                         .pointer("/value/value")
                         .is_some_and(|id| id.is_u64() || id.is_i64())));
-        if !provenance && !plane_link && !inventor_display && !plane_record {
+        let axis_record = AXIS_CONSTRUCTION_KEYS.contains(&key.as_str())
+            && has_stated_line(datum)
+            && value.pointer("/value/kind").and_then(Value::as_str) == Some("literal");
+        if !provenance && !plane_link && !inventor_display && !plane_record && !axis_record {
             return Err(format!("datum native option {key} is not supported yet"));
         }
     }
@@ -991,6 +1017,38 @@ pub(super) mod tests {
             project(&axis).unwrap_err(),
             "datum native option solidedge:plane-first-parent-object is not supported yet"
         );
+    }
+
+    #[test]
+    fn an_axis_with_a_stated_line_keeps_it_beside_its_construction_records() {
+        let option = |kind: &str, value: Value| json!({"kind":kind,"value":{"kind":"literal","value":value}});
+        let records = || {
+            json!({"f3d:bounding_box_index": option("integer", json!(8)),
+                "f3d:point_parameter_0": option("real", json!(3.3)),
+                "f3d:point_parameter_1": option("real", json!(0.1)),
+                "f3d:reference_type": option("integer", json!(19))})
+        };
+        let line =
+            json!({"origin":{"x":1.0,"y":2.0,"z":3.0},"direction":{"x":0.0,"y":-1.0,"z":0.0}});
+        let with = |element: &str, resolved: Value, options: Value| {
+            let mut wire = feature(element, resolved);
+            wire["definition"]["operation"]["value"]["native_options"] = options;
+            project(&wire)
+        };
+        let plain = with("axis", line.clone(), json!({})).unwrap();
+        assert_eq!(with("axis", line.clone(), records()).unwrap(), plain);
+        // Without the line, and on a plane, they are not enough.
+        assert!(with("axis", Value::Null, records()).is_err());
+        assert!(with("plane", plane(), records()).is_err());
+        let mut unknown = records();
+        unknown["f3d:other"] = option("integer", json!(1));
+        assert_eq!(
+            with("axis", line.clone(), unknown).unwrap_err(),
+            "datum native option f3d:other is not supported yet"
+        );
+        let bound = json!({"f3d:reference_type":
+            {"kind":"integer","value":{"kind":"parameter","value":"p"}}});
+        assert!(with("axis", line, bound).is_err());
     }
 
     #[test]
