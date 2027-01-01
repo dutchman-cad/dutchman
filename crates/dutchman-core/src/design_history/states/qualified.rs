@@ -412,13 +412,13 @@ impl Doubts {
                 continue;
             };
             let (from, text) = addressed(&loss.detail);
+            read.take_gaps(code, text, ir);
             let unproven = if from.is_some() {
                 &mut read.merged
             } else {
                 &mut read.own
             };
             unproven.take(code, text);
-            read.take_gaps(code, text, ir);
             if code == DERIVED_BASE {
                 let merged = from.is_some();
                 match derived_base_step(text, ir, |step| of_merged_design(step) == merged) {
