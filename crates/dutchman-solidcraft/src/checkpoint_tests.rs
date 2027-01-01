@@ -79,6 +79,11 @@ impl SolidCraftEvaluator for Host {
         timeout: Duration,
         label: &str,
     ) -> Result<Vec<Value>, String> {
+        // Proofs ask every host for the bodies and edges at a step, without measures. This one
+        // has no answer. Measured rollbacks are only for a host that says it can.
+        if label == "bodies" {
+            return Err("Synthetic host without bodies".into());
+        }
         assert!(self.batch);
         assert_eq!(label, "checkpoints");
         assert!(!timeout.is_zero());

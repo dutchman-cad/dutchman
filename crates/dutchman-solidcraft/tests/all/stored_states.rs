@@ -1193,10 +1193,16 @@ fn solidcraft_cuts_a_piece_that_a_cut_to_an_extended_floor_leaves() {
             "value": [{"target": {"kind": "native", "value": {}},
                 "native": {"codec": "f3d", "value": {"kind": "integers", "value": [1]}},
                 "resolved": [{"kind": "body", "value": PIECE}]}]}}});
-    let kept = plate("rest", BODY, "Block", right);
-    let divided = together(&[&kept, &plate("left", PIECE, "Piece", left)]);
-    let ends = together(&[&kept, &plate("notched", PIECE, "Piece", notched)]);
-    let model = design_of_plates(
+    // Without a name in the source, either piece may keep the one SolidCraft gives the block.
+    let solid = |space: &str, body: &str, outline: Outline| {
+        let mut solid = plate(space, body, "", outline);
+        solid["bodies"][0].as_object_mut().unwrap().remove("name");
+        solid
+    };
+    let kept = solid("rest", BODY, right);
+    let divided = together(&[&kept, &solid("left", PIECE, left)]);
+    let ends = together(&[&kept, &solid("notched", PIECE, notched)]);
+    let mut model = design_of_plates(
         &[
             ("Block", extrude(1)),
             ("Cut", cut_to_side(4)),
@@ -1204,9 +1210,19 @@ fn solidcraft_cuts_a_piece_that_a_cut_to_an_extended_floor_leaves() {
         ],
         &[block, FROM_ABOVE, notch],
         (&[BODY, PIECE], ends),
-        &[(1, plate("whole", BODY, "Block", block)), (2, divided)],
+        &[(1, solid("whole", BODY, block)), (2, divided)],
         (3, &[1, 2, 3]),
     );
+    // The pieces of a cut are told apart for the features of a Fusion design alone, which their
+    // ids show.
+    let text = dutchman_core::ir_wire::to_value(&model.ir)
+        .unwrap()
+        .to_string();
+    let text = text.replace("test:design:feature#", "f3d:model:feature#");
+    let source = model.ir.source.clone();
+    let wire = serde_json::from_str(&text).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir.source = source;
     let writer = SolidCraftWriter::new().verification(Verification::With(cli.into()));
     let (cuts, features, note) = cut_from_above(model, &writer);
     for name in ["Cut", "Notch"] {
@@ -1216,11 +1232,13 @@ fn solidcraft_cuts_a_piece_that_a_cut_to_an_extended_floor_leaves() {
         assert_eq!(
             step.status,
             FeatureStatus::Mapped,
-            "{name}: {:?}",
+            "{name}: {:?} {cuts:?}",
             step.reason
         );
     }
     assert_eq!(cuts[0]["extent"]["extend_to_face"], true, "{}", cuts[0]);
+    // The piece was named on the cut that is kept.
+    assert!(cuts[0]["body_names"].is_array(), "{}", cuts[0]);
     assert_eq!(note, None);
 }
 
