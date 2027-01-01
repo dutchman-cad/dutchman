@@ -80,7 +80,7 @@ fn design_with(case: Case) -> Model {
     };
     let scope = wire["design"]["scopes"][0]["definition"].clone();
     let state = |n: u32, base: Value, bodies: Value, removed: Value| {
-        let mut records = serde_json::to_value(cadmpeg_ir::brep::Topology::default()).unwrap();
+        let mut records = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
         records["bodies"] = bodies;
         json!({"id": format!("test:design:evaluation#{n}"), "scope": scope, "status": "current",
             "of": {"kind": "state", "value": {"kind": "after",

@@ -1336,6 +1336,7 @@ fn a_box_is_tight_after_a_quarter_turn_and_only_contains_the_body_after_another(
         faces: Some((6, 6)),
         volume: Some((6.0, 0.0)),
         centroid: Some(([0.5, 1.0, 1.5], 0.0)),
+        area: None,
         pieces: 1,
         as_it_ends: true,
     };
