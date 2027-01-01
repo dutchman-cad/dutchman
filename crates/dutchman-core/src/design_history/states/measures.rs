@@ -1148,18 +1148,44 @@ struct Row {
 fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
     let arena = DecodeArena::new();
     let context = DecodeContext::for_loaded_input(&arena, &DecodePolicy::service(), 0).ok()?;
-    let input = MeasureInput {
-        ir: document,
-        fidelity: None,
-        geometry_transferred: true,
+    let measure = |selection: &Selection| {
+        let input = MeasureInput {
+            ir: document,
+            fidelity: None,
+            geometry_transferred: true,
+        };
+        let options = MeasureOptions {
+            work: WorkProfile::Service,
+            ..MeasureOptions::default()
+        };
+        Measurer::new(input, options)
+            .measure(&context, selection)
+            .ok()
     };
-    let options = MeasureOptions {
-        work: WorkProfile::Service,
-        ..MeasureOptions::default()
-    };
-    let report = Measurer::new(input, options)
-        .measure(&context, &Selection::default())
-        .ok()?;
+    let report = measure(&Selection::default())?;
+    // cadmpeg lists the faces only when asked to, and few bodies need them.
+    let open: Vec<_> = report
+        .bodies()
+        .iter()
+        .filter(|row| row.volume().as_ref().and_then(withheld).is_some())
+        .filter_map(|row| {
+            let mut bodies = document.geometry.bodies.iter();
+            bodies.find(|body| body.id.as_str() == row.body())
+        })
+        .map(|body| body.id.clone())
+        .collect();
+    let detailed = (!open.is_empty())
+        .then(|| {
+            measure(&Selection {
+                bodies: open,
+                all_faces: true,
+                ..Selection::default()
+            })
+        })
+        .flatten();
+    let faces = detailed
+        .as_ref()
+        .map_or(&[][..], |report| report.faces().as_slice());
     Some(
         report
             .bodies()
@@ -1201,7 +1227,7 @@ fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
                         volume,
                         centroid,
                         volume_computing,
-                        declared: declared(row, report.faces(), document),
+                        declared: declared(row, faces, document),
                     },
                 )
             })

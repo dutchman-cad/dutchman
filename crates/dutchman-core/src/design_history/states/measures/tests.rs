@@ -990,6 +990,7 @@ fn a_solid_whose_faces_only_declare_their_side_keeps_what_they_declare_apart() {
     ir.geometry = serde_json::from_value(ring()).unwrap();
     let row = super::passed(&ir).unwrap().remove(CUBE).unwrap();
     let change = |row: &super::Row| row.declared.as_ref().map(|it| it.least_change);
+    assert!(change(&row).is_some());
     assert_eq!(change(&turned), change(&row));
     assert!(row.bounds.is_none() && row.volume.is_none() && row.centroid.is_none());
     let declared = row.declared.unwrap();
