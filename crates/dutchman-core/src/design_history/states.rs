@@ -208,6 +208,34 @@ pub(super) struct Touched {
     pub(super) made: Vec<String>,
 }
 
+/// What a state says one body holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Filling {
+    /// Nothing at all, and the source doesn't say that anything of it is left unread.
+    Empty,
+    /// One solid.
+    Solid,
+}
+
+/// What `body` holds in `records`; `None` for anything but a [`Filling`].
+fn filling(records: &Topology, body: &str) -> Option<Filling> {
+    let row = records.bodies.iter().find(|row| row.id.as_str() == body)?;
+    let regions = records
+        .regions
+        .iter()
+        .filter(|region| region.body.as_str() == body)
+        .count();
+    // The source gives every body without faces this kind.
+    match (row.kind, regions) {
+        _ if row.unstated.is_some() => None,
+        (cadmpeg_ir::topology::BodyKind::Wire, 0) => Some(Filling::Empty),
+        (cadmpeg_ir::topology::BodyKind::Solid, 1) if !faces(records, body).is_empty() => {
+            Some(Filling::Solid)
+        }
+        _ => None,
+    }
+}
+
 /// The most bodies, faces, and edges a state may hold for [`StateIndex::rewritten`].
 const REWRITTEN_BODIES: usize = 10_000;
 const REWRITTEN_FACES: usize = 100_000;
@@ -1768,6 +1796,48 @@ impl<'a> StateIndex<'a> {
             .collect();
         held.len() == edges.len()
     }
+    /// Whether the join `feature` gave `body`, which stood there without any shape, one solid and
+    /// did nothing else. `false` when the stored states on either side of it do not say, or do
+    /// not stand there for certain.
+    pub(super) fn refills(&self, feature: &str, body: &str) -> bool {
+        self.fillings_around(feature, body) == Some([Filling::Empty, Filling::Solid])
+            && self.proven_around(feature)
+            && self.touched_bodies(feature).is_ok_and(|touched| {
+                touched.made.is_empty()
+                    && touched.gone.is_empty()
+                    && touched.changed.iter().all(|id| id == body)
+            })
+    }
+
+    /// Whether `feature` took all of the solid `body` away: `Some(false)` when the body was
+    /// without a shape before it and still is, and `None` when the stored states show anything
+    /// else or do not stand there for certain.
+    pub(super) fn empties(&self, feature: &str, body: &str) -> Option<bool> {
+        match self.fillings_around(feature, body)? {
+            [Filling::Empty, Filling::Empty] => Some(false),
+            [Filling::Solid, Filling::Empty] if self.proven_around(feature) => Some(true),
+            _ => None,
+        }
+    }
+
+    fn proven_around(&self, feature: &str) -> bool {
+        self.outputs
+            .places
+            .get(feature)
+            .is_some_and(|place| !self.rests_on_unproven(feature, place))
+            && !self.rests_on_assumed(feature)
+    }
+
+    /// What `body` holds right before `feature` and right after it.
+    fn fillings_around(&self, feature: &str, body: &str) -> Option<[Filling; 2]> {
+        let place = self.outputs.places.get(feature)?;
+        let held = |after: bool| {
+            let state = self.step_state(place, after).ok()?;
+            filling(state.records(), body)
+        };
+        Some([held(false)?, held(true)?])
+    }
+
     /// Records held by a historical body.
     pub fn topology(&self, body: &StateBody) -> Option<Topology> {
         let evaluation = self.evaluations.ids.get(body.evaluation.as_str())?;

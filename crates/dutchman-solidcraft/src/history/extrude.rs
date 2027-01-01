@@ -3332,11 +3332,42 @@ pub(super) fn body_names(
     if operation != "new_body" {
         return None;
     }
+    if let Some(body) = feature
+        .pointer("/definition/value/value/refills")
+        .and_then(Value::as_str)
+    {
+        release_emptied(body, ctx);
+    }
     let names = new_body_names(feature, ctx);
     if names.is_none() {
         ctx.unnamed_bodies = true;
     }
     names
+}
+
+/// Forgets the written body that had the id `body`. An earlier cut took all of it away, and
+/// SolidCraft deletes such a body, so its name and look are free for what the next step makes.
+fn release_emptied(body: &str, ctx: &mut Context) {
+    let gone: std::collections::BTreeSet<String> = ctx
+        .named_bodies
+        .iter()
+        .filter(|(id, _)| id == body)
+        .map(|(_, name)| name)
+        .chain(
+            ctx.generated_bodies
+                .iter()
+                .filter(|((_, local), _)| local == body)
+                .map(|(_, name)| name),
+        )
+        .cloned()
+        .collect();
+    ctx.named_bodies.retain(|(_, name)| !gone.contains(name));
+    ctx.generated_bodies
+        .retain(|(_, name)| !gone.contains(name));
+    for name in &gone {
+        ctx.looks.remove(name);
+        ctx.imported.remove(name);
+    }
 }
 
 fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
@@ -3687,6 +3718,51 @@ mod tests {
         ctx.generated_bodies
             .push((("other".into(), made[1].into()), "Body 2".into()));
         assert!(boolean_targets(&consumer, &targets(&made[1..]), &ctx).is_err());
+    }
+
+    #[test]
+    fn a_body_made_anew_after_a_cut_took_it_away_has_its_name_again() {
+        let id = "test:brep:body#1";
+        let made = |step: &str| {
+            json!({"id": format!("r:{step}"), "output_of": step,
+                "members": [{"kind": "body", "id": id}]})
+        };
+        let refill = json!({"op": "new_body", "refills": id});
+        let again = json!({"id": "again", "ordinal": 3,
+            "definition": {"kind": "extrude", "value": {"kind": "extrude", "value": refill}}});
+        let model = |body: Value| {
+            json!({"bodies": [body],
+                "features": [{"id": "first", "ordinal": 1}, again.clone()],
+                "feature_result_topologies": [made("first"), made("again")],
+                "feature_input_topologies": [{"id": "s", "input_of": "consumer", "bodies": [id],
+                    "face_owners": [{"face": "f", "body": id}]}]})
+        };
+        let lid =
+            json!({"id": id, "name": "Lid", "color": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0}});
+        for (body, name) in [(lid, "Lid"), (json!({"id": id}), "Body 1")] {
+            let looks = usize::from(body.get("color").is_some());
+            let model = model(body);
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+            for step in [json!({"id": "first"}), again.clone()] {
+                let names = body_names(&step, &mut ctx, "new_body");
+                assert_eq!(names, Some(vec![name.to_owned()]), "{step}");
+            }
+            // One live body, as in SolidCraft: a step that has to work on the only one finds it.
+            assert_eq!(ctx.named_bodies, [(id.to_owned(), name.to_owned())]);
+            assert_eq!(ctx.generated_bodies.len(), 1);
+            assert_eq!(ctx.looks.len(), looks);
+            let consumer = json!({"id": "consumer", "ordinal": 4});
+            let picked = |selection: Value| {
+                super::super::modify::body_names(&consumer, &selection, &ctx).unwrap()
+            };
+            let by_id = picked(json!({"kind": "bodies", "value": [id]}));
+            let by_state =
+                picked(json!({"kind": "historical", "value": {"state": "s", "bodies": [id]}}));
+            let by_step = picked(json!({"kind": "generated",
+                "value": {"bodies": [{"feature": "again", "local_id": id}]}}));
+            assert_eq!([by_id, by_state, by_step], [[name], [name], [name]]);
+        }
     }
 
     #[test]

@@ -246,6 +246,14 @@ the tools are the bodies that went, or with kept tools all the other bodies. The
 picks is not used. A count that does not fit, a resolved pick of a body that the step did not
 change, or a missing state stops the history, and the reason says which.
 
+A cut can take away all of a body. Fusion keeps the body without any shape, and a later join can
+still pick it. When the stored states show that an extrude's only target held nothing before it,
+and that the step gave it one solid and changed nothing else, Dutchman writes the join as a new
+body, which later steps then pick. SolidCraft deletes a body that a cut takes away completely, so
+the new one has its name again. The states also have to show the cut that emptied the body, and
+the step has to add one region of one sketch by a length. A step that a pattern or a mirror
+repeats still stops the history, and so does one in a design with several components.
+
 A target body keeps the name of the step that made it. The bodies a step makes are those its
 stored end state holds and the state before it does not. After a sketch or a work plane, which
 store no state, the state before is the one of the last step that changed a body.
