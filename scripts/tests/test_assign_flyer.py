@@ -108,7 +108,7 @@ class AssignFlyer(unittest.TestCase):
         test = dict(jobs((WORKFLOWS / "ci.yml").read_text()))["test"]
         self.assertNotRegex(test, r"(?m)^    name:")
         self.assertIn("\"ubuntu-latest\"", test)
-        self.assertIn("contains(fromJSON(needs.changes.outputs.flyer_jobs), 'test') && 90 || 45", test)
+        self.assertIn("contains(fromJSON(needs.changes.outputs.flyer_jobs), 'test') && 90 || 60", test)
 
     def test_jobs_the_queue_passed_take_no_slot_on_main(self):
         run = dict(EVENT="push", REF="refs/heads/main", FULL="true", CODE="true", FREE="99")
