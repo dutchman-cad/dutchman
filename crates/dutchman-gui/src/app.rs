@@ -5946,7 +5946,16 @@ impl App {
                         index,
                         row,
                         file,
-                        self.has_app,
+                        if self.has_app {
+                            Opener::Found
+                        } else if matches!(
+                            self.checker,
+                            Err(dutchman_solidcraft::NoCli::NotFound(_))
+                        ) {
+                            Opener::NoSolidCraft
+                        } else {
+                            Opener::System
+                        },
                         running,
                         log,
                         self.rows.len(),
@@ -6804,6 +6813,17 @@ fn captured_step(ctx: &egui::Context, input: &Path) -> bool {
     })
 }
 
+/// What **Open in SolidCraft** on a result has to work with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opener {
+    /// The SolidCraft app itself.
+    Found,
+    /// SolidCraft is installed, but only the system knows which app opens the design.
+    System,
+    /// No SolidCraft at all, so the result also offers to get it.
+    NoSolidCraft,
+}
+
 /// One file's result: its status, what was written, and its losses.
 #[allow(clippy::too_many_arguments)]
 fn row_ui(
@@ -6812,7 +6832,7 @@ fn row_ui(
     index: usize,
     row: &Row,
     view: &FileView,
-    has_app: bool,
+    opener: Opener,
     running: bool,
     log: Option<(&Path, bool)>,
     files_total: usize,
@@ -6903,7 +6923,7 @@ fn row_ui(
                     let open = ui.button(crate::i18n::current_text(
                         crate::i18n::Text::OpenInSolidCraft,
                     ));
-                    let open = if has_app {
+                    let open = if opener == Opener::Found {
                         open
                     } else {
                         open.on_hover_text(crate::i18n::format(
@@ -6920,6 +6940,12 @@ fn row_ui(
                         .clicked()
                     {
                         action = Some(Action::Reveal(output.clone()));
+                    }
+                    if opener == Opener::NoSolidCraft {
+                        ui.hyperlink_to(
+                            crate::i18n::current_text(crate::i18n::Text::SolidCraftDownload),
+                            dutchman::json::SOLIDCRAFT_DOWNLOAD,
+                        );
                     }
                 }
             }
@@ -8405,7 +8431,7 @@ mod tests {
                             0,
                             &row,
                             &row.view(),
-                            true,
+                            Opener::Found,
                             false,
                             None,
                             1,
@@ -9782,7 +9808,7 @@ mod tests {
                                 0,
                                 row,
                                 &row.view(),
-                                false,
+                                Opener::System,
                                 false,
                                 None,
                                 1,
@@ -10267,7 +10293,7 @@ mod tests {
                                     0,
                                     &row,
                                     &view,
-                                    true,
+                                    Opener::Found,
                                     false,
                                     None,
                                     1,
@@ -10359,7 +10385,7 @@ mod tests {
                     0,
                     &row,
                     &row.view(),
-                    true,
+                    Opener::Found,
                     false,
                     None,
                     1,
@@ -10441,6 +10467,38 @@ mod tests {
     }
 
     #[test]
+    fn a_result_offers_solidcraft_only_where_it_is_missing() {
+        use egui_kittest::kittest::Queryable;
+        for (opener, offered) in [
+            (Opener::Found, false),
+            (Opener::System, false),
+            (Opener::NoSolidCraft, true),
+        ] {
+            let row = Row {
+                input: PathBuf::from("design.f3d"),
+                output: Some(PathBuf::from("converted/design.sc")),
+                status: Status::Converted,
+                report: Some(json!({"ok": true, "mode": "import", "losses": []})),
+                progress: None,
+                job: None,
+                size: None,
+            };
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1000.0, 600.0))
+                .build_ui(|ui| {
+                    theme::install(ui.ctx());
+                    let p = *theme::palette(ui);
+                    let locale = crate::i18n::Locale::default();
+                    row_ui(ui, &p, 0, &row, &row.view(), opener, false, None, 1, locale);
+                });
+            harness.run_steps(4);
+            assert!(harness.query_by_label("Open in SolidCraft").is_some());
+            let link = harness.query_by_label("Download SolidCraft");
+            assert_eq!(link.is_some(), offered, "{opener:?}");
+        }
+    }
+
+    #[test]
     fn result_list_uses_shared_strings() {
         use egui_kittest::kittest::Queryable;
         let reports = [
@@ -10482,7 +10540,7 @@ mod tests {
                             index,
                             row,
                             &row.view(),
-                            true,
+                            Opener::Found,
                             false,
                             None,
                             1,
@@ -10635,7 +10693,7 @@ mod tests {
                         0,
                         &row,
                         &row.view(),
-                        true,
+                        Opener::Found,
                         false,
                         None,
                         1,

@@ -432,6 +432,9 @@ folder instead of the original's. The panel names the selected bundle and uses i
 for the same drag-or-upload-link route that the copied DM uses. **Get updates on Discord** copies a claim code to paste on its
 own in Dutchy's DM, after joining the server.
 
+Where no SolidCraft is found, a result also has a **Download SolidCraft** link beside **Open in
+SolidCraft**.
+
 Each result card shows its run's log path as a small "Run log:" line (hover it for the whole path),
 then **Show this run's log** and **Copy log to…**, available when
 the run ends. Show selects that file on Windows and macOS, or opens its folder on Linux.

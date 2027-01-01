@@ -83,6 +83,18 @@
     "source": "KiCad model not found at",
     "text": "KiCad-Modell nicht gefunden unter"
   },
+  "board_models.fallback_unnamed": {
+    "source": "stand-in body; the board names no 3D model",
+    "text": "Ersatzkörper; die Leiterplatte nennt kein 3D-Modell"
+  },
+  "board_models.unnamed_one": {
+    "source": "part, such as a mounting hole, has no 3D model named in the board",
+    "text": "Teil, etwa ein Befestigungsloch, hat in der Leiterplatte kein 3D-Modell"
+  },
+  "board_models.unnamed_many": {
+    "source": "parts, such as mounting holes, have no 3D model named in the board",
+    "text": "Teile, etwa Befestigungslöcher, haben in der Leiterplatte kein 3D-Modell"
+  },
   "board_models.more": {
     "source": "and {count} more",
     "text": "und {count} weitere"
