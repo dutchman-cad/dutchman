@@ -3509,6 +3509,33 @@ fn a_step_leaves_a_body_alone_only_when_both_states_hold_the_same_records() {
     assert!(!super::StateIndex::of_model(&given).unchanged_by(&feature_id(2), CUBE));
 }
 
+#[test]
+fn a_face_is_untouched_only_where_all_of_its_edges_stay() {
+    let geometry = serde_json::to_value(&history(|_, _| Vec::new()).geometry).unwrap();
+    let untouched = |before: &Value, after: &Value, step: u32, body: &str| {
+        let ir = history(|_, _| vec![state(1, 1, before), state(2, 2, after)]);
+        let ir = with_losses(&ir, &[]);
+        let index = super::StateIndex::of_model(&ir);
+        index.untouched_faces(&feature_id(step), &std::collections::BTreeSet::from([body]))
+    };
+    let all = untouched(&geometry, &geometry, 2, CUBE);
+    assert_eq!(all.len(), 6);
+    assert!(all.iter().all(|row| row.body == CUBE && row.from == CUBE));
+    // Three faces of a cube meet at a corner. The others keep every edge.
+    let mut moved = geometry.clone();
+    moved["points"][0]["position"] = geometry["points"][1]["position"].clone();
+    assert_eq!(untouched(&geometry, &moved, 2, CUBE).len(), 3);
+    // The faces went to a body of another id.
+    let other = geometry.to_string().replace(CUBE, "synthetic:cube:body#9");
+    let other: Value = serde_json::from_str(&other).unwrap();
+    let went = untouched(&geometry, &other, 2, "synthetic:cube:body#9");
+    assert_eq!(went.len(), 6);
+    assert!(went.iter().all(|row| row.from == CUBE));
+    // Another body is not asked for, and no state says what was there before the first step.
+    assert!(untouched(&geometry, &other, 2, CUBE).is_empty());
+    assert!(untouched(&geometry, &geometry, 1, CUBE).is_empty());
+}
+
 /// A body the source gave to every state shows nothing of any step.
 #[test]
 fn a_body_given_to_every_state_is_no_evidence() {

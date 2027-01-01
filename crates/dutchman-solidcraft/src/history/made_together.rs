@@ -492,9 +492,16 @@ fn tell_pieces(
             return;
         }
     }
-    let Some((state, _)) = stored_after(step, &wanted, ctx) else {
+    let Some((mut state, _)) = stored_after(step, &wanted, ctx) else {
         return;
     };
+    if let (Some(states), Some(fields)) = (ctx.states(), state.as_object_mut()) {
+        let untouched = states.untouched_faces(step, &wanted);
+        let rows = untouched
+            .iter()
+            .map(|row| json!({"face": row.face, "body": row.body, "from": row.from}));
+        fields.insert(carried::UNTOUCHED.to_owned(), rows.collect());
+    }
     let mut trial: Vec<String> = Vec::with_capacity(new.len());
     for _ in &new {
         let Some(name) = numbered(|name| {
@@ -2680,6 +2687,132 @@ pub(super) mod tests {
         assert_eq!(found(&[99.0]), None);
         // One that another body has is never let pass.
         assert_eq!(found(&[0.0, 10.0, 30.0, 40.0, 20.0]), None);
+    }
+
+    /// The state after a cut that left "new" of the body "old". Each body has flat faces at these X
+    /// positions, those the cut changed first and then those it left as they were.
+    fn after_cut(old: [&[f64]; 2], new: [&[f64]; 2]) -> Value {
+        let at = |x: f64, [y, z]: [f64; 2]| json!({"x": x, "y": y, "z": z});
+        let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let mut state = json!({"bodies": ["new", "old"], "face_owners": [], "face_geometry": [],
+            "edge_geometry": [], "untouched_faces": []});
+        for (body, faces) in [("old", old), ("new", new)] {
+            for (left, x) in faces
+                .iter()
+                .enumerate()
+                .flat_map(|(left, faces)| faces.iter().map(move |x| (left == 1, *x)))
+            {
+                let mut add = |key: &str, row: Value| state[key].as_array_mut().unwrap().push(row);
+                let face = format!("{body}{left}{x}");
+                add("face_owners", json!({"face": face, "body": body}));
+                let plane = json!({"kind": "plane"});
+                add("face_geometry", json!({"face": face, "surface": plane}));
+                if left {
+                    let row = json!({"face": face, "body": body, "from": "old"});
+                    add("untouched_faces", row);
+                }
+                for k in 0..4 {
+                    let (from, to) = (corners[k], corners[(k + 1) % 4]);
+                    let mid = [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0];
+                    let row = json!({"edge": format!("{face}e{k}"), "faces": [face],
+                        "start": at(x, from), "end": at(x, to), "interior": at(x, mid)});
+                    add("edge_geometry", row);
+                }
+            }
+        }
+        state
+    }
+
+    /// A rebuilt body of blocks that start at these X positions, 10 mm a side.
+    fn blocks_at(starts: &[f64]) -> Vec<Block<'static>> {
+        // Each block has names of its own, or the faces of two would share their edges.
+        let tags = ["a", "b", "c", "d"];
+        let blocks = tags.iter().zip(starts);
+        blocks
+            .map(|(tag, x)| (*tag, [*x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]))
+            .collect()
+    }
+
+    /// Which body of a cut the piece "new" is on a replay, and what that makes of the pieces.
+    fn found_piece(state: &Value, bodies: &[(&str, &[f64])]) -> (Option<String>, String) {
+        let blocks: Vec<(&str, Vec<Block<'_>>)> = bodies
+            .iter()
+            .map(|(name, starts)| (*name, blocks_at(starts)))
+            .collect();
+        let bodies: Vec<(&str, &[Block<'_>])> = blocks
+            .iter()
+            .map(|(name, blocks)| (*name, blocks.as_slice()))
+            .collect();
+        let replay = replay(&bodies);
+        let model = json!({"features": [], "bodies": []});
+        let mut ctx = Context::testing(&model);
+        ctx.generated_bodies
+            .push((("step".to_owned(), "old".to_owned()), "Body 1".to_owned()));
+        let (new, trial) = (["new".to_owned()], ["Body 2".to_owned()]);
+        let piece = match pieces_on(&replay, state, &new, &trial, &ctx) {
+            Ok(pieces) => match pieces.as_slice() {
+                [Piece::Named(0)] => "named".to_owned(),
+                [Piece::Kept { name, at: 0 }] => format!("kept {name}"),
+                _ => "other".to_owned(),
+            },
+            Err(why) => why.to_owned(),
+        };
+        let found = carried::stored_body(state, "new", &replay).cloned();
+        (found, piece)
+    }
+
+    /// Six faces of a piece that a cut changed, none of which comes back as the source has it.
+    const DIVIDED: &[f64] = &[301.0, 302.0, 303.0, 304.0, 305.0, 306.0];
+
+    #[test]
+    fn a_piece_is_found_by_the_faces_its_cut_left_as_they_were() {
+        let state = after_cut(
+            [&[310.0], &[0.0, 10.0, 30.0, 40.0]],
+            [DIVIDED, &[100.0, 110.0, 130.0, 140.0]],
+        );
+        let some = |name: &str, piece: &str| (Some(name.to_owned()), piece.to_owned());
+        let none = (None, NOT_SHOWN.to_owned());
+        let apart: [(&str, &[f64]); 2] = [("Body 1", &[0.0, 30.0]), ("Body 2", &[100.0, 130.0])];
+        assert_eq!(found_piece(&state, &apart), some("Body 2", "named"));
+        // SolidCraft keeps the name of the cut body on the new piece.
+        let other: [(&str, &[f64]); 2] = [("Body 1", &[100.0, 130.0]), ("Body 2", &[0.0, 30.0])];
+        assert_eq!(found_piece(&state, &other), some("Body 1", "kept Body 1"));
+        // Nothing says which faces the cut left.
+        let mut unknown = state.clone();
+        unknown["untouched_faces"] = json!([]);
+        assert_eq!(found_piece(&unknown, &apart), none);
+        // Two of them are too few.
+        let few = after_cut(
+            [&[310.0], &[0.0, 10.0, 30.0, 40.0]],
+            [DIVIDED, &[100.0, 110.0]],
+        );
+        assert_eq!(found_piece(&few, &apart), none);
+    }
+
+    #[test]
+    fn a_piece_is_not_found_on_a_solid_that_can_be_another() {
+        let state = after_cut(
+            [&[310.0], &[0.0, 10.0, 30.0, 40.0]],
+            [DIVIDED, &[100.0, 110.0, 130.0, 140.0]],
+        );
+        let none = (None, NOT_SHOWN.to_owned());
+        // The rebuilt cut did not divide the body, and there is another solid all the same.
+        let whole: [(&str, &[f64]); 2] =
+            [("Body 1", &[500.0]), ("Body 2", &[0.0, 30.0, 100.0, 130.0])];
+        assert_eq!(found_piece(&state, &whole), none);
+        // The faces of the piece are on two solids.
+        let divided: [(&str, &[f64]); 2] = [("Body 1", &[0.0, 30.0, 100.0]), ("Body 2", &[130.0])];
+        assert_eq!(found_piece(&state, &divided), none);
+        // Neither piece is where the source has it, and nothing is concluded from what is left.
+        let moved: [(&str, &[f64]); 2] = [("Body 1", &[700.0]), ("Body 2", &[800.0])];
+        assert_eq!(found_piece(&state, &moved), none);
+        // The cut body is not found, so its solid can be either.
+        let lost: [(&str, &[f64]); 2] = [("Body 1", &[700.0]), ("Body 2", &[100.0, 130.0])];
+        assert_eq!(found_piece(&state, &lost), none);
+        // No face shows where the cut body is.
+        let round = after_cut([&[310.0], &[]], [DIVIDED, &[100.0, 110.0, 130.0, 140.0]]);
+        let apart: [(&str, &[f64]); 2] = [("Body 1", &[0.0, 30.0]), ("Body 2", &[100.0, 130.0])];
+        assert_eq!(found_piece(&round, &apart), none);
     }
 
     #[test]

@@ -171,7 +171,10 @@ that piece has no name of its own in Fusion, nor the split body. In a model too 
 whole, only the bodies in question are read, and of bodies that are too large themselves only a
 few flat faces; bodies made together there use the allowance of cuts and splits. A cut can leave
 a body in several pieces too. When a later step picks a new one, the same kind of replay has to
-show every new piece. Where SolidCraft leaves the cut body's name on another piece than Fusion,
+show every new piece. When too many faces of a piece come back differently, as where several areas of
+the cut's sketch meet on one side of it, the flat faces that the cut left as they were decide. At
+least three of them have to be found, and three for each that is not, all on one solid. The other
+pieces of the same body have to be found by such faces on other solids. Where SolidCraft leaves the cut body's name on another piece than Fusion,
 the names change places, unless Fusion has a name of its own for one of the two. When later
 steps name only the cut body itself, as the target of a cut or join or as a body they move,
 copy, combine, or split, and no new piece (picked faces and edges don't count), a replay shows whether SolidCraft leaves its name on
