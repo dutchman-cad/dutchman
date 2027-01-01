@@ -78,6 +78,7 @@ fn public_synthetic_controls_and_planted_assembly_placement() {
                 left_out: vec![],
                 held: vec![],
                 joint_notes: vec![],
+                recorded_joints: Vec::new(),
                 stored_placements: vec![],
             }),
             ..part.clone()

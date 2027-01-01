@@ -1,0 +1,18 @@
+{
+  "bodies": [],
+  "notes": [],
+  "parameters": [],
+  "reason": "the file holds no feature history",
+  "schema": "dutchman.history/1",
+  "sketches": [],
+  "source": {
+    "format": "inventor_assembly",
+    "name": "frame"
+  },
+  "state": "none",
+  "steps": [],
+  "units": {
+    "angle": "rad",
+    "length": "mm"
+  }
+}

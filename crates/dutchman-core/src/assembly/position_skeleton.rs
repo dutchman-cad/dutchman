@@ -165,6 +165,7 @@ fn level<'a>(
         left_out: Vec::new(),
         held: Vec::new(),
         joint_notes: Vec::new(),
+        recorded_joints: Vec::new(),
         stored_placements: Vec::new(),
     };
     let outer = parent

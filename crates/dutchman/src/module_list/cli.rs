@@ -8,9 +8,11 @@ use dutchman_core::module_package;
 use serde_json::{json, Value};
 
 use super::{
-    age_parts, cache_file, downloads_off, found_in, install, load, overview, prepare, remove,
-    AgeUnit, Entry, Installed, Listing, Live, Overview, Plan, Prepared, Seen, World, NO_DOWNLOADS,
+    age_parts, cache_file, downloads_off, found_in, install, load, overview, plan_update, prepare,
+    remove, AgeUnit, Entry, Installed, List, Listing, Live, Overview, Plan, Prepared, Seen,
+    Warning, World, NO_DOWNLOADS,
 };
+use crate::modules::Failure;
 
 /// Show the community modules and which of them are installed.
 #[derive(clap::Args)]
@@ -38,6 +40,27 @@ pub struct InstallArgs {
     #[arg(long)]
     #[arg(verbatim_doc_comment)]
     force: bool,
+}
+
+/// Update the modules `dutchman module install` installed to the newest version on the list.
+///
+/// Without names, every installed module with a newer version listed. A program we did not
+/// install, or that changed since, is never touched. A module whose repository or author changed
+/// since you installed it needs its own yes, which --yes does not give.
+#[derive(clap::Args)]
+#[command(verbatim_doc_comment)]
+pub struct UpdateArgs {
+    /// The modules to update, as `dutchman module list` shows them.
+    #[arg(verbatim_doc_comment)]
+    names: Vec<String>,
+    /// Update without asking. The table of what changes is still printed.
+    #[arg(long)]
+    #[arg(verbatim_doc_comment)]
+    yes: bool,
+    /// Print one JSON document (`dutchman.module-update/1`) instead of text.
+    #[arg(long)]
+    #[arg(verbatim_doc_comment)]
+    json: bool,
 }
 
 /// Remove a module that `dutchman module install` installed.
@@ -110,6 +133,337 @@ pub fn run_install(args: &InstallArgs) -> Result<String, String> {
     }
     let done = install(&Live, &plan, &folder)?;
     Ok(finished(&plan, &done))
+}
+
+/// `dutchman module update`.
+pub fn run_update(args: &UpdateArgs) -> Result<String, Failure> {
+    let as_json = args.json;
+    let fail = |message: String| failure(message, &Updates::default(), as_json);
+    if downloads_off() {
+        return Err(fail(format!(
+            "Downloads are turned off ({NO_DOWNLOADS}), so we cannot update a module. Nothing was changed."
+        )));
+    }
+    let folder = modules_folder().map_err(&fail)?;
+    let listing = load(&Live, cache_file().as_deref(), true).map_err(&fail)?;
+    if listing.saved_age.is_some() {
+        return Err(fail(format!(
+            "{} We need the current list to update a module, and a saved one may be old. Nothing was changed.",
+            listing.problem.unwrap_or_default()
+        )));
+    }
+    // With --json the output is one document, so everything said on the way goes to stderr.
+    let mut show = |text: &str| {
+        if as_json {
+            eprintln!("{text}");
+        } else {
+            println!("{text}");
+        }
+    };
+    let mut question = |prompt: &str| {
+        if as_json {
+            eprint!("{prompt}");
+            let _ = std::io::stderr().flush();
+        } else {
+            print!("{prompt}");
+            let _ = std::io::stdout().flush();
+        }
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line).ok()?;
+        Some(line)
+    };
+    let done = update_all(
+        &Live,
+        &folder,
+        &listing.list,
+        module_package::platform(),
+        &args.names,
+        args.yes,
+        std::io::stdin().is_terminal(),
+        &mut question,
+        &mut show,
+    )
+    .map_err(&fail)?;
+    if done.failed.is_empty() {
+        let message = summary(&done);
+        return Ok(if as_json {
+            update_json(&done, true, &message).to_string()
+        } else {
+            message
+        });
+    }
+    let names: Vec<&str> = done.failed.iter().map(|one| one.name.as_str()).collect();
+    Err(failure(
+        format!(
+            "{} of {} modules could not be updated: {}.",
+            done.failed.len(),
+            done.failed.len() + done.updated.len() + done.declined.len(),
+            names.join(", ")
+        ),
+        &done,
+        as_json,
+    ))
+}
+
+/// What an update did, by module.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Updates {
+    pub updated: Vec<(Plan, Installed)>,
+    /// A module that was not updated and should have been, and why.
+    pub failed: Vec<Warning>,
+    /// Modules the person said no to.
+    pub declined: Vec<String>,
+    /// Installed modules the list withdrew. Never updated.
+    pub withdrawn: Vec<Warning>,
+}
+
+fn failure(message: String, done: &Updates, as_json: bool) -> Failure {
+    Failure {
+        json: as_json.then(|| update_json(done, false, &message).to_string()),
+        message,
+    }
+}
+
+fn plural(count: usize) -> String {
+    format!("{count} module{}", if count == 1 { "" } else { "s" })
+}
+
+/// The last line of a run that failed nowhere.
+pub(super) fn summary(done: &Updates) -> String {
+    let mut text = match (done.updated.len(), done.declined.is_empty()) {
+        (0, true) => return "Nothing to update.".to_owned(),
+        (0, false) => "Nothing was updated.".to_owned(),
+        (count, _) => format!("Updated {}.", plural(count)),
+    };
+    if !done.updated.is_empty() && !done.declined.is_empty() {
+        text.push_str(&format!(
+            " Not updated, as you chose: {}.",
+            done.declined.join(", ")
+        ));
+    }
+    text
+}
+
+pub(super) fn update_json(done: &Updates, ok: bool, message: &str) -> Value {
+    let updated: Vec<Value> = done
+        .updated
+        .iter()
+        .map(|(plan, installed)| {
+            json!({
+                "name": installed.name,
+                "from": plan.replaces,
+                "to": installed.version,
+                "recorded": installed.recorded,
+            })
+        })
+        .collect();
+    let failed: Vec<Value> = done
+        .failed
+        .iter()
+        .map(|one| json!({"name": one.name, "reason": one.reason}))
+        .collect();
+    let withdrawn: Vec<Value> = done
+        .withdrawn
+        .iter()
+        .map(|one| {
+            json!({
+                "name": one.name,
+                "reason": one.reason,
+                "remove": format!("dutchman module remove {}", one.name),
+            })
+        })
+        .collect();
+    json!({
+        "schema": "dutchman.module-update/1",
+        "ok": ok,
+        "message": message,
+        "updated": updated,
+        "failed": failed,
+        "declined": done.declined,
+        "withdrawn": withdrawn,
+    })
+}
+
+fn pad(text: &str, width: usize) -> String {
+    format!("{text:<width$}")
+}
+
+/// The table of what an update would change, and a line for each module whose repository or
+/// author is not what it was when we installed it.
+pub(super) fn update_table(ready: &[Plan]) -> String {
+    let mut rows = vec![[
+        "Name".to_owned(),
+        "Installed".to_owned(),
+        "New".to_owned(),
+        "Author".to_owned(),
+        "Repository".to_owned(),
+    ]];
+    for plan in ready {
+        let entry = &plan.entry;
+        let changed = plan.changed.as_ref();
+        let was = |old: Option<&String>| old.map_or(String::new(), |old| format!(" (was {old})"));
+        rows.push([
+            entry.name.clone(),
+            plan.replaces.clone().unwrap_or_default(),
+            entry.version.to_string(),
+            format!(
+                "{}{}",
+                entry.author,
+                was(changed.and_then(|changed| changed.author.as_ref()))
+            ),
+            format!(
+                "{}{}",
+                entry.repository,
+                was(changed.and_then(|changed| changed.repository.as_ref()))
+            ),
+        ]);
+    }
+    let width = |column: usize| {
+        rows.iter()
+            .map(|row| row.get(column).map_or(0, |cell| cell.chars().count()))
+            .max()
+            .unwrap_or(0)
+    };
+    let widths: Vec<usize> = (0..5).map(width).collect();
+    let mut text = String::new();
+    for row in &rows {
+        let cells: Vec<String> = row
+            .iter()
+            .zip(&widths)
+            .map(|(cell, width)| pad(cell, *width))
+            .collect();
+        text.push_str(cells.join("  ").trim_end());
+        text.push('\n');
+    }
+    for plan in ready {
+        if let Some(changed) = &plan.changed {
+            let name = &plan.entry.name;
+            if let Some(old) = &changed.repository {
+                text.push_str(&format!(
+                    "\nWarning: the repository of {name} changed since you installed it, from {old} to {}.",
+                    plan.entry.repository
+                ));
+            }
+            if let Some(old) = &changed.author {
+                text.push_str(&format!(
+                    "\nWarning: the author of {name} changed since you installed it, from {old} to {}.",
+                    plan.entry.author
+                ));
+            }
+        }
+    }
+    text.push_str(
+        "\nEach is a full program made by someone else. It can do anything you can do on this computer.",
+    );
+    text
+}
+
+/// The whole of `dutchman module update`, after the list is in hand: plans, shows the table,
+/// asks, and updates one by one. One that fails keeps its old version and does not stop the
+/// others. `ask` gets a question and returns the answer line; `show` prints a line.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn update_all(
+    world: &dyn World,
+    folder: &Path,
+    list: &List,
+    platform: Option<&str>,
+    names: &[String],
+    yes: bool,
+    terminal: bool,
+    ask: &mut dyn FnMut(&str) -> Option<String>,
+    show: &mut dyn FnMut(&str),
+) -> Result<Updates, String> {
+    let plan = plan_update(list, names, folder, platform);
+    let mut done = Updates {
+        failed: plan.problems.clone(),
+        withdrawn: plan.withdrawn.clone(),
+        ..Updates::default()
+    };
+    for one in &plan.withdrawn {
+        show(&format!(
+            "Warning: {} was withdrawn from the list, so we will not update it. Reason given: {}\n  Remove it with `dutchman module remove {}`.",
+            one.name, one.reason, one.name
+        ));
+    }
+    for one in &plan.problems {
+        show(&format!("Not updated: {}", one.reason));
+    }
+    if plan.ready.is_empty() {
+        return Ok(done);
+    }
+    show(&update_table(&plan.ready));
+    let said_yes = |line: Option<String>| {
+        line.is_some_and(|line| {
+            let line = line.trim();
+            line.eq_ignore_ascii_case("y") || line.eq_ignore_ascii_case("yes")
+        })
+    };
+    let plain = plan
+        .ready
+        .iter()
+        .filter(|one| one.changed.is_none())
+        .count();
+    if plain > 0 && !yes && !terminal {
+        return Err(
+            "There is no terminal to ask you on. Run the command again with --yes to update."
+                .into(),
+        );
+    }
+    // Every question comes first, so the person can walk away once the updates start.
+    let mut go = Vec::new();
+    let allowed = plain > 0 && (yes || said_yes(ask(&format!("Update {}? [y/N] ", plural(plain)))));
+    for one in &plan.ready {
+        let name = one.entry.name.clone();
+        let approved = match &one.changed {
+            None => allowed,
+            Some(changed) => {
+                if !terminal {
+                    done.failed.push(Warning {
+                        name: name.clone(),
+                        reason: format!(
+                            "its repository or author changed since you installed it, and --yes does not cover that. Run `dutchman module update {name}` in a terminal to decide."
+                        ),
+                    });
+                    show(&format!(
+                        "Not updated: {name}: its repository or author changed, and that needs your own answer at a terminal."
+                    ));
+                    continue;
+                }
+                let what = match (&changed.repository, &changed.author) {
+                    (Some(_), Some(_)) => "repository and author",
+                    (Some(_), None) => "repository",
+                    _ => "author",
+                };
+                said_yes(ask(&format!(
+                    "The {what} of {name} changed since you installed it. Update it anyway? [y/N] "
+                )))
+            }
+        };
+        if approved {
+            go.push(one);
+        } else {
+            done.declined.push(name);
+        }
+    }
+    for one in go {
+        let name = &one.entry.name;
+        match install(world, one, folder) {
+            Ok(installed) => {
+                show(&finished(one, &installed));
+                done.updated.push((one.clone(), installed));
+            }
+            Err(why) => {
+                show(&format!(
+                    "Could not update {name}: {why} The version you had is still in place."
+                ));
+                done.failed.push(Warning {
+                    name: name.clone(),
+                    reason: why,
+                });
+            }
+        }
+    }
+    Ok(done)
 }
 
 /// `dutchman module remove`.

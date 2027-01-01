@@ -18,6 +18,22 @@ files and JSON with it. How that works is still a draft: see
 [the discussion about modules that write](https://github.com/dutchman-cad/dutchman/issues/1999),
 and tell us there what you need.
 
+If you write Python, start from
+[`examples/module-python`](https://github.com/dutchman-cad/dutchman/blob/main/examples/module-python/README.md): one file, standard library
+only, with a README on making one program for each system.
+
+Before you ask for a listing, check your module with Dutchman:
+
+```sh
+dutchman module check ./target/release/dutchman-<name>
+```
+
+It runs your program on a small design built into Dutchman and says, point by point, whether it
+keeps the contract: `info`, the file it writes, its report for each step, its exit codes, and how
+it treats fields and kinds of steps that it does not know. Fix every point that failed. A point
+that was not checked says why. See [Check a module you wrote](https://github.com/dutchman-cad/dutchman/blob/main/docs/modules.md#check-a-module-you-wrote).
+The check is for you: we do not ask for its output, and passing it is not a review.
+
 ## What is here
 
 | Path | What it is |

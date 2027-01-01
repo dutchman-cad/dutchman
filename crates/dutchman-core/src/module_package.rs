@@ -16,6 +16,9 @@ pub const PLATFORMS: [&str; 4] = [
     "aarch64-unknown-linux-gnu",
 ];
 
+/// The most bytes of one module's program.
+pub const MAX_PROGRAM: u64 = 256 << 20;
+
 /// The most entries an archive may hold.
 const MAX_ENTRIES: usize = 1024;
 

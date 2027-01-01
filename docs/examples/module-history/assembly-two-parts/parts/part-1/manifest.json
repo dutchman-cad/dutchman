@@ -1,0 +1,18 @@
+{
+  "dutchman": "0.0.0",
+  "history": "history.json",
+  "name": "block",
+  "schema": "dutchman.handover/1",
+  "shape": "shape.step",
+  "source": {
+    "format": "inventor_part"
+  },
+  "steps": {
+    "total": 0,
+    "unread": 0
+  },
+  "units": {
+    "angle": "rad",
+    "length": "mm"
+  }
+}

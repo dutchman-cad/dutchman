@@ -89,6 +89,18 @@ pub(super) fn blend_edges(
     (edges, spreads)
 }
 
+fn straight(edge: &Value, of: &str) -> Value {
+    let end = |key: &str| edge.get(key).and_then(super::super::json::vector);
+    let Some((start, end)) = end("start").zip(end("end")) else {
+        return unknown(of, "an end of the edge it names is not stated");
+    };
+    let middle = geometry::along(start, geometry::along(end, start, -1.0), 0.5);
+    json!({"of": of, "known": "described",
+        "reason": "the file gives its two ends and no stored shape to find it on",
+        "edge": {"curve": {"kind": "line", "start": start, "end": end},
+            "start": start, "end": end, "middle": middle}})
+}
+
 /// The edges of a selection that takes the edges of faces, as the projection finds them.
 fn face_rule_edges(source: &Source<'_>, step: &str, selection: &Value) -> Vec<Value> {
     let found = ops::blend_edges(selection, step, &source.plan.whole_inputs(step));
@@ -257,7 +269,7 @@ fn face_row(
 
 /// A point inside a flat face: the middle of the widest stretch of the face on one of a few
 /// straight cuts across it. `None` when an edge cannot be followed.
-fn inside_flat(surface: &Value, edges: &[&Value]) -> Option<P3> {
+pub(super) fn inside_flat(surface: &Value, edges: &[&Value]) -> Option<P3> {
     let origin = field3(surface, "origin")?;
     let normal = field3(surface, "normal")?;
     let [nx, ny, nz] = normal.map(f64::abs);
@@ -340,6 +352,13 @@ fn inside_flat(surface: &Value, edges: &[&Value]) -> Option<P3> {
 pub(super) fn of_row(source: &Source<'_>, step: &str, selection: &Value, of: &str) -> Vec<Value> {
     let value = payload(selection);
     match kind(selection) {
+        // Straight edges the file gives by their two ends, with no stored shape to find them on.
+        Some("stored_edges") => value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|edge| straight(edge, of))
+            .collect(),
         Some("historical") => {
             let state = text(value, "state");
             let Some(state) = source

@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+pub mod job;
+
 /// The version of this build as the apps show and compare it. The one place every program
 /// takes it from: the package version, or `X.Y.Z-rc.N` when the release workflow sets
 /// `DUTCHMAN_PRERELEASE=rc.N` for a release candidate, or a nightly's own version when the

@@ -93,7 +93,7 @@ pub fn stamp_unchanged(record: &Value, meta: &std::fs::Metadata) -> bool {
 
 /// The source as it is before converting, unless no record will be written.
 pub(crate) fn snapshot(input: &Path, options: &ConvertOptions) -> Option<Source> {
-    (!options.no_link_record).then(|| Source::read(input))
+    options.writes_link_record().then(|| Source::read(input))
 }
 
 /// Writes the record of a successful conversion beside its output and names it in `report`
@@ -107,7 +107,7 @@ pub(crate) fn write_for_report(
     source: Option<&Source>,
     report: &mut Value,
 ) {
-    if options.no_link_record
+    if !options.writes_link_record()
         || report.get("ok").and_then(Value::as_bool) != Some(true)
         || !output.is_file()
     {
@@ -473,6 +473,22 @@ mod tests {
         assert_eq!(rel("/work/out", "/work/out/a.f3d").unwrap(), "a.f3d");
         assert_eq!(rel("/work/out", "/other/a.f3d"), None);
         assert_eq!(rel("/work/out", "/work/out/x/../a.f3d").unwrap(), "a.f3d");
+    }
+
+    #[test]
+    fn a_design_a_community_module_read_gets_no_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let (input, output) = (dir.path().join("a.boxes"), dir.path().join("a.sc"));
+        std::fs::write(&input, "boxes").unwrap();
+        std::fs::write(&output, "design").unwrap();
+        let mut options = ConvertOptions::default();
+        assert!(options.writes_link_record());
+        options.with_module = Some("boxes".to_owned());
+        assert!(snapshot(&input, &options).is_none());
+        let mut report = json!({"ok": true});
+        write_for_report(&input, &output, &options, None, &mut report);
+        assert_eq!(report, json!({"ok": true}));
+        assert!(!path_for(&output).exists());
     }
 
     #[test]

@@ -117,6 +117,7 @@ mod tests {
             left_out: vec![],
             held: vec![],
             joint_notes: vec![],
+            recorded_joints: Vec::new(),
             stored_placements: vec![],
         });
         let report = placements(&model, true);
@@ -169,6 +170,7 @@ mod tests {
             left_out: vec![],
             held: vec![],
             joint_notes: vec![],
+            recorded_joints: Vec::new(),
             stored_placements: vec![],
         });
         assert_eq!(

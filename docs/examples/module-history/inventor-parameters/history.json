@@ -3,7 +3,16 @@
     {
       "id": "inventor:brep:entity#1",
       "kind": "solid",
-      "name": "Solid1"
+      "name": "Solid1",
+      "shape_items": {
+        "items": [
+          {
+            "entity": "#175",
+            "type": "MANIFOLD_SOLID_BREP"
+          }
+        ],
+        "state": "found"
+      }
     }
   ],
   "notes": [
