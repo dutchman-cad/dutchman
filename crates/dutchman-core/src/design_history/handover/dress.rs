@@ -3,7 +3,8 @@
 //! A wall and a changing radius extend steps that a reader already knows. A field added to
 //! `extrude`, `revolve`, or `fillet` would be ignored by a reader written for the plain step, and
 //! it would build the wrong shape. So each has a kind of its own (`thin_extrude`, `thin_revolve`,
-//! `variable_fillet`), which such a reader takes as `unread`.
+//! `variable_fillet`), which such a reader takes as `unread`. A draft that isn't one set tilted by
+//! one angle about a flat face is `draft_sets` for the same reason.
 
 use std::borrow::Cow;
 
@@ -11,8 +12,8 @@ use serde_json::{json, Value};
 
 use super::super::json::{kind, payload, rows, text};
 use super::super::{ops, parameters, sketch::Sketches};
-use super::geometry::{self, field3, number, P3};
-use super::{picks, steps, Source};
+use super::geometry::{self, field3, number, point2, P2, P3};
+use super::{faces, loft, picks, steps, Source};
 
 /// The most stations a changing radius is read from.
 const STATIONS: usize = 256;
@@ -75,21 +76,127 @@ fn walled(source: &Source<'_>, name: &str, mut step: Value, raw: &Value) -> Resu
     let curves = step
         .pointer("/profile/curves")
         .and_then(Value::as_array)
-        .map(Vec::len);
-    let wall = wall(source, body, curves)?;
+        .map(Vec::as_slice);
+    let in_order = curves.is_some_and(|curves| runs_in_order(source, curves));
+    let curves = curves.map(<[Value]>::len);
+    let start = body
+        .get("start")
+        .filter(|start| name == "thin_extrude" && ops::stated(start));
+    let Some(start) = start else {
+        let wall = wall(source, body, curves, in_order)?;
+        let fields = step.as_object_mut().ok_or("its step is not readable")?;
+        fields.insert("kind".into(), json!(name));
+        fields.insert("wall".into(), wall);
+        return Ok(step);
+    };
+    // The design states one wall from where the extrusion starts to the end of its span, and
+    // another to the start of its span (cadmpeg's `ThinWall`). Those are `first` and `second`
+    // here, when the two run apart.
+    let runs = |key: &str| {
+        step.get(key).is_some_and(|end| {
+            end.pointer("/distance/value")
+                .and_then(Value::as_f64)
+                .is_none_or(|distance| distance > 0.0)
+        })
+    };
+    if step.get("symmetric").is_some() || !runs("first") || !runs("second") {
+        return Err(
+            "it states a second wall for the side before its start, but does not run to both \
+            sides from there"
+                .to_owned(),
+        );
+    }
+    let alone = |thickness: Option<&Value>| {
+        let mut body = body.clone();
+        if let Some(fields) = body.as_object_mut() {
+            fields.remove("start");
+            fields.insert(
+                "thickness".into(),
+                thickness.cloned().unwrap_or(Value::Null),
+            );
+        }
+        wall(source, &body, curves, in_order)
+    };
+    let walls = json!({"first": alone(body.get("thickness"))?, "second": alone(Some(start))?});
     let fields = step.as_object_mut().ok_or("its step is not readable")?;
-    fields.insert("kind".into(), json!(name));
-    fields.insert("wall".into(), wall);
+    fields.insert("kind".into(), json!("thin_extrude_two_walls"));
+    fields.insert("walls".into(), walls);
     Ok(step)
 }
 
+/// Whether the picked curves, in the order they are listed, make one open chain that sets out along
+/// the first curve's own direction. The design counts left and right along that walk (section 6 of
+/// cadmpeg's cadir-v11 document, "traversed in pick order starting along the first curve's
+/// direction").
+fn runs_in_order(source: &Source<'_>, curves: &[Value]) -> bool {
+    open_walk(source, curves, false)
+}
+
+/// Whether the curves make one open chain in the order they are listed. With `either_way`, the
+/// first one may be walked against its own direction.
+pub(super) fn open_walk(source: &Source<'_>, curves: &[Value], either_way: bool) -> bool {
+    let ends = |curve: &Value| -> Option<[P2; 2]> {
+        let shape = source.curves.get(curve.as_str()?)?.get("geometry")?;
+        match kind(shape)? {
+            "line" => Some([point2(shape.get("start")?)?, point2(shape.get("end")?)?]),
+            "arc" => {
+                let [u, v] = point2(shape.get("center")?)?;
+                let radius = number(shape, "radius")?;
+                let at = |angle: f64| [u + radius * angle.cos(), v + radius * angle.sin()];
+                Some([
+                    at(number(shape, "start_angle")?),
+                    at(number(shape, "end_angle")?),
+                ])
+            }
+            _ => None,
+        }
+    };
+    let meet = |[x, y]: P2, [u, v]: P2| (x - u).hypot(y - v) <= 1e-6;
+    let Some((first, rest)) = curves.split_first() else {
+        return false;
+    };
+    let Some([start, end]) = ends(first) else {
+        return false;
+    };
+    let walk = |start: P2, mut at: P2| {
+        if meet(start, at) {
+            return false;
+        }
+        // Every place the walk has been: a chain that comes back to one of them isn't open.
+        let mut been = vec![start];
+        for curve in rest {
+            let Some([from, to]) = ends(curve) else {
+                return false;
+            };
+            let next = match (meet(from, at), meet(to, at)) {
+                (true, false) => to,
+                (false, true) => from,
+                _ => return false,
+            };
+            been.push(at);
+            if been.iter().any(|place| meet(*place, next)) {
+                return false;
+            }
+            at = next;
+        }
+        true
+    };
+    walk(start, end) || (either_way && walk(end, start))
+}
+
 /// The thickness of a wall, where it lies, and how it ends. `curves` is how many curves its
-/// profile has when the profile is a list of single curves.
-fn wall(source: &Source<'_>, body: &Value, curves: Option<usize>) -> Result<Value, String> {
+/// profile has when the profile is a list of single curves, and `in_order` whether they are one
+/// chain in that order.
+fn wall(
+    source: &Source<'_>,
+    body: &Value,
+    curves: Option<usize>,
+    in_order: bool,
+) -> Result<Value, String> {
     if body.get("start").is_some_and(ops::stated) {
         return Err(
-            "its wall is thicker on one side of its start than on the other, which \
-            dutchman.history/1 has no description for yet"
+            "its wall is thicker on one side of its start than on the other, which only an \
+            extrusion can be"
                 .to_owned(),
         );
     }
@@ -103,11 +210,11 @@ fn wall(source: &Source<'_>, body: &Value, curves: Option<usize>) -> Result<Valu
             let side = match value.get("side").and_then(kind) {
                 Some(side @ ("inside" | "outside")) => side,
                 // Left and right need a direction to walk along, which one curve has.
-                Some(side @ ("left" | "right")) if curves == Some(1) => side,
+                Some(side @ ("left" | "right")) if curves == Some(1) || in_order => side,
                 Some("left" | "right") => {
                     return Err(
-                        "its wall lies to the left or right of a profile that is not one curve, \
-                        which dutchman.history/1 has no description for yet"
+                        "its wall lies to the left or right of a profile whose curves are not \
+                        listed as one open chain, so which way to walk along it is not known"
                             .to_owned(),
                     )
                 }
@@ -115,10 +222,15 @@ fn wall(source: &Source<'_>, body: &Value, curves: Option<usize>) -> Result<Valu
             };
             let mut one = json!({"kind": "one_side", "side": side,
                 "thickness": mm(value.get("value"))?});
-            // The design says left and right as seen against the sketch's normal, and not which
-            // way along the profile to walk.
+            // Several curves are walked in the order they are listed. For a single curve this
+            // schema version has always said that the walk is not stated.
             if let (true, Some(fields)) = (matches!(side, "left" | "right"), one.as_object_mut()) {
-                fields.insert("walk".into(), json!("not_stated"));
+                let walk = if curves == Some(1) {
+                    "not_stated"
+                } else {
+                    "as_listed"
+                };
+                fields.insert("walk".into(), json!(walk));
             }
             one
         }
@@ -189,6 +301,236 @@ pub(super) fn draft(
         "angle": source.dimension(angle, "rad", stated)}))
 }
 
+/// The most sets one draft is read with.
+const SETS: usize = 10_000;
+
+/// A draft that the projection has no row for, read from the design: several sets, an angle on
+/// either side of the neutral plane, a pull of its own, or fixed edges in place of the plane.
+pub(super) fn draft_sets(source: &Source<'_>, id: &str, raw: &Value) -> Result<Value, String> {
+    // A set the reader left out would otherwise be missing without a word.
+    faces::whole(source, id)?;
+    let value = payload(raw);
+    if value.get("parting").is_some_and(ops::stated) || value.get("steps").is_some_and(ops::stated)
+    {
+        return Err(
+            "it drafts away from a parting line, and the file does not say completely how the \
+            faces split there"
+                .to_owned(),
+        );
+    }
+    ops::refuse_stated(
+        value,
+        &[
+            "sets",
+            "pull",
+            "neutral",
+            "native_options",
+            "source_settings",
+        ],
+        &[],
+    )?;
+    let pull = super::super::json::vector(faces::resolved(
+        value.get("pull"),
+        "the direction it is pulled in",
+    )?)
+    .and_then(super::repeat::unit)
+    .ok_or("the direction it is pulled in is not usable")?;
+    let neutral = match value.get("neutral").filter(|neutral| !neutral.is_null()) {
+        None => None,
+        Some(neutral) => Some(neutral_plane(source, id, neutral)?),
+    };
+    let sets = value
+        .get("sets")
+        .and_then(Value::as_array)
+        .filter(|sets| !sets.is_empty() && sets.len() <= SETS)
+        .ok_or("the faces it drafts are not stated")?
+        .iter()
+        .map(|set| draft_set(source, id, set, neutral.is_some()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut out = json!({"kind": "draft_sets", "sets": sets, "neutral": neutral, "pull": pull});
+    if let (Some(names), Some(fields)) = (loft::source_options(value), out.as_object_mut()) {
+        fields.insert("source_options".into(), json!(names));
+    }
+    Ok(out)
+}
+
+/// The plane that stays where it is, and the face it was picked as when that is a stored one in
+/// this plane. A plane made at a distance from a face doesn't name the face.
+fn neutral_plane(source: &Source<'_>, id: &str, neutral: &Value) -> Result<Value, String> {
+    let plane = faces::resolved(Some(neutral), "its neutral plane")?;
+    let (through, normal) = field3(plane, "origin")
+        .zip(field3(plane, "normal").and_then(super::repeat::unit))
+        .ok_or("its neutral plane is not usable")?;
+    let mut out = json!({"kind": "plane", "through": through, "normal": normal});
+    let picked = match neutral
+        .get("inputs")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    {
+        Some([input]) if input.get("reference").and_then(kind) == Some("picks") => faces::picked(
+            source,
+            id,
+            input.pointer("/reference/value"),
+            "its neutral face",
+        )
+        .ok(),
+        _ => None,
+    };
+    if let (Some([face]), Some(fields)) = (picked.as_deref(), out.as_object_mut()) {
+        if text(face, "known") == Some("stored") && lies_in(face, through, normal) {
+            fields.insert("faces".into(), json!([face]));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether a stored face is flat and lies in the plane through `through` with the unit `normal`.
+fn lies_in(face: &Value, through: P3, normal: P3) -> bool {
+    let Some(surface) = face
+        .pointer("/face/surface")
+        .filter(|surface| text(surface, "kind") == Some("plane"))
+    else {
+        return false;
+    };
+    field3(surface, "origin")
+        .zip(field3(surface, "normal").and_then(super::repeat::unit))
+        .is_some_and(|(origin, own)| {
+            let tilt = geometry::cross(own, normal);
+            geometry::dot(tilt, tilt).sqrt() <= 1e-9
+                && geometry::dot(geometry::along(origin, through, -1.0), normal).abs() <= 1e-6
+        })
+}
+
+/// One set of a draft: its faces, its angle, and what stays fixed when no plane does.
+fn draft_set(source: &Source<'_>, id: &str, set: &Value, has_plane: bool) -> Result<Value, String> {
+    ops::refuse_stated(set, &["faces", "fixed", "angle"], &[])?;
+    let fixed = set.get("fixed").filter(|fixed| !fixed.is_null());
+    let edges = match fixed {
+        Some(_) if has_plane => {
+            return Err(
+                "it states both a neutral plane and fixed edges, and not which of them its \
+                faces turn about"
+                    .to_owned(),
+            )
+        }
+        None if !has_plane => {
+            return Err("the plane or the edges its faces turn about are not stated".to_owned())
+        }
+        None => None,
+        Some(fixed) => {
+            let (edges, spreads) = picks::blend_edges(source, id, fixed);
+            if spreads {
+                return Err("the edges it keeps fixed are not all listed".to_owned());
+            }
+            // The faces beside an edge that isn't known would turn about nothing.
+            if edges.is_empty() || edges.iter().any(|edge| text(edge, "known") == Some("no")) {
+                return Err("the edges it keeps fixed are not all known".to_owned());
+            }
+            Some(edges)
+        }
+    };
+    let faces = faces::picked(source, id, set.get("faces"), "the faces it drafts")?;
+    let angle = set.get("angle").ok_or("its draft angle is not stated")?;
+    let value = payload(angle);
+    let rad = |angle: Option<&Value>| {
+        source
+            .stated(angle, "rad")
+            .map_err(|why| format!("its draft angle: {why}"))
+    };
+    let angle = match kind(angle) {
+        Some("one") => json!({"kind": "one", "angle": rad(Some(value))?}),
+        // The two sides are the sides of the plane, which fixed edges don't have.
+        Some("two" | "symmetric") if !has_plane => {
+            return Err("it has an angle for either side of a plane it does not state".to_owned())
+        }
+        Some("two") => json!({"kind": "two_sides", "toward_pull": rad(value.get("first"))?,
+            "against_pull": rad(value.get("second"))?}),
+        Some("symmetric") => json!({"kind": "both_sides", "angle": rad(Some(value))?}),
+        Some("variable") => match (fixed, &edges) {
+            (Some(fixed), Some(edges)) => {
+                changing_angle(source, id, (fixed, edges.as_slice()), angle)?
+            }
+            _ => return Err("its draft angle changes along edges that are not stated".to_owned()),
+        },
+        _ => return Err("its draft angle is stated in a form that is not known".to_owned()),
+    };
+    let mut out = json!({"faces": faces, "angle": angle});
+    if let (Some(edges), Some(fields)) = (edges, out.as_object_mut()) {
+        fields.insert("fixed_edges".into(), json!(edges));
+    }
+    Ok(out)
+}
+
+/// An angle that changes along the fixed edges. They are a set, without an order, so a position
+/// along all of them needs a stated start vertex at a free end of their chain.
+fn changing_angle(
+    source: &Source<'_>,
+    id: &str,
+    (fixed, edges): (&Value, &[Value]),
+    angle: &Value,
+) -> Result<Value, String> {
+    let mut out = stations(source, id, Some(fixed), angle, ("angle", "rad")).map_err(|why| {
+        why.replace("a radius", "an angle")
+            .replace("radius", "angle")
+    })?;
+    let along_chain = rows(&out, "stations")
+        .any(|station| station.pointer("/at/along").and_then(Value::as_str) == Some("chain"));
+    if !along_chain {
+        // Every station names its edge, so there is no chain to start.
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert("start".into(), Value::Null);
+        }
+        return Ok(out);
+    }
+    let start = payload(angle)
+        .get("chain_start")
+        .filter(|start| !start.is_null())
+        .and(out.get("start"))
+        .and_then(|start| field3(start, "at"))
+        .ok_or("where its changing angle starts along the fixed edges is not stated")?;
+    open_chain(edges, start)?;
+    Ok(out)
+}
+
+/// Refuses edges that don't form one open chain with a free end at `start`. A position along all of
+/// them means nothing when they branch, close, or lie apart.
+fn open_chain(edges: &[Value], start: P3) -> Result<(), String> {
+    let mut left: Vec<(P3, P3)> = edges
+        .iter()
+        .map(|edge| {
+            let edge = edge.get("edge")?;
+            field3(edge, "start").zip(field3(edge, "end"))
+        })
+        .collect::<Option<_>>()
+        .ok_or("the ends of the edges its changing angle runs along are not known")?;
+    let meets = |a: P3, b: P3| {
+        let between = geometry::along(a, b, -1.0);
+        geometry::dot(between, between).sqrt() <= 1e-6
+    };
+    let mut at = start;
+    let mut first = true;
+    while !left.is_empty() {
+        let mut here = left
+            .iter()
+            .enumerate()
+            .filter(|(_, (from, to))| meets(*from, at) || meets(*to, at));
+        let next = here.next().filter(|_| here.next().is_none());
+        let next = next.map(|(place, (from, to))| (place, *from, *to));
+        let Some((place, from, to)) = next.filter(|(_, from, to)| !meets(*from, *to)) else {
+            return Err(if first {
+                "its changing angle can run either way along the fixed edges from where it starts"
+            } else {
+                "the fixed edges its changing angle runs along are not one open chain"
+            }
+            .to_owned());
+        };
+        at = if meets(from, at) { to } else { from };
+        left.swap_remove(place);
+        first = false;
+    }
+    Ok(())
+}
+
 /// A radius that changes along the edges of one set of a fillet. `edges` is the set's own edge
 /// selection.
 pub(super) fn variable_radius(
@@ -197,6 +539,17 @@ pub(super) fn variable_radius(
     edges: Option<&Value>,
     size: &Value,
 ) -> Result<Value, String> {
+    stations(source, id, edges, size, ("radius", "mm"))
+}
+
+/// A size that changes along edges, station by station. `named` is its field and its unit.
+fn stations(
+    source: &Source<'_>,
+    id: &str,
+    edges: Option<&Value>,
+    size: &Value,
+    named: (&str, &str),
+) -> Result<Value, String> {
     let stations = payload(size);
     let listed: Vec<&Value> = rows(stations, "points").collect();
     if listed.is_empty() || listed.len() > STATIONS {
@@ -204,7 +557,7 @@ pub(super) fn variable_radius(
     }
     let stations_out = listed
         .into_iter()
-        .map(|point| station(source, id, point))
+        .map(|point| station(source, id, point, named))
         .collect::<Result<Vec<_>, _>>()?;
     let between = match stations.get("law").filter(|law| !law.is_null()) {
         None => "not_stated",
@@ -295,8 +648,13 @@ fn stored_ends(
     })
 }
 
-/// One station: where it lies and the radius there.
-fn station(source: &Source<'_>, id: &str, point: &Value) -> Result<Value, String> {
+/// One station: where it lies and the size there.
+fn station(
+    source: &Source<'_>,
+    id: &str,
+    point: &Value,
+    (name, unit): (&str, &str),
+) -> Result<Value, String> {
     let at = point.get("at").ok_or("a radius station has no position")?;
     if kind(at) != Some("parameter") {
         return Err(
@@ -323,7 +681,7 @@ fn station(source: &Source<'_>, id: &str, point: &Value) -> Result<Value, String
         }
         _ => return Err("where a radius station lies is not known".to_owned()),
     };
-    Ok(json!({"at": place, "radius": source.stated(point.get("value"), "mm")?}))
+    Ok(json!({"at": place, (name): source.stated(point.get("value"), unit)?}))
 }
 
 /// A fraction of the chain or of one edge, from 0 to 1.
@@ -399,6 +757,7 @@ mod tests {
         let unmoved = |_: &str, _: &str| true;
         let values = BTreeMap::new();
         let source = Source {
+            space: super::super::Space::default(),
             design: &design,
             plan: &plan,
             unmoved: &unmoved,
@@ -487,6 +846,268 @@ mod tests {
         assert!(drafts(vec![unknown], &row)
             .unwrap_err()
             .contains("neutral face"));
+    }
+
+    // Drafts the projection has no row for.
+
+    fn picks_of(what: &str, ids: &[&str]) -> Value {
+        let pick = |id: &&str| match what {
+            "face" => json!({"target": {"kind": "feature_result", "value": "earlier"},
+                "resolved": [{"kind": "face", "value": id}]}),
+            _ => json!({"target": {"kind": what, "value": id}}),
+        };
+        let picks: Vec<Value> = ids.iter().map(pick).collect();
+        json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": picks}})
+    }
+
+    fn built(resolved: Value) -> Value {
+        json!({"inputs": [], "after": [], "resolved_in": {}, "resolved": resolved})
+    }
+
+    fn base_plane() -> Value {
+        built(json!({"origin": point(0.0, 0.0, 2.0), "normal": point(0.0, 0.0, 1.0)}))
+    }
+
+    /// A step `f` on a shape of the faces `f1` and `f2` and the edges `e1` and `e2`, which meet at
+    /// x = 10.
+    fn sets_of(operation: &Value) -> Result<Value, String> {
+        sets_on(operation, &[("e1", 0.0, 10.0), ("e2", 10.0, 15.0)], false)
+    }
+
+    /// [`sets_of`] with edges along the x axis, each from one position to another, and a step that
+    /// can be marked as partly read.
+    fn sets_on(
+        operation: &Value,
+        lines: &[(&str, f64, f64)],
+        partly: bool,
+    ) -> Result<Value, String> {
+        let raw = json!({"kind": "draft", "value": operation});
+        let edge = |id: &str, from: f64, to: f64| {
+            json!({"edge": id, "start": point(from, 0.0, 0.0), "end": point(to, 0.0, 0.0),
+                "tangent": point(1.0, 0.0, 0.0), "interior": point((from + to) / 2.0, 0.0, 0.0),
+                "curve_kind": "line", "faces": ["f1"],
+                "ends_vertices": {"start": format!("v{from}"), "end": format!("v{to}")}})
+        };
+        let side = json!({"kind": "plane", "origin": point(0.0, 0.0, 0.0),
+            "normal": point(0.0, -1.0, 0.0)});
+        let state = json!({"id": "input", "input_of": "f", "bodies": ["b"],
+            "faces": ["f1", "f2"],
+            "edges": lines.iter().map(|(id, ..)| *id).collect::<Vec<_>>(),
+            "edge_geometry": lines.iter().map(|(id, from, to)| edge(id, *from, *to))
+                .collect::<Vec<_>>(),
+            "face_geometry": [{"face": "f1", "surface": side, "reversed": false},
+                {"face": "f2", "surface": top(), "reversed": false}],
+            "face_owners": [{"face": "f1", "body": "b"}, {"face": "f2", "body": "b"}]});
+        let mut feature = json!({"id": "f", "definition": {"operation": raw}});
+        if partly {
+            feature["unstated"] = json!("members");
+        }
+        let design = json!({});
+        let mut plan = super::super::bare_plan();
+        plan.features
+            .insert("f".to_owned(), Box::leak(Box::new(feature)));
+        plan.input_topologies = vec![state];
+        let unmoved = |_: &str, _: &str| true;
+        let values = BTreeMap::new();
+        let source = Source {
+            space: super::super::Space::default(),
+            design: &design,
+            plan: &plan,
+            unmoved: &unmoved,
+            sketches: BTreeMap::new(),
+            curves: BTreeMap::new(),
+            values: &values,
+        };
+        draft_sets(&source, "f", &raw)
+    }
+
+    fn two_sets() -> Value {
+        json!({"sets": [
+                {"faces": picks_of("face", &["f1"]), "angle": {"kind": "two",
+                    "value": {"first": literal(0.1), "second": literal(0.2)}}},
+                {"faces": picks_of("face", &["f2"]), "angle": {"kind": "symmetric",
+                    "value": literal(0.3)}}],
+            "neutral": base_plane(), "pull": built(point(0.0, 3.0, 4.0)),
+            "native_options": {}, "source_settings": {}})
+    }
+
+    #[test]
+    fn a_draft_of_several_sets_says_each_sets_faces_and_angles_and_its_own_pull() {
+        let step = sets_of(&two_sets()).unwrap();
+        assert_eq!(step["kind"], "draft_sets");
+        assert_eq!(step["pull"], json!([0.0, 0.6, 0.8]));
+        assert_eq!(
+            step["neutral"],
+            json!({"kind": "plane", "through": [0.0, 0.0, 2.0], "normal": [0.0, 0.0, 1.0]})
+        );
+        assert_eq!(step["sets"][0]["faces"][0]["id"], "f1");
+        assert_eq!(
+            step["sets"][0]["angle"],
+            json!({"kind": "two_sides", "toward_pull": {"value": 0.1, "unit": "rad"},
+                "against_pull": {"value": 0.2, "unit": "rad"}})
+        );
+        assert_eq!(step["sets"][1]["faces"][0]["id"], "f2");
+        assert_eq!(
+            step["sets"][1]["angle"],
+            json!({"kind": "both_sides", "angle": {"value": 0.3, "unit": "rad"}})
+        );
+        assert!(step["sets"][0].get("fixed_edges").is_none());
+    }
+
+    fn about_edges(edges: &[&str], angle: Value) -> Value {
+        json!({"sets": [{"faces": picks_of("face", &["f1"]), "fixed": picks_of("edge", edges),
+                "angle": angle}],
+            "pull": built(point(0.0, 0.0, 1.0)), "native_options": {}, "source_settings": {}})
+    }
+
+    #[test]
+    fn a_draft_about_fixed_edges_names_them() {
+        let one = json!({"kind": "one", "value": literal(-0.05)});
+        let step = sets_of(&about_edges(&["e1"], one)).unwrap();
+        assert_eq!(step["neutral"], Value::Null);
+        assert_eq!(step["sets"][0]["fixed_edges"][0]["id"], "e1");
+        assert_eq!(
+            step["sets"][0]["angle"],
+            json!({"kind": "one", "angle": {"value": -0.05, "unit": "rad"}})
+        );
+    }
+
+    #[test]
+    fn an_angle_that_changes_along_fixed_edges_needs_a_free_end_to_start_at() {
+        let station = |fraction: f64, angle: f64| {
+            json!({"at": {"kind": "parameter", "value": {"along": {"kind": "chain"},
+                "fraction": literal(fraction)}}, "value": literal(angle)})
+        };
+        let mut angle = json!({"kind": "variable", "value": {
+            "points": [station(0.0, 0.1), station(1.0, 0.2)], "law": {"kind": "linear"}}});
+        let both = ["e1", "e2"];
+        assert!(sets_of(&about_edges(&both, angle.clone()))
+            .unwrap_err()
+            .contains("where its changing angle starts"));
+        let mut start_at = |vertex: &str| {
+            angle["value"]["chain_start"] = picks_of("vertex", &[vertex]);
+            sets_of(&about_edges(&both, angle.clone()))
+        };
+        assert!(start_at("v10").unwrap_err().contains("either way"));
+        let step = start_at("v15").unwrap();
+        let angle = &step["sets"][0]["angle"];
+        assert_eq!(angle["kind"], "variable");
+        assert_eq!(angle["between"], "linear");
+        assert_eq!(
+            angle["start"],
+            json!({"kind": "vertex", "at": [15.0, 0.0, 0.0]})
+        );
+        assert_eq!(
+            angle["stations"][1],
+            json!({"at": {"along": "chain", "fraction": 1.0},
+                "angle": {"value": 0.2, "unit": "rad"}})
+        );
+    }
+
+    #[test]
+    fn a_changing_angle_needs_one_open_chain_of_edges() {
+        let along = |edges: &[&str], lines: &[(&str, f64, f64)]| {
+            let angle = json!({"kind": "variable", "value": {
+                "points": [{"at": {"kind": "parameter", "value": {"along": {"kind": "chain"},
+                    "fraction": literal(0.0)}}, "value": literal(0.1)}],
+                "chain_start": picks_of("vertex", &["v0"])}});
+            sets_on(&about_edges(edges, angle), lines, false)
+        };
+        let three = ["e1", "e2", "e3"];
+        let chain = [("e1", 0.0, 10.0), ("e3", 15.0, 20.0), ("e2", 10.0, 15.0)];
+        let step = along(&three, &chain).unwrap();
+        assert_eq!(
+            step["sets"][0]["angle"]["start"],
+            json!({"kind": "vertex", "at": [0.0, 0.0, 0.0]})
+        );
+        // Two edges leave the end of the first one, and one that lies apart from the others.
+        for last in [("e3", 10.0, 20.0), ("e3", 30.0, 40.0)] {
+            let lines = [("e1", 0.0, 10.0), ("e2", 10.0, 15.0), last];
+            assert!(along(&three, &lines)
+                .unwrap_err()
+                .contains("not one open chain"));
+        }
+        let station = json!({"at": {"kind": "point", "value": {}}, "value": literal(0.1)});
+        let angle = json!({"kind": "variable", "value": {"points": [station]}});
+        assert!(sets_of(&about_edges(&["e1"], angle))
+            .unwrap_err()
+            .contains("an angle station"));
+    }
+
+    #[test]
+    fn a_draft_about_edges_that_are_partly_known_is_refused() {
+        let one = || json!({"kind": "one", "value": literal(0.1)});
+        for edges in [&["e1", "gone"][..], &["gone"]] {
+            assert!(sets_of(&about_edges(edges, one()))
+                .unwrap_err()
+                .contains("not all known"));
+        }
+        let lines = [("e1", 0.0, 10.0)];
+        assert!(sets_on(&about_edges(&["e1"], one()), &lines, false).is_ok());
+        assert!(sets_on(&about_edges(&["e1"], one()), &lines, true)
+            .unwrap_err()
+            .contains("more about this step"));
+    }
+
+    #[test]
+    fn a_neutral_plane_names_its_face_only_when_the_face_lies_in_it() {
+        let named = |height: f64, tilt: f64| {
+            let mut operation = two_sets();
+            operation["neutral"] = built(json!({"origin": point(3.0, 0.0, height),
+                "normal": point(0.0, tilt, 1.0)}));
+            operation["neutral"]["inputs"] = json!([{"reference": {"kind": "picks",
+                "value": picks_of("face", &["f2"])}}]);
+            sets_of(&operation).unwrap()["neutral"].clone()
+        };
+        // The face `f2` lies at z = 0.
+        assert_eq!(named(0.0, 0.0)["faces"][0]["id"], "f2");
+        for (height, tilt) in [(2.0, 0.0), (0.0, 0.1)] {
+            let neutral = named(height, tilt);
+            assert_eq!(neutral.get("faces"), None, "{neutral}");
+            assert_eq!(neutral["through"], json!([3.0, 0.0, height]));
+        }
+    }
+
+    #[test]
+    fn a_draft_names_the_settings_the_source_keeps_with_it() {
+        let mut operation = two_sets();
+        operation["native_options"] = json!({"synthetic:side": {"kind": "bool",
+            "value": {"kind": "literal", "value": true}}});
+        let step = sets_of(&operation).unwrap();
+        assert_eq!(step["source_options"], json!(["synthetic:side"]));
+    }
+
+    #[test]
+    fn a_draft_whose_parts_are_not_all_stated_is_refused() {
+        let refused = |change: &dyn Fn(&mut Value)| {
+            let mut operation = two_sets();
+            change(&mut operation);
+            sets_of(&operation).unwrap_err()
+        };
+        assert!(refused(&|v| v["parting"] = picks_of("edge", &["e1"])).contains("parting line"));
+        assert!(refused(&|v| v["steps"] = json!("tapered")).contains("parting line"));
+        assert!(refused(&|v| v["pull"] = built(Value::Null)).contains("pulled in"));
+        assert!(refused(&|v| v["neutral"] = built(Value::Null)).contains("neutral plane"));
+        assert!(refused(&|v| v["neutral"] = Value::Null).contains("not stated"));
+        assert!(refused(&|v| v["sets"] = json!([])).contains("faces"));
+        assert!(
+            refused(&|v| v["sets"][0]["fixed"] = picks_of("edge", &["e1"]))
+                .contains("both a neutral plane and fixed edges")
+        );
+        assert!(refused(&|v| v["sets"][0]["faces"] = Value::Null).contains("faces it drafts"));
+        assert!(
+            refused(&|v| v["sets"][0]["angle"]["value"]["second"] = Value::Null)
+                .contains("draft angle")
+        );
+        assert!(
+            refused(&|v| v["sets"][0]["angle"] = json!({"kind": "native", "value": "x"}))
+                .contains("not known")
+        );
+        // Either side of a plane, with no plane.
+        let symmetric = json!({"kind": "symmetric", "value": literal(0.1)});
+        assert!(sets_of(&about_edges(&["e1"], symmetric))
+            .unwrap_err()
+            .contains("either side"));
     }
 
     // Fillets with a changing radius.
@@ -634,7 +1255,7 @@ mod tests {
     // Walls about a profile.
 
     fn wall_of(body: &Value, curves: Option<usize>) -> Result<Value, String> {
-        with_source(Vec::new(), |source| wall(source, body, curves))
+        with_source(Vec::new(), |source| wall(source, body, curves, false))
     }
 
     #[test]
@@ -762,14 +1383,61 @@ mod tests {
     }
 
     #[test]
-    fn a_wall_beside_several_curves_says_why_it_is_unread() {
-        let step = one_step(thin(
-            extrude(1, Some(blind(5.0)), new_body()),
-            &[0, 1],
-            "left",
-        ));
-        assert_eq!(step["kind"], "unread");
-        assert!(step["reason"].as_str().unwrap().contains("left or right"));
+    fn a_wall_beside_several_curves_walks_them_in_the_order_they_are_listed() {
+        // The square's first two lines meet at its corner (10, 0).
+        let wide = |curves: &[u32]| {
+            one_step(thin(
+                extrude(1, Some(blind(5.0)), new_body()),
+                curves,
+                "left",
+            ))
+        };
+        let step = wide(&[0, 1]);
+        assert_eq!(step["kind"], "thin_extrude", "{step}");
+        assert_eq!(step["profile"]["curves"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            step["wall"]["thickness"],
+            json!({"kind": "one_side", "side": "left", "walk": "as_listed",
+                "thickness": {"value": 1.0, "unit": "mm"}})
+        );
+        // Listed against the first one's direction, apart from each other, and closed.
+        for curves in [&[1, 0][..], &[0, 2], &[0, 1, 2, 3]] {
+            let step = wide(curves);
+            assert_eq!(step["kind"], "unread", "{curves:?}: {step}");
+            assert!(step["reason"].as_str().unwrap().contains("left or right"));
+        }
+    }
+
+    #[test]
+    fn a_wall_thicker_on_one_side_of_its_start_has_a_wall_for_each_side() {
+        let to = |length: f64| json!({"kind": "amount", "value": literal(length)});
+        let both = json!({"kind": "between", "start": to(2.0), "end": to(5.0)});
+        let uneven = |span: Value| {
+            let mut operation = thin(extrude(1, Some(span), new_body()), &[0], "inside");
+            operation["value"]["output"]["body"]["start"] =
+                json!({"kind": "symmetric", "value": literal(3.0)});
+            operation["value"]["output"]["body"]["ends"] = json!({"kind": "merged"});
+            one_step(operation)
+        };
+        let step = uneven(both);
+        assert_eq!(step["kind"], "thin_extrude_two_walls", "{step}");
+        assert!(step.get("wall").is_none());
+        assert_eq!(step["first"]["distance"]["value"], 5.0);
+        assert_eq!(step["second"]["distance"]["value"], 2.0);
+        assert_eq!(
+            step["walls"],
+            json!({
+                "first": {"thickness": {"kind": "one_side", "side": "inside",
+                    "thickness": {"value": 1.0, "unit": "mm"}},
+                    "ends": {"kind": "merged"}, "corners": null},
+                "second": {"thickness": {"kind": "both_sides",
+                    "total": {"value": 3.0, "unit": "mm"}},
+                    "ends": {"kind": "merged"}, "corners": null}})
+        );
+        // One side has no wall of its own when the extrusion goes one way only.
+        let step = uneven(blind(5.0));
+        assert_eq!(step["kind"], "unread", "{step}");
+        assert!(step["reason"].as_str().unwrap().contains("both sides"));
     }
 
     #[test]
@@ -782,6 +1450,7 @@ mod tests {
         let unmoved = |_: &str, _: &str| true;
         let values = BTreeMap::new();
         let source = Source {
+            space: super::super::Space::default(),
             design: &design,
             plan: &plan,
             unmoved: &unmoved,

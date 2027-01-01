@@ -1,5 +1,8 @@
 //! Sheet-metal steps, and the rules they share: a base flange, an edge flange, a contour flange, an
-//! attached plate and its bend, a corner, and a hem.
+//! attached plate and its bend, a corner, and a hem. `again` has the forms the rows refuse,
+//! `lines` the bends along a line, the cuts, and the seams, `partial` the flanges that stop short
+//! of the ends of their edge, `convert` the solids turned into a sheet, and `allowance` the tables
+//! and formulas of a rule.
 //!
 //! The rows come from `design_history/sheet.rs`. It refuses every hem, so a hem is read from the
 //! design, and so are the rules. A step with a size, an edge, or a profile plane
@@ -11,6 +14,12 @@ use super::super::json::{self as wire, kind, payload, rows, text};
 use super::super::{ops, parameters};
 use super::geometry::{field3, number, point2, P2, P3};
 use super::{dimension, faces, loft, picks, steps, Source, Values};
+
+mod again;
+mod allowance;
+mod convert;
+mod lines;
+mod partial;
 
 /// The most rules handed over.
 const MAX_RULES: usize = 100_000;
@@ -29,13 +38,59 @@ fn complete(row: &Value) -> Result<(), String> {
                 .to_owned(),
         );
     }
-    if row.get("miter_gap").is_some() {
-        return Err(
-            "its walls are mitered at their corners, which dutchman.history/1 has no description for yet"
-                .to_owned(),
-        );
-    }
     Ok(())
+}
+
+/// What a sheet-metal step is called in the design.
+fn sheet_kind(raw: &Value) -> Option<&str> {
+    (kind(raw) == Some("sheet_metal"))
+        .then(|| payload(raw).pointer("/kind/kind"))
+        .flatten()
+        .and_then(Value::as_str)
+}
+
+/// Whether the projection has refused a sheet-metal step that the design may still state.
+pub(super) fn is_refused(row: &Value, raw: &Value) -> bool {
+    kind(row) == Some("native") && sheet_kind(raw).is_some()
+}
+
+/// An existing sheet bent along a line.
+pub(super) fn fold(source: &Source<'_>, row: &Value, raw: &Value) -> Result<Value, String> {
+    lines::fold(source, row, raw)
+}
+
+/// A step the projection has refused: described where only its row can't hold it, and otherwise
+/// left `unread` with the row's own reason.
+pub(super) fn refused(
+    source: &Source<'_>,
+    id: &str,
+    row: &Value,
+    raw: &Value,
+) -> Result<Value, String> {
+    let found = if faces::admitted(source, id).is_err() {
+        None
+    } else {
+        match sheet_kind(raw) {
+            Some("wall") => again::base(source, id, raw)?,
+            Some("contour_flange") => again::contour(source, id, raw)?,
+            Some("bend") if given(raw).get("line").is_some() => {
+                Some(lines::fold(source, row, raw)?)
+            }
+            Some("flange") => partial::again(source, id, raw)?,
+            Some("convert") => Some(convert::convert(source, id, raw)?),
+            Some("rip") => Some(lines::rip(source, id, raw)?),
+            Some("corner_seam") => Some(lines::seam(source, id, raw)?),
+            _ => match lines::why_unread(raw) {
+                Some(why) => return Err(why),
+                None => None,
+            },
+        }
+    };
+    found.ok_or_else(|| {
+        text(row, "projection_reason")
+            .unwrap_or("only the source's own name for it is known")
+            .to_owned()
+    })
 }
 
 /// A size the step must state.
@@ -120,15 +175,37 @@ pub(super) fn rule_rows(design: &Value, values: &Values<'_>) -> Vec<Value> {
         .collect()
 }
 
-fn rule_row(design: &Value, values: &Values<'_>, rule: &Value) -> Option<Value> {
-    // `null` both when the design states none and when its parameter has no value.
-    let amount = |stated: Option<&Value>| -> Option<f64> {
-        let stated = stated.filter(|stated| !stated.is_null())?;
-        match parameters::bound(design, stated).ok()? {
-            Some(bound) => Some(bound.value),
-            None => wire::number(stated).ok(),
-        }
+/// The number of a dimension: `None` both when the design states none and when its parameter has
+/// no value.
+fn amount(design: &Value, stated: Option<&Value>) -> Option<f64> {
+    let stated = stated.filter(|stated| !stated.is_null())?;
+    match parameters::bound(design, stated).ok()? {
+        Some(bound) => Some(bound.value),
+        None => wire::number(stated).ok(),
+    }
+}
+
+/// The cut beside a bend.
+fn relief_row(design: &Value, values: &Values<'_>, relief: &Value) -> Value {
+    let size = |key: &str| {
+        let stated = relief.get(key);
+        amount(design, stated).map(|value| dimension(values, value, "mm", stated))
     };
+    let shape = relief.get("shape").filter(|v| !v.is_null());
+    json!({
+        "shape": match shape.map(kind) {
+            None => "not_stated",
+            Some(Some("obround")) => "obround",
+            Some(_) => "not_described",
+        },
+        "width": size("width"),
+        "width_in_thicknesses": amount(design, relief.get("width_ratio")),
+        "depth": size("depth"),
+    })
+}
+
+fn rule_row(design: &Value, values: &Values<'_>, rule: &Value) -> Option<Value> {
+    let amount = |stated: Option<&Value>| amount(design, stated);
     let size =
         |stated: Option<&Value>| amount(stated).map(|value| dimension(values, value, "mm", stated));
     let bend = rule.get("bend").unwrap_or(&Value::Null);
@@ -143,19 +220,10 @@ fn rule_row(design: &Value, values: &Values<'_>, rule: &Value) -> Option<Value> 
         Some(Some("k_factor")) => "k_factor",
         Some(_) => "not_described",
     };
-    let relief = bend.get("relief").filter(|v| !v.is_null()).map(|relief| {
-        let shape = relief.get("shape").filter(|v| !v.is_null());
-        json!({
-            "shape": match shape.map(kind) {
-                None => "not_stated",
-                Some(Some("obround")) => "obround",
-                Some(_) => "not_described",
-            },
-            "width": size(relief.get("width")),
-            "width_in_thicknesses": amount(relief.get("width_ratio")),
-            "depth": size(relief.get("depth")),
-        })
-    });
+    let relief = bend
+        .get("relief")
+        .filter(|v| !v.is_null())
+        .map(|relief| relief_row(design, values, relief));
     let mut out = Map::new();
     out.insert("id".into(), json!(text(rule, "id")?));
     if let Some(name) = text(rule, "name") {
@@ -174,6 +242,10 @@ fn rule_row(design: &Value, values: &Values<'_>, rule: &Value) -> Option<Value> 
             .filter(|_| by == "k_factor")
             .and_then(|k| amount(Some(payload(k))))),
     );
+    // The word stays what it was, so a reader that knows no more than it still stops there.
+    if let Some(spec) = allowance.and_then(|stated| allowance::spec(design, values, stated)) {
+        out.insert("bend_allowance_spec".into(), spec);
+    }
     out.insert("relief".into(), json!(relief));
     if let Some(names) = loft::source_options(rule) {
         out.insert("source_options".into(), json!(names));
@@ -188,7 +260,11 @@ pub(super) fn base_flange(
     row: &Value,
     raw: &Value,
 ) -> Result<Value, String> {
-    complete(row)?;
+    let later = match complete(row) {
+        Ok(()) => Vec::new(),
+        // A flat sheet has no corner between walls, so what is set for those doesn't change it.
+        Err(_) => again::corner_defaults(source, raw)?,
+    };
     let given = given(raw);
     let selected = row.get("profile").ok_or("its profile is not stated")?;
     let profile = steps::profile(source, id, selected)?;
@@ -201,10 +277,13 @@ pub(super) fn base_flange(
         given.get("thickness"),
         "thickness",
     )?;
-    let out = json!({"kind": "sheet_base", "profile": profile, "normal": normal,
+    let mut out = json!({"kind": "sheet_base", "profile": profile, "normal": normal,
         "thickness": thickness, "side": side(row)?,
         "bend_radius": optional(source, row, "bend_radius", "mm", None),
         "k_factor": number(row, "neutral_factor")});
+    if let Some(fields) = out.as_object_mut().filter(|_| !later.is_empty()) {
+        fields.insert("source_options".into(), json!(later));
+    }
     Ok(with_rule(out, given))
 }
 
@@ -215,7 +294,22 @@ pub(super) fn edge_flange(
     row: &Value,
     raw: &Value,
 ) -> Result<Value, String> {
-    complete(row)?;
+    let spans = |count| partial::of_row(row, given(raw), count);
+    flange(source, id, row, raw, spans)
+}
+
+/// A wall grown from sheet edges, of which it takes the parts that `spans` gives for their number.
+fn flange<'a>(
+    source: &Source<'_>,
+    id: &str,
+    row: &Value,
+    raw: &'a Value,
+    spans: impl FnOnce(usize) -> Result<Option<Vec<partial::Span<'a>>>, String>,
+) -> Result<Value, String> {
+    let cut = again::cut(source, row, raw)?;
+    if cut.is_none() {
+        complete(row)?;
+    }
     let given = given(raw);
     let edges = edges(source, id, row.get("edges"))?;
     let height = row
@@ -232,12 +326,25 @@ pub(super) fn edge_flange(
         Some("inside") => "material_inside",
         Some("outside" | "material_outside") => "material_outside",
         Some("at_edge") => "at_edge",
+        Some("tangent_to_side") => {
+            return Err(
+                "its bend is placed tangent to the end face of the sheet, which \
+                dutchman.history/1 has no description for yet"
+                    .to_owned(),
+            )
+        }
         _ => return Err("where its bend lies against the picked edge is not stated".to_owned()),
     };
-    if row.pointer("/width/kind").and_then(Value::as_str) != Some("full_edge") {
-        return Err("it does not run along the whole edge".to_owned());
+    let short = spans(edges.len())?;
+    if short.is_some() && cut.is_some() {
+        return Err(
+            "its walls are mitered and stop short of their edges, and which ends the miter cuts \
+            is not known"
+                .to_owned(),
+        );
     }
-    let out = json!({"kind": "sheet_edge_flange", "edges": edges,
+    again::thickness_settled(source, id, row, given)?;
+    let mut out = json!({"kind": "sheet_edge_flange", "edges": edges,
         "height": source.dimension(height, "mm", given.pointer("/height/value")),
         "height_from": from,
         "angle": size(source, row, "angle", "rad", given.get("angle"), "angle")?,
@@ -246,6 +353,26 @@ pub(super) fn edge_flange(
         "bend_position": position,
         "thickness": optional(source, row, "thickness", "mm", None),
         "k_factor": number(row, "neutral_factor")});
+    let corners = again::open_corners(&out);
+    match cut {
+        Some(cut) if cut.asked || !corners.is_empty() => {
+            again::miter(source, id, &cut, &mut out)?;
+        }
+        Some(_) => complete(row)?,
+        None if corners.is_empty() => {}
+        None => {
+            // Onshape says how its walls meet, in settings we can't read all of.
+            if let Some(why) = text(row, "corner_refusal") {
+                return Err(why.to_owned());
+            }
+            if let Some(fields) = out.as_object_mut() {
+                fields.insert("corners".into(), json!(corners));
+            }
+        }
+    }
+    if let Some(short) = short {
+        partial::shorten(source, row, given, &short, &mut out)?;
+    }
     Ok(with_rule(out, given))
 }
 
@@ -291,7 +418,24 @@ pub(super) fn contour_flange(
     row: &Value,
     raw: &Value,
 ) -> Result<Value, String> {
-    complete(row)?;
+    contour(source, id, row, raw, &again::Beyond::default())
+}
+
+/// A contour flange with what its row can't hold. The plain form is `sheet_contour_flange`. A
+/// reader of that would build another shape from the rest, so the rest is a kind of its own.
+fn contour(
+    source: &Source<'_>,
+    id: &str,
+    row: &Value,
+    raw: &Value,
+    beyond: &again::Beyond,
+) -> Result<Value, String> {
+    let own_factor = if row.pointer("/construction/edges").is_some() {
+        again::attached_factor(source, row, raw)?
+    } else {
+        complete(row)?;
+        None
+    };
     let given = given(raw);
     let row = row
         .get("construction")
@@ -308,58 +452,90 @@ pub(super) fn contour_flange(
     } else {
         "not_stated"
     };
-    if row.get("edges").is_some() {
-        return Err(
-            "it is attached to edges of the sheet and runs their length, which \
-            dutchman.history/1 has no description for yet"
-                .to_owned(),
-        );
-    }
-    let direction = field3(row, "direction").ok_or("the way it is extruded is not resolved")?;
     let side = match text(row, "side") {
+        Some(_) if beyond.both_sides => "both",
         Some(side @ ("left" | "right")) => side,
         _ => return Err("which side of its profile the thickness lies on is not stated".into()),
     };
-    let mut out = json!({"kind": "sheet_contour_flange", "profile": profile,
-        "normal": normal(source, selected)?, "direction": direction,
-        "thickness": size(source, row, "thickness", "mm", given.pointer("/thickness/value/value"),
-            "thickness")?,
+    let thickness = beyond
+        .thickness
+        .or_else(|| number(row, "thickness"))
+        .ok_or("its thickness is not stated")?;
+    let normal = normal(source, selected)?;
+    let mut run = Map::new();
+    let attached = row.get("edges");
+    if attached.is_some() {
+        run.insert("kind".into(), json!("along_edges"));
+        run.insert("edges".into(), json!(edges(source, id, attached)?));
+    } else {
+        let direction = field3(row, "direction").ok_or("the way it is extruded is not resolved")?;
+        run.insert("direction".into(), json!(direction));
+        let extent = row.get("extent").ok_or("how far it goes is not stated")?;
+        // Which way an offset from an end plane counts is not proven here, so such an end is
+        // refused.
+        steps::ends(
+            source,
+            id,
+            extent,
+            given.get("extent"),
+            None,
+            None,
+            &mut run,
+        )?;
+    }
+    let corners = beyond.corner_radii(source, id, steps::profile_sketch(selected), curves)?;
+    let mut out = json!({"profile": profile, "normal": normal,
+        "thickness": source.dimension(thickness, "mm", again::contour_thickness(given)),
         "side": {"side": side, "walk": walk},
         "bend_radius": size(source, row, "inside_radius", "mm", given.pointer("/bend/radius"),
             "inside bend radius")?,
-        "k_factor": number(row, "neutral_factor")});
-    let extent = row.get("extent").ok_or("how far it goes is not stated")?;
+        "k_factor": own_factor.or_else(|| number(row, "neutral_factor"))});
     let fields = out
         .as_object_mut()
         .ok_or("its construction is not stated")?;
-    // Which way an offset from an end plane counts is not proven here, so such an end is refused.
-    steps::ends(source, id, extent, given.get("extent"), None, None, fields)?;
+    if attached.is_none() && !beyond.both_sides && corners.is_empty() {
+        fields.insert("kind".into(), json!("sheet_contour_flange"));
+        fields.extend(run);
+    } else {
+        run.entry("kind").or_insert_with(|| json!("extruded"));
+        fields.insert("kind".into(), json!("sheet_profile_flange"));
+        fields.insert("run".into(), Value::Object(run));
+        fields.insert("corner_radii".into(), json!(corners));
+        let relief = given
+            .pointer("/bend/relief")
+            .filter(|relief| ops::stated(relief))
+            .map(|relief| again::own_relief(source, relief));
+        fields.insert("relief".into(), json!(relief));
+    }
     Ok(with_rule(out, given))
+}
+
+/// The two ends of a straight or round sketch curve, in the order the curve runs.
+fn curve_ends(source: &Source<'_>, curve: &Value) -> Option<[P2; 2]> {
+    let shape = source.curves.get(curve.as_str()?)?.get("geometry")?;
+    match kind(shape)? {
+        "line" => Some([point2(shape.get("start")?)?, point2(shape.get("end")?)?]),
+        "arc" => {
+            let [u, v] = point2(shape.get("center")?)?;
+            let radius = number(shape, "radius")?;
+            let at = |angle: f64| [u + radius * angle.cos(), v + radius * angle.sin()];
+            Some([
+                at(number(shape, "start_angle")?),
+                at(number(shape, "end_angle")?),
+            ])
+        }
+        _ => None,
+    }
 }
 
 /// Whether the walk along a chain is settled. It starts along the first curve's own direction, so
 /// with more curves that one has to end where the second one is.
 fn walk_settled(source: &Source<'_>, curves: &[Value]) -> bool {
-    let ends = |curve: &Value| -> Option<[P2; 2]> {
-        let shape = source.curves.get(curve.as_str()?)?.get("geometry")?;
-        match kind(shape)? {
-            "line" => Some([point2(shape.get("start")?)?, point2(shape.get("end")?)?]),
-            "arc" => {
-                let [u, v] = point2(shape.get("center")?)?;
-                let radius = number(shape, "radius")?;
-                let at = |angle: f64| [u + radius * angle.cos(), v + radius * angle.sin()];
-                Some([
-                    at(number(shape, "start_angle")?),
-                    at(number(shape, "end_angle")?),
-                ])
-            }
-            _ => None,
-        }
-    };
     let [first, second, ..] = curves else {
         return true;
     };
-    let Some(([_, [u, v]], next)) = ends(first).zip(ends(second)) else {
+    let Some(([_, [u, v]], next)) = curve_ends(source, first).zip(curve_ends(source, second))
+    else {
         return false;
     };
     next.iter().any(|[x, y]| (x - u).hypot(y - v) <= 1e-6)
@@ -377,8 +553,7 @@ pub(super) fn corner(row: &Value) -> Result<Value, String> {
 
 /// Whether the step is a hem, which the projection has no row for.
 pub(super) fn is_hem(raw: &Value) -> bool {
-    kind(raw) == Some("sheet_metal")
-        && raw.pointer("/value/kind/kind").and_then(Value::as_str) == Some("hem")
+    sheet_kind(raw) == Some("hem")
 }
 
 /// The option that keeps the bend radius of the rule beside a hem. It is not the hem's own radius.
@@ -554,9 +729,9 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
-    const STEP: &str = "step";
+    pub(super) const STEP: &str = "step";
 
-    fn plan(with_edge: bool) -> Plan<'static> {
+    pub(super) fn plan(with_edge: bool) -> Plan<'static> {
         let mut plan = super::super::bare_plan();
         let mut state = json!({"id":"state","input_of":STEP,"edges":["e1"]});
         if with_edge {
@@ -569,10 +744,17 @@ mod tests {
         plan
     }
 
-    fn with_source<T>(plan: &Plan, run: impl FnOnce(&Source<'_>) -> T) -> T {
-        let design = Value::Null;
+    pub(super) fn with_source<T>(plan: &Plan, run: impl FnOnce(&Source<'_>) -> T) -> T {
+        with_design(&Value::Null, plan, run)
+    }
+
+    pub(super) fn with_design<T>(
+        design: &Value,
+        plan: &Plan,
+        run: impl FnOnce(&Source<'_>) -> T,
+    ) -> T {
         let values = BTreeMap::from([("h", 12.0)]);
-        let unmoved = |_: &str, _: &str| false;
+        let unmoved = |_: &str, _: &str| true;
         let sketch = json!({"id":"s1","placement":{"frame":{
             "origin":{"x":0.0,"y":0.0,"z":0.0},"normal":{"x":0.0,"y":0.0,"z":1.0},
             "u_axis":{"x":1.0,"y":0.0,"z":0.0}}}});
@@ -585,7 +767,8 @@ mod tests {
         let b = line([20.0, 0.0], [20.0, 15.0]);
         let c = line([0.0, 0.0], [0.0, 15.0]);
         let source = Source {
-            design: &design,
+            space: super::super::Space::default(),
+            design,
             plan,
             unmoved: &unmoved,
             sketches: BTreeMap::from([("s1", &sketch)]),
@@ -595,11 +778,11 @@ mod tests {
         run(&source)
     }
 
-    fn lit(value: f64) -> Value {
+    pub(super) fn lit(value: f64) -> Value {
         json!({"kind":"literal","value":value})
     }
 
-    fn edges() -> Value {
+    pub(super) fn edges() -> Value {
         json!({"kind":"historical","value":{"state":"state","edges":["e1"]}})
     }
 
@@ -608,13 +791,13 @@ mod tests {
             "thickness":1.5,"side":"reverse","bend_radius":2.0,"neutral_factor":0.4})
     }
 
-    fn flange_row() -> Value {
+    pub(super) fn flange_row() -> Value {
         json!({"edges":edges(),"height":{"kind":"distance","value":12.0},"angle":1.5,
             "width":{"kind":"full_edge"},"height_datum":"inner_faces","bend_position":"inside",
             "bend_radius":2.0})
     }
 
-    fn raw(kind: &str, value: Value) -> Value {
+    pub(super) fn raw(kind: &str, value: Value) -> Value {
         json!({"kind":"sheet_metal","value":{"kind":{"kind":kind,"value":value}}})
     }
 
@@ -764,7 +947,7 @@ mod tests {
         .is_err());
     }
 
-    fn contour() -> (Value, Value) {
+    pub(super) fn contour() -> (Value, Value) {
         let row = json!({"construction":{"profile":{"kind":"sketch_entities",
             "value":{"sketch":"s1","entities":["a","b"]}},"direction":{"x":0.0,"y":0.0,"z":-1.0},
             "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":12.0}}},
@@ -840,7 +1023,7 @@ mod tests {
         let mut plan = plan(true);
         plan.features.insert(
             STEP.to_owned(),
-            json!({"id":STEP,"definition":{"operation":&raw}}),
+            Box::leak(Box::new(json!({"id":STEP,"definition":{"operation":&raw}}))),
         );
         with_source(&plan, |s| hem(s, STEP, &raw))
     }
@@ -978,7 +1161,7 @@ mod tests {
     }
 
     #[test]
-    fn an_edge_flange_takes_the_newer_bend_positions_and_refuses_a_miter() {
+    fn an_edge_flange_takes_the_newer_bend_positions_and_refuses_a_miter_of_one_wall() {
         let raw = raw("flange", json!({}));
         for position in ["material_outside", "at_edge"] {
             let mut row = flange_row();
@@ -987,9 +1170,15 @@ mod tests {
             assert_eq!(out["bend_position"], position);
         }
         let mut row = flange_row();
+        row["bend_position"] = json!("tangent_to_side");
+        let why = with_source(&plan(true), |s| edge_flange(s, STEP, &row, &raw)).unwrap_err();
+        assert!(why.contains("tangent to the end face"), "{why}");
+        // One edge alone meets no other wall.
+        let mut row = flange_row();
+        row["angle"] = json!(std::f64::consts::FRAC_PI_2);
         row["miter_gap"] = json!(0.5);
         let why = with_source(&plan(true), |s| edge_flange(s, STEP, &row, &raw)).unwrap_err();
-        assert!(why.contains("mitered"), "{why}");
+        assert!(why.contains("no two of their edges meet"), "{why}");
     }
 
     #[test]

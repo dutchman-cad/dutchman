@@ -809,7 +809,7 @@ fn member_and_local(id: &str) -> (Option<String>, LocalIdentity) {
 /// The parameter row `id` names, in whichever scope of the design holds it: the row of that
 /// exact id, else the one row of the same member and local identity, else the one row that
 /// leaves the member unstated on either side, else the one row of that source name.
-fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
+pub(super) fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
     let all = || super::json::rows(design, "parameters");
     let missing = || format!("dimension parameter {id} is missing");
     let ambiguous = || format!("dimension parameter {id} is ambiguous");
@@ -920,6 +920,30 @@ impl Takes {
         };
         (!fits).then_some(what)
     }
+}
+
+/// The number that `expression` gives in place of the parameter `id`, and its unit when it has one.
+/// Only an expression that names no other parameter is read.
+pub(super) fn in_place_of(
+    design: &Value,
+    id: &str,
+    expression: &Value,
+) -> Result<(f64, Option<&'static str>), String> {
+    let row = find(design, id)?;
+    let (value, declared) = resolve::constant(row, expression).ok_or_else(|| {
+        let name = text(row, "name").unwrap_or(id);
+        format!("the value it gives the parameter {name} is not a plain number")
+    })?;
+    let unit = if Takes::Length.refuses(&declared).is_none() {
+        Some("mm")
+    } else if Takes::Angle.refuses(&declared).is_none() {
+        Some("rad")
+    } else if Takes::Plain.refuses(&declared).is_none() {
+        None
+    } else {
+        return Err("a size it changes is not a length, an angle, or a plain number".to_owned());
+    };
+    Ok((value, unit))
 }
 
 /// Resolves the dimensions of one feature at a time and remembers which parameters they

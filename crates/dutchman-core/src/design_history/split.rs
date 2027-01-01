@@ -261,7 +261,7 @@ fn holds(state: &Value, id: &str, what: &str) -> bool {
 }
 
 /// The body a face of the stored state belongs to.
-fn owner<'a>(state: &'a Value, face: &str) -> Option<&'a str> {
+pub(super) fn owner<'a>(state: &'a Value, face: &str) -> Option<&'a str> {
     state
         .get("face_owners")?
         .as_array()?

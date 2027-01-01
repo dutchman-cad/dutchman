@@ -7343,6 +7343,146 @@ fn sweep_along_a_3d_sketch(output: Value) -> CadIr {
     crate::ir_wire::from_value(wire).unwrap()
 }
 
+/// The operation of the step `last` in the handed over history of a design with a 3D sketch.
+/// Feature 1 is a block, feature 2 the 3D sketch of a square of side 10 in the plane at a height of
+/// 5, and feature 3 the step.
+fn beside_a_3d_square(last: Value) -> (Value, Value) {
+    let spatial = "test:design:spatial-sketch#1";
+    let ir = design_only(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
+            feature(
+                2,
+                "Outline",
+                json!({"kind": "spatial_sketch", "value": spatial}),
+            ),
+            feature(3, "Last", native("test:placeholder")),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["features"][2]["definition"]["operation"] = last;
+    wire["design"]["spatial_sketches"] = json!([{"id": spatial, "owner": feature_id(2),
+        "solve": {"status": "current"}, "native_options": {}, "source_settings": {}}]);
+    let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+    let sides = [
+        ([0.0, 0.0, 5.0], [1.0, 0.0, 0.0]),
+        ([10.0, 0.0, 5.0], [0.0, 1.0, 0.0]),
+        ([10.0, 10.0, 5.0], [-1.0, 0.0, 0.0]),
+        ([0.0, 10.0, 5.0], [0.0, -1.0, 0.0]),
+    ];
+    wire["design"]["spatial_sketch_entities"] = json!(sides
+        .iter()
+        .enumerate()
+        .map(
+            |(at, (origin, direction))| json!({"id": spatial_line(at + 1), "sketch": spatial,
+            "construction": false, "roles": [], "native_options": {}, "source_settings": {},
+            "definition": {"kind": "free", "value": {"kind": "bounded", "value": {
+                "carrier": {"kind": "line", "origin": xyz(*origin), "direction": xyz(*direction)},
+                "range": [0.0, 10.0]}}}})
+        )
+        .collect::<Vec<_>>());
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    let history = super::handover::history(&ir, "test", "test", &Report::default());
+    let step = history["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["id"] == feature_id(3))
+        .unwrap();
+    (step["operation"].clone(), history["sketches_3d"].clone())
+}
+
+fn spatial_line(n: usize) -> String {
+    format!("test:design:spatial-sketch-entity#{n}")
+}
+
+/// Whole picks of curves of the 3D sketch.
+fn spatial_picks(lines: &[usize]) -> Value {
+    let picks: Vec<Value> = lines
+        .iter()
+        .map(|n| json!({"target": {"kind": "spatial_sketch_entity", "value": spatial_line(*n)}}))
+        .collect();
+    json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": picks}})
+}
+
+#[test]
+fn a_pattern_along_a_3d_sketch_is_handed_over_with_its_curves() {
+    let along = |lines: &[usize]| {
+        beside_a_3d_square(json!({"kind": "pattern", "value": {
+            "seeds": {"kind": "features", "features": {"at": {"kind": "input"},
+                "picks": {"kind": "named", "value": [
+                    {"target": {"kind": "feature_result", "value": feature_id(1)}}]}}},
+            "layout": {"kind": "path", "value": {"path": spatial_picks(lines),
+                "run": {"spacing": {"kind": "pitch", "value":
+                    {"count": lit(json!(3)), "pitch": lit(json!(4.0))}}, "increments": []}}},
+            "instances": {"kind": "implicit", "value": []},
+            "native_options": {}, "source_settings": {}}}))
+    };
+    let (step, sketches) = along(&[1, 2]);
+    assert_eq!(step["kind"], "pattern", "{step}");
+    let layout = &step["layout"];
+    // A kind of its own: a reader of the plain `path` looks its sketch up in `sketches`.
+    assert_eq!(layout["kind"], "path_arms");
+    assert_eq!(
+        layout["path"],
+        json!({"kind": "curves_3d", "sketch": sketches[0]["id"],
+            "curves": [spatial_line(1), spatial_line(2)]})
+    );
+    assert_eq!(layout["path_direction"], "as_listed");
+    assert_eq!(layout["arms"][0]["from"], 0);
+    assert_eq!(layout["arms"][0]["to"], 2);
+    let (step, _) = along(&[1]);
+    assert_eq!(step["layout"]["path_direction"], "not_stated");
+}
+
+#[test]
+fn an_extrusion_of_3d_sketch_curves_states_their_plane() {
+    let extruded = |height: f64| {
+        let (step, _) = beside_a_3d_square(json!({"kind": "extrude", "value": {
+            "profile": spatial_picks(&[1, 2, 3, 4]),
+            "direction": {"kind": "profile_normal"},
+            "origin": {"kind": "plane", "value": {"inputs": [], "after": [], "resolved_in": {},
+                "resolved": {"origin": {"x": 1.0, "y": 0.0, "z": height},
+                    "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                    "x_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}},
+            "span": blind(3.0), "output": output(new_body()),
+            "native_options": {}, "source_settings": {}}}));
+        step
+    };
+    let step = extruded(5.0);
+    assert_eq!(step["kind"], "extrude", "{step}");
+    let profile = &step["profile"];
+    assert_eq!(profile["kind"], "curves_3d");
+    assert_eq!(
+        profile["curves"],
+        json!((1..=4).map(spatial_line).collect::<Vec<_>>())
+    );
+    assert_eq!(profile["plane"]["normal"], json!([0.0, 0.0, 1.0]));
+    assert_eq!(step["direction"], json!([0.0, 0.0, 1.0]));
+    assert_eq!(step["start"]["kind"], "plane");
+    assert_eq!(step["first"]["distance"]["value"], 3.0);
+    // Curves beside the stated plane would be moved into it, so the step is unread.
+    let step = extruded(6.0);
+    assert_eq!(step["kind"], "unread");
+    assert!(step["reason"].as_str().unwrap().contains("does not lie in"));
+}
+
+#[test]
+fn a_sweep_along_a_3d_sketch_is_handed_over_with_its_curves() {
+    let ir = sweep_along_a_3d_sketch(output(new_body()));
+    let history = super::handover::history(&ir, "test", "test", &Report::default());
+    let steps = history["steps"].as_array().unwrap();
+    let sweep = &steps.last().unwrap()["operation"];
+    assert_eq!(sweep["kind"], "sweep", "{sweep}");
+    assert_eq!(
+        sweep["path"],
+        json!({"kind": "curves_3d", "sketch": history["sketches_3d"][0]["id"],
+            "curves": [spatial_line(1), spatial_line(2)], "path_direction": "as_listed"})
+    );
+}
+
 #[test]
 fn a_sweep_along_the_lines_of_a_3d_sketch_is_projected() {
     let mut ir = sweep_along_a_3d_sketch(output(new_body()));

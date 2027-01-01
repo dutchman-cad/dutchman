@@ -25,6 +25,21 @@ pub(super) fn admitted(source: &Source<'_>, id: &str) -> Result<(), String> {
     }
 }
 
+/// [`admitted`], and refuses a step whose feature the reader marks as incomplete as well: an
+/// operand that is missing there is unread, and not one the source leaves out.
+pub(super) fn whole(source: &Source<'_>, id: &str) -> Result<(), String> {
+    admitted(source, id)?;
+    let incomplete = source
+        .plan
+        .features
+        .get(id)
+        .is_some_and(|feature| feature.get("unstated").is_some_and(ops::stated));
+    if incomplete {
+        return Err("the file states more about this step than is read".to_owned());
+    }
+    Ok(())
+}
+
 /// Refuses settings whose meaning isn't established: any of them can change the result.
 pub(super) fn all_read(value: &Value) -> Result<(), String> {
     match value.get("native_options").and_then(Value::as_object) {
@@ -144,7 +159,7 @@ pub(super) fn resolved<'a>(
 }
 
 /// The motions of a transformation, in order. Its composed matrix is only a cache of them.
-fn motions(source: &Source<'_>, stated: Option<&Value>) -> Result<Vec<Value>, String> {
+pub(super) fn motions(source: &Source<'_>, stated: Option<&Value>) -> Result<Vec<Value>, String> {
     let stated = stated.ok_or("its motion is not stated")?;
     ops::refuse_stated(stated, &["steps", "resolved"], &[])?;
     // A stored result has to be what the motions give, or one of the two is misread.
@@ -451,6 +466,7 @@ mod tests {
         let values = BTreeMap::new();
         let unmoved = |_: &str, _: &str| true;
         let source = Source {
+            space: super::super::Space::default(),
             design: &design,
             plan,
             unmoved: &unmoved,
@@ -733,6 +749,7 @@ mod tests {
         let values = BTreeMap::new();
         let unmoved = |_: &str, _: &str| true;
         let source = Source {
+            space: super::super::Space::default(),
             design: &design,
             plan: &plan,
             unmoved: &unmoved,

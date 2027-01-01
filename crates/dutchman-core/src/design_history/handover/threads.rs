@@ -100,21 +100,57 @@ fn started(source: &Source<'_>, id: &str, selection: &Value) -> Vec<Value> {
         .unwrap_or_else(|reason| vec![json!({"of": "face", "known": "no", "reason": reason})])
 }
 
-/// A text or a flag of the design, also when a parameter holds it.
-fn plain<'a>(source: &Source<'a>, stated: &'a Value) -> Option<&'a Value> {
-    literal(stated).or_else(|| {
-        let id = payload(stated)
-            .as_str()
-            .filter(|_| kind(stated) == Some("parameter"))?;
-        rows(source.design, "parameters")
-            .find(|row| text(row, "id") == Some(id))
-            .and_then(|row| row.get("value"))
-            .map(payload)
-    })
+/// A text or a flag of the design, also when a parameter holds it, and whether the design takes
+/// the opposite of it.
+fn held<'a>(source: &Source<'a>, stated: &'a Value) -> Result<(&'a Value, bool), String> {
+    if let Some(value) = literal(stated) {
+        return Ok((value, false));
+    }
+    let opposite = match kind(stated) {
+        Some("parameter") => false,
+        Some("negated") => true,
+        _ => return Err("it is stated in a form we don't know".to_owned()),
+    };
+    let id = payload(stated)
+        .as_str()
+        .ok_or("the parameter it uses has no name")?;
+    let row = super::super::parameters::find(source.design, id).map_err(|why| {
+        if why.ends_with("is missing") {
+            format!("the parameter {id} it uses is not in the file")
+        } else {
+            format!("more than one parameter in the file can be the {id} it uses")
+        }
+    })?;
+    let value = row
+        .get("value")
+        .filter(|value| !value.is_null())
+        .ok_or_else(|| {
+            let name = text(row, "name").unwrap_or(id);
+            format!("the parameter {name} has no resolved value")
+        })?;
+    Ok((payload(value), opposite))
+}
+
+/// The size a thread is named by.
+fn designation<'a>(source: &Source<'a>, stated: &'a Value) -> Result<&'a str, String> {
+    let (value, opposite) = held(source, stated)?;
+    value
+        .as_str()
+        .filter(|_| !opposite)
+        .ok_or_else(|| "the parameter it uses does not hold a text".to_owned())
+}
+
+/// Whether a thread has its real grooves.
+fn modeled(source: &Source<'_>, stated: &Value) -> Result<bool, String> {
+    let (value, opposite) = held(source, stated)?;
+    value
+        .as_bool()
+        .map(|value| value != opposite)
+        .ok_or_else(|| "the parameter it uses does not hold yes or no".to_owned())
 }
 
 /// Everything the design states about a thread. `null` is not stated. What is stated and can't be
-/// read is named in `not_read`.
+/// read is named in `not_read`, with the reason beside it.
 fn described(
     source: &Source<'_>,
     id: &str,
@@ -130,7 +166,7 @@ fn described(
         .or(size_of)
         .unwrap_or(&Value::Null);
     let mut out = Map::new();
-    let mut not_read: Vec<&str> = Vec::new();
+    let mut not_read: Vec<(&str, String)> = Vec::new();
     for (name, key) in [
         ("standard", "standard"),
         ("fastener", "kind"),
@@ -138,74 +174,87 @@ fn described(
     ] {
         out.insert(name.into(), json!(text(standard, key)));
     }
-    let designation = standard
-        .get("size")
-        .and_then(|size| plain(source, size))
-        .and_then(Value::as_str);
-    if designation.is_none() && given(standard, "size") {
-        not_read.push("designation");
-    }
-    out.insert("designation".into(), json!(designation));
+    // What is stated and read, or `null` with the reason kept.
+    let mut read = |key: &'static str, stated: Option<Result<Value, String>>| match stated {
+        None => Value::Null,
+        Some(Ok(value)) => value,
+        Some(Err(reason)) => {
+            not_read.push((key, reason));
+            Value::Null
+        }
+    };
+    let size = standard.get("size").filter(|size| !size.is_null());
+    let size = size.map(|size| designation(source, size).map(Value::from));
+    out.insert("designation".into(), read("designation", size));
     for key in [
         "major_diameter",
         "minor_diameter",
         "pitch_diameter",
         "pitch",
     ] {
-        let size = given(spec, key)
-            .then(|| source.stated(spec.get(key), "mm").ok())
-            .flatten();
-        if size.is_none() && given(spec, key) {
-            not_read.push(key);
-        }
-        out.insert(key.into(), json!(size));
+        let size = given(spec, key).then(|| source.stated(spec.get(key), "mm"));
+        out.insert(key.into(), read(key, size));
     }
-    let hand = text(spec, "hand").filter(|hand| matches!(*hand, "right" | "left"));
-    if hand.is_none() && given(spec, "hand") {
-        not_read.push("hand");
-    }
-    out.insert("hand".into(), json!(hand));
-    let modeled = spec
-        .get("modeled")
-        .and_then(|modeled| plain(source, modeled))
-        .and_then(Value::as_bool);
-    if modeled.is_none() && given(spec, "modeled") {
-        not_read.push("modeled");
-    }
-    out.insert("modeled".into(), json!(modeled));
+    let hand = given(spec, "hand").then(|| {
+        text(spec, "hand")
+            .filter(|hand| matches!(*hand, "right" | "left"))
+            .map(Value::from)
+            .ok_or_else(|| "it is neither right nor left".to_owned())
+    });
+    out.insert("hand".into(), read("hand", hand));
+    let grooves = spec.get("modeled").filter(|modeled| !modeled.is_null());
+    let grooves = grooves.map(|stated| modeled(source, stated).map(Value::from));
+    out.insert("modeled".into(), read("modeled", grooves));
     out.insert("internal".into(), json!(internal));
     let length = match spec.get("length").filter(|v| !v.is_null()) {
         None => json!({"kind": "not_stated"}),
-        Some(stated) => length(source, id, stated).unwrap_or_else(|| {
-            not_read.push("length");
-            json!({"kind": "not_described"})
+        Some(stated) => length(source, id, stated).unwrap_or_else(|reason| {
+            not_read.push(("length", reason));
+            // The source's own words for a length that has no meaning we know.
+            match payload(stated)
+                .as_str()
+                .filter(|_| kind(stated) == Some("native"))
+            {
+                Some(words) => json!({"kind": "not_described", "source_text": words}),
+                None => json!({"kind": "not_described"}),
+            }
         }),
     };
     out.insert("length".into(), length);
     out.insert("starts_at".into(), start.clone());
     if !not_read.is_empty() {
-        out.insert("not_read".into(), json!(not_read));
+        let names: Vec<&str> = not_read.iter().map(|(key, _)| *key).collect();
+        out.insert("not_read".into(), json!(names));
+        let reasons: Map<String, Value> = not_read
+            .into_iter()
+            .map(|(key, reason)| (key.to_owned(), json!(reason)))
+            .collect();
+        out.insert("not_read_reasons".into(), Value::Object(reasons));
     }
     Value::Object(out)
 }
 
-/// How far a thread runs, or `None` for a form that can't be described.
-fn length(source: &Source<'_>, id: &str, stated: &Value) -> Option<Value> {
+/// How far a thread runs, or why that can't be described.
+fn length(source: &Source<'_>, id: &str, stated: &Value) -> Result<Value, String> {
     let value = payload(stated);
-    Some(match kind(stated)? {
-        "full" => json!({"kind": "full"}),
-        "blind" => json!({"kind": "distance", "distance": source.stated(Some(value), "mm").ok()?}),
-        "standard" => json!({"kind": "standard_rule"}),
-        "to_element" => {
+    Ok(match kind(stated) {
+        Some("full") => json!({"kind": "full"}),
+        Some("blind") => {
+            json!({"kind": "distance", "distance": source.stated(Some(value), "mm")?})
+        }
+        Some("standard") => json!({"kind": "standard_rule"}),
+        Some("to_element") => {
             let offset = match value.get("offset").filter(|v| !v.is_null()) {
                 None => Value::Null,
-                Some(offset) => source.stated(Some(offset), "mm").ok()?,
+                Some(offset) => source.stated(Some(offset), "mm")?,
             };
             json!({"kind": "to_faces", "offset": offset,
-                "faces": faces::picked(source, id, value.get("element"), "the faces it runs to")
-                    .ok()?})
+                "faces": faces::picked(source, id, value.get("element"), "the faces it runs to")?})
         }
-        _ => return None,
+        Some("native") => {
+            return Err("the source states it in a way whose meaning we don't know".to_owned())
+        }
+        _ => return Err("it is stated in a form we don't know".to_owned()),
     })
 }
 
@@ -258,10 +307,13 @@ mod tests {
 
     fn with_source<T>(plan: &Plan, run: impl FnOnce(&Source<'_>) -> T) -> T {
         let design = json!({"parameters": [{"id": "size", "name": "Size",
-            "value": {"kind": "text", "value": "M8x1"}}]});
+            "value": {"kind": "text", "value": "M8x1"}},
+            {"id": "smooth", "name": "Smooth", "value": {"kind": "boolean", "value": true}},
+            {"id": "empty", "name": "Empty"}]});
         let values = BTreeMap::new();
         let unmoved = |_: &str, _: &str| true;
         let source = Source {
+            space: super::super::Space::default(),
             design: &design,
             plan,
             unmoved: &unmoved,
@@ -344,8 +396,88 @@ mod tests {
         let spec = &out["thread_spec"];
         assert_eq!(spec["designation"], "M8x1");
         assert_eq!(spec["pitch"], Value::Null);
-        assert_eq!(spec["length"], json!({"kind": "not_described"}));
+        assert_eq!(
+            spec["length"],
+            json!({"kind": "not_described", "source_text": "x"})
+        );
         assert_eq!(spec["not_read"], json!(["pitch", "length"]));
+        let reasons = spec["not_read_reasons"].as_object().unwrap();
+        assert_eq!(reasons.len(), 2);
+        assert!(!reasons["pitch"].as_str().unwrap().is_empty());
+        assert_eq!(
+            reasons["length"],
+            "the source states it in a way whose meaning we don't know"
+        );
+    }
+
+    #[test]
+    fn a_flag_that_takes_the_opposite_of_its_parameter_is_turned_around() {
+        for (form, wanted) in [("parameter", true), ("negated", false)] {
+            let out = run(&thread(
+                "bore",
+                json!({"modeled": {"kind": form, "value": "smooth"}}),
+            ))
+            .unwrap();
+            assert_eq!(out["thread_spec"]["modeled"], wanted, "{form}");
+            assert!(out["thread_spec"].get("not_read").is_none());
+        }
+    }
+
+    #[test]
+    fn each_field_that_cannot_be_read_says_why() {
+        let bound = |id: &str| json!({"kind": "parameter", "value": id});
+        for (spec, field, why) in [
+            (
+                json!({"standard": {"standard": "ISO", "size": bound("gone")}}),
+                "designation",
+                "the parameter gone it uses is not in the file",
+            ),
+            (
+                json!({"standard": {"standard": "ISO", "size": bound("empty")}}),
+                "designation",
+                "the parameter Empty has no resolved value",
+            ),
+            (
+                json!({"standard": {"standard": "ISO", "size": bound("smooth")}}),
+                "designation",
+                "the parameter it uses does not hold a text",
+            ),
+            (
+                json!({"modeled": bound("size")}),
+                "modeled",
+                "the parameter it uses does not hold yes or no",
+            ),
+            (
+                json!({"modeled": {"kind": "other"}}),
+                "modeled",
+                "it is stated in a form we don't know",
+            ),
+            (
+                json!({"modeled": {"kind": "parameter"}}),
+                "modeled",
+                "the parameter it uses has no name",
+            ),
+            (
+                json!({"hand": "both"}),
+                "hand",
+                "it is neither right nor left",
+            ),
+            (
+                json!({"length": {"kind": "other"}}),
+                "length",
+                "it is stated in a form we don't know",
+            ),
+            (
+                json!({"length": {"kind": "to_element", "value": {}}}),
+                "length",
+                "the faces it runs to are not stated",
+            ),
+        ] {
+            let out = run(&thread("bore", spec)).unwrap();
+            let spec = &out["thread_spec"];
+            assert_eq!(spec["not_read"], json!([field]));
+            assert_eq!(spec["not_read_reasons"], json!({ field: why }));
+        }
     }
 
     #[test]

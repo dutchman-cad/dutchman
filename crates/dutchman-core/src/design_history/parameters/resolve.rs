@@ -101,6 +101,29 @@ pub(super) fn resolve_expressions(design: &Value) -> BTreeMap<String, Evaluation
     evaluated
 }
 
+/// The number an expression that names nothing gives for the parameter `row`, and the kind the row
+/// declares.
+pub(super) fn constant(row: &Value, wire: &Value) -> Option<(f64, ValueKind)> {
+    let declared: ValueKind = serde_json::from_value(row.get("kind")?.clone()).ok()?;
+    if kind(wire) != Some("neutral") {
+        return None;
+    }
+    let neutral = payload(wire);
+    if text(neutral, "text")?.len() > MAX_TEXT
+        || !neutral.get("measures")?.as_array()?.is_empty()
+        || !neutral.get("refs")?.as_array()?.is_empty()
+    {
+        return None;
+    }
+    let Expression::Neutral(Neutral(node)) = serde_json::from_value(wire.clone()).ok()? else {
+        return None;
+    };
+    let value = evaluate(&node, &mut |_: &ParameterRef| None).ok()?;
+    let value = serde_json::to_value(kind_value(&declared, value).ok()?).ok()?;
+    let number = payload(&value).as_f64().filter(|value| value.is_finite())?;
+    Some((number, declared))
+}
+
 fn stated(row: &Value) -> Option<&Value> {
     super::stated_value(row).filter(|value| !value.is_null())
 }

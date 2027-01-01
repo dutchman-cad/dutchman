@@ -1742,7 +1742,7 @@ pub(super) fn topology_target(target: &Value, expected: &str) -> bool {
 }
 
 // Resolved topology identifies the operand; the target may name its producer.
-fn selection_kind(pick: &Value) -> Option<&Value> {
+pub(super) fn selection_kind(pick: &Value) -> Option<&Value> {
     match pick.get("resolved") {
         Some(value) => {
             let [entity] = value.as_array()?.as_slice() else {
@@ -2515,12 +2515,12 @@ fn point(value: &Value) -> Result<[f64; 3], String> {
 const MATRIX_TOLERANCE: f64 = 1e-9;
 
 /// The three rows of a stored placement, each its turn and then its translation.
-type Placement = [[f64; 4]; 3];
+pub(super) type Placement = [[f64; 4]; 3];
 
 /// A turn: its axis direction and its angle in radians.
-type Turn = ([f64; 3], f64);
+pub(super) type Turn = ([f64; 3], f64);
 
-fn placement(value: &Value) -> Result<Placement, String> {
+pub(super) fn placement(value: &Value) -> Result<Placement, String> {
     let malformed = "its fixed body transform is not a finite 3 by 4 matrix";
     let rows = value.as_array().filter(|rows| rows.len() == 3);
     let mut out = [[0.0; 4]; 3];
@@ -2537,7 +2537,7 @@ fn placement(value: &Value) -> Result<Placement, String> {
 }
 
 /// The turn about `direction` through `origin` by `angle`, followed by `translation`.
-fn turned(
+pub(super) fn turned(
     origin: [f64; 3],
     direction: [f64; 3],
     angle: f64,
@@ -2579,7 +2579,7 @@ fn turned(
 
 /// Whether two placements put a body in the same place. Lengths grow with the distance from
 /// the origin, so their tolerance does too.
-fn same_placement(a: &Placement, b: &Placement) -> bool {
+pub(super) fn same_placement(a: &Placement, b: &Placement) -> bool {
     a.iter().zip(b).all(|([ax, ay, az, at], [bx, by, bz, bt])| {
         [(ax, bx), (ay, by), (az, bz)]
             .iter()
@@ -2590,7 +2590,7 @@ fn same_placement(a: &Placement, b: &Placement) -> bool {
 
 /// A stored placement as a translation after a turn about an axis through the origin. A
 /// matrix that scales, shears or mirrors is no such motion and is refused.
-fn fixed_motion(matrix: &Placement) -> Result<([f64; 3], Option<Turn>), String> {
+pub(super) fn fixed_motion(matrix: &Placement) -> Result<([f64; 3], Option<Turn>), String> {
     let [[a, b, c, x], [d, e, f, y], [g, h, i, z]] = *matrix;
     let rows = [[a, b, c], [d, e, f], [g, h, i]];
     let mut others = rows.iter();

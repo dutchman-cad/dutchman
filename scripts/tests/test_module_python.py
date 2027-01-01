@@ -85,6 +85,29 @@ class ModulePython(unittest.TestCase):
         self.assertEqual({step["outcome"] for step in reply["steps"]}, {"mapped"})
         self.assertEqual(reply["history"], "kept")
 
+    def test_a_sweep_is_dropped_with_a_reason_whatever_its_path(self):
+        paths = [
+            {"kind": "curves", "sketch": "s", "curves": ["a", "b"], "path_direction": "not_stated",
+             "order": "from_ends", "path_start": "not_stated"},
+            {"kind": "curves_3d", "sketch": "p", "curves": ["a"], "path_direction": "not_stated"},
+            {"kind": "curves_of_sketches", "curves": [{"sketch": "s", "curve": "a"}],
+             "path_direction": "not_stated"},
+            {"kind": "shapes", "shapes": [{"kind": "line", "start": [0, 0, 0], "end": [1, 0, 0]}],
+             "path_direction": "not_stated"},
+        ]
+        history = {"schema": "dutchman.history/1", "state": "read", "steps": [
+            {"id": "s%d" % number, "name": "Pipe", "operation": {"kind": "sweep", "path": path}}
+            for number, path in enumerate(paths)
+        ]}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "part.csv"
+            code, reply = self.run_module("write", str(self.folder(tmp, history)), "--out", str(out))
+            self.assertEqual(code, 0)
+            rows = self.read_rows(out)
+        self.assertEqual({step["outcome"] for step in reply["steps"]}, {"dropped"})
+        self.assertTrue(all("sweep" in step["reason"] for step in reply["steps"]))
+        self.assertEqual({row["sizes"] for row in rows}, {""})
+
     def test_a_newer_schema_is_refused_with_a_message(self):
         history = {"schema": "dutchman.history/2", "steps": []}
         with tempfile.TemporaryDirectory() as tmp:

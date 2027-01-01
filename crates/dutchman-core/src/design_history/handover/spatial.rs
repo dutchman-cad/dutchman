@@ -1,17 +1,18 @@
 //! 3D sketches: their curves in space and their constraints, as `sketches_3d`.
 //!
 //! A 3D sketch has no plane, so it is not in `sketches`, and its step is `sketch_3d` instead of
-//! `sketch`. Anything that points to a sketch by id and reads it as a flat one (a profile, a path,
-//! a splitting tool) refuses a 3D sketch here, so it stays `unread` instead of naming an id the
-//! reader can't find in `sketches`.
+//! `sketch`. Anything that points to a sketch by id and reads it as a flat one (a splitting tool, a
+//! section) refuses a 3D sketch here, so it stays `unread` instead of naming an id the reader can't
+//! find in `sketches`. A path, and the profile of an extrusion in a stated plane, have a kind of
+//! their own for it, `curves_3d`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
-use super::super::json::{kind, rows, text};
-use super::geometry::{self, field3, number};
-use super::{Source, Values};
+use super::super::json::{kind, payload, rows, text};
+use super::geometry::{self, field3, number, P3};
+use super::{chain, Source, Values};
 
 /// Whether the design has a 3D sketch of this id.
 pub(super) fn is_3d(source: &Source<'_>, id: &str) -> bool {
@@ -26,6 +27,98 @@ pub(super) fn refuse(source: &Source<'_>, sketch: Option<&str>, what: &str) -> R
         )),
         _ => Ok(()),
     }
+}
+
+/// The shapes of some curves of a 3D sketch, when the document hands every one of them over with its
+/// shape. `what` is what the step uses them as.
+pub(super) fn described(
+    source: &Source<'_>,
+    sketch: &str,
+    curves: &[&str],
+    what: &str,
+) -> Result<Vec<Value>, String> {
+    if curves.is_empty() || !source.space.sketches.contains_key(sketch) {
+        return Err(format!(
+            "its {what} names curves of a 3D sketch that is not handed over"
+        ));
+    }
+    curves
+        .iter()
+        .map(|id| {
+            let row = source
+                .space
+                .curves
+                .get(id)
+                .filter(|row| text(row, "sketch") == Some(sketch))
+                .ok_or_else(|| format!("its {what} names a curve its 3D sketch does not hold"))?;
+            let shape = curve(row.get("geometry").unwrap_or(&Value::Null));
+            match text(&shape, "kind") {
+                Some("unread") | None => Err(format!(
+                    "its {what} uses a curve of a 3D sketch whose shape is not known"
+                )),
+                Some("point") => Err(format!(
+                    "its {what} names a point of a 3D sketch as a curve"
+                )),
+                Some(_) => Ok(shape),
+            }
+        })
+        .collect()
+}
+
+/// The stated plane and curves that an extrusion takes from a 3D sketch. The projection keeps them
+/// as a profile of that sketch and gives its position.
+fn profile_row<'a>(source: &Source<'a>, value: &Value) -> Option<(&'a str, &'a Value)> {
+    let [at] = value.get("profiles")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let at = usize::try_from(at.as_u64()?).ok()?;
+    let (sketch, row) = source
+        .space
+        .sketches
+        .get_key_value(text(value, "sketch")?)?;
+    Some((*sketch, row.get("profiles")?.get(at)?))
+}
+
+/// The curves of a 3D sketch as a profile, in the plane that the source states for it.
+pub(super) fn profile(source: &Source<'_>, value: &Value) -> Result<Value, String> {
+    let (sketch, row) =
+        profile_row(source, value).ok_or("its profile in a 3D sketch is not handed over")?;
+    let plane =
+        geometry::frame(row).ok_or("the plane of its profile in a 3D sketch is not resolved")?;
+    let (origin, normal) = field3(&plane, "origin")
+        .zip(field3(&plane, "normal"))
+        .ok_or("the plane of its profile in a 3D sketch is not resolved")?;
+    let curves = rows(row, "boundary")
+        .map(|edge| text(edge, "entity"))
+        .collect::<Option<Vec<_>>>()
+        .ok_or("its profile names a curve that is not readable")?;
+    for shape in described(source, sketch, &curves, "profile")? {
+        match chain::lies_in(&shape, origin, normal) {
+            Some(true) => {}
+            Some(false) => {
+                return Err(
+                    "a curve of its profile in a 3D sketch does not lie in the plane the file \
+                    states for the profile"
+                        .to_owned(),
+                )
+            }
+            None => {
+                return Err(
+                    "its profile uses a curve of a 3D sketch whose course is not known".to_owned(),
+                )
+            }
+        }
+    }
+    Ok(json!({"kind": "curves_3d", "sketch": sketch, "curves": curves, "plane": plane}))
+}
+
+/// The normal of the plane that the source states for a profile in a 3D sketch.
+pub(super) fn profile_normal(source: &Source<'_>, profile: &Value) -> Option<P3> {
+    if kind(profile) != Some("spatial_sketch_profiles") {
+        return None;
+    }
+    let (_, row) = profile_row(source, payload(profile))?;
+    field3(row, "normal")
 }
 
 /// The step that carries a 3D sketch. `value` is the projected step's payload.
@@ -283,6 +376,7 @@ mod tests {
         let values = BTreeMap::new();
         let unmoved = |_: &str, _: &str| false;
         let source = Source {
+            space: super::super::Space::default(),
             design,
             plan: &plan,
             unmoved: &unmoved,

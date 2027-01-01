@@ -846,7 +846,7 @@ pub(super) fn reverses_a_pick(operation: &Value, feature: &str) -> bool {
 /// Onshape's opposite flag turns the step against the picked reference. A reader can store the
 /// direction of the reference itself or the turned one, so the two are compared: a stored
 /// direction along the reference still has to turn.
-fn turned(
+pub(super) fn turned(
     construction: Option<&Value>,
     stored: [f64; 3],
     feature: &str,
