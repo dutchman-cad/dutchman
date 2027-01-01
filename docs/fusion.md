@@ -724,8 +724,9 @@ do more at a copy's place than Fusion's copy did. Its bodies have to be the ones
 stores right after the pattern: as many, with the same boxes, volumes, centers of mass, and
 numbers of faces. As in the finished check, a very small difference in volume passes. On a body
 with free-form faces from before, such as some chamfers of round edges, the number of planes, of
-cylinders, of cones, of spheres, and of all other faces each has to be the same: the first check
-shows that the copied steps made no free-form face, so a hole too many adds to one of the others.
+cylinders, of cones, and of spheres each has to be the same: the first check shows that the copied
+steps made no free-form face, so a hole too many adds to one of these. Of all other faces, the
+replay may have fewer, since SolidCraft can hold them in fewer pieces, but not more.
 When these numbers differ, the message states both sides. The pattern is not kept when there is
 no SolidCraft to ask, when the replay
 fails (also at an earlier step, such as a fillet whose edges are only found later), when a stored

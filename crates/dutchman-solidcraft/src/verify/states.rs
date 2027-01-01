@@ -263,8 +263,9 @@ const FACES_UNKNOWN: &str =
 /// The number of faces of a body that has free-form ones from before can't be compared, because
 /// SolidCraft and the source may cut those in their own ways. What a repeated step does beyond the
 /// source's copies still shows: its faces are planes, cylinders, cones, and spheres, and the
-/// number of each has to be the same on both sides. The free-form ones are counted apart, and
-/// their number has to be the same too, so that no face of a hole hides among them.
+/// number of each has to be the same on both sides. The free-form ones are counted apart.
+/// SolidCraft may hold them in fewer pieces, but one more than the source has could be a face of
+/// a hole.
 pub(crate) fn shows_copies(
     cli: &(impl SolidCraftEvaluator + ?Sized),
     timeout: Duration,
@@ -308,9 +309,18 @@ pub(crate) fn shows_copies(
     ))
 }
 
-/// Whether both bodies have as many faces of each kind, all of them known.
+/// Whether both bodies have as many planes, cylinders, cones, and spheres, and the replayed one
+/// no more other faces.
 fn same_kinds(want: &MeasuredBody, got: &Replayed) -> bool {
-    want.kinds.is_some() && want.kinds == got.kinds
+    let (Some(want), Some(got)) = (want.kinds, got.kinds) else {
+        return false;
+    };
+    got.others <= want.others
+        && got
+            == FaceKinds {
+                others: got.others,
+                ..want
+            }
 }
 
 /// The bodies of the replay of `design`, when they are the bodies `stored` as [`shows`] compares
@@ -1067,6 +1077,9 @@ mod tests {
         };
         let same = serde_json::json!({"plane": 6, "cylinder": 1, "other": 1, "torus": 1});
         assert_eq!(shown(same.clone(), Some(want)), Ok(()));
+        // SolidCraft can hold the same free-form faces in fewer pieces.
+        let fewer = serde_json::json!({"plane": 6, "cylinder": 1, "other": 1});
+        assert_eq!(shown(fewer, Some(want)), Ok(()));
         let refused = |kinds: Value, want: Option<FaceKinds>, part: &str| {
             let why = shown(kinds, want).unwrap_err();
             assert!(why.contains(part), "{why}");
