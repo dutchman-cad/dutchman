@@ -4159,6 +4159,18 @@
     "source": "cannot monitor graphics startup: {reason}",
     "text": "der Grafikstart lässt sich nicht überwachen: {reason}"
   },
+  "startup.window_failed_title": {
+    "source": "Dutchman Convert can't open its window",
+    "text": "Dutchman Convert kann sein Fenster nicht öffnen"
+  },
+  "startup.window_failed_box": {
+    "source": "Update the graphics driver of this computer and try again. Over a remote desktop, try it on the computer itself.\n\nYou can still convert files in a terminal: dutchman convert FILE\n\nReason: {reason}",
+    "text": "Aktualisiere den Grafiktreiber dieses Computers und versuche es noch einmal. Über eine Fernverbindung versuche es direkt am Computer.\n\nIm Terminal kannst du Dateien weiter umwandeln: dutchman convert DATEI\n\nGrund: {reason}"
+  },
+  "startup.no_window": {
+    "source": "no window opened",
+    "text": "es wurde kein Fenster geöffnet"
+  },
   "startup.window_failed": {
     "source": "cannot run the desktop window: {reason}. {help}",
     "text": "das Desktop-Fenster lässt sich nicht ausführen: {reason}. {help}"

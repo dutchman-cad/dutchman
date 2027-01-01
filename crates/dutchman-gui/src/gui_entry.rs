@@ -208,11 +208,26 @@ fn window_failed(reason: &str) -> String {
     )
 }
 
+/// Says in a message box why no window came. Started from a menu or a shortcut, nobody sees
+/// what the app prints. In a terminal the printed message is enough.
+fn tell(reason: &str) {
+    if cfg!(test) || std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        return;
+    }
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title(say(Text::StartupWindowFailedTitle, &[]))
+        .set_description(say(Text::StartupWindowFailedBox, &[("reason", reason)]))
+        .show();
+}
+
 fn finish(result: eframe::Result) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("dutchman-gui: {}", window_failed(&err.to_string()));
+            let reason = err.to_string();
+            eprintln!("dutchman-gui: {}", window_failed(&reason));
+            tell(&reason);
             ExitCode::FAILURE
         }
     }
