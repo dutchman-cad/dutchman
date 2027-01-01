@@ -1260,6 +1260,54 @@ fn datums_project_to_rows_and_do_not_decline() {
     assert_eq!(frame["u_axis"]["x"], 1.0);
 }
 
+#[test]
+fn a_history_goes_on_past_a_work_axis_with_construction_records() {
+    let option = |kind: &str, value: Value| json!({"kind": kind, "value": lit(value)});
+    let line = json!({"origin": xyz([0.0; 3]), "direction": xyz([0.0, 1.0, 0.0])});
+    let mut axis = datum(1, "Axis", "axis", construction(line));
+    axis["definition"]["operation"]["value"]["native_options"] = json!({
+        "f3d:bounding_box_index": option("integer", json!(8)),
+        "f3d:reference_type": option("integer", json!(19)),
+        "f3d:point_parameter_0": option("real", json!(3.3)),
+        "f3d:point_parameter_1": option("real", json!(0.1)),
+        "f3d:tangent_0": option("length", json!(2.5)),
+    });
+    // The revolve picks the axis and states the line itself.
+    let mut turn = revolve(1, blind(std::f64::consts::TAU));
+    turn["value"]["axis"]["inputs"] = json!([{
+        "role": {"subject": "whole", "relation": {"kind": "coincident"}},
+        "reference": {"kind": "picks", "value": {"at": {"kind": "input"},
+            "picks": {"kind": "named", "value": [
+                {"target": {"kind": "datum", "value": {"feature": feature_id(1)}}}]}}}}]);
+    let mut ir = design_only(
+        vec![
+            axis,
+            feature(2, "Ring", turn),
+            feature(3, "Block", extrude(2, Some(blind(5.0)), new_body())),
+        ],
+        vec![square_sketch(1, 2), square_sketch(2, 3)],
+        None,
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0, "{report:?}");
+    let rows = rows(&ir);
+    let kinds: Vec<&str> = rows
+        .iter()
+        .map(|row| operation(row)["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["datum_axis", "sketch", "revolve", "sketch", "extrude"]
+    );
+    let construction = &operation(&rows[2])["value"]["construction"];
+    assert_eq!(construction["kind"], "resolved");
+    assert_eq!(
+        construction["value"]["axis"]["direction"],
+        xyz([0.0, 1.0, 0.0])
+    );
+}
+
 fn creo_datum() -> Value {
     let mut row = datum(
         1,
