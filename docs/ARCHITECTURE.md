@@ -270,6 +270,12 @@ relocates histories, renames bodies, appends reports, and writes blobs. Worker f
 panics leave an empty result slot, retried serially by the builder before assembly.
 `--threads 1` takes the serial path without creating workers. Native decoding is unchanged.
 
+An assembly is split, and single bodies are taken out of a part, by following the names in a JSON
+view of the document. In that view, surfaces and curves keep only what names something, because
+their numbers take the most memory. The shapes come from the typed document. The view for single
+bodies has its own type, `BodyRows`: a step that needs a number or a stored state stops with an
+error that names it, and never reads an empty value.
+
 ## Feature history
 
 When every active feature of the model maps onto SolidCraft features, the design is that
