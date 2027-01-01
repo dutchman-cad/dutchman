@@ -829,7 +829,11 @@ later, stops the Split with a reason. A line in a sketch of another component co
 where the components are now. When the stored pieces don't meet there but do meet at the line's own
 coordinates, the components moved after the Split, and the sketch is kept where it was drawn. If
 another step of the part uses the same sketch, that one stays and the Split gets a sketch of its own
-with the line, named after both (`Sketch3 (Split1)`). This needs SolidCraft 0.69 or newer. With the setting on, a
+with the line, named after both (`Sketch3 (Split1)`). When the sketch's component is placed more than
+once, or the part is and not exactly one of its places fits the sketch, the pieces of the Split don't
+settle where the line lay yet: unless the result of an extrude or revolve shows the sketch's place,
+the sketch is not taken over and the Split stops with a reason. This needs SolidCraft 0.69 or newer.
+With the setting on, a
 curved face, faces on several planes, a surface body, or any other sketch tool stops the Split
 with a named reason, and the final shape is kept. A split by a surface body, by several sketch
 curves or a curved one, a trim, or a split whose kept pieces the source doesn't state is not supported
