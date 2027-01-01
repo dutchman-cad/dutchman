@@ -845,6 +845,7 @@ mod history_tests {
             next_id: 3,
             pattern_replay_required: false,
             topological_replay_required: false,
+            offset_cylinders: Vec::new(),
             tool_imports: Default::default(),
             consumed: Default::default(),
             native_loft_replay_required: false,

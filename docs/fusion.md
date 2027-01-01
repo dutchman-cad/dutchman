@@ -1002,6 +1002,13 @@ parameter keeps its stored value without the expression, and the Degraded loss
 from the design, its geometry is written alone, and the Degraded loss
 `history/component-slice-refused` names the component and the reason.
 
+In a design with components, what cadmpeg reports about a step counts for the component that holds
+the step, found by the step's id. That goes for the opened design and for the designs an `.f3z`
+stores beside it, at any depth. A report that names no step counts for a component only when it
+can be about no other one, and an undecoded timeline only for the components of that design, or of
+every inserted design with its name. `--part` and the contents list go by the same rule. What
+is reported about an inserted design read from a file of its own is not used for its steps yet.
+
 ## Trimmed and unresolved profile regions
 
 Profile fragments with stated ends use those ends to trim their analytic carrier,
@@ -1841,6 +1848,10 @@ Design-history projection indexes stored evaluations once per projection and res
 only when needed for input topology or body bindings. Tool evaluations whose result is not
 used are no longer resolved in a discarded preliminary pass. These performance changes keep
 the same projected history and final-body bindings.
+
+The report and the parts of a design share one projection. It is made again only when the read
+design changes after it, for example when a hidden body turns out to be shown, or when the designs
+that a bulk export inserts are read, because its rows would take memory there.
 
 Unnamed opaque Fusion operations with no stored result and no later input consumers
 are reported as left out: “an unidentified Fusion operation with no stored result was

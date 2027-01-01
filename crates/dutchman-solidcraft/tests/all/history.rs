@@ -19,6 +19,7 @@ use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
 use zip::ZipArchive;
 
+mod moved_cylinder;
 // Under this module so that the SolidCraft replay job runs it too.
 #[path = "strict_names.rs"]
 mod strict_names;
@@ -10798,6 +10799,155 @@ fn each_sketch_sits_under_the_part_that_owns_it_and_a_consumed_one_stays_shown()
         .is_none_or(Vec::is_empty)));
 }
 
+/// A design with a component of its own, `First`, that inserts the design `Bolt` of the same
+/// archive. Each has the history of `part`, and their ids differ only by the member key.
+fn design_with_an_inserted_design(part: &Model) -> Model {
+    let mut model = assembly_of_histories();
+    model.source_file = Some("pair.f3z".to_owned());
+    model.ir.design = part.ir.design.clone();
+    let definition = json!({"id": "f3d:xref:product-definition#bolt", "label": "Bolt",
+        "storage": {"kind": "embedded"}, "bom_properties": {}, "bodies": [], "occurrences": [],
+        "instance_bodies": []});
+    model
+        .ir
+        .model
+        .product_definitions
+        .push(serde_json::from_value(definition).unwrap());
+    let wire = serde_json::to_value(&part.ir).unwrap().to_string();
+    let wire = wire
+        .replace("f3d:model:", "f3d:bolt@model:")
+        .replace("synthetic:cube:", "f3d:bolt@cube:");
+    let bolt = dutchman_core::ir_wire::from_str(&wire).unwrap();
+    let bolted = bolt.design.features.iter().cloned();
+    model.ir.design.features.extend(bolted);
+    let parts = &mut model.assembly.as_mut().unwrap().parts;
+    parts[0].ir = part.ir.clone();
+    *parts[1].ir = bolt;
+    parts[1].name = "Bolt".to_owned();
+    for part in parts {
+        part.ir.fragment = true;
+        part.source_file = Some("pair.f3z".to_owned());
+    }
+    model
+}
+
+/// Converts or only inspects [`design_with_an_inserted_design`] of `part`, read with the losses
+/// `losses` of code `code`.
+fn with_inserted_losses(part: &Model, code: &str, losses: &[&str]) -> Vec<Report> {
+    let model = design_with_an_inserted_design(part);
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .sketches(false);
+    let read = || {
+        let mut report = Report::default();
+        for detail in losses {
+            report.push_coded(Severity::Degraded, code, code, *detail);
+        }
+        report
+    };
+    let mut inspected = read();
+    let outcome = writer.plan(&model, &mut inspected);
+    inspected.set_outcome(outcome);
+    let mut reports = vec![inspected];
+    for threads in [1, 2] {
+        reports.push(convert_reporting(&model, &writer.clone().threads(threads), read()).1);
+    }
+    reports
+}
+
+/// Which losses each case of the tests below reports, and whether they stop `First` and `Bolt`.
+const WHOSE: [(&[usize], [bool; 2]); 4] = [
+    (&[], [false, false]),
+    (&[0], [true, false]),
+    (&[1], [false, true]),
+    (&[0, 1], [true, true]),
+];
+
+#[test]
+fn a_component_gets_the_losses_that_name_its_own_steps() {
+    let _integration_test = crate::parallel_test();
+    let part = input_blend("fillet", json!({"kind": "constant", "radius": 1.0}), false);
+    let texts = [("", "f3d:"), ("xref Bolt: ", "f3d:bolt@")].map(|(from, scheme)| {
+        format!(
+            "{from}Fillet group 0 of feature {scheme}model:feature#3: the edge at slot 4 of \
+             history state 7 is the best-ranked deleted candidate of 2 candidates."
+        )
+    });
+    for (given, stopped) in WHOSE {
+        let losses: Vec<&str> = given.iter().map(|at| texts[*at].as_str()).collect();
+        for report in with_inserted_losses(&part, "f3d/history.fillet-edge-ambiguous", &losses) {
+            let fillets: Vec<bool> = report
+                .outcome()
+                .unwrap()
+                .features
+                .iter()
+                .filter(|feature| feature.kind == "fillet")
+                .map(|fillet| {
+                    fillet
+                        .reason
+                        .as_deref()
+                        .is_some_and(|why| why.contains("likeliest of several possible edges"))
+                })
+                .collect();
+            assert_eq!(fillets, stopped, "{losses:?}: {report:?}");
+        }
+    }
+}
+
+#[test]
+fn a_component_uses_the_stored_result_of_its_own_extrude_without_a_sketch() {
+    let _integration_test = crate::parallel_test();
+    let mut part = fallback_cube(false, false, "new_body");
+    let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
+    wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] =
+        json!({"kind": "planar", "value": {"kind": "native", "value": "synthetic:profile#1"}});
+    let ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    // cadmpeg ends the id of an extrude with the scope record its losses name.
+    let wire = serde_json::to_value(&ir).unwrap().to_string();
+    let wire = wire.replace("f3d:model:feature#2", "f3d:model:feature#2:Extrude1:217");
+    *part.ir = dutchman_core::ir_wire::from_str(&wire).unwrap();
+    let texts = ["", "xref Bolt: "].map(|from| {
+        format!(
+            "{from}Profile selection record 220 of Extrude scope record 217 has a chain record \
+             that names no Sketch, and the profile stays native."
+        )
+    });
+    for (given, imported) in WHOSE {
+        let losses: Vec<&str> = given.iter().map(|at| texts[*at].as_str()).collect();
+        let code = "f3d/feature.extrude-profile-sketch-absent";
+        for report in with_inserted_losses(&part, code, &losses) {
+            let extrudes: Vec<bool> = report
+                .outcome()
+                .unwrap()
+                .features
+                .iter()
+                .filter(|feature| feature.kind == "extrude")
+                .map(|extrude| extrude.status == dutchman_core::FeatureStatus::Mapped)
+                .collect();
+            assert_eq!(extrudes, imported, "{losses:?}: {report:?}");
+        }
+    }
+}
+
+#[test]
+fn a_component_without_steps_says_that_its_own_timeline_did_not_decode() {
+    let _integration_test = crate::parallel_test();
+    let mut part = cube_with_history(10.0, first_profile(), None);
+    part.ir.design = Default::default();
+    let texts = ["dropped: damaged", "xref Bolt: dropped: damaged"];
+    for (given, undecoded) in WHOSE {
+        let losses: Vec<&str> = given.iter().map(|at| texts[*at]).collect();
+        for report in with_inserted_losses(&part, "f3d/design.intent-undecoded", &losses) {
+            let said: Vec<bool> = report
+                .parts()
+                .iter()
+                .map(|part| format!("{:?}", part.check).contains("could not decode it (damaged)"))
+                .collect();
+            assert_eq!(said, undecoded, "{losses:?}: {report:?}");
+        }
+    }
+}
+
 #[test]
 fn parts_keep_their_histories_inside_an_assembly() {
     let _integration_test = crate::parallel_test();
@@ -16858,7 +17008,7 @@ fn a_flange_with_an_unread_edge_waits_for_the_comparison() {
     assert!(line.contains("only by comparing"), "{line}");
     let parts = SolidCraftWriter::new()
         .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0))
-        .verdicts(&model);
+        .verdicts(&model, &Report::default());
     let verdict = parts[0].features.last().unwrap().verdict;
     assert!(
         matches!(verdict, dutchman_solidcraft::Verdict::NeedsCheck(why)
@@ -48963,7 +49113,7 @@ fn an_unstated_shell_direction_is_listed_as_needing_solidcrafts_check() {
     let verdict = |model: &Model| {
         SolidCraftWriter::new()
             .target_version(Some("0.69.0".parse().unwrap()))
-            .verdicts(model)[0]
+            .verdicts(model, &Report::default())[0]
             .features
             .iter()
             .find(|f| f.outcome.kind == "shell")
@@ -53660,13 +53810,35 @@ fn chamfer_beside_a_part_of_the_same_name(
         let (_, nests) = based_cube_changed_later_fixture(true);
         wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
         wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
-        with_chamfer.ir = common::legacy::from_str(&wire.to_string()).unwrap().into();
+        let ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        // The part is a design that the opened one inserts, with its member key in every id.
+        // cadmpeg ends the id of an extrude with the scope record its losses name.
+        let wire = serde_json::to_value(&ir).unwrap().to_string();
+        let wire = wire
+            .replace("f3d:model:feature#2", "f3d:model:feature#2:Extrude1:217")
+            .replace("f3d:model:", "f3d:linked@model:")
+            .replace("synthetic:cube:", "f3d:linked@cube:");
+        with_chamfer.ir = dutchman_core::ir_wire::from_str(&wire).unwrap().into();
     }
     let mut model = assembly_of_histories();
     let parts = &mut model.assembly.as_mut().unwrap().parts;
     parts[chamfered].ir = with_chamfer.ir;
     if neighbor == BaseBody::Imported {
         parts[1 - chamfered].ir = cadmpeg_ir::examples::unit_cube().unwrap().into();
+    }
+    if own == BaseBody::Imported {
+        let file = Some("pair.f3z".to_owned());
+        parts[chamfered].ir.fragment = true;
+        parts[chamfered].source_file.clone_from(&file);
+        let definition = json!({"id": "f3d:xref:product-definition#linked",
+            "label": parts[chamfered].name, "storage": {"kind": "embedded"},
+            "bom_properties": {}, "bodies": [], "occurrences": [], "instance_bodies": []});
+        model.source_file = file;
+        model
+            .ir
+            .model
+            .product_definitions
+            .push(serde_json::from_value(definition).unwrap());
     }
     model
 }
@@ -53686,11 +53858,16 @@ fn a_chamfer_stays_on_its_own_part_beside_a_body_of_the_same_name() {
                 let mut decoded = Report::default();
                 if own == Imported {
                     // How the decode of a linked design says that a profile's sketch is absent.
+                    let code = "f3d/feature.extrude-profile-sketch-absent";
                     decoded.push_coded(
                         Severity::Degraded,
-                        "source",
-                        "f3d/feature.extrude-profile-sketch-absent",
-                        format!("xref {name}: Profile sketch absent"),
+                        code,
+                        code,
+                        format!(
+                            "xref {name}: Profile selection record 220 of Extrude scope record \
+                             217 has a chain record that names no Sketch, and the profile stays \
+                             native."
+                        ),
                     );
                 }
                 for (document, _, report) in assert_same_bodies_after(&model, &decoded, &case) {

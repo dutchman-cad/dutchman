@@ -1361,8 +1361,8 @@ The [kit schema](json.md#dutchmanrepro1) describes these limits.
 
 ## Rebuild a small failing example
 
-`dutchman diagnose --narrow FILE --out RESULTS` now includes a numbered rebuild recipe for
-Fusion, Inventor, SolidWorks, and FreeCAD in `RESULTS/diagnose/kit/next-steps.md`. Recipes
+`dutchman diagnose --narrow part.f3d --out diagnosis` now includes a numbered rebuild recipe for
+Fusion, Inventor, SolidWorks, and FreeCAD in `diagnosis/diagnose/kit/next-steps.md`. Recipes
 use round starting sizes and the signature's options and profile counts. Unknown feature
 classes get a generic recipe. An exact match in the release's known-problem list gives a
 workaround or next-version fix advice before further narrowing when enough fields are known.
@@ -1497,7 +1497,7 @@ dutchman report --folder reports/converted --send-summary --yes
 
 `--public-test` separately permits a public test case and defaults off. The same command
 retries a failed submission only when you run it again. Saved desktop report folders can
-also be reviewed with `dutchman report --folder FOLDER`. MCP offers the same path through
+also be reviewed with `dutchman report --folder reports/converted`. MCP offers the same path through
 [`report_preview` and `report_submit`](mcp.md#report-preview-and-sending).
 
 Release builds send to Dutchman's report service; `DUTCHMAN_REPORT_ENDPOINT` at compile
@@ -1610,7 +1610,7 @@ exports the document on your computer and Dutchman opens the saved bundle (see
 `.onshape-bundle` converts offline with `dutchman convert`. With your own Onshape API keys,
 the command line fetches the document directly:
 
-`dutchman onshape fetch <document-url> --out snapshot.onshape-bundle`
+`dutchman onshape fetch '<document-url>' --out snapshot.onshape-bundle`
 uses the keys saved by `dutchman onshape login` (or Connect Onshape in the app), or `ONSHAPE_ACCESS_KEY`/`ONSHAPE_SECRET_KEY` for scripts, and prints the HTTP
 attempt count. It first estimates the calls the fetch needs and prints the estimate; above 50 (Onshape's Free plan allows 2,500 a year) it asks `y/N` on a terminal, and elsewhere stops unless you pass `--yes` or an explicit `--max-calls N`, which is a hard ceiling. In the app, a fetch above 50 estimated calls asks Continue or Cancel first. `--min-interval SECONDS` spaces the calls apart to stay under Onshape's rate limit; `--version VERSION_ID` selects an immutable version; `--json` prints
 `dutchman.onshape-fetch/1`. This fetcher saves API responses without converting CAD.
@@ -1883,7 +1883,7 @@ successful update; no failure report is written beside your design.
 
 ## Open a design from SolidCraft
 
-`dutchman from-solidcraft /abs/design.sc` opens the desktop actions for a design:
+`dutchman from-solidcraft design.sc` opens the desktop actions for a design:
 update it from its source, revisit the original conversion options, or report a
 problem privately. It starts the desktop app or hands the file to the running app,
 and emits no JSON. See [Send to App](send-to-app.md) for the SolidCraft setup and
@@ -1942,7 +1942,7 @@ Circuit board bodies now default to `file`: preserve the board’s own models an
 
 For project-local models, place a `3dmodels` folder beside the `.kicad_pcb`, containing KiCad’s `.3dshapes` folders with their usual layout. The project root is the folder holding the `.kicad_pro`; model paths using `${KIPRJMOD}` resolve to that project root, as in KiCad.
 
-For an assembly link, `dutchman onshape fetch URL --assembly-step` also requests a
+For an assembly link, `dutchman onshape fetch '<document-url>' --assembly-step` also requests a
 single placed assembly STEP. It is opt-in and costs 2 to 22 more API calls:
 submission, status polling, and download (longer translations need more polls).
 The STEP is saved beside the bundle and is not converted. A failed optional STEP
@@ -2358,7 +2358,9 @@ edit. A flat-sided cavity less than
 
 A solid shows that nothing else is gone by closing. A surface body can't, so we compare the
 faces of the surface bodies on their own, and count how many neighboring faces lie on one
-surface and can be merged. When more faces than that are gone, the rest are reported as
+surface and can be merged. Where all of them are flat with straight edges, we also compare their
+area and the number of faces SolidCraft holds before it merges any: neighbors that are almost in
+one plane may then be shown as one, and a small face that is gone is still reported. When more faces than that are gone, the rest are reported as
 missing. A surface face the STEP writer recorded as left out is always missing, even when other
 faces could merge. We count each omitted face once, including when several losses name it.
 When we can't compare the remaining faces, a note says so. In an assembly we count the surface
@@ -2488,3 +2490,6 @@ These surfaces stay in the design, and the note does not change the exit code or
 The source identifies them as sheet bodies; the note does not judge whether they were
 intentional. A solid that opens as a surface is reported separately as a geometry fault.
 A part containing only surfaces keeps its existing report wording.
+
+See the [environment variable reference](command-line.md#environment-variables) for
+runtime settings and platform paths, including their effects and defaults.

@@ -116,7 +116,7 @@ Other people make modules too. The **list of community modules** is one public f
 `https://raw.githubusercontent.com/dutchman-cad/modules/main/index.json`, with one entry per
 module. There is no website. Three commands read it:
 
-```sh
+```text
 dutchman module list [--json]
 dutchman module install NAME [--yes] [--force]
 dutchman module remove NAME [--force]
