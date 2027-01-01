@@ -549,7 +549,8 @@ threaded final body. See [thread history](https://github.com/dutchman-cad/dutchm
 
 Planar hole-entry faces can have rounded corners or existing circular holes. Their own
 source boundary and SolidCraft replay must prove the face before drilling; placements must
-stay inside the filled face and drill inward. A blocked boundary or replay reason means the
+stay inside the filled face and drill inward. On SolidCraft 0.69 and newer, a hole with a stated
+direction may also start over an existing hole that it widens. A blocked boundary or replay reason means the
 original geometry is retained. Straight-cap holes keep their existing conversion path.
 This extension requires a target of SolidCraft 0.40.0 or newer; older targets retain the
 original geometry with a named reason.

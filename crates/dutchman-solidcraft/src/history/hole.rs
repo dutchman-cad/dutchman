@@ -1105,6 +1105,10 @@ fn placement(
     Ok((position, direction, points))
 }
 
+/// Why several holes that all widen openings are refused.
+const ALL_OVER_OPENINGS: &str = "several holes that each start over an opening of their entry \
+face are not supported yet: nothing at their centers tells SolidCraft which way to drill";
+
 /// Parallel, coplanar directed entries already give complete hole locations. A
 /// helper sketch keeps them editable using SolidCraft's existing multi-point hole.
 /// Each placement passes the same entry-face checks as a single spatial hole.
@@ -1146,6 +1150,14 @@ fn spatial_placements(
         entries.push((position, direction));
     }
     ctx.extra.truncate(sketches);
+    // At sketch points SolidCraft picks the side to drill itself. One point on the material
+    // settles it for all of them; where each is over an opening, a wall across from the entry
+    // face could turn the holes round.
+    if start_face(feature, definition.get("face"), ctx)
+        .is_ok_and(|face| !entries.iter().any(|(position, _)| face.contains(*position)))
+    {
+        return Err(ALL_OVER_OPENINGS.to_owned());
+    }
     if open_side && direction_assumed(definition) {
         return Err(UNCONFIRMED_OPEN_SIDE.to_owned());
     }
@@ -1835,13 +1847,15 @@ fn round_face(
 
 /// Whether a hole at `position`, over an opening of its entry face, starts on that face all the
 /// same: it widens the opening, so the whole rim it cuts lies on the face. SolidCraft starts a
-/// hole over the opening of a flat face in the plane of that face.
+/// hole over the opening of a flat face in the plane of that face. A hole from a datum is written
+/// at a sketch point, where SolidCraft needs material to tell which way to drill.
 fn widens(face: &PlanarFace, position: V3, definition: &Value, ctx: &Context) -> bool {
     let shape = definition.get("shape");
     let bore = shape.and_then(|shape| number(shape.get("diameter")));
     // A counterbore or countersink cuts the face along its own, wider rim.
     let recess = shape.and_then(|shape| number(shape.pointer("/construction/value/kind/diameter")));
     ctx.target_version >= crate::SolidCraftVersion::V0_69_0
+        && definition.pointer("/start/kind").and_then(Value::as_str) != Some("datum")
         && face
             .entry
             .as_ref()
