@@ -1699,41 +1699,6 @@ fn revolute_and_slider_joints_are_written_with_their_motion() {
 }
 
 #[test]
-fn a_part_grounded_beside_an_unread_ground_step_says_so() {
-    let _integration_test = crate::parallel_test();
-    let mut model = hinged(json!({"kind": "revolute"}));
-    if let Some(assembly) = &mut model.assembly {
-        assembly.joints.remove(0);
-    }
-    let inferred = |ground_step: bool| {
-        let mut report = Report::default();
-        if ground_step {
-            // As the reader reports the step.
-            report.push_coded(
-                dutchman_core::Severity::Degraded,
-                "Ground1",
-                dutchman_core::design_history::CODE_GROUNDING,
-                "which component it holds can't be read",
-            );
-        }
-        SolidCraftWriter::new()
-            .verification(Verification::Off)
-            .write(&model, &mut Vec::new(), &mut report)
-            .unwrap();
-        report
-            .losses()
-            .iter()
-            .find(|loss| loss.detail.contains("is grounded, inferred"))
-            .map(|loss| loss.detail.clone())
-            .unwrap()
-    };
-    assert!(inferred(false).contains("the source grounds none of the parts"));
-    let beside = inferred(true);
-    assert!(beside.contains("with a Ground step"), "{beside}");
-    assert!(!beside.contains("grounds none"), "{beside}");
-}
-
-#[test]
 fn a_slider_is_written_with_its_limits() {
     let _integration_test = crate::parallel_test();
     // B stands 4 mm up its axis and may travel from -5 to 20 mm.

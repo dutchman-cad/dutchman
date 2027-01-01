@@ -6155,14 +6155,10 @@ pub(crate) fn ground() -> Value {
 }
 
 #[test]
-fn design_history_decals_and_grounding_keep_the_timeline() {
+fn design_history_decals_keep_the_timeline() {
     let unread = json!({"kind": "unresolved", "value": {"family": "decal",
         "native_options": {}, "source_settings": {}}});
-    for (operation, row, code) in [
-        (decal(), "reference_image", super::CODE_DECAL),
-        (unread, "reference_image", super::CODE_DECAL),
-        (ground(), "tree_node", super::CODE_GROUNDING),
-    ] {
+    for operation in [decal(), unread] {
         for suppressed in [false, true] {
             for position in 0..=2 {
                 let mut step = feature(3, "Step", operation.clone());
@@ -6182,7 +6178,7 @@ fn design_history_decals_and_grounding_keep_the_timeline() {
                     .iter()
                     .find(|row| row["id"] == feature_id(3))
                     .unwrap();
-                assert_eq!(step["definition"]["value"]["kind"], row);
+                assert_eq!(step["definition"]["value"]["kind"], "reference_image");
                 // One note for what the user misses, none where nothing is missing.
                 let notes: Vec<_> = report
                     .losses()
@@ -6190,7 +6186,9 @@ fn design_history_decals_and_grounding_keep_the_timeline() {
                     .filter(|loss| loss.subject == "Step")
                     .collect();
                 assert_eq!(notes.len(), usize::from(!suppressed), "{notes:?}");
-                assert!(notes.iter().all(|loss| loss.code.as_deref() == Some(code)));
+                assert!(notes
+                    .iter()
+                    .all(|loss| loss.code.as_deref() == Some(super::CODE_DECAL)));
             }
         }
     }

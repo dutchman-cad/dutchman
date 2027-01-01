@@ -2944,48 +2944,33 @@ fn read_and_written(model: &Model, writer: &SolidCraftWriter) -> Report {
 }
 
 #[test]
-fn a_decal_and_a_ground_step_are_reported_once_and_stop_nothing() {
-    use dutchman_core::design_history::{CODE_DECAL, CODE_GROUNDING};
+fn a_decal_is_reported_once_and_stops_nothing() {
+    use dutchman_core::design_history::CODE_DECAL;
     let _integration_test = crate::parallel_test();
     let mut model = cube_with_history(10.0, first_profile(), None);
     let writer = SolidCraftWriter::new().verification(Verification::Off);
     let rebuilt = history_line(&read_and_written(&model, &writer));
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let steps = [
-        (
-            "Label",
-            json!({"kind": "unresolved", "value": {"family": "decal",
-            "native_options": {}, "source_settings": {}}}),
-        ),
-        (
-            "Held",
-            json!({"kind": "native", "value": {"kind": "f3d:Ground",
-            "marker": "grounding", "native_options": {}, "source_settings": {}}}),
-        ),
-    ];
     let design = &mut wire["design"];
-    for (key, (name, operation)) in (90..).zip(steps) {
-        let id = format!("f3d:design:feature#{key}");
-        let members = design["containers"][0]["value"]["members"]
-            .as_array_mut()
-            .unwrap();
-        // Before the last step, so that both stand in the way of it.
-        members.insert(members.len() - 1, json!({"kind": "feature", "value": id}));
-        design["features"].as_array_mut().unwrap().push(json!({
-            "id": id, "name": name, "suppressed": {"kind": "literal", "value": false},
-            "definition": {"operation": operation}}));
-    }
+    let id = "f3d:design:feature#90";
+    let members = design["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap();
+    // Before the last step, so that it stands in the way of it.
+    members.insert(members.len() - 1, json!({"kind": "feature", "value": id}));
+    design["features"].as_array_mut().unwrap().push(json!({
+        "id": id, "name": "Label", "suppressed": {"kind": "literal", "value": false},
+        "definition": {"operation": {"kind": "unresolved", "value": {"family": "decal",
+            "native_options": {}, "source_settings": {}}}}}));
     *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let report = read_and_written(&model, &writer);
-    for (code, name) in [(CODE_DECAL, "Label"), (CODE_GROUNDING, "Held")] {
-        let told: Vec<_> = report
-            .losses()
-            .iter()
-            .filter(|loss| loss.code.as_deref() == Some(code))
-            .map(|loss| loss.subject.as_str())
-            .collect();
-        assert_eq!(told, [name], "{report:?}");
-    }
+    let told: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(CODE_DECAL))
+        .map(|loss| loss.subject.as_str())
+        .collect();
+    assert_eq!(told, ["Label"], "{report:?}");
     let features = &report.outcome().unwrap().features;
     assert!(
         !features

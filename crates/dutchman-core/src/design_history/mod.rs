@@ -283,8 +283,6 @@ pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
 pub const CODE_UNPLACED_PLANE: &str = "design-history/unplaced-plane-left-out";
 /// The loss code of a decal, whose image is not written.
 pub const CODE_DECAL: &str = "design-history/decal-left-out";
-/// The loss code of a step that fixes a component in place, which the source names by no id.
-pub const CODE_GROUNDING: &str = "design-history/grounding-not-read";
 /// The loss code of a step left out because it makes construction geometry only.
 pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
 
@@ -307,7 +305,7 @@ pub const CODE_TEXT_OUTLINE: &str = "design-history/text-as-outline";
 
 /// Notes that the reader's report holds for every step of the file, which a writer that projects
 /// the same history doesn't repeat.
-pub(crate) const TOLD_ONCE: [&str; 2] = [CODE_DECAL, CODE_GROUNDING];
+pub(crate) const TOLD_ONCE: [&str; 1] = [CODE_DECAL];
 
 /// What the projection wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2897,23 +2895,15 @@ impl Rows {
                 return;
             }
         }
-        if built.is_ok() && (ops::is_decal(operation) || ops::is_grounding(operation)) {
-            // A suppressed or rolled back step does nothing, so nothing is missing.
+        if built.is_ok() && ops::is_decal(operation) {
+            // A suppressed or rolled back decal isn't on the design, so nothing is missing.
             if header.suppressed != Some(true) && !header.rolled_back {
-                let (severity, code, detail) = if ops::is_decal(operation) {
-                    (
-                        Severity::Dropped,
-                        CODE_DECAL,
-                        "left out: decals are not supported yet, so its image is missing. It changes no shape, and the steps after it go on.",
-                    )
-                } else {
-                    (
-                        Severity::Degraded,
-                        CODE_GROUNDING,
-                        "fix this step's component in place yourself in the converted design: Dutchman doesn't carry the grounding over yet, because it can't read which component the step holds. The step changes no shape.",
-                    )
-                };
-                report.push_coded(severity, &header.name, code, detail);
+                report.push_coded(
+                    Severity::Dropped,
+                    &header.name,
+                    CODE_DECAL,
+                    "left out: decals are not supported yet, so its image is missing. It changes no shape, and the steps after it go on.",
+                );
             }
         } else if built.is_ok() && ops::body_free_marker(operation).is_some() {
             report.push_coded(

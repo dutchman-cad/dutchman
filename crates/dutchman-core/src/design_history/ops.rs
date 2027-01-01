@@ -34,7 +34,6 @@ pub(super) fn body_free_marker(operation: &Value) -> Option<&'static str> {
     }
     match text(payload(operation), "marker") {
         Some("reference_image") => Some("reference_image"),
-        Some("grounding") => Some("tree_node"),
         Some(_) => None,
         None => match text(payload(operation), "kind") {
             Some("f3d:Canvas") => Some("reference_image"),
@@ -75,11 +74,6 @@ pub(super) fn shapes_no_body(operation: &Value) -> bool {
         },
         _ => false,
     }
-}
-
-/// Whether a step fixes an occurrence in place, by the source's own marker.
-pub(super) fn is_grounding(operation: &Value) -> bool {
-    kind(operation) == Some("native") && text(payload(operation), "marker") == Some("grounding")
 }
 
 pub(super) fn project(

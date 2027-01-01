@@ -3255,10 +3255,8 @@ A Fusion canvas or coordinate system in the design history is reported with the 
 
 A Fusion decal is reported with the Dropped code `design-history/decal-left-out`: its image is
 missing from the converted design. The subject names the decal, and its row in
-`history.features` has kind `reference_image` and status `not_needed`. A Fusion Ground step, which fixes a
-component in place, is reported with the Degraded code `design-history/grounding-not-read`,
-since the reader doesn't state which component; its row has kind `tree_node` and status
-`not_needed`. Suppressed and rolled back steps are not reported.
+`history.features` has kind `reference_image` and status `not_needed`. A suppressed or rolled back
+decal is not reported.
 
 A helical sweep that states native options is projected with them unread, and reports
 the Info code `design-history/native-options-unread`; the subject names the feature and
