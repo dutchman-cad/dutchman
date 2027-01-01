@@ -6521,7 +6521,7 @@ pub fn unclaimed_steps(ir: &crate::ModelIr, steps: &[String]) -> BTreeMap<String
         .iter()
         .filter_map(|feature| Some((feature.id.as_str(), feature.name.as_deref()?)))
         .collect();
-    let (spare, needed) = index.as_ref().map_or_else(Default::default, |index| {
+    let (spare, needed, hiding) = index.as_ref().map_or_else(Default::default, |index| {
         let gone = |step: &&String| {
             index.settled.contains(*step)
                 && index.feature_bodies.get(*step).is_some_and(|bodies| {
@@ -6531,11 +6531,20 @@ pub fn unclaimed_steps(ir: &crate::ModelIr, steps: &[String]) -> BTreeMap<String
                             .all(|body| index.consumed.users.contains_key(body))
                 })
         };
-        index.consumed.spare(
-            steps.iter().filter(gone).cloned().collect(),
-            &index.feature_bodies,
-        )
+        // The steps whose bodies are gone, but that may have made one the states leave out.
+        let (hiding, gone): (BTreeSet<String>, BTreeSet<String>) = steps
+            .iter()
+            .filter(gone)
+            .cloned()
+            .partition(|step| index.may_hide.contains(step));
+        let (spare, needed) = index.consumed.spare(gone, &index.feature_bodies);
+        (spare, needed, hiding)
     });
+    let quoted = |step: &str| {
+        names
+            .get(step)
+            .map_or_else(|| "another step".to_owned(), |name| format!("\"{name}\""))
+    };
     steps
         .iter()
         .map(|step| {
@@ -6564,11 +6573,22 @@ pub fn unclaimed_steps(ir: &crate::ModelIr, steps: &[String]) -> BTreeMap<String
                 );
             }
             let reason = match (needed.get(step), changed) {
+                _ if hiding.contains(step) => {
+                    "its body was removed later, but cadmpeg says that the stored states leave bodies out, and this step may have made one of them".to_owned()
+                }
                 (Some((user, stated)), _) => {
-                    let user = names
-                        .get(user.as_str())
-                        .map_or_else(|| "another step".to_owned(), |name| format!("\"{name}\""));
-                    if *stated {
+                    // What keeps the user, and so this step.
+                    let mut keeps = user;
+                    while let Some((next, _)) = needed.get(keeps) {
+                        keeps = next;
+                    }
+                    let same = keeps == user;
+                    let user = quoted(user);
+                    if hiding.contains(keeps) {
+                        let uses = if *stated { "uses" } else { "may use" };
+                        let maker = if same { "that step".to_owned() } else { quoted(keeps) };
+                        format!("its body was removed later, but {user} {uses} it, and {maker} may have made a body that the stored states leave out")
+                    } else if *stated {
                         format!("its body was removed later, but {user} uses it, and the two steps can't go into one part")
                     } else {
                         format!("its body was removed later, but {user} may use it: the file doesn't show which bodies that step uses")
@@ -9932,7 +9952,8 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned();
-        let slices = slicing::Index::value(&document).unwrap();
+        let mut slices = slicing::Index::value(&document).unwrap();
+        slices.doubts = model.ir.doubts().clone();
         slice(
             model,
             &slices,
@@ -10044,9 +10065,9 @@ mod tests {
         for (n, (_, changes)) in (3..).zip(between) {
             let mut records = nothing.clone();
             if *changes {
-                let mut body = gone["bodies"][0].clone();
-                body["name"] = json!(format!("After step {n}"));
-                records["bodies"] = json!([body]);
+                let mut point = gone["points"][0].clone();
+                point["position"]["x"] = json!(-f64::from(n));
+                records["points"] = json!([point]);
             }
             evaluations.push(state(n, &records, json!([])));
         }
@@ -10067,6 +10088,18 @@ mod tests {
         )
     }
 
+    /// The losses that say so without naming the bodies.
+    fn omitting_unnamed() -> [(&'static str, String); 2] {
+        [
+            "omit the states of Design/BREP.x, whose head names no body: its stored states contradict each other.",
+            "join no body to the body-map pairs 4:2 of Design/BREP.x: their keys select no body of its head.",
+        ]
+        .map(|rest| {
+            let text = format!("the states after its timeline items {rest}");
+            ("f3d/history.state-body-omitted", text)
+        })
+    }
+
     /// Gives `model` what the reader reported of `Other`'s states.
     fn reported(model: &mut Model, losses: &[(&str, String)]) {
         let mut report = Report::default();
@@ -10081,14 +10114,20 @@ mod tests {
         model.ir.read_doubts(report.losses());
     }
 
+    const MAY_HIDE: &str = "its body was removed later, but cadmpeg says that the stored states leave bodies out, and this step may have made one of them";
+    const TOOL_MAY_HIDE: &str = "its body was removed later, but \"Tool\" uses it, and that step may have made a body that the stored states leave out";
+
+    fn cutting_gone() -> Value {
+        json!({"kind":"combine","value":{"target":body_pick(GONE),
+            "tools":body_pick("synthetic:cube:body#0"),"op":{"kind":"cut"},"tools_after":"kept",
+            "native_options":{},"source_settings":{}}})
+    }
+
     #[test]
     fn a_step_that_may_have_made_a_body_the_states_omit_is_needed() {
         // A cut of the body, which is removed after it.
-        let cut = json!({"kind":"combine","value":{"target":body_pick(GONE),
-            "tools":body_pick("synthetic:cube:body#0"),"op":{"kind":"cut"},"tools_after":"kept",
-            "native_options":{},"source_settings":{}}});
         let steps = |losses: &[(&str, String)]| {
-            let mut model = removed_after(&[(cut.clone(), true)]);
+            let mut model = removed_after(&[(cutting_gone(), true)]);
             reported(&mut model, losses);
             unclaimed(&model, &[2, 3, 4])
         };
@@ -10096,40 +10135,96 @@ mod tests {
             assert!(!step.needed, "{step:?}");
         }
         // It left a second piece, which only the loss tells of. Which one need not be said.
-        for bodies in [PIECE, "synthetic:step:body#piece and 2 more"] {
-            let found = steps(&[omitting(bodies)]);
-            for step in found {
-                assert!(step.needed, "{step:?}");
-                assert!(!step.reason.contains("no other step"), "{step:?}");
+        for loss in omitting_unnamed().into_iter().chain([omitting(PIECE)]) {
+            let found = steps(&[loss]);
+            assert!(found.iter().all(|step| step.needed), "{found:?}");
+            let reasons: Vec<&str> = found.iter().map(|step| step.reason.as_str()).collect();
+            assert_eq!(reasons, [MAY_HIDE, MAY_HIDE, TOOL_MAY_HIDE]);
+        }
+    }
+
+    /// The history of [`removed_after`] with a body whose id names its stored history, as those
+    /// of a Fusion design do, and the reader's count of the bodies each step worked on.
+    #[test]
+    fn a_step_whose_states_show_all_the_bodies_it_worked_on_made_none_they_omit() {
+        use crate::design_history::tests as design;
+        let steps = |tool: &str, cut: &str| {
+            let mut model = removed_after(&[(cutting_gone(), true)]);
+            let text = crate::ir_wire::to_value(&model.ir)
+                .unwrap()
+                .to_string()
+                .replace(GONE, "f3d:brep/x.smbh/gone:body#gone")
+                .replace("synthetic:gone:", "f3d:brep/x.smbh/gone:");
+            *model.ir = crate::test_products::read(&serde_json::from_str(&text).unwrap());
+            let mut report = Report::default();
+            let (code, text) = omitting("f3d:brep/x.smbh/gone:body#piece");
+            let text = format!("scope f3d:model:component#other: {text}");
+            report.push_coded(Severity::Degraded, "history", code, text);
+            for (n, text) in [(2, tool), (3, cut)] {
+                let text = format!("{} {text}", design::feature_id(n));
+                let code = "f3d/feature.output-body-unbound";
+                report.push_coded(Severity::Degraded, "history", code, text);
             }
+            model.ir.read_doubts(report.losses());
+            unclaimed(&model, &[2, 3, 4])
+        };
+        let one = "has 1 affected body slot without a unique active body in its BREP namespace.";
+        let two = "has 2 affected body slots without a unique active body in its BREP namespace.";
+        // Both worked on the one body the states show.
+        for step in steps(one, one) {
+            assert!(!step.needed, "{step:?}");
+        }
+        // The cut worked on another one as well, or the count is of other bodies.
+        let fewer = "has 1 affected body slot without a unique active body in its BREP namespace and without a body in the stored state after the feature.";
+        for cut in [two, fewer] {
+            let found = steps(one, cut);
+            assert!(found.iter().all(|step| step.needed), "{found:?}");
+            assert_eq!(found[1].reason, MAY_HIDE);
+            let held = TOOL_MAY_HIDE.replace("Tool", "Step3");
+            assert_eq!(found[0].reason, held);
+        }
+    }
+
+    /// Where the part is checked, its replay has to give the bodies the source ends with, and no
+    /// more. So a body the states omit keeps no tool out of it.
+    #[test]
+    fn a_tool_goes_into_the_part_of_its_cut_beside_an_omitted_body() {
+        use crate::design_history::tests as design;
+        let cut = |block: &str| cut_with(block, body_pick(GONE));
+        let mut model = consumed_history(cut, true, 0.0);
+        reported(&mut model, &[omitting(PIECE)]);
+        let kept = block_of_consumed(&model);
+        for step in [1, 2, 3] {
+            assert!(kept.contains(&design::feature_id(step)), "{kept:?}");
         }
     }
 
     #[test]
-    fn a_step_that_only_moves_or_removes_other_bodies_stays_settled_beside_an_omitted_one() {
+    fn a_step_that_only_moves_or_removes_other_bodies_hides_none() {
         let moved = |mode: &str| {
             json!({"kind":"transform_bodies","value":{"bodies":body_pick(GONE),
                 "transformation":{"steps":[{"kind":"fixed","value":[
                     [1.0,0.0,0.0,0.0],[0.0,1.0,0.0,2.0],[0.0,0.0,1.0,0.0]]}]},
                 "mode":{"kind":mode},"native_options":{},"source_settings":{}}})
         };
-        let settled = |operation: Value, losses: &[(&str, String)]| {
+        let may_hide = |operation: Value, losses: &[(&str, String)]| {
             let mut model = removed_after(&[(operation, true)]);
             reported(&mut model, losses);
             let index = stored_states::Index::doubting(&model.ir, model.ir.doubts()).unwrap();
             [2, 3, 4].map(|n| {
                 let step = crate::design_history::tests::feature_id(n);
-                index.settled.contains(&step)
+                assert!(index.settled.contains(&step));
+                index.may_hide.contains(&step)
             })
         };
-        assert_eq!(settled(moved("move"), &[]), [true; 3]);
+        assert_eq!(may_hide(moved("move"), &[]), [false; 3]);
         // `Tool` extrudes, so it may have made the piece; the other two can't have.
         let named = [omitting(PIECE)];
-        assert_eq!(settled(moved("move"), &named), [false, true, true]);
-        assert_eq!(settled(moved("copy"), &named), [false, false, true]);
+        assert_eq!(may_hide(moved("move"), &named), [true, false, false]);
+        assert_eq!(may_hide(moved("copy"), &named), [true, true, false]);
         // The loss names no body, or the very one they work on.
-        for bodies in ["synthetic:step:body#piece and 2 more", GONE] {
-            assert_eq!(settled(moved("move"), &[omitting(bodies)]), [false; 3]);
+        for loss in omitting_unnamed().into_iter().chain([omitting(GONE)]) {
+            assert_eq!(may_hide(moved("move"), &[loss]), [true; 3]);
         }
     }
 
@@ -10195,6 +10290,18 @@ mod tests {
             kept(&model);
         }
 
+        // The source states an operand of the step that the reader doesn't.
+        let mut wire = crate::ir_wire::to_value(&plain().ir).unwrap();
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == step.as_str())
+            .unwrap()["unstated"] = json!("members");
+        let mut unstated = plain();
+        *unstated.ir = crate::test_products::read(&wire);
+        kept(&unstated);
+
         let edited = |edit: &dyn Fn(&mut Value)| {
             let mut model = plain();
             let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
@@ -10243,20 +10350,17 @@ mod tests {
     /// missing there. So the step that made the missing one stays, and what it worked on.
     #[test]
     fn faces_of_an_omitted_body_keep_the_steps_that_may_have_made_it() {
-        let cut = json!({"kind":"combine","value":{"target":body_pick(GONE),
-            "tools":body_pick("synthetic:cube:body#0"),"op":{"kind":"cut"},"tools_after":"kept",
-            "native_options":{},"source_settings":{}}});
         let steps = |losses: &[(&str, String)]| {
             let mut model =
-                removed_after(&[(cut.clone(), true), (deleting_unresolved_faces(), false)]);
+                removed_after(&[(cutting_gone(), true), (deleting_unresolved_faces(), false)]);
             reported(&mut model, losses);
             unclaimed(&model, &[2, 3, 5])
         };
         assert!(steps(&[]).iter().all(|step| !step.needed));
-        for step in steps(&[omitting(PIECE)]) {
-            assert!(step.needed, "{step:?}");
-            assert!(!step.reason.contains("no other step"), "{step:?}");
-        }
+        let found = steps(&[omitting(PIECE)]);
+        assert!(found.iter().all(|step| step.needed), "{found:?}");
+        let reasons: Vec<&str> = found.iter().map(|step| step.reason.as_str()).collect();
+        assert_eq!(reasons, [MAY_HIDE, MAY_HIDE, TOOL_MAY_HIDE]);
     }
 
     #[test]

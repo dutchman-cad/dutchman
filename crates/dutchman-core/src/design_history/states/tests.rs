@@ -3538,9 +3538,7 @@ fn a_body_is_untouched_only_where_both_stored_states_hold_it_alike() {
         untouched(&same, 2, &[omitting("synthetic:other:body#0")]),
         cube
     );
-    for bodies in [CUBE, "synthetic:other:body#0 and 3 more"] {
-        assert!(untouched(&same, 2, &[omitting(bodies)]).is_empty());
-    }
+    assert!(untouched(&same, 2, &[omitting(CUBE)]).is_empty());
     let joined = loss(format!("scope {SCOPE}: the states after its timeline items join no body to the body-map pairs 4:2 of Design/BREP.x: their keys select no body of its head."));
     assert!(untouched(&same, 2, &[joined]).is_empty());
 }

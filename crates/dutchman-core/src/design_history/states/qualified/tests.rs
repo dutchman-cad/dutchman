@@ -121,6 +121,96 @@ fn omitted_bodies_leave_only_the_count_unusable() {
 }
 
 #[test]
+fn omitted_bodies_are_known_by_the_scope_and_the_names_of_their_losses() {
+    let code = "f3d/history.state-body-omitted";
+    let doubts = |details: &[String]| {
+        let mut report = Report::default();
+        for detail in details {
+            report.push_coded(Severity::Info, code, code, detail.as_str());
+        }
+        Doubts::read(report.losses(), &block(None))
+    };
+    let omit = |scope: &str, rest: &str| {
+        format!("scope {scope}: the states after its timeline items {rest}")
+    };
+    let named = |scope: &str, bodies: &str| {
+        let rest = format!("omit the bodies {bodies} of the head of {STREAM}: the owner of their body-map pairs is not known.");
+        omit(scope, &rest)
+    };
+    let (one, two) = ("test:model:body#1", "test:model:body#2");
+    assert_eq!(doubts(&[]).left_out(SCOPE), LeftOut::Nothing);
+    // Two losses of one scope, and one that names several bodies.
+    for losses in [
+        vec![named(SCOPE, one), named(SCOPE, two)],
+        vec![named(SCOPE, &format!("{one}, {two}"))],
+    ] {
+        let found = doubts(&losses);
+        let expected = LeftOut::Bodies(BTreeSet::from([one, two]));
+        assert_eq!(found.left_out(SCOPE), expected);
+        assert_eq!(found.left_out("test:other"), LeftOut::Nothing);
+    }
+    // These name no body, which a second loss that does can't mend.
+    for rest in [
+        format!("omit the states of {STREAM}, whose head names no body: its stored states contradict each other."),
+        format!("join no body to the body-map pairs 4:2 of {STREAM}: their keys select no body of its head."),
+    ] {
+        for losses in [
+            vec![omit(SCOPE, &rest)],
+            vec![named(SCOPE, one), omit(SCOPE, &rest)],
+            vec![omit(SCOPE, &rest), named(SCOPE, one)],
+        ] {
+            let found = doubts(&losses);
+            assert_eq!(found.left_out(SCOPE), LeftOut::Unknown, "{losses:?}");
+            assert_eq!(found.left_out("test:other"), LeftOut::Nothing);
+        }
+    }
+    // cadmpeg gives a merged design's scope the id it has here. One that isn't here can be any.
+    let merged = doubts(&[format!("xref Bracket: {}", named(SCOPE, one))]);
+    assert_eq!(
+        merged.left_out(SCOPE),
+        LeftOut::Bodies(BTreeSet::from([one]))
+    );
+    assert_eq!(merged.left_out("test:other"), LeftOut::Nothing);
+    let elsewhere = doubts(&[named("test:elsewhere", one)]);
+    assert!(elsewhere.left_out(SCOPE).may_be(one));
+    assert!(!elsewhere.left_out(SCOPE).may_be(two));
+}
+
+#[test]
+fn the_bodies_of_a_step_count_only_beside_an_omission_and_in_the_known_words() {
+    let count = |omitted: bool, texts: &[&str]| {
+        let mut report = Report::default();
+        if omitted {
+            let code = "f3d/history.state-body-omitted";
+            let detail = format!("scope {SCOPE}: the states after its timeline items omit the bodies test:model:body#9 of the head of {STREAM}: the owner of their body-map pairs is not known.");
+            report.push_coded(Severity::Info, code, code, detail);
+        }
+        for text in texts {
+            let code = "f3d/feature.output-body-unbound";
+            report.push_coded(Severity::Info, code, code, *text);
+        }
+        Doubts::read(report.losses(), &block(None)).unbound_outputs("s")
+    };
+    let known = "s has 2 affected body slots without a unique active body in its BREP namespace.";
+    assert_eq!(count(true, &[known]), Some(2));
+    assert_eq!(count(true, &[&known.replace("slots", "slot(s)")]), Some(2));
+    assert_eq!(count(false, &[known]), None);
+    // Counted twice, for another design, and in other words.
+    assert_eq!(count(true, &[known, known]), None);
+    for text in [
+        format!("xref Bracket: {known}"),
+        known.replace(
+            "namespace.",
+            "namespace and without a body in the stored state after the feature.",
+        ),
+        "s has a Base Feature body binding without a unique active body in its BREP namespace."
+            .to_owned(),
+    ] {
+        assert_eq!(count(true, &[&text]), None, "{text}");
+    }
+}
+
+#[test]
 fn a_loss_that_no_longer_reads_makes_its_scope_unusable() {
     for (code, text) in [
         // Another wording, a feature the design doesn't have, and an empty list.

@@ -1317,12 +1317,15 @@ transform, and each component as a product definition.
   component is at the same place. Otherwise the step stays refused, and the report names the step
   that uses its body. A step also stays refused when its body is still in the design but no part
   owns it, or when the stored states don't show what became of the body. When cadmpeg says that
-  the states of a component leave bodies out (`history.state-body-omitted`), any step there can
-  have made one of them. Only a removal or a move of other, named bodies still counts as fully
-  known then, and an import of the bodies it lists.
+  the states of a component leave bodies out (`history.state-body-omitted`), a step there can
+  have made one of them unseen. It then stays refused with that reason, and so do the steps whose
+  body it uses. Three kinds of steps are known to have made none: a removal or a move of other,
+  named bodies, an import of the bodies it lists, and a step after which the states show as many
+  new or changed bodies as cadmpeg counted for it (`feature.output-body-unbound`). Tools that a
+  part's cut used up still go into that part, as the check of the part counts its bodies.
   A Delete Face, Move Face or Offset Faces can pick faces that cadmpeg doesn't resolve. They
   count as possible faces of every body around then, except one that the stored states right
-  before and right after the step prove unchanged.
+  before and right after the step prove unchanged. That needs the rest of the step to be read.
 - **When it does not,** the design converts as stored and the report says so (Degraded,
   `components`): the geometry is written once, so a placement whose geometry the file does
   not store separately is not shown.

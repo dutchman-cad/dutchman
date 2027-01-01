@@ -93,6 +93,8 @@ pub(crate) struct StepBodies {
     pub feature_bodies: BTreeMap<String, BTreeSet<String>>,
     /// The steps whose whole change is known.
     pub settled: BTreeSet<String>,
+    /// The settled steps that may have made or changed a body the states leave out.
+    pub may_hide: BTreeSet<String>,
     pub consumed: Consumed,
 }
 
@@ -199,8 +201,17 @@ fn take_named_faces(holder: &mut Value) -> bool {
 }
 
 /// Whether all the step leaves open is which faces it deletes, moves or offsets in place. Such a
-/// step reads and changes only the bodies those faces are on.
-fn opens_only_its_own_faces(row: &Value) -> bool {
+/// step reads and changes only the bodies those faces are on. `complete` says that the source
+/// has no operand the step doesn't state.
+fn opens_only_its_own_faces(row: &Value, complete: bool) -> bool {
+    // A motion the reader didn't read can follow any body.
+    let steps = row
+        .pointer("/operation/value/transformation/steps")
+        .and_then(Value::as_array);
+    let native = |step: &Value| step.get("kind").and_then(Value::as_str) == Some("native");
+    if !complete || steps.is_some_and(|steps| steps.iter().any(native)) {
+        return false;
+    }
     let text = |path: &str| row.pointer(path).and_then(Value::as_str);
     let in_sets = match text("/operation/kind") {
         Some("delete_faces" | "move_faces") => false,
@@ -557,7 +568,8 @@ pub(super) fn find(
                             && at <= until
                             && (at > life.last && removal.is_none()
                                 || leaves_open(row)
-                                    && !(opens_only_its_own_faces(row) && untouched(step, body)))
+                                    && !(opens_only_its_own_faces(row, feature.unstated.is_none())
+                                        && untouched(step, body)))
                     },
                 );
             if reads && (stated || open) {
@@ -747,7 +759,9 @@ mod tests {
         let row = |kind: &str, value: serde_json::Value| {
             let row = json!({"operation":{"kind":kind,"value":value}});
             assert!(leaves_open(&row), "{row}");
-            opens_only_its_own_faces(&row)
+            // A row that states less than the source never does.
+            assert!(!opens_only_its_own_faces(&row, false), "{row}");
+            opens_only_its_own_faces(&row, true)
         };
         let set = json!([{"faces":open}]);
         assert!(row("delete_faces", json!({"faces":open})));
@@ -765,6 +779,12 @@ mod tests {
         assert!(!row(
             "move_faces",
             json!({"faces":open,"transformation":{"steps":[{"direction":{"reference":open}}]}})
+        ));
+        // The shape cadmpeg gives a Move Face whose motion it doesn't read.
+        assert!(!row(
+            "move_faces",
+            json!({"faces":open,"transformation":{"steps":[
+                {"kind":"native","value":"f3d:move-face"}]}})
         ));
         assert!(!row(
             "delete_faces",

@@ -39,9 +39,12 @@ pub(super) struct Index {
     /// another component than the one that holds the body.
     pub evidence: BTreeMap<String, super::profile_frame::Evidence>,
     /// The steps whose whole change is known: the states on both sides of them are complete, or
-    /// they state every body they add. Where the reader says that the states leave bodies out, a
-    /// step can have made one of those, unless it only moves or removes others.
+    /// they state every body they add.
     pub settled: BTreeSet<String>,
+    /// The steps in `settled` beside which the reader says that the states leave bodies out, and
+    /// that can have made or changed one of those: nothing shows that all they did was to other
+    /// bodies.
+    pub may_hide: BTreeSet<String>,
     /// The bodies the history made that are gone at its end, and the steps that use them.
     pub consumed: super::consumed::Consumed,
     /// What each pattern whose copies may differ changes and adds, when one component owns all
@@ -198,6 +201,7 @@ impl Index {
         super::consumed::StepBodies {
             feature_bodies: self.feature_bodies.clone(),
             settled: self.settled.clone(),
+            may_hide: self.may_hide.clone(),
             consumed: self.consumed.clone(),
         }
     }
@@ -216,6 +220,7 @@ impl Index {
             framed: BTreeSet::new(),
             evidence: BTreeMap::new(),
             settled: BTreeSet::new(),
+            may_hide: BTreeSet::new(),
             consumed: super::consumed::Consumed::default(),
             isolated: BTreeSet::new(),
             patterned: BTreeMap::new(),
@@ -489,6 +494,17 @@ impl Index {
         let mut lives = super::consumed::Lives::default();
         for history in &histories {
             let left_out = doubts.left_out(&history.definition);
+            // Whether the step only moves or removes bodies that are none of those.
+            let leaves_them = |step: &str| {
+                let mut features = ir.design.features.iter();
+                features
+                    .find(|feature| feature.id.as_str() == step)
+                    .filter(|feature| feature.unstated.is_none())
+                    .and_then(|feature| serde_json::to_value(&feature.definition).ok())
+                    .is_some_and(|row| {
+                        super::consumed::only_moves_or_removes(&row, &|body| left_out.may_be(body))
+                    })
+            };
             let ranks: BTreeMap<&str, usize> = history
                 .members
                 .iter()
@@ -584,22 +600,14 @@ impl Index {
                     .iter()
                     .filter(|(id, r)| ends.contains(*r) || between.contains(*id))
                     .any(|(id, _)| stored.rests_on_assumed(id));
-                let made_none_left_out = || {
-                    left_out.is_nothing()
-                        || ir
-                            .design
-                            .features
-                            .iter()
-                            .find(|step| step.id.as_str() == feature)
-                            .and_then(|step| serde_json::to_value(&step.definition).ok())
-                            .is_some_and(|row| {
-                                super::consumed::only_moves_or_removes(&row, &|body| {
-                                    left_out.may_be(body)
-                                })
-                            })
-                };
-                if alone && state.complete && from_complete && !assumed && made_none_left_out() {
+                if alone && state.complete && from_complete && !assumed {
                     self.settled.insert(feature.to_owned());
+                    if !left_out.is_nothing()
+                        && !leaves_them(feature)
+                        && !stored.shows_every_output(feature)
+                    {
+                        self.may_hide.insert(feature.to_owned());
+                    }
                 }
                 // A body the reader only assumed on one side shows nothing about the step.
                 if alone && !assumed {
@@ -648,6 +656,7 @@ impl Index {
                     })
                 {
                     self.settled.insert(id.to_owned());
+                    self.may_hide.remove(id);
                 }
             }
         }
@@ -672,7 +681,7 @@ impl Index {
             },
             &|scope| stored.omits_in(scope),
             // A step found to leave a body alone can still have changed one that the states
-            // leave out: `settled` lacks those that may have made that one, so they stay needed.
+            // leave out: `may_hide` has those that may have made that one, so they stay needed.
             &|step, body| {
                 untouched
                     .borrow_mut()

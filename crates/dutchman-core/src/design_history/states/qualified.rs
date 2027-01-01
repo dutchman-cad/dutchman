@@ -81,6 +81,9 @@ const FAMILIES: [&str; 4] = [
 /// another history's. The loss names the step by its source record and no design scope.
 const DERIVED_BASE: &str = "f3d/history.derived-base-history-assumed";
 
+/// A step made or changed bodies that the design doesn't end with. It is no doubt about a state.
+const UNBOUND: &str = "f3d/feature.output-body-unbound";
+
 /// Bodies exist that no state of a scope holds.
 const OMITTED: &str = "f3d/history.state-body-omitted";
 
@@ -292,6 +295,12 @@ pub(crate) struct Doubts {
     marker_unread: bool,
     /// The bodies the states leave out, one entry for each loss that says so.
     omitted: Vec<Omission>,
+    /// Beside an omission, how many of the bodies each step made, changed or deleted the design
+    /// doesn't end with, as the reader counted them. `None` for a step it counted twice.
+    unbound: BTreeMap<String, Option<usize>>,
+    /// Beside an omission, the bodies the design ends with, as the reader gave them: a removed
+    /// one that Dutchman leaves out is still among them.
+    ends: BTreeSet<String>,
     /// What else is not certain of the design itself, and of the designs merged into it.
     own: Unproven,
     merged: Unproven,
@@ -316,7 +325,7 @@ impl Omission {
             .strip_prefix("the states after its timeline items omit the bodies ")
             .and_then(|text| text.split_once(" of the head of "))
             .map(|(ids, _)| ids.split(", ").map(str::to_owned).collect::<BTreeSet<_>>())
-            // No id has a space: a list cut short ends in a count of the others.
+            // No id has a space. A list with anything else in it may not name them all.
             .filter(|ids| {
                 ids.iter()
                     .all(|id| !id.is_empty() && !id.contains(char::is_whitespace))
@@ -331,6 +340,16 @@ impl Omission {
             bodies,
         }
     }
+}
+
+/// The step an [`UNBOUND`] loss with this text is about, and its number of bodies. Another text
+/// counts other bodies: newer cadmpeg versions leave out those the state after the step holds.
+fn unbound(text: &str) -> Option<(&str, usize)> {
+    let (step, rest) = text.split_once(" has ")?;
+    let (count, rest) = rest.split_once(" affected body slot")?;
+    let rest = rest.trim_start_matches("(s)").trim_start_matches('s');
+    let count = count.parse::<usize>().ok().filter(|count| *count > 0)?;
+    (rest == " without a unique active body in its BREP namespace.").then_some((step, count))
 }
 
 /// The bodies that exist while no state of a scope holds them. A step can have made or changed
@@ -483,6 +502,16 @@ impl Doubts {
                 read.omitted.push(Omission::read(text, ir));
                 continue;
             }
+            if code == UNBOUND {
+                // A merged design's steps have other ids here.
+                if let Some((step, count)) = unbound(text).filter(|_| from.is_none()) {
+                    read.unbound
+                        .entry(step.to_owned())
+                        .and_modify(|count| *count = None)
+                        .or_insert(Some(count));
+                }
+                continue;
+            }
             if code == DERIVED_BASE {
                 let merged = from.is_some();
                 match derived_base_step(text, ir, |step| of_merged_design(step) == merged) {
@@ -523,6 +552,15 @@ impl Doubts {
                 None => read.unread = true,
             }
         }
+        if read.omitted.is_empty() {
+            read.unbound.clear();
+        } else {
+            let geometry = ir.geometry.bodies.iter().map(|body| &body.id);
+            let current = ir.design.scopes.iter().flat_map(|scope| &scope.current);
+            let current = current.flat_map(|current| current.bodies.iter());
+            let ends = geometry.chain(current).map(|id| id.as_str().to_owned());
+            read.ends = ends.collect();
+        }
         read
     }
 
@@ -541,6 +579,30 @@ impl Doubts {
         self.nothing_usable |= other.nothing_usable;
         self.marker_unread |= other.marker_unread;
         self.omitted.extend(other.omitted);
+        for (step, count) in other.unbound {
+            self.unbound
+                .entry(step)
+                .and_modify(|known| *known = known.filter(|known| Some(*known) == count))
+                .or_insert(count);
+        }
+        self.ends.extend(other.ends);
+    }
+
+    /// How many bodies that the design doesn't end with `step` made, changed or deleted, where
+    /// the reader counted them beside an omission. Each of them is told from the bodies of the
+    /// end by its id, so those have to name the history they are from.
+    pub(super) fn unbound_outputs(&self, step: &str) -> Option<usize> {
+        let named = |body: &String| !body.starts_with("f3d:brep:");
+        self.unbound
+            .get(step)
+            .copied()
+            .flatten()
+            .filter(|_| self.ends.iter().all(named))
+    }
+
+    /// Whether the design ends with `body`, as far as [`Self::unbound_outputs`] counted.
+    pub(super) fn ends_with(&self, body: &str) -> bool {
+        self.ends.contains(body)
     }
 
     /// The bodies the reader says the states of `scope` leave out.
