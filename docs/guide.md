@@ -2319,6 +2319,9 @@ body is named in a loss with the failed check. Failures without a body attributi
 failures affecting every body, still stop conversion. Designs that pass the checks are
 unchanged. A decoder failure before a model is available still stops conversion.
 
+If a stored solid's hollow cannot be placed inside it, we name the body and mark the result
+partial (exit code 3). Its volume and mass can be wrong, so compare it with the original.
+
 When a void in one solid of a SolidWorks part can't be written as a closed shell, we
 leave that solid out and convert the others. A dropped `body.voids-not-closed` loss names
 the solid and its part, and the result is partial (exit code 3). If no solid remains, the

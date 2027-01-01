@@ -3780,6 +3780,17 @@ part is refused as before. If we can't tell which features depend on the missing
 others are written without history and the report says so. Designs that already convert
 don't change.
 
+A stored solid whose hollow cannot be placed inside its exterior has a
+`body.cavity-not-inside` loss at stage `write`, with severity `degraded`, naming the body
+and part; volume and mass can be wrong, so compare it with the original. The result is
+partial (exit code 3), even if SolidCraft opens it. When the shell geometry cannot settle
+containment, `body.cavity-inside-unknown` is an `info` note naming the body and part, with
+no change to the exit code. These checks apply only to stored geometry retained in the
+output, after exterior ordering; rebuilt and omitted bodies get neither note. STEP passed
+through unchanged is checked in its stored order. The check compares how far the
+shells reach: a shell stored as a hollow that lies in the notch of an L-shaped solid
+counts as inside.
+
 Preflight's existing `detail` field includes observed usage, the ceiling, and
 the CLI option for byte, time, feature count, and decoder resource budget stops.
 Byte and feature observations can be lower bounds after an early stop. Decoder
