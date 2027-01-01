@@ -1,9 +1,10 @@
 //! Hollow solids whose shells are stored in any order. Everything here is synthetic.
 
 use super::*;
-use cadmpeg_ir::geometry::analytic::{SphereSurface, TorusSurface};
-use cadmpeg_ir::geometry::SurfaceGeometry;
-use cadmpeg_ir::topology::FaceLoops;
+use cadmpeg_ir::geometry::analytic::{LineCurve, PlaneSurface, SphereSurface, TorusSurface};
+use cadmpeg_ir::geometry::{derive_reference_direction, CurveGeometry, SurfaceGeometry};
+use cadmpeg_ir::topology::{EdgeCarrier, FaceLoops, Point};
+use cadmpeg_ir::units::FinitePoint3;
 use dutchman_core::{Model, Report};
 use serde_json::{json, Value};
 
@@ -59,10 +60,18 @@ fn cube(name: &str, low: f64, size: f64, cavity: bool) -> Value {
 /// One solid whose region holds the shells of `cubes` (name, low corner, size, cavity) in this
 /// order.
 fn solid(cubes: &[(&str, f64, f64, bool)]) -> CadIr {
+    solid_of(
+        cubes
+            .iter()
+            .map(|(name, low, size, cavity)| cube(name, *low, *size, *cavity)),
+    )
+}
+
+/// One solid whose region holds the shell of each of `parts` in this order.
+fn solid_of(parts: impl IntoIterator<Item = Value>) -> CadIr {
     let mut all: Option<Value> = None;
     let mut shells = Vec::new();
-    for (name, low, size, cavity) in cubes {
-        let mut rows = cube(name, *low, *size, *cavity);
+    for mut rows in parts {
         shells.push(rows["shells"][0]["id"].clone());
         let Some(all) = &mut all else {
             all = Some(rows);
@@ -143,14 +152,66 @@ fn shells_that_do_not_enclose_each_other_keep_their_order() {
     }
 }
 
-#[test]
-fn a_shell_whose_size_is_not_known_keeps_the_order() {
-    let mut ir = solid(&[SMALL, OUTER]);
-    ir.geometry.surfaces[0].geometry = SurfaceGeometry::Solved(Surface::Unknown { record: None });
-    assert!(first(&ir).is_none());
+/// `ir` with one face of the shell `name` on a surface of no known kind.
+fn unknown_surface(mut ir: CadIr, name: &str) -> CadIr {
+    let geometry = &mut ir.geometry;
+    let face = geometry
+        .faces
+        .iter()
+        .find(|face| face.shell.as_str().split(':').nth(1) == Some(name))
+        .unwrap();
+    let row = geometry
+        .surfaces
+        .iter_mut()
+        .find(|row| row.id == face.surface)
+        .unwrap();
+    row.geometry = SurfaceGeometry::Solved(Surface::Unknown { record: None });
+    ir
+}
 
-    let mut ir = solid(&[SMALL, OUTER]);
-    ir.geometry.faces[0].loops = FaceLoops::PartialUnspecified { loops: Vec::new() };
+/// `ir` with one face of the shell `name` whose boundary is not stated in full.
+fn unknown_boundary(mut ir: CadIr, name: &str) -> CadIr {
+    let face = ir
+        .geometry
+        .faces
+        .iter_mut()
+        .find(|face| face.shell.as_str().split(':').nth(1) == Some(name))
+        .unwrap();
+    face.loops = FaceLoops::PartialUnspecified { loops: Vec::new() };
+    ir
+}
+
+#[test]
+fn a_cavity_whose_size_is_not_known_keeps_the_order() {
+    let stored = [SMALL, OUTER];
+    assert!(first(&unknown_surface(solid(&stored), "small")).is_none());
+    assert!(first(&unknown_boundary(solid(&stored), "small")).is_none());
+}
+
+#[test]
+fn an_exterior_whose_size_is_not_known_encloses_by_the_points_it_has() {
+    for stored in [vec![SMALL, OUTER], vec![SMALL, OUTER, LARGE]] {
+        for ir in [
+            unknown_surface(solid(&stored), "outer"),
+            unknown_boundary(solid(&stored), "outer"),
+        ] {
+            assert_eq!(order(&first(&ir).unwrap()).first().unwrap(), "outer");
+        }
+    }
+    assert!(first(&unknown_surface(solid(&[OUTER, SMALL]), "outer")).is_none());
+}
+
+#[test]
+fn a_shell_of_unknown_size_beside_another_is_not_its_exterior() {
+    let beside = ("beside", 40.0, 5.0, false);
+    for name in ["outer", "beside"] {
+        let ir = unknown_surface(solid(&[beside, OUTER]), name);
+        assert!(first(&ir).is_none(), "{name}");
+    }
+    // A cavity that the known points of the other shell don't reach around.
+    let apart = ("apart", 40.0, 5.0, true);
+    let ir = unknown_surface(solid(&[apart, OUTER]), "outer");
+    assert_eq!(side_of(&ir, "apart"), Some(Side::Cavity));
     assert!(first(&ir).is_none());
 }
 
@@ -210,4 +271,251 @@ fn whole_spheres_and_rings_are_measured_without_edges() {
         assert_eq!(order(&first(&turned).unwrap()), ["outer", "small"]);
         assert!(first(&without_edges(solid(&[OUTER, SMALL]), surface)).is_none());
     }
+}
+
+/// `ir` with one vertical edge of `OUTER` pushed in to x = y = 4, so that the part has a bend
+/// like an angle bracket. Its box stays the same.
+fn bent(mut ir: CadIr) -> CadIr {
+    let geometry = &mut ir.geometry;
+    for (corner, z) in [(2, 0.0), (6, 20.0)] {
+        let id = format!("synthetic:outer:point#{corner}");
+        let point = geometry
+            .points
+            .iter_mut()
+            .find(|point| point.id.as_str() == id)
+            .unwrap();
+        let at = FinitePoint3::new(Point3::new(4.0, 4.0, z)).unwrap();
+        *point = Point::new(point.id.clone(), at, None);
+    }
+    for (edge, from, to) in [
+        (1, [20.0, 0.0, 0.0], [4.0, 4.0, 0.0]),
+        (2, [4.0, 4.0, 0.0], [0.0, 20.0, 0.0]),
+        (5, [20.0, 0.0, 20.0], [4.0, 4.0, 20.0]),
+        (6, [4.0, 4.0, 20.0], [0.0, 20.0, 20.0]),
+        (10, [4.0, 4.0, 0.0], [4.0, 4.0, 20.0]),
+    ] {
+        let along: [f64; 3] = std::array::from_fn(|axis| to[axis] - from[axis]);
+        let length = along.iter().map(|part| part * part).sum::<f64>().sqrt();
+        let [x, y, z] = along.map(|part| part / length);
+        let line = LineCurve::try_new(
+            Point3::new(from[0], from[1], from[2]),
+            Vector3::new(x, y, z),
+        )
+        .unwrap();
+        let id = format!("synthetic:outer:curve#{edge}");
+        let curve = geometry
+            .curves
+            .iter_mut()
+            .find(|curve| curve.id.as_str() == id)
+            .unwrap();
+        curve.geometry = CurveGeometry::Solved(Curve::Line(line));
+        let id = format!("synthetic:outer:edge#{edge}");
+        let row = geometry
+            .edges
+            .iter_mut()
+            .find(|row| row.id.as_str() == id)
+            .unwrap();
+        row.carrier = EdgeCarrier::new(Some(curve.id.clone()), Some([0.0, length])).unwrap();
+    }
+    for (face, origin, normal) in [
+        ("right", [20.0, 0.0], [4.0, 16.0]),
+        ("back", [0.0, 20.0], [16.0, 4.0]),
+    ] {
+        let length = 272.0_f64.sqrt();
+        let normal = Vector3::new(normal[0] / length, normal[1] / length, 0.0);
+        let plane = PlaneSurface::try_new(
+            Point3::new(origin[0], origin[1], 0.0),
+            normal,
+            derive_reference_direction(normal),
+        )
+        .unwrap();
+        let id = format!("synthetic:outer:surface#{face}");
+        let row = geometry
+            .surfaces
+            .iter_mut()
+            .find(|row| row.id.as_str() == id)
+            .unwrap();
+        row.geometry = SurfaceGeometry::Solved(Surface::Plane(plane));
+    }
+    ir
+}
+
+fn side_of(ir: &CadIr, name: &str) -> Option<Side> {
+    let shells: Vec<ShellId> = ir
+        .geometry
+        .shells
+        .iter()
+        .map(|shell| shell.id.clone())
+        .collect();
+    sides(ir, &shells)
+        .into_iter()
+        .find(|(shell, _)| shell.as_str().split(':').nth(1) == Some(name))
+        .map(|(_, side)| side)
+}
+
+#[test]
+fn a_second_piece_in_the_bend_of_a_part_is_not_its_cavity() {
+    // In the box of the bent part, but outside the part itself.
+    let piece = ("piece", 8.0, 4.0, false);
+    let ir = bent(solid(&[piece, OUTER]));
+    assert_eq!(side_of(&ir, "outer"), Some(Side::Material));
+    assert_eq!(side_of(&ir, "piece"), Some(Side::Material));
+    assert!(first(&ir).is_none());
+
+    let hollow = ("hollow", 1.0, 1.0, true);
+    let ir = bent(solid(&[hollow, OUTER]));
+    assert_eq!(side_of(&ir, "hollow"), Some(Side::Cavity));
+    assert_eq!(order(&first(&ir).unwrap()), ["outer", "hollow"]);
+    // One piece among cavities is enough to leave the order alone.
+    assert!(first(&bent(solid(&[hollow, piece, OUTER]))).is_none());
+}
+
+#[test]
+fn a_cavity_that_touches_the_wall_is_still_a_cavity() {
+    let touching = ("touching", 0.0, 2.0, true);
+    let ir = solid(&[touching, OUTER]);
+    assert_eq!(order(&first(&ir).unwrap()), ["outer", "touching"]);
+}
+
+/// A lens in the middle of `OUTER`, 6 mm across and 2 mm thick, of two caps that share one
+/// circle. The circle alone doesn't tell the small cap from the rest of its sphere.
+fn lens(cavity: bool) -> Value {
+    let center = |z: f64| json!({"x": 10.0, "y": 10.0, "z": z});
+    let axis = json!({"x": 0.0, "y": 0.0, "z": 1.0});
+    let across = json!({"x": 1.0, "y": 0.0, "z": 0.0});
+    let id = |row: &str| format!("synthetic:lens:{row}");
+    let mut rows = cube("lens", 0.0, 1.0, false);
+    let mut set = |arena: &str, value: Value| rows[arena] = value;
+    set(
+        "points",
+        json!([{"id": id("point#0"), "position": {"x": 13.0, "y": 10.0, "z": 10.0}}]),
+    );
+    set(
+        "vertices",
+        json!([{"id": id("vertex#0"), "point": id("point#0")}]),
+    );
+    set(
+        "curves",
+        json!([{"id": id("curve#0"), "geometry": {"kind": "solved", "value": {
+            "kind": "circle", "center": center(10.0), "axis": axis, "ref_direction": across,
+            "radius": 3.0,
+        }}}]),
+    );
+    set(
+        "edges",
+        json!([{
+            "id": id("edge#0"),
+            "carrier": {"curve": id("curve#0"), "param_range": [0.0, std::f64::consts::TAU]},
+            "ends": {"start": id("vertex#0"), "end": id("vertex#0")},
+        }]),
+    );
+    let caps = [("top", "bottom", 6.0, true), ("bottom", "top", 14.0, false)];
+    let each = |row: &dyn Fn(&str, &str, f64, bool) -> Value| {
+        Value::Array(
+            caps.iter()
+                .map(|(name, other, z, up)| row(name, other, *z, *up))
+                .collect(),
+        )
+    };
+    let sense = |forward: bool| if forward { "forward" } else { "reversed" };
+    set(
+        "surfaces",
+        each(&|name, _, z, _| {
+            json!({"id": id(&format!("surface#{name}")), "geometry": {"kind": "solved", "value": {
+                "kind": "sphere", "center": center(z), "axis": axis, "ref_direction": across,
+                "radius": 5.0,
+            }}})
+        }),
+    );
+    set(
+        "faces",
+        each(&|name, _, _, _| {
+            json!({
+                "id": id(&format!("face#{name}")), "shell": id("shell#0"),
+                "surface": id(&format!("surface#{name}")), "sense": sense(!cavity),
+                "loops": {"kind": "unspecified", "loops": [id(&format!("loop#{name}"))]},
+            })
+        }),
+    );
+    set(
+        "loops",
+        each(&|name, _, _, _| {
+            json!({
+                "id": id(&format!("loop#{name}")), "face": id(&format!("face#{name}")),
+                "boundary": {
+                    "kind": "ring", "coedges": [id(&format!("coedge#{name}"))], "vertex_uses": [],
+                },
+            })
+        }),
+    );
+    set(
+        "coedges",
+        each(&|name, other, _, up| {
+            json!({
+                "id": id(&format!("coedge#{name}")), "owner_loop": id(&format!("loop#{name}")),
+                "edge": id("edge#0"), "radial_next": id(&format!("coedge#{other}")),
+                "sense": sense(up != cavity), "pcurves": [],
+            })
+        }),
+    );
+    rows
+}
+
+#[test]
+fn a_cavity_with_faces_that_could_be_another_piece_of_their_surface_is_a_cavity() {
+    let outer = || cube("outer", 0.0, 20.0, false);
+    let ir = solid_of([lens(true), outer()]);
+    assert_eq!(side_of(&ir, "lens"), Some(Side::Cavity));
+    assert_eq!(order(&first(&ir).unwrap()), ["outer", "lens"]);
+
+    let ir = solid_of([lens(false), outer()]);
+    assert_eq!(side_of(&ir, "lens"), Some(Side::Material));
+    assert!(first(&ir).is_none());
+}
+
+#[test]
+fn faces_that_are_all_turned_over_make_no_cavity() {
+    let turned = |faces: &[usize]| {
+        let mut piece = lens(false);
+        for face in faces {
+            piece["faces"][*face]["sense"] = json!("reversed");
+        }
+        solid_of([piece, cube("outer", 0.0, 20.0, false)])
+    };
+    // Both close again around the rest of each sphere. The smaller shell is a piece of material.
+    let ir = turned(&[0, 1]);
+    assert_eq!(side_of(&ir, "lens"), None);
+    assert!(first(&ir).is_none());
+    // One closes around the rest of its own sphere alone. A cavity of that shape is stored with
+    // exactly these faces, and the other pieces make a cavity, too: nothing says otherwise.
+    for face in [0, 1] {
+        let ir = turned(&[face]);
+        assert_eq!(side_of(&ir, "lens"), Some(Side::Cavity), "{face}");
+        assert_eq!(order(&first(&ir).unwrap()), ["outer", "lens"]);
+    }
+}
+
+#[test]
+fn a_speck_does_not_hold_up_the_order() {
+    let speck = ("speck", 15.5, 0.05, false);
+    let ir = solid(&[SMALL, speck, OUTER]);
+    assert_eq!(side_of(&ir, "speck"), Some(Side::Speck));
+    assert_eq!(order(&first(&ir).unwrap()), ["outer", "small", "speck"]);
+    // A piece that is large enough to matter does.
+    let piece = ("piece", 15.5, 0.2, false);
+    assert!(first(&solid(&[SMALL, piece, OUTER])).is_none());
+}
+
+#[test]
+fn other_pieces_too_small_to_matter_leave_a_small_hollow_a_hollow() {
+    use super::sides::told;
+
+    let hollow = (Side::Cavity, 0.004);
+    // The other pieces make hardly anything: whichever is meant, no material lies here.
+    assert_eq!(told(hollow, (Side::Speck, 0.0006)), Some(Side::Cavity));
+    assert_eq!(told(hollow, (Side::Cavity, 0.002)), Some(Side::Cavity));
+    // A piece of material of about the same size leaves it open.
+    assert_eq!(told(hollow, (Side::Material, 0.002)), None);
+    assert_eq!(told(hollow, (Side::Material, 0.02)), None);
+    assert_eq!(told(hollow, (Side::Material, 0.04)), Some(Side::Cavity));
 }

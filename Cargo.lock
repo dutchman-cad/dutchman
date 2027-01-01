@@ -1980,6 +1980,7 @@ version = "0.7.0"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-ir",
+ "cadmpeg-measure",
  "cadmpeg-registry",
  "dutchman-core",
  "serde",

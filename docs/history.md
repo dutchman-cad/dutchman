@@ -115,8 +115,9 @@ subset is imported.
 
 A solid with cavities is imported as one solid. Its outer shell is written first, wherever
 the source stores it: a shell is taken as a cavity only when another shell of the solid
-provably reaches farther. When the shapes don't settle which shell is the outer one, the
-stored order is kept. A sheet body in the same Base Feature stays a surface, and is not
+provably reaches farther and its own faces look into it. A second piece in the bend of an
+angled part is therefore not taken for a cavity. When the shapes don't settle which shell is
+the outer one, the stored order is kept. A sheet body in the same Base Feature stays a surface, and is not
 expected to have a volume.
 
 - When every feature in a design's history maps onto SolidCraft, the SolidCraft design keeps
