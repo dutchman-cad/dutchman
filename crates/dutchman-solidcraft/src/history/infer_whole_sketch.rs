@@ -27,6 +27,8 @@ pub(crate) const MAX_TRIALS: usize = 32;
 pub(crate) struct Clock {
     pub(crate) budget: Duration,
     since: Option<Instant>,
+    /// The time other work took since, which has an allowance of its own.
+    paused: Duration,
 }
 
 impl Default for Clock {
@@ -34,15 +36,25 @@ impl Default for Clock {
         Self {
             budget: super::MEASURE_BUDGET,
             since: None,
+            paused: Duration::ZERO,
         }
     }
 }
 
 impl Clock {
+    /// Leaves out the time `other` work took just now. It changes nothing before the first call
+    /// of [`Self::left`].
+    pub(crate) fn pause(&mut self, other: Duration) {
+        if self.since.is_some() {
+            self.paused = self.paused.saturating_add(other);
+        }
+    }
+
     /// The time left, starting the clock when this is the first call.
     pub(crate) fn left(&mut self) -> Duration {
         let since = *self.since.get_or_insert_with(Instant::now);
-        self.budget.saturating_sub(since.elapsed())
+        let spent = since.elapsed().saturating_sub(self.paused);
+        self.budget.saturating_sub(spent)
     }
 }
 
@@ -473,6 +485,22 @@ mod tests {
         assert!(clock.left() <= first);
         clock.budget = Duration::ZERO;
         assert!(clock.left().is_zero());
+    }
+
+    #[test]
+    fn the_clock_leaves_out_other_work() {
+        let mut clock = Clock::default();
+        let hour = Duration::from_secs(3600);
+        // Work before the first call is not on the clock.
+        clock.pause(hour);
+        assert!(clock.paused.is_zero());
+        clock.left();
+        clock.since = clock.since.and_then(|since| since.checked_sub(hour));
+        if clock.since.is_some_and(|since| since.elapsed() >= hour) {
+            assert!(clock.left().is_zero());
+            clock.pause(hour);
+            assert!(!clock.left().is_zero());
+        }
     }
 
     #[test]

@@ -463,6 +463,10 @@
     "source": "Dutchman worked out which faces a flange's height is measured from, because the file doesn't state it, and the result matched the source; check it if the shape looks wrong.",
     "text": "Dutchman hat ermittelt, von welchen Flächen aus die Höhe einer Lasche gemessen wird, weil die Datei das nicht angibt. Das Ergebnis stimmt mit der Quelle überein; prüfe es, falls die Form falsch aussieht."
   },
+  "result.note_37": {
+    "source": "Other curves lie in the part of a sketch a feature uses, and Dutchman may have used only some of it; compare the feature with the original.",
+    "text": "In dem Teil einer Skizze, den ein Element verwendet, liegen weitere Kurven, und Dutchman hat vielleicht nur einen Teil davon verwendet; vergleichen Sie das Element mit dem Original."
+  },
   "result.reportfile": {
     "source": "Report this file…",
     "text": "Diese Datei melden…"

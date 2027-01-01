@@ -8,6 +8,11 @@ use super::crossing::{Rim, Unsettled};
 use super::sketch::{Curve, Mapped, Shape, P2};
 use super::Context;
 
+/// The loss of a step that may take only part of a region it picks.
+pub(super) const AREAS_UNSETTLED: &str = "history/profile-area-unsettled";
+/// What that loss says.
+pub(super) const MAY_BE_PART: &str = "other curves of its sketch lie in the region it uses, and Dutchman couldn't settle whether every area between them belongs to it, so it may use only part of the region; compare the feature with the original";
+
 /// V11 operations use either PlanarProfileRef directly or ProfileRef's planar arm.
 /// Spatial arms stay intact so the mapper names the unsupported profile form.
 pub(super) fn planar(reference: &Value) -> &Value {
@@ -2461,9 +2466,10 @@ fn region_rings(
 
 /// `points`, one for each of `regions`, with a point in every part of a region that solid curves
 /// of the written sketch divide: SolidCraft takes only the part around a point. What a closed
-/// curve inside the region holds is such a part too, unless the region states it as a hole.
-/// Where a curve that can reach the region cannot be followed, they are too many to compare, or
-/// a part is too narrow for a point, the one point stays.
+/// curve inside the region holds is such a part too, unless the region states it as a hole, or
+/// could have left a hole out ([`Context::holes_left_out`]). Where a curve that can reach the
+/// region cannot be followed, they are too many to compare, or a part is too narrow for a point,
+/// the one point stays. [`Context::areas_unsettled`] tells when that may leave an area out.
 fn in_every_part(
     regions: &[Value],
     points: Vec<P2>,
@@ -2471,9 +2477,10 @@ fn in_every_part(
     sketch: &str,
     mapped: &Mapped,
 ) -> Option<Vec<P2>> {
-    use super::crossing::parts::{drawn, extent, points_in_parts, Drawn};
+    use super::crossing::parts::{drawn, extent, points_in_parts, Drawn, Naming};
     let entities = sketch_entities(ctx, sketch);
     let Some((rings, error)) = region_rings(regions, ctx, sketch, &entities) else {
+        ctx.areas_unsettled.set(true);
         return Some(points);
     };
     let source = ctx.row("sketches", sketch)?;
@@ -2497,6 +2504,7 @@ fn in_every_part(
             } else if let Some(corners) = extent(entity) {
                 unread.push(corners);
             } else {
+                ctx.areas_unsettled.set(true);
                 return Some(points);
             }
         }
@@ -2509,12 +2517,22 @@ fn in_every_part(
         let reached = unread
             .iter()
             .any(|corners| !super::crossing::disjoint(corners, outer, error));
-        let named = (!reached)
-            .then(|| points_in_parts(outer, holes, &curves, bounds, &mut left))
-            .flatten();
-        let Some(named) = named else {
-            out.push(point);
-            continue;
+        let named = if reached {
+            Naming::Unknown
+        } else {
+            points_in_parts(outer, holes, &curves, bounds, &mut left)
+        };
+        let mut named = match named {
+            Naming::Parts(named) => named,
+            Naming::Whole => {
+                out.push(point);
+                continue;
+            }
+            Naming::Unknown => {
+                ctx.areas_unsettled.set(true);
+                out.push(point);
+                continue;
+            }
         };
         // A smaller region picked beside this one can cover a part, and names it itself. It
         // doesn't cover what lies in its holes.
@@ -2528,14 +2546,21 @@ fn in_every_part(
                         .any(|hole| super::crossing::inside(*point, hole))
             })
         };
-        let (whole, mut closed) = (named.parts.len() == 1, named.closed);
-        closed.retain(|point| !covered(point));
-        if whole && closed.is_empty() {
+        // An area picked beside this region belongs to the step, whatever the region says of it.
+        named.closed.retain(|point| !covered(point));
+        if ctx.holes_left_out && !named.closed.is_empty() {
+            named.closed.clear();
+            named.left_out = true;
+        }
+        if named.left_out {
+            ctx.areas_unsettled.set(true);
+        }
+        if named.parts.len() == 1 && named.closed.is_empty() {
             out.push(point);
             continue;
         }
         let parts = named.parts.into_iter().filter(|point| !covered(point));
-        out.extend(parts.chain(closed).map(&frame));
+        out.extend(parts.chain(named.closed).map(&frame));
     }
     Some(out)
 }
@@ -3623,6 +3648,56 @@ mod tests {
         assert!(followed(wave(100.0, 1.0)) && !followed(wave(100.0, 1000.0)));
         assert!(in_both(&named(wave(100.0, 1000.0))));
         assert_eq!(named(wave(-100.0, 1000.0)).len(), 1);
+    }
+
+    #[test]
+    fn a_closed_curve_in_a_region_is_filled_unless_a_hole_may_be_left_out() {
+        let sides = divided_square();
+        let around: Vec<Value> = sides.iter().map(|(id, _)| along_line(id)).collect();
+        let square = json!({"kind": "trimmed", "outer_boundary": around, "hole_boundaries": []});
+        let disc = json!({"kind": "trimmed", "outer_boundary": [turn("ring", 0.0, PI),
+            turn("ring", PI, 2.0 * PI)], "hole_boundaries": []});
+        let ring = || ("ring", round([10.0, 10.0], 3.0));
+        // The points, how many lie in the circle, and whether the step is told to be unsettled.
+        let named = |more: Vec<(&'static str, Value)>, regions: &[&Value], unsure: bool| {
+            let mut curves = divided_square();
+            curves.extend(more);
+            let (model, mapped) = drawing(&curves);
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+            ctx.sketches.insert("s".to_owned(), mapped);
+            ctx.holes_left_out = unsure;
+            let picks = json!({"kind": "sketch_regions",
+                "value": {"sketch": "s", "regions": regions}});
+            let (_, selection) = super::profile(Some(&picks), &ctx).unwrap();
+            let points = selection["points"].as_array().unwrap().clone();
+            let at = |p: &Value, axis: usize| p[axis].as_f64().unwrap() - 10.0;
+            let held = points.iter().filter(|p| at(p, 0).hypot(at(p, 1)) < 3.0);
+            (points.len(), held.count(), ctx.areas_unsettled.get())
+        };
+        assert_eq!(named(vec![ring()], &[&square], false), (2, 1, false));
+        // The source may have left out that it is a hole.
+        let (points, _, unsettled) = named(vec![ring()], &[&square], true);
+        assert_eq!((points, unsettled), (1, true));
+        // Picked on its own too, it is named once, and nothing is left open.
+        for unsure in [false, true] {
+            assert_eq!(
+                named(vec![ring()], &[&square, &disc], unsure),
+                (2, 1, false)
+            );
+        }
+        // An ellipse or a periodic spline is never compared with the region by the source.
+        let ellipse = json!({"kind": "ellipse", "center": {"u": 10.0, "v": 10.0},
+            "major_angle": 0.0, "major_radius": 3.0, "minor_radius": 2.0,
+            "start_parameter": 0.0, "end_parameter": 2.0 * PI});
+        let drawn =
+            |geometry: &Value| super::super::crossing::parts::drawn(&json!({"geometry": geometry}));
+        assert!(drawn(&ellipse).is_none_or(|curve| !curve.settled));
+        assert!(drawn(&round([0.0, 0.0], 1.0)).unwrap().settled);
+        let mut spline = wave(0.0, 1.0);
+        assert!(drawn(&spline).unwrap().settled);
+        spline["curve"]["periodic"] = json!(true);
+        assert!(drawn(&spline).is_none_or(|curve| !curve.settled));
     }
 
     #[test]

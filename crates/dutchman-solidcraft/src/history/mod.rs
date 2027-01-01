@@ -1907,6 +1907,9 @@ pub(crate) struct Context<'a> {
     /// Why SolidCraft did not show which body is which, by the CADIR id of the step that made
     /// them together.
     untold: BTreeMap<String, String>,
+    /// Why a body a cut divided has no name any more, by its CADIR id: SolidCraft has the name on
+    /// another piece.
+    misplaced: BTreeMap<String, String>,
     /// Mirrors whose copy goes without a name only because the target is too old to give it one.
     unnamed_mirror_copies: Vec<String>,
     /// The source names of split bodies whose extrude could only number them.
@@ -1944,6 +1947,10 @@ pub(crate) struct Context<'a> {
     swept: BTreeMap<String, produced::Swept>,
     /// Set by the feature being mapped: its profile region was not proven against the source.
     profile_unverified: bool,
+    /// Whether the regions the feature being mapped picks may leave out a hole.
+    holes_left_out: bool,
+    /// Set by the feature being mapped: a region it picks may be taken in part only.
+    areas_unsettled: std::cell::Cell<bool>,
     profile_exact: bool,
     cap_results: std::rc::Rc<cap::Results>,
     /// Set by the feature being mapped: its profile region disagrees with the source.
@@ -2098,6 +2105,7 @@ impl<'a> Context<'a> {
             unnamed_bodies: false,
             body_groups: Vec::new(),
             untold: BTreeMap::new(),
+            misplaced: BTreeMap::new(),
             unnamed_mirror_copies: Vec::new(),
             split_names: Vec::new(),
             generated_bodies: Vec::new(),
@@ -2117,6 +2125,8 @@ impl<'a> Context<'a> {
             sole_builder: false,
             swept: BTreeMap::new(),
             profile_unverified: false,
+            holes_left_out: false,
+            areas_unsettled: Default::default(),
             profile_exact: false,
             cap_results: Default::default(),
             profile_mismatch: false,
@@ -3689,6 +3699,8 @@ fn map_into(
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
         ctx.curved_end = false;
+        ctx.holes_left_out = assumed::holes_left_out(feature, ctx.design, &assumed_losses);
+        ctx.areas_unsettled.set(false);
         let assumed = base::assumed_pick(feature, ctx.design, source_losses).and_then(|reason| {
             let why = face_profile::settled::check(feature, &ctx).err()?;
             Some(format!("{reason}: {why}"))
@@ -4196,6 +4208,15 @@ fn map_into(
                     .skip(before)
                     .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
                     .collect();
+                // A hole reads the profiles of other steps to find its face.
+                if ctx.areas_unsettled.take() && operation_kind(feature) != Some("hole") {
+                    report.push_coded(
+                        Severity::Degraded,
+                        describe(feature),
+                        profile::AREAS_UNSETTLED,
+                        profile::MAY_BE_PART,
+                    );
+                }
                 kept.profile_unverified = std::mem::take(&mut ctx.profile_unverified);
                 kept.final_body = std::mem::take(&mut ctx.final_body);
                 kept.inferred = ctx.inferred.take();

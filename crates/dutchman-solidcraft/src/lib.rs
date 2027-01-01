@@ -4185,7 +4185,8 @@ impl history::infer::Host for Measuring<'_, '_> {
             .selected_evaluator(&writer.verification)
             .map_err(|why| not_run(why.to_string()))?;
         let (model, step, progress) = (self.model, self.step, self.progress);
-        self.rebuilds.of(allowed, prefix, |work, time| {
+        let asked = dutchman_core::time::Instant::now();
+        let replay = self.rebuilds.of(allowed, prefix, |work, time| {
             let _measuring = progress.map(|p| p.measuring());
             let started = dutchman_core::time::Instant::now();
             // Imported steps are still without their shapes while the timeline is mapped.
@@ -4207,7 +4208,12 @@ impl history::infer::Host for Measuring<'_, '_> {
                 .ok()?
                 .pop()?
                 .ok()
-        })
+        });
+        // These replays come on top of all others, so they take no time from the sketches.
+        if allowed == history::made_together::Allowed::Kept {
+            self.clock.pause(asked.elapsed());
+        }
+        replay
     }
 
     fn same_solids(&mut self, one: &history::History, other: &history::History) -> Option<bool> {

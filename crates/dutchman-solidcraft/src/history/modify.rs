@@ -56,6 +56,9 @@ fn bodies(
         Some("historical") => return input_state_body(source, selection, ctx),
         _ => {}
     }
+    if let Some(why) = misplaced(selection.get("value"), ctx) {
+        return Err(why);
+    }
     let mut names = Vec::new();
     for value in members(selection)? {
         let id = value.as_str().ok_or("its body reference is malformed")?;
@@ -77,6 +80,17 @@ fn bodies(
         return Err("it selects no bodies".to_owned());
     }
     Ok(names)
+}
+
+/// Why one of the picked `bodies` has no name, when a cut left its name on another piece.
+fn misplaced(bodies: Option<&Value>, ctx: &Context) -> Option<String> {
+    let picked = bodies?.as_array()?;
+    let why = picked
+        .iter()
+        .find_map(|id| ctx.misplaced.get(id.as_str()?))?;
+    Some(format!(
+        "it picks a body that an earlier cut left in several pieces; {why}"
+    ))
 }
 
 /// Captured identities resolve only through a stored result and a unique earlier name.
@@ -272,6 +286,9 @@ fn held_body_names<'a>(
 ) -> Result<Vec<(Option<String>, String)>, String> {
     const UNSUPPORTED: &str = "a body from an earlier history state is not supported yet \
         when that state holds several bodies";
+    if let Some(why) = misplaced(selection.pointer("/value/bodies"), ctx) {
+        return Err(why);
+    }
     // Exact live identities need no inferred correspondence between stored slots.
     if let Some(selected) = selection.pointer("/value/bodies").and_then(Value::as_array) {
         let direct = json!({"kind":"bodies","value":selected});
