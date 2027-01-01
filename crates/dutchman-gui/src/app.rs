@@ -819,6 +819,24 @@ impl App {
         self.design_inbox = Some(inbox);
     }
 
+    /// Opens a path given at the start or by another launch: a link record is fetched again, a
+    /// SolidCraft design shows its source actions, and anything else is added to convert.
+    pub fn open_path(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().ends_with(".link.json"))
+        {
+            self.fetch_again(&path, ctx);
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("sc"))
+        {
+            self.open_sent_design(path);
+        } else {
+            self.add_inputs([path]);
+        }
+    }
+
     pub fn open_sent_design(&mut self, path: PathBuf) {
         self.sent_design = Some(crate::send_to_app::Design::open(path));
     }
@@ -6648,13 +6666,8 @@ impl eframe::App for App {
             .map(|inbox| inbox.try_iter().collect::<Vec<_>>())
             .unwrap_or_default();
         for path in paths {
-            if path
-                .file_name()
-                .is_some_and(|name| name.to_string_lossy().ends_with(".link.json"))
-            {
-                self.fetch_again(&path, ctx);
-            } else if !path.as_os_str().is_empty() {
-                self.open_sent_design(path);
+            if !path.as_os_str().is_empty() {
+                self.open_path(path, ctx);
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
