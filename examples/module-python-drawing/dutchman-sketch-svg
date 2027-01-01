@@ -1128,7 +1128,19 @@ def read_shape(curve):
     if kind == "spline":
         return read_spline(curve)
     if kind in ("parabola", "hyperbola"):
-        raise NotDrawn("it is a {}, and the history's rules don't say yet what its range counts".format(kind))
+        first = needed(coordinate(curve.get("from")), "where it begins")
+        last = needed(coordinate(curve.get("to")), "where it ends")
+        if not first < last or (kind == "hyperbola" and max(abs(first), abs(last)) > 100):
+            raise NotDrawn("its range is outside this drawing's limits")
+        center = needed(pair(curve.get("vertex" if kind == "parabola" else "center")), "its origin")
+        angle = needed(coordinate(curve.get("axis_angle" if kind == "parabola" else "major_angle")), "its angle")
+        major = needed(coordinate(curve.get("focal_length" if kind == "parabola" else "major_radius")), "its size")
+        minor = 1 if kind == "parabola" else needed(coordinate(curve.get("minor_radius")), "its minor radius")
+        if major <= 0 or minor <= 0:
+            raise NotDrawn("its size is not above zero")
+        return dict(kind=kind, center=center, angle=angle, major=major, minor=minor, first=first, last=last)
+    if kind == "text":
+        raise NotDrawn("sketch text: " + (clean(curve.get("says")) or "words not stated"))
     if kind == "unread":
         source = clean(curve.get("source_kind"), 80)
         reason = clean(curve.get("reason"), 300)
@@ -1202,6 +1214,11 @@ def spline_point(shape, span, t):
 
     Each pole is multiplied by its weight first, and the result is divided by its weight last, so
     a rational spline is worked out exactly like a plain one."""
+    if shape["kind"] in ("parabola", "hyperbola"):
+        def at(t):
+            budget.spend(1)
+            return point_at(shape, t)
+        return [[at(low)] + halved(at, low, at(low), high, at(high), 0)]
     degree, knots = shape["degree"], shape["knots"]
     work = []
     for index in range(span - degree, span + 1):
@@ -1232,6 +1249,18 @@ def point_at(shape, t):
         along, away = shape["major"] * math.cos(t), shape["minor"] * math.sin(t)
         cos, sin = math.cos(shape["angle"]), math.sin(shape["angle"])
         return (shape["center"][0] + along * cos - away * sin, shape["center"][1] + along * sin + away * cos)
+    if shape["kind"] in ("parabola", "hyperbola"):
+        if shape["kind"] == "parabola":
+            along, away = t * t / (4 * shape["major"]), t
+        else:
+            along, away = shape["major"] * math.cosh(t), shape["minor"] * math.sinh(t)
+        if shape.get("model"):
+            if shape["kind"] == "parabola":
+                along, away = shape["major"] * t * t, shape["minor"] * t
+            return needed(pair(list(plus(plus(shape["center"], shape["x"], along), shape["y"], away))), "a point within the drawing limits")
+        c, s = math.cos(shape["angle"]), math.sin(shape["angle"])
+        point = (shape["center"][0] + along * c - away * s, shape["center"][1] + along * s + away * c)
+        return needed(pair(list(point)), "a point within the drawing limits")
     t = min(shape["last"], max(shape["first"], t))
     span = [index for index in spline_spans(shape) if shape["knots"][index] <= t][-1]
     return spline_point(shape, span, t)
@@ -1239,6 +1268,11 @@ def point_at(shape, t):
 
 def flatten(shape, low, high, budget):
     """A spline between two parameters as lists of points. A new list begins where it jumps."""
+    if shape["kind"] in ("parabola", "hyperbola"):
+        def at(t):
+            budget.spend(1)
+            return point_at(shape, t)
+        return [[at(low)] + halved(at, low, at(low), high, at(high), 0)]
     degree, knots = shape["degree"], shape["knots"]
     cost = degree * (degree + 1) // 2 + 1
     steps = 1 if degree == 1 else 2 * degree

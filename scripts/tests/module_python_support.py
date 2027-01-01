@@ -83,3 +83,23 @@ def damaged(value):
             else:
                 node[path[-1]] = broken
             yield path, broken, copy
+
+
+def schema_vocabulary(node):
+    """All discriminator values and field names, including nested alternatives."""
+    kinds, fields = set(), set()
+    if isinstance(node, dict):
+        fields.update(node.get("properties", {}))
+        kind = node.get("properties", {}).get("kind", {})
+        kinds.update(value for value in [kind.get("const")] + kind.get("enum", [])
+                     if isinstance(value, str))
+        for child in node.values():
+            more_kinds, more_fields = schema_vocabulary(child)
+            kinds.update(more_kinds)
+            fields.update(more_fields)
+    elif isinstance(node, list):
+        for child in node:
+            more_kinds, more_fields = schema_vocabulary(child)
+            kinds.update(more_kinds)
+            fields.update(more_fields)
+    return kinds, fields

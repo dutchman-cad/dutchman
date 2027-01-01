@@ -1,8 +1,5 @@
-### Command line and install
+### Reports
 
-- Two more example modules in Python make something out of a design, and each is one file that needs
-  only Python 3. `examples/module-python-drawing` writes the flat sketches as one SVG, true to scale,
-  with their filled areas and dimensions.
-- `examples/module-python-report` writes one HTML page without scripts or outside links. It has every
-  step in plain words with its sizes, parameters, sketch, and notes, and for an assembly the parts,
-  the joints, and a section for each part.
+- We describe every history step kind and retain nested source details in the Python HTML report.
+- We draw flat parabolas and hyperbolas in both Python examples and name sketch text beside the picture.
+- We check nested history kinds and fields against the schema so new details need words.

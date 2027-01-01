@@ -196,7 +196,7 @@ class ModulePythonDrawing(unittest.TestCase):
         message = " ".join(note["message"] for note in reply["notes"])
         self.assertIn("Curve 2 (lost) isn't drawn: Dutchman could not read it (the file calls it offset_curve).", message)
         self.assertIn("Curve 3 (new) isn't drawn: this module doesn't know the kind clothoid.", message)
-        self.assertIn("Curve 4 (bow) isn't drawn: it is a parabola", message)
+        self.assertNotIn("Curve 4 (bow) isn't drawn", message)
         self.assertIn("Curve 5 (knots) isn't drawn: its numbers of poles and knots don't fit its degree.", message)
         self.assertIn("(lost)", " ".join(self.texts(svg)))
         self.assertEqual(reply["steps"][0]["outcome"], "dropped")

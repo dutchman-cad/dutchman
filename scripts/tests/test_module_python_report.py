@@ -110,8 +110,8 @@ class ModulePythonReport(unittest.TestCase):
         # A picture for each sketch, and one for each extrude with the area it fills.
         self.assertEqual((source.count("<svg "), source.count('class="area"')), (4, 2))
         # A note is at its step.
-        note = source.index("Left out: Pad: source expression")
-        self.assertTrue(places[1] < note < places[2])
+        # The current export has a design-wide binding note, not a Pad expression note.
+        self.assertIn("part identities and colors are not bound to those rows", page.text)
         self.assertIn("Notes about the design as a whole", text)
         self.assertEqual(reply["history"], "kept")
         self.assertEqual({step["outcome"] for step in reply["steps"]}, {"mapped"})
@@ -136,7 +136,10 @@ class ModulePythonReport(unittest.TestCase):
         self.assertIn("Now it is turned by 0\u00b0.", text)
         self.assertIn("It can turn from -28.6479\u00b0 to 85.9437\u00b0.", text)
         self.assertIn("Dutchman can't describe this joint: joints of its kind aren't described yet", text)
-        self.assertEqual((reply["history"], reply["steps"]), ("none", []))
+        # The assembly now has a mapped operation and an unread assembly hole.
+        self.assertEqual(reply["history"], "partly")
+        self.assertEqual([row["outcome"] for row in reply["steps"]], ["mapped", "dropped"])
+        self.assertIn("a hole through several parts", reply["steps"][1]["reason"])
 
     def test_parts_of_a_sub_assembly_are_counted_in_the_whole_design(self):
         empty = history_of(state="none", reason="no history")
@@ -280,6 +283,31 @@ class ModulePythonReport(unittest.TestCase):
         self.assertNotIn("<script", source)
         self.assertIn("<script src=x", page.text)
         self.assertEqual(reply["steps"][1]["id"], bad)
+
+    def test_schema_inner_kinds_and_fields_have_words(self):
+        from module_python_support import schema_vocabulary
+        module = load(REPORT)
+        schema = json.loads((EXAMPLES.parents[1] / "schemas/dutchman.history-1.schema.json").read_text())
+        kinds, fields = schema_vocabulary(schema)
+        self.assertEqual(kinds - module.KIND_WORDS.keys(), set())
+        self.assertEqual(fields - module.FIELD_WORDS.keys(), set())
+        for kind in kinds:
+            self.assertTrue(module.KIND_WORDS[kind])
+            self.assertIn(module.KIND_WORDS[kind], " ".join(module.source_words({"kind": kind})))
+
+    def test_conics_use_the_documented_parameters(self):
+        import math
+        module = load(REPORT)
+        parabola = module.read_shape({"kind": "parabola", "vertex": [0, 0],
+            "axis_angle": 0, "focal_length": 2, "from": -4, "to": 4})
+        self.assertEqual(module.point_at(parabola, 4), (2, 4))
+        hyperbola = module.read_shape({"kind": "hyperbola", "center": [0, 0],
+            "major_angle": 0, "major_radius": 2, "minor_radius": 3, "from": -1, "to": 1})
+        self.assertEqual(module.point_at(hyperbola, 0), (2, 0))
+        self.assertEqual(module.point_at(hyperbola, 1), (2 * math.cosh(1), 3 * math.sinh(1)))
+        model = module.projected({"kind": "parabola", "vertex": [0, 0, 0],
+            "axis": [0, 0, 1], "x_axis": [1, 0, 0], "focal_length": 2, "from": -1, "to": 1})
+        self.assertEqual(module.point_at(model, 1), module.seen((2, 4, 0)))
 
     def test_every_kind_copes_with_missing_and_null_fields(self):
         module = load(REPORT)

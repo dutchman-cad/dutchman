@@ -50,9 +50,9 @@ assemblies too.
 ## What it doesn't show
 
 The page doesn't guess. Where the history says `null`, `not_stated`, or `unread`, the page says that
-the file doesn't state it. It counts the picked edges and faces of a step and says why some aren't
-known, but it doesn't list their geometry, and it doesn't show the ids of components. A parabola and a hyperbola aren't drawn, because the history's rules don't say yet
-what the range of such a curve counts.
+the file doesn't state it. We count picked edges and faces and say why some are not known. A bounded source account
+keeps nested fields, identifiers, sketch constraints, appearance details, and stored step shapes visible.
+Field names use spaces, and null values say `not stated`. Longer lists and deeper details have a notice. We draw flat parabolas and hyperbolas over their stated ranges. Sketch text is named beside the picture.
 
 ## What Dutchman is told
 

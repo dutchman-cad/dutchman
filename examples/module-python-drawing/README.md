@@ -43,8 +43,7 @@ On Windows, `--with` needs a program and not a Python file. See
 - **What is missing:** a curve Dutchman could not read, or that the module can't draw, is named in
   the text with the reason. So is an area that isn't closed, and a dimension without a place.
 
-A parabola and a hyperbola are not drawn. The history's rules don't say yet what the range of such a
-curve counts, and the module doesn't guess.
+We draw flat parabolas and hyperbolas over their stated ranges. Sketch text is named beside the picture.
 
 ## How dimensions find their place
 

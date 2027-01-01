@@ -629,6 +629,10 @@ def step_html(report, number, step, names, notes):
         reason = "It is a flat sketch, but the history doesn't hold it."
     elif kind == "sketch_3d" and word(operation.get("sketch")) not in names.sketches_3d:
         reason = "It is a 3D sketch, but the history doesn't hold it."
+    for key in ("shape_after", "shape_after_reason"):
+        if key in step:
+            for line in source_words(step.get(key), FIELD_WORDS[key]):
+                report.add(paragraph(line, "quiet"))
     off = step.get("suppressed") is True or step.get("rolled_back") is True
     report.add('<article class="{}">'.format(" ".join(["step"] + ["unread"] * (reason is not None) + ["off"] * off)))
     report.add('<h4>{}. {} <span class="kind">{}</span></h4>'.format(
@@ -642,6 +646,8 @@ def step_html(report, number, step, names, notes):
         for line in STEP_WORDS[kind](operation, names):
             report.add(paragraph(line))
         for line in open_words(operation):
+            report.add(paragraph(line, "quiet"))
+        for line in source_words(operation):
             report.add(paragraph(line, "quiet"))
         step_pictures(report, kind, operation, names)
     sizes = []
@@ -766,6 +772,8 @@ def bodies_html(report, history, names):
         entries.append((clean(body.get("name"), 120) or "without a name", clean(body.get("kind"), 40) or "not stated",
                         ", ".join(about) or "not stated", color_words(body),
                         yes_no(body.get("visible"))))
+    for line in source_words(field(history, "bodies"), "Bodies"):
+        report.add(paragraph(line, "quiet"))
     if entries:
         report.add(element("h3", "Bodies"), table(["Body", "Kind", "Material", "Color", "Shown"], entries))
         more = len(rows(history, "bodies")) - MAX_ROWS
@@ -1048,6 +1056,19 @@ def projected(curve):
         # Seen from far away, a spline is the spline of its poles as they are seen, with the same weights.
         poles = [needed(vector_of(pole), "one of its poles") for pole in items(curve.get("poles"))[:MAX_POLES + 1]]
         return read_spline(dict(curve, poles=[list(seen(pole)) for pole in poles]))
+    if kind in ("parabola", "hyperbola"):
+        origin = needed(vector_of(curve.get("vertex" if kind == "parabola" else "center")), "its origin")
+        axis = needed(unit3(needed(vector_of(curve.get("axis")), "its axis")), "its axis")
+        x = needed(unit3(needed(vector_of(curve.get("x_axis")), "its x axis")), "its x axis")
+        y = needed(unit3(cross3(axis, x)), "its y axis")
+        first = needed(coordinate(curve.get("from")), "where it begins")
+        last = needed(coordinate(curve.get("to")), "where it ends")
+        major = needed(coordinate(curve.get("focal_length" if kind == "parabola" else "major_radius")), "its size")
+        minor = 2 * major if kind == "parabola" else needed(coordinate(curve.get("minor_radius")), "its minor radius")
+        if not first < last or major <= 0 or minor <= 0 or max(abs(first), abs(last)) > 100:
+            raise NotDrawn("its range or size is outside this drawing's limits")
+        return dict(kind=kind, center=seen(origin), x=seen(x), y=seen(y), major=major,
+                    minor=minor, first=first, last=last, model=True)
     if kind in ("circle", "arc"):
         return projected_circle(kind, curve)
     # An unread curve gets its reason here. A flat kind that this list doesn't have is unknown in 3D.
@@ -2009,6 +2030,7 @@ def flat_sketch_words(sketch):
     unstated = sum(1 for curve in rows(sketch, "curves")
                    if not isinstance(curve.get("construction"), bool) and curve.get("kind") != "point")
     lines = [curve_counts(sketch, True), plane_words(sketch.get("plane"))]
+    lines += source_words(sketch, "Sketch")
     if unstated:
         lines.append("The file doesn't say whether {} construction.".format(plural(unstated, "curve is", "curves are")))
     return lines + constraint_words(sketch)
@@ -2025,7 +2047,7 @@ def space_sketch(operation, names):
     sketch = names.sketches_3d.get(word(operation.get("sketch")))
     if sketch is None:
         return ["It is a 3D sketch, but the history doesn't hold it."]
-    lines = [curve_counts(sketch, False)]
+    lines = [curve_counts(sketch, False)] + source_words(sketch, "3D sketch")
     for index, curve in enumerate(rows(sketch, "curves"), start=1):
         if curve.get("kind") == "unread" and len(lines) < MAX_STEP_NOTES:
             lines.append("Curve {} isn't read: {}".format(index, clean(curve.get("reason")) or "no reason given"))
@@ -2086,6 +2108,717 @@ STEP_WORDS = {
         ". The source calls it {}".format(quoted(clean(operation.get("source_kind"), 80)))
         if clean(operation.get("source_kind"), 80) else "")],
 }
+
+
+# A bounded account of the source accompanies the short explanation. It keeps
+# newly added fields visible without treating an unstated value as a default.
+KIND_WORDS = {'across_face': 'across face',
+ 'against': 'against',
+ 'all': 'all',
+ 'allowance': 'allowance',
+ 'along_edges': 'along edges',
+ 'angle': 'angle',
+ 'angle_at_point': 'angle at point',
+ 'arc': 'arc',
+ 'arc_angle': 'arc angle',
+ 'areas': 'areas',
+ 'axis': 'axis',
+ 'bend_table': 'bend table',
+ 'bodies': 'bodies',
+ 'both': 'both',
+ 'both_sides': 'both sides',
+ 'boundaries': 'boundaries',
+ 'box': 'box',
+ 'butt': 'butt',
+ 'by_direction': 'by direction',
+ 'capped': 'capped',
+ 'centroid': 'centroid',
+ 'chamfer': 'chamfer',
+ 'chord': 'chord',
+ 'circle': 'circle',
+ 'circular': 'circular',
+ 'circular_arms': 'circular arms',
+ 'circular_pattern': 'circular pattern',
+ 'coil': 'coil',
+ 'coincident': 'coincident',
+ 'collinear': 'collinear',
+ 'combine': 'combine',
+ 'compensation': 'compensation',
+ 'concentric': 'concentric',
+ 'cone': 'cone',
+ 'conical_coil': 'conical coil',
+ 'conical_helical_sweep': 'conical helical sweep',
+ 'copy_of': 'copy of',
+ 'counterbore': 'counterbore',
+ 'countersink': 'countersink',
+ 'curvature': 'curvature',
+ 'curves': 'curves',
+ 'curves_3d': 'curves 3d',
+ 'curves_of_sketches': 'curves of sketches',
+ 'cylinder': 'cylinder',
+ 'deduction': 'deduction',
+ 'delete_bodies': 'delete bodies',
+ 'delete_faces': 'delete faces',
+ 'diameter': 'diameter',
+ 'dimension_steps': 'dimension steps',
+ 'directed': 'directed',
+ 'distance': 'distance',
+ 'distance_along': 'distance along',
+ 'distance_and_angle': 'distance and angle',
+ 'doubled_distance': 'doubled distance',
+ 'draft': 'draft',
+ 'draft_sets': 'draft sets',
+ 'edges': 'edges',
+ 'ellipse': 'ellipse',
+ 'ends': 'ends',
+ 'equal': 'equal',
+ 'equal_distance': 'equal distance',
+ 'extrude': 'extrude',
+ 'extruded': 'extruded',
+ 'face': 'face',
+ 'faces': 'faces',
+ 'fillet': 'fillet',
+ 'first_edge_start': 'first edge start',
+ 'first_step_centroid': 'first step centroid',
+ 'fixed': 'fixed',
+ 'fixed_angle': 'fixed angle',
+ 'fixed_length': 'fixed length',
+ 'flat': 'flat',
+ 'flat_length': 'flat length',
+ 'flat_or_open': 'flat or open',
+ 'follow_path': 'follow path',
+ 'formula': 'formula',
+ 'frenet': 'frenet',
+ 'full': 'full',
+ 'full_turn': 'full turn',
+ 'full_turn_backward': 'full turn backward',
+ 'gap': 'gap',
+ 'gaps': 'gaps',
+ 'helical_sweep': 'helical sweep',
+ 'hole': 'hole',
+ 'hole_both_sides': 'hole both sides',
+ 'hole_start': 'hole start',
+ 'hole_with_exit': 'hole with exit',
+ 'hollow_circle': 'hollow circle',
+ 'horizontal': 'horizontal',
+ 'horizontal_distance': 'horizontal distance',
+ 'hyperbola': 'hyperbola',
+ 'infinite_line': 'infinite line',
+ 'k_factor': 'k factor',
+ 'k_factor_table': 'k factor table',
+ 'left_open': 'left open',
+ 'length': 'length',
+ 'line': 'line',
+ 'linear': 'linear',
+ 'linear_arms': 'linear arms',
+ 'linear_pattern': 'linear pattern',
+ 'loft': 'loft',
+ 'major': 'major',
+ 'major_radius': 'major radius',
+ 'merged': 'merged',
+ 'midpoint': 'midpoint',
+ 'minimum_twist': 'minimum twist',
+ 'minor': 'minor',
+ 'minor_radius': 'minor radius',
+ 'mirror': 'mirror',
+ 'mixed': 'mixed',
+ 'move_bodies': 'move bodies',
+ 'move_bodies_in_order': 'move bodies in order',
+ 'move_faces': 'move faces',
+ 'neighbors_extended': 'neighbors extended',
+ 'new_face': 'new face',
+ 'next': 'next',
+ 'no_shape': 'no shape',
+ 'none': 'none',
+ 'not_described': 'not described',
+ 'not_stated': 'not stated',
+ 'offset': 'offset',
+ 'offset_faces': 'offset faces',
+ 'one': 'one',
+ 'one_side': 'one side',
+ 'open': 'open',
+ 'overlap': 'overlap',
+ 'parabola': 'parabola',
+ 'parallel': 'parallel',
+ 'parallel_to_direction': 'parallel to direction',
+ 'path': 'path',
+ 'path_arms': 'path arms',
+ 'pattern': 'pattern',
+ 'per_turn': 'per turn',
+ 'perpendicular': 'perpendicular',
+ 'picks': 'picks',
+ 'pierce': 'pierce',
+ 'pitch': 'pitch',
+ 'pitch_and_span': 'pitch and span',
+ 'plane': 'plane',
+ 'point': 'point',
+ 'points': 'points',
+ 'pole_weight': 'pole weight',
+ 'polygon': 'polygon',
+ 'polyline': 'polyline',
+ 'profile': 'profile',
+ 'radii': 'radii',
+ 'radius': 'radius',
+ 'replace_faces': 'replace faces',
+ 'revolve': 'revolve',
+ 'rolled': 'rolled',
+ 'rotate': 'rotate',
+ 'round': 'round',
+ 'scale_bodies': 'scale bodies',
+ 'scaled': 'scaled',
+ 'scaled_slices': 'scaled slices',
+ 'shapes': 'shapes',
+ 'sharp': 'sharp',
+ 'sheet_attached_plate': 'sheet attached plate',
+ 'sheet_base': 'sheet base',
+ 'sheet_bend': 'sheet bend',
+ 'sheet_contour_flange': 'sheet contour flange',
+ 'sheet_corner': 'sheet corner',
+ 'sheet_corner_seam': 'sheet corner seam',
+ 'sheet_edge_flange': 'sheet edge flange',
+ 'sheet_fold': 'sheet fold',
+ 'sheet_from_solid': 'sheet from solid',
+ 'sheet_hem': 'sheet hem',
+ 'sheet_mitered_flange': 'sheet mitered flange',
+ 'sheet_partial_flange': 'sheet partial flange',
+ 'sheet_profile_flange': 'sheet profile flange',
+ 'sheet_rip': 'sheet rip',
+ 'shell': 'shell',
+ 'side': 'side',
+ 'sketch': 'sketch',
+ 'sketch_3d': 'sketch 3d',
+ 'slot': 'slot',
+ 'solid': 'solid',
+ 'span': 'span',
+ 'span_per_side': 'span per side',
+ 'sphere': 'sphere',
+ 'spiral_coil': 'spiral coil',
+ 'spiral_sweep': 'spiral sweep',
+ 'spline': 'spline',
+ 'split_and_keep': 'split and keep',
+ 'split_body': 'split body',
+ 'split_faces': 'split faces',
+ 'square': 'square',
+ 'stages': 'stages',
+ 'standard_rule': 'standard rule',
+ 'steps': 'steps',
+ 'stored_shape': 'stored shape',
+ 'surface': 'surface',
+ 'sweep': 'sweep',
+ 'sweeps_together': 'sweeps together',
+ 'symmetric': 'symmetric',
+ 'table': 'table',
+ 'tangent': 'tangent',
+ 'tear': 'tear',
+ 'teardrop': 'teardrop',
+ 'text': 'text',
+ 'thin_extrude': 'thin extrude',
+ 'thin_extrude_two_walls': 'thin extrude two walls',
+ 'thin_revolve': 'thin revolve',
+ 'thread': 'thread',
+ 'through_all': 'through all',
+ 'to_faces': 'to faces',
+ 'torus': 'torus',
+ 'translate': 'translate',
+ 'triangle': 'triangle',
+ 'trim_to_bend': 'trim to bend',
+ 'two_distances': 'two distances',
+ 'two_sides': 'two sides',
+ 'uniform': 'uniform',
+ 'unread': 'unread',
+ 'variable': 'variable',
+ 'variable_fillet': 'variable fillet',
+ 'varied': 'varied',
+ 'vertex': 'vertex',
+ 'vertical': 'vertical',
+ 'vertical_distance': 'vertical distance',
+ 'whole_path': 'whole path',
+ 'wire': 'wire'}
+FIELD_WORDS = {'about': 'about',
+ 'active': 'active',
+ 'after': 'after',
+ 'after_group': 'after group',
+ 'against_fraction': 'against fraction',
+ 'against_pull': 'against pull',
+ 'along': 'along',
+ 'along_fraction': 'along fraction',
+ 'along_runs': 'along runs',
+ 'along_tangent_edges': 'along tangent edges',
+ 'altitude': 'altitude',
+ 'among': 'among',
+ 'angle': 'angle',
+ 'angles': 'angles',
+ 'apex': 'apex',
+ 'appearance': 'appearance',
+ 'areas': 'areas',
+ 'arms': 'arms',
+ 'as': 'as',
+ 'asset': 'asset',
+ 'at': 'at',
+ 'axis': 'axis',
+ 'axis_angle': 'axis angle',
+ 'before_group': 'before group',
+ 'bend': 'bend',
+ 'bend_allowance': 'bend allowance',
+ 'bend_allowance_spec': 'bend allowance spec',
+ 'bend_position': 'bend position',
+ 'bend_radius': 'bend radius',
+ 'bend_radius_side': 'bend radius side',
+ 'between': 'between',
+ 'between_rows': 'between rows',
+ 'blocks': 'blocks',
+ 'bodies': 'bodies',
+ 'bodies_before': 'bodies before',
+ 'body': 'body',
+ 'bottom': 'bottom',
+ 'bottom_radius': 'bottom radius',
+ 'boundaries': 'boundaries',
+ 'bump': 'bump',
+ 'by': 'by',
+ 'carried_point': 'carried point',
+ 'center': 'center',
+ 'centers': 'centers',
+ 'changes_shape': 'changes shape',
+ 'channel': 'channel',
+ 'circle': 'circle',
+ 'circle_touches': 'circle touches',
+ 'class': 'class',
+ 'clockwise': 'clockwise',
+ 'closed': 'closed',
+ 'code': 'code',
+ 'color': 'color',
+ 'combine': 'combine',
+ 'component': 'component',
+ 'constraints': 'constraints',
+ 'construction': 'construction',
+ 'contact': 'contact',
+ 'coordinates': 'coordinates',
+ 'copies': 'copies',
+ 'copy': 'copy',
+ 'corner_radii': 'corner radii',
+ 'corners': 'corners',
+ 'count': 'count',
+ 'count_includes_original': 'count includes original',
+ 'count_is': 'count is',
+ 'count_per_side': 'count per side',
+ 'curve': 'curve',
+ 'curves': 'curves',
+ 'cut': 'cut',
+ 'degree': 'degree',
+ 'density': 'density',
+ 'depth': 'depth',
+ 'depth_includes_cone': 'depth includes cone',
+ 'derived': 'derived',
+ 'designation': 'designation',
+ 'diameter': 'diameter',
+ 'direction': 'direction',
+ 'distance': 'distance',
+ 'distance_is': 'distance is',
+ 'drives': 'drives',
+ 'earlier_colors': 'earlier colors',
+ 'earlier_materials': 'earlier materials',
+ 'edge': 'edge',
+ 'edges': 'edges',
+ 'effect': 'effect',
+ 'end': 'end',
+ 'end_radius': 'end radius',
+ 'end_scale': 'end scale',
+ 'ends': 'ends',
+ 'entity': 'entity',
+ 'exit': 'exit',
+ 'expression': 'expression',
+ 'face': 'face',
+ 'face_colors': 'face colors',
+ 'faces': 'faces',
+ 'factor': 'factor',
+ 'factors': 'factors',
+ 'fastener': 'fastener',
+ 'files': 'files',
+ 'first': 'first',
+ 'fixed_edges': 'fixed edges',
+ 'fixed_face': 'fixed face',
+ 'flange_lengths_to': 'flange lengths to',
+ 'flipped': 'flipped',
+ 'focal_length': 'focal length',
+ 'fold_position': 'fold position',
+ 'font': 'font',
+ 'form': 'form',
+ 'format': 'format',
+ 'formula': 'formula',
+ 'fraction': 'fraction',
+ 'frame': 'frame',
+ 'from': 'from',
+ 'from_included': 'from included',
+ 'gap': 'gap',
+ 'gaps': 'gaps',
+ 'gives': 'gives',
+ 'guid': 'guid',
+ 'guide': 'guide',
+ 'guides': 'guides',
+ 'half_angle': 'half angle',
+ 'hand': 'hand',
+ 'head': 'head',
+ 'height': 'height',
+ 'height_from': 'height from',
+ 'hides_own_color': 'hides own color',
+ 'hides_own_color_rule': 'hides own color rule',
+ 'holes': 'holes',
+ 'holes_taper_with_outside': 'holes taper with outside',
+ 'horizontal': 'horizontal',
+ 'id': 'id',
+ 'ids': 'ids',
+ 'index': 'index',
+ 'inner_diameter': 'inner diameter',
+ 'inside': 'inside',
+ 'inside_radii': 'inside radii',
+ 'inside_radius': 'inside radius',
+ 'instance': 'instance',
+ 'instance_colors': 'instance colors',
+ 'instance_materials': 'instance materials',
+ 'instances': 'instances',
+ 'internal': 'internal',
+ 'italic': 'italic',
+ 'items': 'items',
+ 'k_factor': 'k factor',
+ 'keep_tools': 'keep tools',
+ 'keeps_solid': 'keeps solid',
+ 'kept': 'kept',
+ 'kind': 'kind',
+ 'knots': 'knots',
+ 'known': 'known',
+ 'layout': 'layout',
+ 'length': 'length',
+ 'length_from': 'length from',
+ 'library': 'library',
+ 'lies_on': 'lies on',
+ 'line': 'line',
+ 'line_face': 'line face',
+ 'major_angle': 'major angle',
+ 'major_diameter': 'major diameter',
+ 'major_radius': 'major radius',
+ 'makes': 'makes',
+ 'material': 'material',
+ 'max_degree': 'max degree',
+ 'measured': 'measured',
+ 'merge_tangent_faces': 'merge tangent faces',
+ 'message': 'message',
+ 'middle': 'middle',
+ 'minimum_remnant': 'minimum remnant',
+ 'minor_diameter': 'minor diameter',
+ 'minor_radius': 'minor radius',
+ 'miter': 'miter',
+ 'modeled': 'modeled',
+ 'motion': 'motion',
+ 'motions': 'motions',
+ 'name': 'name',
+ 'neutral': 'neutral',
+ 'normal': 'normal',
+ 'normals': 'normals',
+ 'not_read': 'not read',
+ 'not_read_reasons': 'not read reasons',
+ 'notes': 'notes',
+ 'of': 'of',
+ 'offset': 'offset',
+ 'offset_mm': 'offset mm',
+ 'offset_of': 'offset of',
+ 'on': 'on',
+ 'opacity': 'opacity',
+ 'open_faces': 'open faces',
+ 'opening': 'opening',
+ 'operation': 'operation',
+ 'order': 'order',
+ 'orientation': 'orientation',
+ 'origin': 'origin',
+ 'other_curve': 'other curve',
+ 'other_end': 'other end',
+ 'outer': 'outer',
+ 'outside': 'outside',
+ 'outward': 'outward',
+ 'over': 'over',
+ 'pairs': 'pairs',
+ 'parameter': 'parameter',
+ 'parameters': 'parameters',
+ 'part_of': 'part of',
+ 'path': 'path',
+ 'path_direction': 'path direction',
+ 'path_extent': 'path extent',
+ 'path_start': 'path start',
+ 'per_step': 'per step',
+ 'periodic': 'periodic',
+ 'picks': 'picks',
+ 'pieces_kept': 'pieces kept',
+ 'pitch': 'pitch',
+ 'pitch_diameter': 'pitch diameter',
+ 'placed': 'placed',
+ 'places': 'places',
+ 'plane': 'plane',
+ 'plate': 'plate',
+ 'point': 'point',
+ 'point_on': 'point on',
+ 'points': 'points',
+ 'pole': 'pole',
+ 'poles': 'poles',
+ 'principal': 'principal',
+ 'profile': 'profile',
+ 'pull': 'pull',
+ 'radius': 'radius',
+ 'radius_in_thicknesses': 'radius in thicknesses',
+ 'radius_per_turn': 'radius per turn',
+ 'radius_side': 'radius side',
+ 'ranges': 'ranges',
+ 'reads': 'reads',
+ 'reason': 'reason',
+ 'reference': 'reference',
+ 'relief': 'relief',
+ 'removes': 'removes',
+ 'repeat': 'repeat',
+ 'repeats': 'repeats',
+ 'replacement': 'replacement',
+ 'result': 'result',
+ 'reversed': 'reversed',
+ 'rgb': 'rgb',
+ 'roles': 'roles',
+ 'rolled_back': 'rolled back',
+ 'rotation': 'rotation',
+ 'rows': 'rows',
+ 'rule': 'rule',
+ 'rule_bend_radius': 'rule bend radius',
+ 'ruled': 'ruled',
+ 'run': 'run',
+ 'runs': 'runs',
+ 'says': 'says',
+ 'scale': 'scale',
+ 'scale_mm': 'scale mm',
+ 'schema': 'schema',
+ 'seam': 'seam',
+ 'seam_gap': 'seam gap',
+ 'second': 'second',
+ 'second_reversed': 'second reversed',
+ 'section': 'section',
+ 'section_placement': 'section placement',
+ 'section_plane': 'section plane',
+ 'sections': 'sections',
+ 'sector': 'sector',
+ 'setback': 'setback',
+ 'sets': 'sets',
+ 'severity': 'severity',
+ 'shape': 'shape',
+ 'shape_after': 'shape after',
+ 'shape_after_bodies': 'shape after bodies',
+ 'shape_after_reason': 'shape after reason',
+ 'shape_items': 'shape items',
+ 'shapes': 'shapes',
+ 'sheet_rules': 'sheet rules',
+ 'side': 'side',
+ 'sides': 'sides',
+ 'size': 'size',
+ 'sizes': 'sizes',
+ 'sketch': 'sketch',
+ 'sketches': 'sketches',
+ 'sketches_3d': 'sketches 3d',
+ 'skipped': 'skipped',
+ 'slot': 'slot',
+ 'solid': 'solid',
+ 'source': 'source',
+ 'source_kind': 'source kind',
+ 'source_mode': 'source mode',
+ 'source_options': 'source options',
+ 'source_text': 'source text',
+ 'source_values': 'source values',
+ 'spacing': 'spacing',
+ 'span': 'span',
+ 'spans': 'spans',
+ 'stages': 'stages',
+ 'standard': 'standard',
+ 'start': 'start',
+ 'start_alignment': 'start alignment',
+ 'start_direction': 'start direction',
+ 'start_faces': 'start faces',
+ 'start_plane': 'start plane',
+ 'starts_at': 'starts at',
+ 'state': 'state',
+ 'stated': 'stated',
+ 'stations': 'stations',
+ 'stays': 'stays',
+ 'step': 'step',
+ 'steps': 'steps',
+ 'stitch_tolerance': 'stitch tolerance',
+ 'strength': 'strength',
+ 'suppressed': 'suppressed',
+ 'surface': 'surface',
+ 'surface_properties': 'surface properties',
+ 'sweeps': 'sweeps',
+ 'symmetric': 'symmetric',
+ 'tangent': 'tangent',
+ 'taper': 'taper',
+ 'target': 'target',
+ 'text': 'text',
+ 'textures': 'textures',
+ 'thickness': 'thickness',
+ 'thread': 'thread',
+ 'thread_spec': 'thread spec',
+ 'through': 'through',
+ 'to': 'to',
+ 'to_included': 'to included',
+ 'tool': 'tool',
+ 'tool_extended': 'tool extended',
+ 'tool_of': 'tool of',
+ 'tools': 'tools',
+ 'top_radius': 'top radius',
+ 'total': 'total',
+ 'toward': 'toward',
+ 'toward_pull': 'toward pull',
+ 'transition': 'transition',
+ 'turn': 'turn',
+ 'turns': 'turns',
+ 'twist': 'twist',
+ 'type': 'type',
+ 'unit': 'unit',
+ 'units': 'units',
+ 'used_up': 'used up',
+ 'uses': 'uses',
+ 'uses_parameters': 'uses parameters',
+ 'value': 'value',
+ 'values': 'values',
+ 'vertex': 'vertex',
+ 'vertical': 'vertical',
+ 'visible': 'visible',
+ 'walk': 'walk',
+ 'wall': 'wall',
+ 'walls': 'walls',
+ 'weight': 'weight',
+ 'weights': 'weights',
+ 'whole_sketch': 'whole sketch',
+ 'width': 'width',
+ 'width_factor': 'width factor',
+ 'width_in_thicknesses': 'width in thicknesses',
+ 'within': 'within',
+ 'x_axis': 'x axis',
+ 'y_axis': 'y axis',
+ 'zone': 'zone'}
+
+
+def source_words(value, path="Source", depth=0):
+    if depth > 12:
+        return [path + ": more detail is not shown."]
+    if isinstance(value, dict):
+        lines = []
+        for key, child in list(value.items())[:MAX_ROWS]:
+            label = FIELD_WORDS.get(key, clean(key).replace("_", " "))
+            lines.extend(source_words(child, path + ", " + label, depth + 1))
+        if len(value) > MAX_ROWS:
+            lines.append(path + ": more fields are not shown.")
+        return lines or [path + ": no fields stated."]
+    if isinstance(value, list):
+        lines = []
+        for number, child in enumerate(value[:MAX_ROWS], 1):
+            lines.extend(source_words(child, path + " " + str(number), depth + 1))
+        if len(value) > MAX_ROWS:
+            lines.append(path + ": more entries are not shown.")
+        return lines or [path + ": no entries stated."]
+    if value is None:
+        text = "not stated"
+    elif isinstance(value, bool):
+        text = yes_no(value)
+    elif isinstance(value, str):
+        text = KIND_WORDS.get(value, clean(value)) or "not stated"
+    else:
+        text = fmt(value) if finite(value) is not None else "not stated"
+    return [path + ": " + text + "."]
+
+
+NEW_STEP_WORDS = {
+    "thin_extrude_two_walls": "It extrudes a thin profile with two wall sizes.",
+    "draft_sets": "It tilts sets of faces by their stated draft angles.",
+    "hole_with_exit": "It makes a hole with a separately described exit.",
+    "hole_both_sides": "It makes a hole with a description for each side.",
+    "sheet_from_solid": "It makes sheet metal from a solid body.",
+    "sheet_partial_flange": "It bends a flange along part of an edge.",
+    "sheet_mitered_flange": "It makes a flange with mitered corners.",
+    "sheet_profile_flange": "It makes a sheet flange from a profile.",
+    "sheet_fold": "It folds sheet metal along the stated line.",
+    "sheet_rip": "It opens a rip in sheet metal.",
+    "sheet_corner_seam": "It joins sheet edges at a corner seam.",
+    "split_and_keep": "It splits bodies and keeps the stated pieces.",
+    "move_bodies_in_order": "It moves bodies in the stated order.",
+    "scale_bodies": "It scales the stated bodies.",
+    "conical_coil": "It makes a coil with a changing radius along a cone.",
+    "spiral_coil": "It makes a coil along a spiral.",
+    "conical_helical_sweep": "It sweeps a profile along a conical helix.",
+    "spiral_sweep": "It sweeps a profile along a spiral.",
+}
+
+
+def source_step(operation, names):
+    kind = word(field(operation, "kind"))
+    return [NEW_STEP_WORDS.get(kind, "It describes " + KIND_WORDS.get(kind, "a step whose kind is not stated") + ".")]
+
+
+
+STEP_WORDS.setdefault('axis', source_step)
+STEP_WORDS.setdefault('box', source_step)
+STEP_WORDS.setdefault('chamfer', source_step)
+STEP_WORDS.setdefault('coil', source_step)
+STEP_WORDS.setdefault('combine', source_step)
+STEP_WORDS.setdefault('cone', source_step)
+STEP_WORDS.setdefault('conical_coil', source_step)
+STEP_WORDS.setdefault('conical_helical_sweep', source_step)
+STEP_WORDS.setdefault('cylinder', source_step)
+STEP_WORDS.setdefault('delete_bodies', source_step)
+STEP_WORDS.setdefault('delete_faces', source_step)
+STEP_WORDS.setdefault('draft', source_step)
+STEP_WORDS.setdefault('draft_sets', source_step)
+STEP_WORDS.setdefault('extrude', source_step)
+STEP_WORDS.setdefault('fillet', source_step)
+STEP_WORDS.setdefault('helical_sweep', source_step)
+STEP_WORDS.setdefault('hole', source_step)
+STEP_WORDS.setdefault('hole_both_sides', source_step)
+STEP_WORDS.setdefault('hole_with_exit', source_step)
+STEP_WORDS.setdefault('loft', source_step)
+STEP_WORDS.setdefault('mirror', source_step)
+STEP_WORDS.setdefault('move_bodies', source_step)
+STEP_WORDS.setdefault('move_bodies_in_order', source_step)
+STEP_WORDS.setdefault('move_faces', source_step)
+STEP_WORDS.setdefault('no_shape', source_step)
+STEP_WORDS.setdefault('offset_faces', source_step)
+STEP_WORDS.setdefault('pattern', source_step)
+STEP_WORDS.setdefault('plane', source_step)
+STEP_WORDS.setdefault('point', source_step)
+STEP_WORDS.setdefault('replace_faces', source_step)
+STEP_WORDS.setdefault('revolve', source_step)
+STEP_WORDS.setdefault('scale_bodies', source_step)
+STEP_WORDS.setdefault('sheet_attached_plate', source_step)
+STEP_WORDS.setdefault('sheet_base', source_step)
+STEP_WORDS.setdefault('sheet_bend', source_step)
+STEP_WORDS.setdefault('sheet_contour_flange', source_step)
+STEP_WORDS.setdefault('sheet_corner', source_step)
+STEP_WORDS.setdefault('sheet_corner_seam', source_step)
+STEP_WORDS.setdefault('sheet_edge_flange', source_step)
+STEP_WORDS.setdefault('sheet_fold', source_step)
+STEP_WORDS.setdefault('sheet_from_solid', source_step)
+STEP_WORDS.setdefault('sheet_hem', source_step)
+STEP_WORDS.setdefault('sheet_mitered_flange', source_step)
+STEP_WORDS.setdefault('sheet_partial_flange', source_step)
+STEP_WORDS.setdefault('sheet_profile_flange', source_step)
+STEP_WORDS.setdefault('sheet_rip', source_step)
+STEP_WORDS.setdefault('shell', source_step)
+STEP_WORDS.setdefault('sketch', source_step)
+STEP_WORDS.setdefault('sketch_3d', source_step)
+STEP_WORDS.setdefault('sphere', source_step)
+STEP_WORDS.setdefault('spiral_coil', source_step)
+STEP_WORDS.setdefault('spiral_sweep', source_step)
+STEP_WORDS.setdefault('split_and_keep', source_step)
+STEP_WORDS.setdefault('split_body', source_step)
+STEP_WORDS.setdefault('split_faces', source_step)
+STEP_WORDS.setdefault('stored_shape', source_step)
+STEP_WORDS.setdefault('sweep', source_step)
+STEP_WORDS.setdefault('sweeps_together', source_step)
+STEP_WORDS.setdefault('thin_extrude', source_step)
+STEP_WORDS.setdefault('thin_extrude_two_walls', source_step)
+STEP_WORDS.setdefault('thin_revolve', source_step)
+STEP_WORDS.setdefault('thread', source_step)
+STEP_WORDS.setdefault('torus', source_step)
+STEP_WORDS.setdefault('variable_fillet', source_step)
 
 
 # Shared: begin. From here to "Shared: end", the text is the same in dutchman-sketch-svg and
@@ -2417,7 +3150,19 @@ def read_shape(curve):
     if kind == "spline":
         return read_spline(curve)
     if kind in ("parabola", "hyperbola"):
-        raise NotDrawn("it is a {}, and the history's rules don't say yet what its range counts".format(kind))
+        first = needed(coordinate(curve.get("from")), "where it begins")
+        last = needed(coordinate(curve.get("to")), "where it ends")
+        if not first < last or (kind == "hyperbola" and max(abs(first), abs(last)) > 100):
+            raise NotDrawn("its range is outside this drawing's limits")
+        center = needed(pair(curve.get("vertex" if kind == "parabola" else "center")), "its origin")
+        angle = needed(coordinate(curve.get("axis_angle" if kind == "parabola" else "major_angle")), "its angle")
+        major = needed(coordinate(curve.get("focal_length" if kind == "parabola" else "major_radius")), "its size")
+        minor = 1 if kind == "parabola" else needed(coordinate(curve.get("minor_radius")), "its minor radius")
+        if major <= 0 or minor <= 0:
+            raise NotDrawn("its size is not above zero")
+        return dict(kind=kind, center=center, angle=angle, major=major, minor=minor, first=first, last=last)
+    if kind == "text":
+        raise NotDrawn("sketch text: " + (clean(curve.get("says")) or "words not stated"))
     if kind == "unread":
         source = clean(curve.get("source_kind"), 80)
         reason = clean(curve.get("reason"), 300)
@@ -2491,6 +3236,11 @@ def spline_point(shape, span, t):
 
     Each pole is multiplied by its weight first, and the result is divided by its weight last, so
     a rational spline is worked out exactly like a plain one."""
+    if shape["kind"] in ("parabola", "hyperbola"):
+        def at(t):
+            budget.spend(1)
+            return point_at(shape, t)
+        return [[at(low)] + halved(at, low, at(low), high, at(high), 0)]
     degree, knots = shape["degree"], shape["knots"]
     work = []
     for index in range(span - degree, span + 1):
@@ -2521,6 +3271,18 @@ def point_at(shape, t):
         along, away = shape["major"] * math.cos(t), shape["minor"] * math.sin(t)
         cos, sin = math.cos(shape["angle"]), math.sin(shape["angle"])
         return (shape["center"][0] + along * cos - away * sin, shape["center"][1] + along * sin + away * cos)
+    if shape["kind"] in ("parabola", "hyperbola"):
+        if shape["kind"] == "parabola":
+            along, away = t * t / (4 * shape["major"]), t
+        else:
+            along, away = shape["major"] * math.cosh(t), shape["minor"] * math.sinh(t)
+        if shape.get("model"):
+            if shape["kind"] == "parabola":
+                along, away = shape["major"] * t * t, shape["minor"] * t
+            return needed(pair(list(plus(plus(shape["center"], shape["x"], along), shape["y"], away))), "a point within the drawing limits")
+        c, s = math.cos(shape["angle"]), math.sin(shape["angle"])
+        point = (shape["center"][0] + along * c - away * s, shape["center"][1] + along * s + away * c)
+        return needed(pair(list(point)), "a point within the drawing limits")
     t = min(shape["last"], max(shape["first"], t))
     span = [index for index in spline_spans(shape) if shape["knots"][index] <= t][-1]
     return spline_point(shape, span, t)
@@ -2528,6 +3290,11 @@ def point_at(shape, t):
 
 def flatten(shape, low, high, budget):
     """A spline between two parameters as lists of points. A new list begins where it jumps."""
+    if shape["kind"] in ("parabola", "hyperbola"):
+        def at(t):
+            budget.spend(1)
+            return point_at(shape, t)
+        return [[at(low)] + halved(at, low, at(low), high, at(high), 0)]
     degree, knots = shape["degree"], shape["knots"]
     cost = degree * (degree + 1) // 2 + 1
     steps = 1 if degree == 1 else 2 * degree
