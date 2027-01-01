@@ -21,7 +21,10 @@ const PLANE_CONSTRUCTION_KEYS: [&str; 5] = [
     "solidedge:plane-third-parent-object",
 ];
 
-/// Where on its picks Fusion made a work axis, and how. The line it states is the result.
+/// Where on its picks Fusion made a work axis, and how. The line stored beside them is read as the
+/// result. For a point away from the start of its face or edge, cadmpeg says that it assumes so
+/// (`feature.work-axis-nonzero-parameters-solved-assumed`). No shape rests on that: a revolve or a
+/// circular pattern about the axis stores a line of its own.
 const AXIS_CONSTRUCTION_KEYS: [&str; 8] = [
     "f3d:bounding_box_index",
     "f3d:reference_type",
@@ -1037,6 +1040,18 @@ pub(super) mod tests {
         };
         let plain = with("axis", line.clone(), json!({})).unwrap();
         assert_eq!(with("axis", line.clone(), records()).unwrap(), plain);
+        // The keys of the other forms, each without the others.
+        for key in AXIS_CONSTRUCTION_KEYS {
+            let value = if key.starts_with("f3d:tangent_") && key != "f3d:tangent_prefix" {
+                option("length", json!(2.5))
+            } else if key.starts_with("f3d:point_parameter_") {
+                option("real", json!(0.5))
+            } else {
+                option("integer", json!(1))
+            };
+            let one = with("axis", line.clone(), json!({key: value}));
+            assert_eq!(one.unwrap(), plain, "{key}");
+        }
         // Without the line, and on a plane, they are not enough.
         assert!(with("axis", Value::Null, records()).is_err());
         assert!(with("plane", plane(), records()).is_err());
