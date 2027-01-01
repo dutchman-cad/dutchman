@@ -166,7 +166,13 @@ expected to have a volume.
     share names neither, and the history stops there. Circular trims
     use interior candidates with clearance from both outer boundaries and holes, accounting
     for the exact curves beyond their sampled chords. Older targets keep the previous
-    point-only representation. SolidCraft 0.52 or newer also supports translation and rotation
+    point-only representation. SolidCraft 0.69 or newer also offsets whole
+    cylindrical faces, when the replayed input body has exactly those cylinders; this needs
+    `solidcraft-cli`, and a partial cylinder or any other curved face stays refused. Which way the
+    distance runs shows only in the result, so a history that stops at a later step, or whose result
+    differs, keeps such an offset only where a state the source stores confirms it, and otherwise
+    stops before it.
+    SolidCraft 0.52 or newer also supports translation and rotation
     of one planar or whole cylindrical face as Transform Face, when cadmpeg resolves the direction and distance
     or the axis, pivot, and angle. Its complete boundary must match exactly one face on the
     replayed input body. This needs `solidcraft-cli`. Older targets keep the existing motion
@@ -1881,10 +1887,10 @@ where the two touch in the source to within 0.001 mm or share an end point, for 
 target, and name the ones left out. An Extrude cut that misses one of its target bodies
 now says so.
 
-For SolidCraft 0.78 targets, we keep design format 23, the 0.18.2 floor, and every
+For SolidCraft 0.78 and 0.79 targets, we keep design format 23, the 0.18.2 floor, and every
 existing writer gate. SolidCraft 0.78 can refuse a Fillet or Chamfer that earlier versions
-built at the wrong size, so a step like that can stop there. The history check then names
-the step.
+built at the wrong size, and 0.79 also an Offset Face that would cut the crest off a spline
+wall, so a step like that can stop there. The history check then names the step.
 
 The default target moved from SolidCraft 0.60 to 0.69 when 0.60 left the 14-day window.
 No existing threshold moved. The found version is capped at the default, so an installed

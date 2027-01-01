@@ -2363,19 +2363,50 @@ impl SolidCraftWriter {
         evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
     ) -> Result<Check, Error> {
         let mut compared = Compared::default();
+        // What `partial_prefix` may cut, kept while an offset cylinder still needs confirming.
+        let before = mapping
+            .result
+            .as_ref()
+            .is_ok_and(|history| history.first_offset_cylinder(&Default::default()).is_some())
+            .then(|| mapping.clone());
+        let mut notes = Report::default();
         let mut check = self.partial_prefix(
             model,
             mapping,
             step,
             why,
-            report,
+            &mut notes,
             progress,
             evaluator,
             &mut compared,
         )?;
-        // Each cut takes at least that thread, so this ends.
+        let unconfirmed = before.and_then(|before| {
+            let history = before.result.as_ref().ok()?;
+            let (row, why) = history.first_offset_cylinder(&compared.confirmed)?;
+            Some((before, row, why))
+        });
+        if let Some((before, row, why)) = unconfirmed {
+            // The history stops before it, as before such offsets were written, and the
+            // steps before it are compared on their own.
+            *mapping = before;
+            history::shorten(mapping, row, why);
+            compared = Compared::default();
+            notes = Report::default();
+            check = self.partial_prefix(
+                model,
+                mapping,
+                step,
+                None,
+                &mut notes,
+                progress,
+                evaluator,
+                &mut compared,
+            )?;
+        }
+        // Each cut takes at least that step, so this ends.
         while matches!(check, Check::Partial(_))
-            && unconfirmed_resize_stop(mapping, &compared.confirmed)
+            && (unconfirmed_offset_stop(mapping, &compared.confirmed)
+                || unconfirmed_resize_stop(mapping, &compared.confirmed))
         {
             compared = Compared::default();
             check = self.partial_prefix(
@@ -2383,12 +2414,13 @@ impl SolidCraftWriter {
                 mapping,
                 step,
                 None,
-                report,
+                &mut notes,
                 progress,
                 evaluator,
                 &mut compared,
             )?;
         }
+        report.append(notes);
         let Check::Partial(message) = check else {
             return Ok(check);
         };
@@ -5532,6 +5564,24 @@ fn keep_listed_references(features: &[Value], references: &mut history::History,
     }
 }
 
+/// Cuts the history before its first offset of whole cylinders that `confirmed` lacks. False
+/// when it has none.
+fn unconfirmed_offset_stop(
+    mapping: &mut history::Mapping,
+    confirmed: &std::collections::BTreeSet<usize>,
+) -> bool {
+    let stop = mapping
+        .result
+        .as_ref()
+        .ok()
+        .and_then(|history| history.first_offset_cylinder(confirmed));
+    let Some((row, why)) = stop else {
+        return false;
+    };
+    history::shorten(mapping, row, why);
+    true
+}
+
 /// Cuts the history before its first thread that resized a face only its input state gives.
 /// False when it has none.
 ///
@@ -7128,9 +7178,48 @@ impl Writer for SolidCraftWriter {
         }
         if !self.construction {
             checker.verify_written(model, &bytes, &builder.last_opening, report, progress);
+            if let Some(note) = large_design(bytes.len()) {
+                report.push_coded(Severity::Degraded, "design file", LARGE_DESIGN, note);
+            }
         }
         out.write_all(&bytes)
             .map_err(|err| Error::Encode(format!("cannot write the design: {err}")))
+    }
+}
+
+/// The code of the note that SolidCraft opens the design only with a higher limit.
+const LARGE_DESIGN: &str = "solidcraft/large-design";
+
+/// The largest design file SolidCraft opens without a change to its settings.
+const OPENS: usize = 256 << 20;
+
+/// What to say about a design file of `bytes` when SolidCraft does not open it as it is set up at
+/// first.
+fn large_design(bytes: usize) -> Option<String> {
+    (bytes > OPENS).then(|| {
+        format!(
+            "the design file is {} MB, and SolidCraft opens files of up to {} MB unless you raise \
+             the limit: in Preferences > General > Largest file to open, or start SolidCraft with \
+             --max-file-size (for example --max-file-size {}GB)",
+            bytes.div_ceil(1 << 20),
+            OPENS >> 20,
+            bytes.div_ceil(1 << 30).saturating_add(1)
+        )
+    })
+}
+
+#[cfg(test)]
+mod large_design_tests {
+    use super::{large_design, OPENS};
+
+    #[test]
+    fn a_design_that_solidcraft_refuses_at_first_says_what_to_do() {
+        assert_eq!(large_design(0), None);
+        assert_eq!(large_design(OPENS), None);
+        let note = large_design(398_804_349).unwrap_or_default();
+        assert!(note.starts_with("the design file is 381 MB, and"), "{note}");
+        assert!(note.contains("up to 256 MB"), "{note}");
+        assert!(note.ends_with("--max-file-size 2GB)"), "{note}");
     }
 }
 
