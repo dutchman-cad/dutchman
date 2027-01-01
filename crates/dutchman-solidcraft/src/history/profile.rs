@@ -465,9 +465,12 @@ pub(super) fn profile_beside_text(
 /// with its unused curves construction,
 /// while the shared sketch retains every trimmed boundary. Geometry, constraints, and curve ids
 /// are copied unchanged; SolidCraft still has to match the selected boundaries uniquely.
+/// A curve that only touches a loop from outside takes nothing of the region, but SolidCraft
+/// then has no whole boundary for that loop. A `selection` by curves or points still finds it.
 pub(super) fn whole_region_sketch(
     feature: &Value,
     sketch: &str,
+    selection: &Value,
     ctx: &mut Context,
     preceding: &[Value],
 ) -> Option<u64> {
@@ -490,7 +493,9 @@ pub(super) fn whole_region_sketch(
     let pinch = crate::VersionGate::PinchedRegion.supported(ctx.target_version);
     let demoted = super::crossing::demoted(source, &entities, std::slice::from_ref(feature), pinch);
     let mapped = ctx.sketches.get(sketch)?;
-    let dividing = super::crossing::dividing(source, &entities, feature, &demoted.stray, pinch);
+    let touching = selection.get("type").and_then(Value::as_str) == Some("whole_boundaries");
+    let dividing =
+        super::crossing::dividing(source, &entities, feature, &demoted.stray, pinch, touching);
     let splitting_ids: BTreeSet<String> = demoted
         .crossing
         .iter()

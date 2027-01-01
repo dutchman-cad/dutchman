@@ -354,7 +354,7 @@ fn map_ends(
     let profile_sketch = if surface || face_profile || thin.is_some() {
         None
     } else {
-        super::profile::whole_region_sketch(feature, &sketch_id, ctx, preceding)
+        super::profile::whole_region_sketch(feature, &sketch_id, &profiles, ctx, preceding)
     };
     let sketch = ctx
         .sketches

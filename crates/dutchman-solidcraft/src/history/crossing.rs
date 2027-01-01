@@ -356,15 +356,21 @@ pub(super) fn stray_curves(
     strays.difference(&named).cloned().collect()
 }
 
+/// How near (mm) two curves may be and still split each other in SolidCraft's region search.
+const TOUCHING: f64 = 1e-5;
+
 /// The curves among `ids` that touch, enter or cross a loop `feature` selects whole from the
 /// sketch. Solid, such a curve divides the region and SolidCraft finds no profile with the
 /// source's boundary. A curve or selected loop that cannot be followed counts as dividing.
+/// Where a round curve only touches a round loop from outside, the chords sampled from both stay
+/// apart. `touching` also compares lines, arcs, and circles exactly to find that.
 pub(super) fn dividing(
     sketch: &Value,
     entities: &[&Value],
     feature: &Value,
     ids: &BTreeSet<String>,
     pinch: bool,
+    touching: bool,
 ) -> BTreeSet<String> {
     let Some(id) = sketch.get("id").and_then(Value::as_str) else {
         return ids.clone();
@@ -402,11 +408,26 @@ pub(super) fn dividing(
     else {
         return ids.clone();
     };
+    let rims: Vec<Piece> = selected
+        .iter()
+        .flat_map(|members| members.iter())
+        .filter_map(|member| entity_named(entities, member.get("entity")?.as_str()?))
+        .filter_map(Piece::of)
+        .collect();
+    let touches = |entity: &Value| {
+        Piece::of(entity).is_some_and(|curve| {
+            rims.iter()
+                .any(|rim| !meetings(curve, *rim, TOUCHING).is_empty())
+        })
+    };
     ids.iter()
         .filter(|id| {
-            entity_named(entities, id)
-                .and_then(samples)
+            let Some(entity) = entity_named(entities, id) else {
+                return true;
+            };
+            samples(entity)
                 .is_none_or(|points| polygons.iter().any(|polygon| meets(&points, polygon)))
+                || (touching && touches(entity))
         })
         .cloned()
         .collect()
@@ -5277,6 +5298,37 @@ mod tests {
             json!([{"kind": "loops", "outer": 0, "holes": []}, {"kind": "loops", "outer": 1, "holes": []}]),
         )];
         assert_eq!(strays(&sketch, &entities, &features), ["x"]);
+    }
+
+    #[test]
+    fn a_curve_that_only_touches_a_selected_circle_divides_it() {
+        // The circle and the arc meet between the points sampled from either.
+        let (toward, radius) = (0.53_f64, 4.0);
+        let arc = |id: &str, gap: f64| {
+            let reach = 1.0 + radius + gap;
+            json!({"id": id, "geometry": {"kind": "arc", "radius": radius,
+                "center": {"u": 3.0 + reach * toward.cos(), "v": 3.0 + reach * toward.sin()},
+                "start_angle": 2.2, "end_angle": 5.0}})
+        };
+        // A line that touches the circle at 2 radians, half a unit to either side.
+        let (sin, cos) = 2.0_f64.sin_cos();
+        let beside = |t: f64| [3.0 + cos - t * sin, 3.0 + sin + t * cos];
+        let sketch = json!({"id": "s", "profiles": [pieces_loop(&["circle"])]});
+        let entities = [
+            json!({"id": "circle", "geometry": {"kind": "circle",
+                "center": {"u": 3.0, "v": 3.0}, "radius": 1.0}}),
+            arc("touching", 0.0),
+            arc("apart", 1e-3),
+            line("tangent", beside(-0.5), beside(0.5)),
+        ];
+        let refs: Vec<&Value> = entities.iter().collect();
+        let feature = extrude(json!([{"kind": "loops", "outer": 0, "holes": []}]));
+        let ids = BTreeSet::from(["apart", "tangent", "touching"].map(str::to_owned));
+        assert_eq!(
+            dividing(&sketch, &refs, &feature, &ids, true, true),
+            BTreeSet::from(["tangent", "touching"].map(str::to_owned))
+        );
+        assert!(dividing(&sketch, &refs, &feature, &ids, true, false).is_empty());
     }
 
     #[test]
