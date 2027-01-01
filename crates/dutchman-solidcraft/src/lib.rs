@@ -4352,18 +4352,29 @@ impl SolidCraftWriter {
         step: &str,
     ) -> std::collections::BTreeSet<usize> {
         let mut found = std::collections::BTreeSet::new();
-        // The step that differs is the first one given up that has a stored body: the history is
-        // cut before it already at the steps that nothing checked. They count as checked here,
-        // since the whole body after the fillet has to match.
-        let first = history::stored_states::steps(before)
+        // The history is cut before the step that differs already, at the steps that nothing
+        // checked. They count as checked here, since the whole body after the fillet has to match.
+        let given_up: Vec<usize> = history::stored_states::steps(before)
             .into_iter()
             .map(|(_, row)| row)
             .filter(|row| !left.is_some_and(|left| left.keeps(*row)))
-            .find(|row| before.stored_states.contains_key(row));
+            .filter(|row| before.stored_states.contains_key(row))
+            .collect();
         let rounds = Self::lone_rounds(model, before);
-        let Some(first) = first.filter(|first| rounds.contains(first)) else {
+        let Some(first) = given_up.iter().copied().find(|row| rounds.contains(row)) else {
             return found;
         };
+        // A stored state can hold nothing to compare. One that does, before the fillet, shows that
+        // the history ends for another reason.
+        let ahead = |row: &usize| *row < first && given_up.contains(row);
+        if given_up.iter().any(ahead) {
+            let mut asked = before.clone();
+            asked.stored_states.retain(|stated, _| ahead(stated));
+            let walk = self.state_walk(model, &asked, step);
+            if walk.stop.is_some() || !walk.unsure.is_empty() || !walk.confirmed.is_empty() {
+                return found;
+            }
+        }
         // `None` when the two could not be compared: that shows no need for anything.
         let confirms = |history: &history::History, row: usize| {
             let mut asked = history.clone();
@@ -4855,7 +4866,7 @@ const MAX_KEPT_EDGES: usize = 8;
 
 /// The most rebuilds of one design for such fillets, whether they help or not. Once they are
 /// used up, no fillet is compared. With [`MAX_MEASURED_SKETCHES`] and [`MAX_PATTERN_ROUNDS`] a
-/// design is built at most 25 times, each with at most 16 comparisons, and each of those takes
+/// design is built at most 25 times, each with at most 17 comparisons, and each of those takes
 /// one launch of SolidCraft, or two where it refuses to measure at a rollback. Nothing is
 /// compared unless the history stops at such a fillet.
 const MAX_KEPT_ROUNDS: usize = 4;

@@ -1779,7 +1779,11 @@ fn a_round_keeps_the_far_edge_only_when_the_stored_body_then_matches() {
     assert_eq!(edges_kept(&fixture, 900.0, 3), (vec![2], 2));
     // The history did not end at the fillet.
     assert_eq!(edges_kept(&fixture, 900.0, 4), (vec![], 0));
-    assert_eq!(edges_kept(&fixture, 900.0, 2), (vec![], 0));
+    assert_eq!(edges_kept(&fixture, 900.0, 2), (vec![], 1));
+    // The step before it differs already.
+    let mut earlier = rounded_fixture(&[4]);
+    set_volume(&mut earlier.2, 1, Some(950.0));
+    assert_eq!(edges_kept(&earlier, 900.0, 2), (vec![], 1));
     // The stored body has the round that runs past: nothing else is tried.
     assert_eq!(edges_kept(&fixture, 1000.0, 3), (vec![], 1));
     // Neither round makes the stored body.
