@@ -7,7 +7,8 @@ use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
 use crate::design_history::tests::{
-    blind, cut, design_only, extrude, feature, feature_id, new_body, sketch_id, square_sketch,
+    blind, cut, design_only, extrude, feature, feature_id, native, new_body, sketch_id,
+    square_sketch, FIRST_TIMELINE,
 };
 use crate::design_history::{project, CODE_STORED_REGION};
 use crate::Report;
@@ -349,32 +350,63 @@ fn a_state_too_large_to_read_whole_still_shows_the_bodies_asked_for() {
     assert_eq!(after(&bodies, Some(third)), None);
 }
 
-#[test]
-fn a_join_to_a_body_that_a_cut_left_empty_makes_the_body_anew() {
-    let part = block("part", [0.; 3], [10., 10., 5.]);
-    let again = block("part", [0.; 3], [10., 10., 3.]);
-    let post = block("post", [20., 0., 0.], [22., 2., 5.]);
-    let body = part["bodies"][0]["id"].clone();
-    let mut empty = part.clone();
-    for (arena, rows) in empty.as_object_mut().unwrap() {
-        if arena == "bodies" {
-            rows[0]["kind"] = json!("wire");
-        } else {
-            *rows = json!([]);
+/// A new body, a step that takes it away, and a join whose only target is that body.
+struct Refill {
+    /// The bodies stored after each step.
+    states: [Vec<Value>; 3],
+    second: Value,
+    /// Whose file it is.
+    reader: &'static str,
+    /// The step whose end state the reader only inferred.
+    inferred: Option<u32>,
+    /// Whether the design is the slice of one component.
+    sliced: bool,
+}
+
+impl Refill {
+    fn part(height: f64) -> Value {
+        block("part", [0.; 3], [10., 10., height])
+    }
+
+    /// The part without any shape.
+    fn empty() -> Value {
+        let mut empty = Self::part(5.);
+        for (arena, rows) in empty.as_object_mut().unwrap() {
+            if arena == "bodies" {
+                rows[0]["kind"] = json!("wire");
+            } else {
+                *rows = json!([]);
+            }
+        }
+        empty
+    }
+
+    fn new() -> Self {
+        Self {
+            states: [
+                vec![Self::part(5.)],
+                vec![Self::empty()],
+                vec![Self::part(3.)],
+            ],
+            second: extrude(2, Some(blind(9.)), cut()),
+            reader: "f3d",
+            inferred: None,
+            sliced: false,
         }
     }
-    // The row of the join, with the bodies stored before and after it.
-    let joined = |before: &[&Value], after: &[&Value], reader: &str| -> (Value, Value) {
+
+    /// The row of the join, and the bodies its result lists.
+    fn join(&self) -> (Value, Value) {
         let side =
             |side: usize| json!({"entity": format!("test:design:sketch-entity#{}", 100 + side)});
+        let target = json!({"target": {"kind": "native", "value": {}},
+            "native": {"codec": "f3d", "value": {"kind": "integers", "value": [1]}},
+            "resolved": [{"kind": "body", "value": "synthetic:part:body#0"}]});
         let mut join = extrude(
             1,
             Some(blind(3.)),
             json!({"kind": "apply", "op": {"kind": "join"}, "targets": {"kind": "selected",
-                "at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
-                    "target": {"kind": "native", "value": {}},
-                    "native": {"codec": "f3d", "value": {"kind": "integers", "value": [1]}},
-                    "resolved": [{"kind": "body", "value": body.clone()}]}]}}}),
+                "at": {"kind": "input"}, "picks": {"kind": "named", "value": [target]}}}),
         );
         join["value"]["profile"]["picks"] = json!({"kind": "named", "value": [
             {"target": {"kind": "sketch_region", "value": {"sketch": sketch_id(1),
@@ -382,25 +414,39 @@ fn a_join_to_a_body_that_a_cut_left_empty_makes_the_body_anew() {
         let ir = design_only(
             vec![
                 feature(1, "Base", extrude(2, Some(blind(5.)), new_body())),
-                feature(2, "Cut", extrude(2, Some(blind(9.)), cut())),
+                feature(2, "Second", self.second.clone()),
                 feature(3, "Join", join),
             ],
             vec![square_sketch(2, 1), rectangles(3, &[[0., 0., 10., 10.]])],
             None,
         );
-        let owned = |bodies: &[&Value]| -> Vec<Value> {
-            bodies.iter().map(|body| (*body).clone()).collect()
+        let states = (1..)
+            .zip(&self.states)
+            .map(|(step, bodies)| state(step, step, bodies));
+        let ir = stored(&ir, states);
+        let own = |text: &str| {
+            let steps = format!("{}:design:feature#", self.reader);
+            let text = text.replace("test:design:feature#", &steps);
+            if self.sliced {
+                text.replace(FIRST_TIMELINE, "dutchman:slice:container#timeline")
+            } else {
+                text
+            }
         };
-        let states = [
-            state(1, 1, &[part.clone()]),
-            state(2, 2, &owned(before)),
-            state(3, 3, &owned(after)),
-        ];
-        let ir = stored(&ir, states.into_iter());
         let wire = crate::ir_wire::to_value(&ir).unwrap().to_string();
-        let wire = wire.replace("test:design:feature#", &format!("{reader}:design:feature#"));
-        let ir = crate::ir_wire::from_str(&wire).unwrap();
-        let (model, _) = project(&ir, &mut Report::default()).unwrap();
+        let ir = crate::ir_wire::from_str(&own(&wire)).unwrap();
+        assert_eq!(crate::assembly::is_slice(&ir.design), self.sliced);
+        let mut report = Report::default();
+        if let Some(step) = self.inferred {
+            let step = own(&feature_id(step));
+            report.push_coded(
+                crate::Severity::Degraded,
+                "history",
+                "f3d/history.state-inferred",
+                format!("the states after features {step}, {step} are inferred: its stored states do not meet."),
+            );
+        }
+        let (model, _) = project(&ir, &mut report).unwrap();
         let rows = model["features"].as_array().unwrap();
         let row = rows.iter().find(|row| row["name"] == "Join").unwrap();
         let results = model["feature_result_topologies"].as_array().unwrap();
@@ -409,36 +455,72 @@ fn a_join_to_a_body_that_a_cut_left_empty_makes_the_body_anew() {
             row["definition"]["value"]["value"].clone(),
             made.map_or(Value::Null, |made| made["members"].clone()),
         )
-    };
-    let (row, made) = joined(&[&empty], &[&again], "f3d");
-    assert_eq!(row["op"], "new_body", "{row}");
-    assert_eq!(row["refills"], body);
-    assert_eq!(row.get("targets"), None);
-    assert_eq!(row.get("every_input_body"), None);
-    // Later steps find the body as this step's result.
-    assert_eq!(made, json!([{"kind": "body", "id": body}]));
-    // Another body beside it that the step leaves alone changes nothing.
-    let (row, _) = joined(&[&empty, &post], &[&again, &post], "f3d");
-    assert_eq!(row["op"], "new_body", "{row}");
+    }
+}
 
+#[test]
+fn a_join_to_a_body_that_a_cut_took_away_makes_the_body_anew() {
+    let post = block("post", [20., 0., 0.], [22., 2., 5.]);
+    let mut beside = Refill::new();
+    for bodies in &mut beside.states {
+        bodies.push(post.clone());
+    }
+    // Another body beside it that no step changes makes no difference.
+    for design in [Refill::new(), beside] {
+        let (row, made) = design.join();
+        assert_eq!(row["op"], "new_body", "{row}");
+        assert_eq!(row["refills"], "synthetic:part:body#0");
+        assert_eq!(row.get("targets"), None);
+        assert_eq!(row.get("every_input_body"), None);
+        // Later steps find the body as this step's result.
+        let body = json!([{"kind": "body", "id": "synthetic:part:body#0"}]);
+        assert_eq!(made, body);
+    }
     // A body with a shape is joined as before.
-    let (row, _) = joined(&[&part], &[&again], "f3d");
+    let mut joined = Refill::new();
+    joined.states[1] = vec![Refill::part(2.)];
+    let (row, _) = joined.join();
     assert_eq!(row["op"], "join", "{row}");
     assert_eq!(row.get("refills"), None);
-    // The source could not read all of the body, a region of it is left, the step made another
-    // body as well, or the file is not Fusion's.
-    let mut unread = empty.clone();
-    unread["bodies"][0]["unstated"] = json!("members");
-    let mut region = empty.clone();
-    region["regions"] = json!([part["regions"][0].clone()]);
-    region["regions"][0]["shells"] = json!([]);
-    for (before, after, reader) in [
-        (&unread, &[&again][..], "f3d"),
-        (&region, &[&again][..], "f3d"),
-        (&empty, &[&again, &post][..], "f3d"),
-        (&empty, &[&again][..], "test"),
-    ] {
-        let (row, _) = joined(&[before], after, reader);
-        assert_ne!(row["op"], "new_body", "{row}");
+}
+
+#[test]
+fn a_join_to_a_body_not_shown_to_be_taken_away_by_a_cut_is_no_new_body() {
+    type Change<'a> = &'a dyn Fn(&mut Refill);
+    let changes: [(&str, Change); 9] = [
+        ("part of the body is unread", &|design| {
+            design.states[1][0]["bodies"][0]["unstated"] = json!("members");
+        }),
+        ("a region is left", &|design| {
+            let mut region = Refill::part(5.)["regions"][0].clone();
+            region["shells"] = json!([]);
+            design.states[1][0]["regions"] = json!([region]);
+        }),
+        ("the join makes another body too", &|design| {
+            let post = block("post", [20., 0., 0.], [22., 2., 5.]);
+            design.states[2].push(post);
+        }),
+        ("the body never had a shape", &|design| {
+            design.states[0] = vec![Refill::empty()];
+        }),
+        ("no cut emptied it", &|design| {
+            design.second = native("f3d:Align");
+        }),
+        ("the state after the cut is inferred", &|design| {
+            design.inferred = Some(2);
+        }),
+        ("the state after the join is inferred", &|design| {
+            design.inferred = Some(3);
+        }),
+        ("other components' steps are left out", &|design| {
+            design.sliced = true;
+        }),
+        ("another program's file", &|design| design.reader = "test"),
+    ];
+    for (what, change) in changes {
+        let mut design = Refill::new();
+        change(&mut design);
+        let (row, _) = design.join();
+        assert_ne!(row["op"], "new_body", "{what}: {row}");
     }
 }

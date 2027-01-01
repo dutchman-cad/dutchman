@@ -438,9 +438,7 @@ pub(super) fn read(
                 let (step, mut bodies) = step(index, id, may_be_empty.contains(id));
                 // The body was there before, only without a shape, so no comparison of the two
                 // lists shows that this step made what it now holds.
-                if let Some(body) =
-                    refilled::target(plan, id).filter(|body| index.refills(id, body))
-                {
+                if let Some(body) = refilled::body(plan, index, id) {
                     bodies = vec![body.to_owned()];
                     refilled.insert(id.clone(), body.to_owned());
                 }
