@@ -1369,7 +1369,7 @@ mod tests {
         let mut model = model();
         let mut report = Report::default();
         assert!(matches!(
-            pages(&model, Some("Missing"), &mut report),
+            pages(&model, Some("Missing"), Dimensions::Real, &mut report),
             Err(Error::Encode(message)) if message.contains("no TechDraw page named Missing")
         ));
         model
@@ -1378,7 +1378,7 @@ mod tests {
             .drawings
             .push(record("Orphan", DrawingDefinition::View(Box::default())));
         let mut report = Report::default();
-        let pages = pages(&model, None, &mut report).unwrap();
+        let pages = pages(&model, None, Dimensions::Real, &mut report).unwrap();
         assert_eq!(pages.len(), 1);
         assert!(
             report
@@ -1393,7 +1393,7 @@ mod tests {
             .drawings
             .retain(|d| matches!(d.definition, DrawingDefinition::View(_)));
         assert!(matches!(
-            super::pages(&model, None, &mut Report::default()),
+            super::pages(&model, None, Dimensions::Real, &mut Report::default()),
             Err(Error::Encode(message)) if message.contains("no TechDraw page")
         ));
     }
