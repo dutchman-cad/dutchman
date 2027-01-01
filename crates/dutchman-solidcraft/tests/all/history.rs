@@ -19,6 +19,7 @@ use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
 use zip::ZipArchive;
 
+mod moved_cylinder;
 // Under this module so that the SolidCraft replay job runs it too.
 #[path = "strict_names.rs"]
 mod strict_names;
