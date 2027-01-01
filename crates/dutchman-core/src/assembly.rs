@@ -4967,7 +4967,7 @@ impl<'a> Tree<'a> {
         definition: &str,
         name: String,
     ) -> Result<Option<Model>, String> {
-        let last = self.last_bodies.get_or_init(|| last_bodies(self.model));
+        let last = self.last_bodies.get_or_init(|| LastBodies::new(self.model));
         historical_component_in(last, self.model, definition, name)
     }
 
@@ -5506,19 +5506,13 @@ fn name_of(definition: &Value) -> Option<&str> {
         .filter(|name| !name.trim().is_empty())
 }
 
-fn last_bodies(model: &Model) -> LastBodies<'_> {
-    let mut states = crate::design_history::states::StateIndex::new(&model.ir);
-    states.doubt(model.ir.doubts().as_ref().clone());
-    LastBodies::new(states)
-}
-
 #[cfg(test)]
 fn historical_component(
     model: &Model,
     definition: &str,
     name: String,
 ) -> Result<Option<Model>, String> {
-    historical_component_in(&last_bodies(model), model, definition, name)
+    historical_component_in(&LastBodies::new(model), model, definition, name)
 }
 
 /// A component whose final output was consumed keeps its last explicitly owned shape as a
@@ -10269,6 +10263,31 @@ mod tests {
         assert!(historical_component(&model, fixture::A, "Box".to_owned())
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn historical_component_reads_no_state_when_no_entry_gives_it_a_used_up_body() {
+        use super::consumed_component_fixture as fixture;
+        let model = historical_component_model(fixture::wire());
+        let last = LastBodies::new(&model);
+        assert!(last.of(fixture::B).is_none());
+        assert!(last.of(fixture::ROOT).is_none());
+        assert!(!last.has_read_states());
+        assert!(last.of(fixture::A).is_some());
+        assert!(last.has_read_states());
+        // A body without an entry belongs to the scope, so the states have to be read for it.
+        let mut wire = fixture::wire();
+        for state in 0..2 {
+            wire["design"]["evaluations"][state]["content"]["delta"]["owners"]
+                .as_object_mut()
+                .unwrap()
+                .remove(fixture::BOX);
+        }
+        let model = historical_component_model(wire);
+        let last = LastBodies::new(&model);
+        assert!(last.of(fixture::A).is_none());
+        assert!(!last.has_read_states());
+        assert!(last.of(fixture::ROOT).is_some());
     }
 
     #[test]
