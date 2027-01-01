@@ -223,6 +223,44 @@ fn geometry_plan_checked(
     Ok(plan)
 }
 
+/// Reports only geometry selected for storage, never a planning probe or rebuilt body.
+/// Uses exactly the shell order the restatement writes. Passed-through STEP keeps its own order.
+pub(crate) fn check_stored_solids(model: &Model, restated: bool, report: &mut Report) {
+    let ordered = restated.then(|| exterior::first(&model.ir)).flatten();
+    let ir = ordered.as_ref().unwrap_or(&model.ir);
+    let answers = exterior::inside(ir);
+    for body in &ir.geometry.bodies {
+        let (severity, code, detail) = match answers.get(&body.id) {
+            Some(exterior::Inside::No) => (
+                Severity::Degraded,
+                "body.cavity-not-inside",
+                "its hollow couldn't be placed inside it; volume and mass can be wrong; compare it with the original",
+            ),
+            Some(exterior::Inside::Unknown) => (
+                Severity::Info,
+                "body.cavity-inside-unknown",
+                "we couldn't tell whether its hollow lies inside it; compare it with the original",
+            ),
+            _ => continue,
+        };
+        let subject = format!(
+            "body {} in part {}",
+            body.name.as_deref().unwrap_or(body.id.as_str()),
+            model.name
+        );
+        if report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some(code) && loss.subject == subject)
+        {
+            continue;
+        }
+        report.saw(body.name.as_deref().unwrap_or(body.id.as_str()));
+        report.saw(&model.name);
+        report.push_coded_at(Stage::Write, severity, subject, code, detail);
+    }
+}
+
 /// The solids whose own cavities a STEP restatement loses.
 #[derive(Debug, Default, PartialEq)]
 struct LostVoids {

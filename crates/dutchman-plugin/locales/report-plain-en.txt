@@ -16,6 +16,8 @@ Dutchman worked out which part of a sketch a feature uses by trying the candidat
 A feature uses a plane or a sketch of another component, and the file doesn't show for certain where it was; check that the feature is at the right place.
 A body that the original hides is shown in the converted design; hide it in SolidCraft if you don't want to see it.
 A body that the original shows is hidden in the converted design; show it in SolidCraft if you need it.
+A body's hollow couldn't be placed inside it; volume and mass can be wrong, so compare it with the original.
+We couldn't tell whether a body's hollow lies inside it; compare it with the original.
 A modeled thread was kept in the shape but is not an editable thread feature yet.
 Dutchman confirmed which bodies a feature acts on; there is nothing to do.
 The design's materials and appearances weren't carried over, so set them again in SolidCraft if you need them.

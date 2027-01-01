@@ -803,6 +803,8 @@
   "result.note_40": "A feature uses a plane or a sketch of another component, and the file doesn't show for certain where it was; check that the feature is at the right place.",
   "result.note_41": "A body that the original hides is shown in the converted design; hide it in SolidCraft if you don't want to see it.",
   "result.note_42": "A body that the original shows is hidden in the converted design; show it in SolidCraft if you need it.",
+  "result.note_43": "A body's hollow couldn't be placed inside it; volume and mass can be wrong, so compare it with the original.",
+  "result.note_44": "We couldn't tell whether a body's hollow lies inside it; compare it with the original.",
   "result.reportfile": "Report this file…",
   "result.jointitle": "Join our Discord",
   "result.joinbutton": "Open invite",

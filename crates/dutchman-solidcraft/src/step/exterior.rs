@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 
 use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::geometry::{SolvedCurveGeometry as Curve, SolvedSurfaceGeometry as Surface};
-use cadmpeg_ir::ids::ShellId;
+use cadmpeg_ir::ids::{BodyId, ShellId};
 use cadmpeg_ir::math::{Point3, Vector3};
 use cadmpeg_ir::topology::{BodyKind, Edge, Face};
 use cadmpeg_ir::CadIr;
@@ -139,6 +139,103 @@ pub(super) fn first(ir: &CadIr) -> Option<CadIr> {
         ir.geometry.regions.get_mut(at)?.set_shells(shells);
     }
     Some(ir)
+}
+
+/// Whether the shells in their written order describe hollows inside one solid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Inside {
+    Yes,
+    Unknown,
+    No,
+}
+
+/// Checks solid regions after exterior ordering. A box establishes containment only when the
+/// shell's own faces establish that it is a cavity, rather than another piece of material.
+/// Several regions of one body contribute its least certain answer.
+pub(super) fn inside(ir: &CadIr) -> HashMap<BodyId, Inside> {
+    let geometry = &ir.geometry;
+    let solids: HashSet<_> = geometry
+        .bodies
+        .iter()
+        .filter(|body| body.kind == BodyKind::Solid)
+        .map(|body| &body.id)
+        .collect();
+    let regions: Vec<_> = geometry
+        .regions
+        .iter()
+        .filter(|region| solids.contains(&region.body) && region.stated_shells().count() > 1)
+        .collect();
+    let shells: Vec<_> = regions
+        .iter()
+        .flat_map(|region| region.stated_shells())
+        .cloned()
+        .collect();
+    if shells.is_empty() {
+        return HashMap::new();
+    }
+    let extents = extents(geometry, shells.iter());
+    let sides = sides(ir, &shells);
+    let mut answers = HashMap::new();
+    for region in regions {
+        let shells: Vec<_> = region.stated_shells().collect();
+        let answer = contained(&shells, &extents, &sides);
+        let answer = if region.unstated.is_some() && answer == Inside::Yes {
+            Inside::Unknown
+        } else {
+            answer
+        };
+        answers
+            .entry(region.body.clone())
+            .and_modify(|known: &mut Inside| *known = (*known).max(answer))
+            .or_insert(answer);
+    }
+    answers
+}
+
+fn contained(
+    shells: &[&ShellId],
+    extents: &HashMap<&ShellId, Extent>,
+    sides: &HashMap<ShellId, Side>,
+) -> Inside {
+    let Some((first, later)) = shells.split_first() else {
+        return Inside::Unknown;
+    };
+    if sides.get(*first) == Some(&Side::Cavity)
+        || later
+            .iter()
+            .any(|shell| sides.get(*shell) == Some(&Side::Material))
+    {
+        return Inside::No;
+    }
+    let outer = extents.get(first).copied().unwrap_or_default();
+    let mut answer = Inside::Yes;
+    for shell in later {
+        // Too small to change the volume or the mass, wherever it lies.
+        if sides.get(*shell) == Some(&Side::Speck) {
+            continue;
+        }
+        let inner = extents.get(shell).copied().unwrap_or_default();
+        // A known point outside a box holding the whole exterior proves a hollow misplaced.
+        // This also catches a later shell that clearly encloses the first one's box.
+        if outer
+            .whole()
+            .zip(inner.reached)
+            .is_some_and(|(outer, inner)| inner.passes(&outer))
+        {
+            return Inside::No;
+        }
+        // A face's upper bound alone cannot prove it sticks out. Conversely, containment
+        // needs a bound on every part of the cavity, including curved faces and spline poles.
+        if sides.get(*shell) != Some(&Side::Cavity)
+            || !outer
+                .reached
+                .zip(inner.whole())
+                .is_some_and(|(outer, inner)| !inner.passes(&outer))
+        {
+            answer = Inside::Unknown;
+        }
+    }
+    answer
 }
 
 /// The regions whose exterior, by its size, is not their first shell, by position, with the shells in the
