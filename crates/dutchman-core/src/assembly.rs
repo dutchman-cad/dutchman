@@ -6574,7 +6574,7 @@ pub fn unclaimed_steps(ir: &crate::ModelIr, steps: &[String]) -> BTreeMap<String
             }
             let reason = match (needed.get(step), changed) {
                 _ if hiding.contains(step) => {
-                    "its body was removed later, but cadmpeg says that the stored states leave bodies out, and this step may have made one of them".to_owned()
+                    "its body was removed later, but cadmpeg says that the stored states leave bodies out, and this step may have worked on one of them".to_owned()
                 }
                 (Some((user, stated)), _) => {
                     // What keeps the user, and so this step.
@@ -6587,7 +6587,7 @@ pub fn unclaimed_steps(ir: &crate::ModelIr, steps: &[String]) -> BTreeMap<String
                     if hiding.contains(keeps) {
                         let uses = if *stated { "uses" } else { "may use" };
                         let maker = if same { "that step".to_owned() } else { quoted(keeps) };
-                        format!("its body was removed later, but {user} {uses} it, and {maker} may have made a body that the stored states leave out")
+                        format!("its body was removed later, but {user} {uses} it, and {maker} may have worked on a body that the stored states leave out")
                     } else if *stated {
                         format!("its body was removed later, but {user} uses it, and the two steps can't go into one part")
                     } else {
@@ -10114,8 +10114,8 @@ mod tests {
         model.ir.read_doubts(report.losses());
     }
 
-    const MAY_HIDE: &str = "its body was removed later, but cadmpeg says that the stored states leave bodies out, and this step may have made one of them";
-    const TOOL_MAY_HIDE: &str = "its body was removed later, but \"Tool\" uses it, and that step may have made a body that the stored states leave out";
+    const MAY_HIDE: &str = "its body was removed later, but cadmpeg says that the stored states leave bodies out, and this step may have worked on one of them";
+    const TOOL_MAY_HIDE: &str = "its body was removed later, but \"Tool\" uses it, and that step may have worked on a body that the stored states leave out";
 
     fn cutting_gone() -> Value {
         json!({"kind":"combine","value":{"target":body_pick(GONE),
@@ -10134,12 +10134,17 @@ mod tests {
         for step in steps(&[]) {
             assert!(!step.needed, "{step:?}");
         }
-        // It left a second piece, which only the loss tells of. Which one need not be said.
-        for loss in omitting_unnamed().into_iter().chain([omitting(PIECE)]) {
+        // It left a second piece, which only the loss tells of. Which one need not be said, and then
+        // it can be the one that `Last` removes, too.
+        let unnamed = omitting_unnamed().map(|loss| (loss, MAY_HIDE));
+        for (loss, last) in unnamed
+            .into_iter()
+            .chain([(omitting(PIECE), TOOL_MAY_HIDE)])
+        {
             let found = steps(&[loss]);
             assert!(found.iter().all(|step| step.needed), "{found:?}");
             let reasons: Vec<&str> = found.iter().map(|step| step.reason.as_str()).collect();
-            assert_eq!(reasons, [MAY_HIDE, MAY_HIDE, TOOL_MAY_HIDE]);
+            assert_eq!(reasons, [MAY_HIDE, MAY_HIDE, last]);
         }
     }
 
