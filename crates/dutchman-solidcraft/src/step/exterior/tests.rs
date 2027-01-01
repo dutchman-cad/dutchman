@@ -268,7 +268,9 @@ fn whole_spheres_and_rings_are_measured_without_edges() {
     let surfaces: [&dyn Fn(&str) -> Surface; 3] = [&ball, &ring, &ring_in_ball];
     for surface in surfaces {
         let turned = without_edges(solid(&[SMALL, OUTER]), surface);
-        assert_eq!(order(&first(&turned).unwrap()), ["outer", "small"]);
+        let ordered = first(&turned).unwrap();
+        assert_eq!(order(&ordered), ["outer", "small"]);
+        assert_eq!(answer(&ordered), Inside::Yes);
         assert!(first(&without_edges(solid(&[OUTER, SMALL]), surface)).is_none());
     }
 }
@@ -375,6 +377,296 @@ fn a_cavity_that_touches_the_wall_is_still_a_cavity() {
     let touching = ("touching", 0.0, 2.0, true);
     let ir = solid(&[touching, OUTER]);
     assert_eq!(order(&first(&ir).unwrap()), ["outer", "touching"]);
+}
+
+fn answer(ir: &CadIr) -> Inside {
+    *inside(ir).values().next().unwrap()
+}
+
+fn named_model(ir: CadIr) -> Model {
+    let mut model = Model {
+        ir: ir.into(),
+        fidelity: None,
+        name: "Block".to_owned(),
+        source_step: None,
+        ..crate::testing::cube()
+    };
+    model.ir.geometry.bodies[0].name = Some("Housing".to_owned());
+    model
+}
+
+fn verified(report: &mut Report) {
+    report.set_outcome(dutchman_core::Outcome {
+        mode: dutchman_core::Mode::Import,
+        check: dutchman_core::Check::Verified,
+        features: vec![],
+    });
+}
+
+#[test]
+fn stored_cavities_inside_the_exterior_pass_unchanged() {
+    let writer = crate::SolidCraftWriter::new();
+    for ir in [
+        solid(&[OUTER, SMALL]),
+        solid(&[OUTER, SMALL, LARGE]),
+        solid(&[OUTER, ("touching", 0.0, 2.0, true)]),
+    ] {
+        assert_eq!(answer(&ir), Inside::Yes);
+        let model = named_model(ir);
+        let text = super::super::restate(&model, &mut Report::default()).unwrap();
+        let mut report = Report::default();
+        super::super::check_stored_solids(&model, true, &mut report);
+        assert!(report.losses().is_empty());
+        assert_eq!(text, super::super::restate(&model, &mut report).unwrap());
+        assert_eq!(
+            writer
+                .import_design(&model, &text, None, &mut Report::default())
+                .unwrap(),
+            writer
+                .import_design(&model, &text, None, &mut report)
+                .unwrap(),
+        );
+        assert!(!report.losses().iter().any(|loss| loss
+            .code
+            .as_deref()
+            .is_some_and(|code| code.starts_with("body.cavity-"))));
+    }
+}
+
+#[test]
+fn a_misplaced_hollow_or_second_piece_makes_the_retained_body_partial() {
+    let outside = ("outside", 30.0, 2.0, true);
+    let piece = ("piece", 8.0, 4.0, false);
+    for ir in [
+        solid(&[OUTER, SMALL, outside]),
+        bent(solid(&[OUTER, piece])),
+    ] {
+        assert_eq!(answer(&ir), Inside::No);
+        let model = named_model(ir);
+        let mut report = Report::default();
+        let text = super::super::restate(&model, &mut report).unwrap();
+        // Planning alone must never report a body that might subsequently be rebuilt.
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("body.cavity-not-inside")));
+        crate::SolidCraftWriter::new()
+            .import_design(&model, &text, None, &mut report)
+            .unwrap();
+        verified(&mut report);
+        let loss = report
+            .losses()
+            .iter()
+            .find(|loss| loss.code.as_deref() == Some("body.cavity-not-inside"))
+            .unwrap();
+        assert_eq!(loss.severity, dutchman_core::Severity::Degraded);
+        assert_eq!(loss.subject, "body Housing in part Block");
+        assert!(loss.detail.contains("volume and mass can be wrong"));
+        let message = report.missing_geometry_message().unwrap();
+        assert!(message.contains("Housing"));
+        assert!(message.contains("compare it with the original"));
+        assert!(matches!(
+            &report.outcome().unwrap().check,
+            dutchman_core::Check::Partial(_)
+        ));
+    }
+}
+
+#[test]
+fn a_swapped_hollow_is_wrong_until_exterior_ordering_settles_it() {
+    let ir = solid(&[SMALL, OUTER]);
+    assert_eq!(answer(&ir), Inside::No);
+    let ordered = first(&ir).unwrap();
+    assert_eq!(answer(&ordered), Inside::Yes);
+    let mut report = Report::default();
+    super::super::check_stored_solids(&named_model(ir), true, &mut report);
+    assert!(report.losses().is_empty());
+}
+
+#[test]
+fn a_passed_through_step_with_swapped_shells_names_the_body_and_is_partial() {
+    use cadmpeg_ir::codec::write::{target::TargetRequest, EncodeInput};
+    use cadmpeg_registry::{build_encoder, Format};
+    let mut model = named_model(solid(&[SMALL, OUTER]));
+    // Make the STEP in exactly its stored order, bypassing Dutchman's exterior repair.
+    let plan = build_encoder(Format::Step)
+        .plan(EncodeInput::new(&model.ir, None).with_target(TargetRequest::Explicit("ap214")))
+        .unwrap();
+    let mut bytes = Vec::new();
+    plan.write_to(&mut bytes).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    model.source_step = Some(text.clone());
+    let mut report = Report::default();
+    crate::SolidCraftWriter::new()
+        .import_design(&model, &text, None, &mut report)
+        .unwrap();
+    verified(&mut report);
+    assert!(report
+        .missing_geometry_message()
+        .unwrap()
+        .contains("Housing"));
+    assert!(matches!(
+        &report.outcome().unwrap().check,
+        dutchman_core::Check::Partial(_)
+    ));
+}
+
+#[test]
+fn unknown_shell_geometry_gets_a_named_note_without_changing_the_check() {
+    let ir = unknown_surface(solid(&[OUTER, SMALL]), "small");
+    assert_eq!(answer(&ir), Inside::Unknown);
+    let mut report = Report::default();
+    super::super::check_stored_solids(&named_model(ir), true, &mut report);
+    verified(&mut report);
+    assert_eq!(report.losses().len(), 1);
+    let loss = &report.losses()[0];
+    assert_eq!(loss.code.as_deref(), Some("body.cavity-inside-unknown"));
+    assert_eq!(loss.subject, "body Housing in part Block");
+    assert_eq!(loss.severity, dutchman_core::Severity::Info);
+    assert_eq!(
+        report.outcome().unwrap().check,
+        dutchman_core::Check::Verified
+    );
+}
+
+#[test]
+fn separate_solids_are_not_hollows_and_omitted_bodies_get_no_note() {
+    use cadmpeg_ir::ids::RegionId;
+    use cadmpeg_ir::topology::Region;
+    let mut ir = solid(&[OUTER, ("piece", 8.0, 4.0, false)]);
+    let original = ir.geometry.regions[0].clone();
+    let shells: Vec<_> = original.stated_shells().cloned().collect();
+    ir.geometry.regions[0].set_shells(vec![shells[0].clone()]);
+    let mut body = ir.geometry.bodies[0].clone();
+    body.id = serde_json::from_value(json!("synthetic:piece:body#0")).unwrap();
+    let region: RegionId = serde_json::from_value(json!("synthetic:piece:region#0")).unwrap();
+    ir.geometry.regions.push(Region::new(
+        region.clone(),
+        body.id.clone(),
+        vec![shells[1].clone()],
+    ));
+    ir.geometry.bodies.push(body);
+    ir.geometry
+        .shells
+        .iter_mut()
+        .find(|shell| shell.id == shells[1])
+        .unwrap()
+        .region = region;
+    ir.geometry.regions.sort_by(|a, b| a.id.cmp(&b.id));
+    ir.geometry.bodies.sort_by(|a, b| a.id.cmp(&b.id));
+    assert!(inside(&ir).is_empty());
+    let mut report = Report::default();
+    super::super::check_stored_solids(&named_model(ir), true, &mut report);
+    assert!(report.losses().is_empty());
+
+    let mut model = named_model(solid(&[OUTER, SMALL, ("outside", 30.0, 2.0, true)]));
+    model.ir.geometry.bodies.clear();
+    super::super::check_stored_solids(&model, true, &mut report);
+    assert!(report.losses().is_empty());
+}
+
+#[test]
+fn rebuilt_bodies_get_no_hollow_note_but_retained_originals_do() {
+    let model = named_model(solid(&[SMALL, OUTER, ("outside", 30.0, 2.0, true)]));
+    let text = super::super::restate(&model, &mut Report::default()).unwrap();
+    let history = crate::history::History::default();
+    let writer = crate::SolidCraftWriter::new();
+    for live in [crate::document::Live::Whole, crate::document::Live::History] {
+        let mut report = Report::default();
+        writer
+            .history_design_report(&model, &history, &text, live, false, &mut report)
+            .unwrap();
+        assert!(report.losses().is_empty());
+    }
+    for live in [
+        crate::document::Live::Partial,
+        crate::document::Live::PartialHidden,
+        crate::document::Live::Unverified,
+    ] {
+        let mut report = Report::default();
+        writer
+            .history_design_report(&model, &history, &text, live, false, &mut report)
+            .unwrap();
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("body.cavity-not-inside")));
+    }
+}
+
+#[test]
+fn face_bounds_must_prove_containment_and_known_points_must_prove_escape() {
+    let outer_id: ShellId = serde_json::from_value(json!("synthetic:outer:shell#0")).unwrap();
+    let inner_id: ShellId = serde_json::from_value(json!("synthetic:inner:shell#0")).unwrap();
+    let shells = [&outer_id, &inner_id];
+    let sides = HashMap::from([
+        (outer_id.clone(), Side::Material),
+        (inner_id.clone(), Side::Cavity),
+    ]);
+    let outer = Span::about(Point3::new(0.0, 0.0, 0.0), [10.0; 3]);
+    let small = Span::about(Point3::new(0.0, 0.0, 0.0), [2.0; 3]);
+    let bulge = Span::about(Point3::new(0.0, 0.0, 0.0), [20.0; 3]);
+    let mut extents = HashMap::from([
+        (
+            &outer_id,
+            Extent {
+                reached: Some(outer),
+                within: Some(outer),
+                unbounded: false,
+            },
+        ),
+        (
+            &inner_id,
+            Extent {
+                reached: Some(small),
+                within: Some(bulge),
+                unbounded: false,
+            },
+        ),
+    ]);
+    // The upper bound (for example, spline poles) can stick out without the face doing so.
+    assert_eq!(contained(&shells, &extents, &sides), Inside::Unknown);
+    extents.get_mut(&inner_id).unwrap().reached = Some(bulge);
+    assert_eq!(contained(&shells, &extents, &sides), Inside::No);
+    extents.get_mut(&inner_id).unwrap().within = Some(small);
+    extents.get_mut(&inner_id).unwrap().reached = Some(small);
+    extents.get_mut(&inner_id).unwrap().unbounded = true;
+    assert_eq!(contained(&shells, &extents, &sides), Inside::Unknown);
+}
+
+#[test]
+fn final_bodies_retained_by_base_imports_are_checked() {
+    let model = named_model(bent(solid(&[OUTER, ("piece", 8.0, 4.0, false)])));
+    let text = super::super::restate(&model, &mut Report::default()).unwrap();
+    let body = model.ir.geometry.bodies[0].id.as_str();
+    let history = crate::history::History {
+        next_id: 2,
+        features: vec![json!({
+            "id": 1, "type": "import", "name": "Base", "suppressed": false,
+            "_bodies": [body], "_step": text, "body_names": ["Housing"],
+        })],
+        ..Default::default()
+    };
+    let mut report = Report::default();
+    crate::SolidCraftWriter::new()
+        .history_design_report(
+            &model,
+            &history,
+            &text,
+            crate::document::Live::Whole,
+            false,
+            &mut report,
+        )
+        .unwrap();
+    verified(&mut report);
+    assert!(report
+        .missing_geometry_message()
+        .unwrap()
+        .contains("Housing"));
+    assert!(matches!(
+        report.outcome().unwrap().check,
+        dutchman_core::Check::Partial(_)
+    ));
 }
 
 /// A lens in the middle of `OUTER`, 6 mm across and 2 mm thick, of two caps that share one
@@ -518,4 +810,15 @@ fn other_pieces_too_small_to_matter_leave_a_small_hollow_a_hollow() {
     assert_eq!(told(hollow, (Side::Material, 0.002)), None);
     assert_eq!(told(hollow, (Side::Material, 0.02)), None);
     assert_eq!(told(hollow, (Side::Material, 0.04)), Some(Side::Cavity));
+}
+
+#[test]
+fn a_speck_gets_no_hollow_note() {
+    for speck in [
+        ("speck", 0.0, 0.01, true),
+        ("speck", 0.0, 0.01, false),
+        ("speck", 30.0, 0.01, false),
+    ] {
+        assert_eq!(answer(&solid(&[OUTER, SMALL, speck])), Inside::Yes);
+    }
 }

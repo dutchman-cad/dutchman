@@ -155,6 +155,16 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "body.cavity-not-inside",
+        "A body's hollow couldn't be placed inside it; volume and mass can be wrong, so compare it with the original.",
+        Shown::Yes,
+    ),
+    coded(
+        "body.cavity-inside-unknown",
+        "We couldn't tell whether a body's hollow lies inside it; compare it with the original.",
+        Shown::Yes,
+    ),
+    coded(
         "history/modeled-thread-retained",
         "A modeled thread was kept in the shape but is not an editable thread feature yet.",
         Shown::Yes,
@@ -349,8 +359,18 @@ pub fn plain_view(
             Shown::No => false,
             Shown::UnlessAllCountsZero => !all_counts_zero(message),
         };
+    // These findings belong to individual retained bodies. Keep their names in the plain
+    // sentence too, so front ends cannot fold several bodies into one anonymous warning.
+    let summary = if matches!(
+        code,
+        Some("body.cavity-not-inside" | "body.cavity-inside-unknown")
+    ) {
+        format!("{subject}: {}", row.sentence)
+    } else {
+        row.sentence.to_owned()
+    };
     PlainView {
-        summary: row.sentence.to_owned(),
+        summary,
         rewritten: true,
         shown,
     }
@@ -509,6 +529,20 @@ mod tests {
         assert_eq!(redundant.shown, Shown::No);
         let wire = row_for(Some("dutchman/appearance.wire"), "", "").unwrap();
         assert_eq!(wire.shown, Shown::Yes);
+    }
+
+    #[test]
+    fn hollow_notes_keep_each_bodys_name_in_the_plain_sentence() {
+        for code in ["body.cavity-not-inside", "body.cavity-inside-unknown"] {
+            let note = view(
+                Some(code),
+                "body Housing in part Block",
+                "compare with the original",
+            );
+            assert!(note.shown && note.rewritten);
+            assert!(note.summary.starts_with("body Housing in part Block: "));
+            assert!(note.summary.ends_with("compare it with the original."));
+        }
     }
 
     #[test]

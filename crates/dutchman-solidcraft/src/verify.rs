@@ -768,6 +768,10 @@ pub enum VersionGate {
     /// Fillets and chamfers that blend only their listed edges (`tangent_chain: false`). Only
     /// Onshape and refused Solid Edge blends need it, so it does not count towards an installed release's history notice.
     BlendListedEdges,
+    /// What a fillet does at the far edge of a face narrower than its round (`overflow`).
+    /// SolidCraft has had the field since 0.62.0; the gate starts at the default target, which is
+    /// inside the support window. Older targets leave it out, as before.
+    FilletOverflow,
     /// Fillets with a setback on each face (`type: two_distance`). New work targets SolidCraft 0.68
     /// and newer; older targets retain the original geometry.
     TwoDistanceFillet,
@@ -964,6 +968,7 @@ impl VersionGate {
             | Self::MeasuredDimension
             | Self::FlangeSetback
             | Self::SketchCircleDistance
+            | Self::FilletOverflow
             | Self::MiteredFlangeCorner => SolidCraftVersion::V0_69_0,
             Self::Emboss => SolidCraftVersion::V0_69_0,
         }
@@ -8396,6 +8401,7 @@ mod version_tests {
             VersionGate::FlangeMaterialOutside,
             VersionGate::DatumPointedHoleEnd,
             VersionGate::SeveralFaceMoves,
+            VersionGate::FilletOverflow,
         ] {
             assert!(!gate.supported(older));
             assert!(gate.supported(SolidCraftVersion::V0_69_0));

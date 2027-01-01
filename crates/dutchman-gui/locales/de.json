@@ -487,6 +487,14 @@
     "source": "A body that the original shows is hidden in the converted design; show it in SolidCraft if you need it.",
     "text": "Ein Körper, den das Original zeigt, ist in der konvertierten Konstruktion ausgeblendet; blende ihn in SolidCraft ein, wenn du ihn brauchst."
   },
+  "result.note_43": {
+    "source": "A body's hollow couldn't be placed inside it; volume and mass can be wrong, so compare it with the original.",
+    "text": "Der Hohlraum eines Körpers konnte nicht in ihm platziert werden; Volumen und Masse können falsch sein. Vergleiche ihn mit dem Original."
+  },
+  "result.note_44": {
+    "source": "We couldn't tell whether a body's hollow lies inside it; compare it with the original.",
+    "text": "Wir konnten nicht feststellen, ob der Hohlraum eines Körpers in ihm liegt; vergleiche ihn mit dem Original."
+  },
   "result.reportfile": {
     "source": "Report this file…",
     "text": "Diese Datei melden…"

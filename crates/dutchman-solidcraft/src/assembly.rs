@@ -2307,6 +2307,9 @@ impl Builder<'_> {
                 if replayed == Replay::IsOriginal {
                     return Ok(Some((component, name)));
                 }
+                if matches!(replayed, Replay::None | Replay::Rest(_)) {
+                    step::check_stored_solids(part, true, self.report);
+                }
                 let payloads = self
                     .container
                     .add_imports(part, &step, step::MAX_STEP_BYTES)?;
@@ -2649,6 +2652,9 @@ impl Builder<'_> {
         let rest = partial && self.writer.writes_rest_visibly(&history);
         let hidden = (partial && !rest) || unverified_hidden;
         let whole = !hidden && !rest && history::base::whole(&history, part);
+        if !hidden && !rest {
+            history::base::check_stored_solids(&history, part, self.report);
+        }
         if !hidden && history.features.iter().any(|f| f["type"] == "import") {
             // An Import of a history may state no names either.
             self.reserve_import_names(part, None);
