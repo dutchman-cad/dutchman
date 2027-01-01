@@ -159,8 +159,8 @@ replay showed it. Tools that a Combine of all the bodies keeps get their own nam
 only when a replay shows them; otherwise they are numbered, and the Combine stays editable. This
 needs a SolidCraft CLI and verification left on. Each history gets up to 16 such replays, which
 share 240 SolidCraft calls and two minutes; bodies made by later steps stay as they are. The
-pieces of cuts and splits have an allowance of their own, which they share: 8 replays, 120 calls
-and one minute.
+pieces of cuts and splits, and the copies of mirrored steps, have an allowance of their own, which
+they share: 8 replays, 120 calls and one minute.
 Both pieces of a body split by a plane can be picked too, also one that a later step removes: the
 shapes stored before and after the split show the side each piece is on. Where a split leaves
 several pieces on one side, the same kind of replay has to show every piece when a later step
@@ -269,7 +269,12 @@ face it does hold is still used.
 A mirror of one body names its single new output for later combines.
 A mirror of one step that made one new body is written as a mirror of that body when a later step
 picks the copy and the stored states show the body unchanged up to the mirror: SolidCraft (0.69 or
-newer) can name the copy only then. Any other mirror of steps repeats the steps.
+newer) then names the copy without a replay. Any other mirror of steps repeats the steps. When a
+step since then changed that body, such as a join, the mirror still repeats the first step alone,
+in Fusion and in SolidCraft. Its copy gets a name for later steps, on SolidCraft 0.69 and newer, when
+the mirror adds that one body and changes no other in the stored states, and SolidCraft's replay up
+to the mirror makes the copy where the file has it, without what the later steps did to the body.
+Without that proof the copy has no name, and the history stops at a step that picks it.
 A generated selection can resolve through its earlier producer when that
 producer has one declared result body and one named output. Ambiguous generated
 results, historical selections, and native body references remain blockers.

@@ -18,6 +18,9 @@
 //! A Split Body can leave several pieces on one side of its plane, which does not tell those apart.
 //! When a later step picks a piece, each of them is found on such a replay too ([`tell_split`]).
 //!
+//! A mirror of a step that made a body repeats that step alone, whatever later steps did to the
+//! body. Its one copy gets a name when such a replay shows that it is the source's ([`tell_copy`]).
+//!
 //! Bodies that only a Combine of all of them uses need no order ([`super::body_groups`]) and no
 //! replay. Their names stay held back in their group when a replay does not show all of them.
 
@@ -58,6 +61,8 @@ const USED_UP: &str =
 const NOT_REBUILT: &str = "SolidCraft could not replay the history up to that step to show it";
 const NOT_SHOWN: &str = "a SolidCraft replay did not show it either";
 const NOT_YET: &str = "telling the bodies of that step apart is not supported yet";
+const NOT_THE_STEP: &str = "SolidCraft's replay copies the body as later steps left it, or does \
+     not show that it copies the step alone, which is not supported yet";
 const NAMED_PIECE: &str = "SolidCraft leaves the divided body's name on another piece than the \
      source does, and one of the two has a name of its own there, which is not supported yet";
 const DIVIDED_GONE: &str = "the source keeps no piece as the divided body, and SolidCraft leaves \
@@ -68,8 +73,8 @@ const DIVIDED_GONE: &str = "the source keeps no piece as the divided body, and S
 pub(crate) enum Allowed {
     /// That of the bodies one step made together.
     MadeTogether,
-    /// That of the pieces of cuts and splits, and of bodies made together in a state too large to
-    /// read whole.
+    /// That of the pieces of cuts and splits, of the copies of mirrored steps, and of bodies made
+    /// together in a state too large to read whole.
     Pieces,
 }
 
@@ -300,7 +305,13 @@ pub(super) fn tell_apart(
     params: &[Value],
     check: &mut infer::Check<'_>,
 ) {
-    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 || !told_apart(feature) {
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return;
+    }
+    if let Some(mirrored) = mirrored_step(feature, history, ctx) {
+        return tell_copy(feature, &mirrored, unnamed, ctx, history, params, check);
+    }
+    if !told_apart(feature) {
         return;
     }
     if operation_kind(feature) == Some("split_body") {
@@ -435,6 +446,186 @@ pub(super) fn tell_apart(
     };
     fields.insert("body_names".to_owned(), json!(names));
     bind(feature, &made, unnamed || !complete, ctx);
+}
+
+/// The one copy a mirror of a step made, and what it is a copy of.
+struct Mirrored {
+    /// The CADIR id of the copy.
+    copy: String,
+    /// The name of the body the repeated step made, which later steps have changed.
+    seed: String,
+    /// The model the source stores right after the mirror.
+    state: Value,
+    /// How many bodies it holds.
+    count: usize,
+}
+
+/// What the mirror `feature`, just written as the last of `history`'s features, copied: when it
+/// repeats one step that made one new body, a step since then changed that body, a later step picks
+/// the copy, and the stored states show that the mirror added the copy and changed nothing else.
+/// A body that is unchanged is mirrored itself ([`super::modify::mirrors_a_made_body`]).
+fn mirrored_step(feature: &Value, history: &History, ctx: &Context) -> Option<Mirrored> {
+    let definition = operation(feature);
+    if operation_kind(feature) != Some("pattern")
+        || definition.pointer("/pattern/kind").and_then(Value::as_str) != Some("mirror")
+    {
+        return None;
+    }
+    let [seed] = definition.get("seeds")?.as_array()?.as_slice() else {
+        return None;
+    };
+    if seed.get("kind").and_then(Value::as_str) != Some("feature") {
+        return None;
+    }
+    let seed = seed.get("value")?.as_str()?;
+    // As it is written, the mirror has to repeat that step alone, and the step to make one body.
+    let mirror = history.features.last()?;
+    let [repeated] = mirror.get("features")?.as_array()?.as_slice() else {
+        return None;
+    };
+    if mirror.get("type").and_then(Value::as_str) != Some("mirror")
+        || mirror.get("body_names").is_some()
+    {
+        return None;
+    }
+    let row = history
+        .features
+        .iter()
+        .rev()
+        .find(|row| row.get("name") == Some(repeated))?;
+    if row.get("operation").and_then(Value::as_str) != Some("new_body")
+        || row.get("body_names")?.as_array()?.len() != 1
+    {
+        return None;
+    }
+    let own = feature.get("id")?.as_str()?;
+    let states = ctx.states()?;
+    let sole = |step: &str| match states.proven_new_bodies(step)?.as_slice() {
+        [body] => Some(body.clone()),
+        _ => None,
+    };
+    let copy = sole(own)?;
+    if !picked_later(feature, &BTreeSet::from([copy.as_str()]), ctx) {
+        return None;
+    }
+    let body = sole(seed)?;
+    if states.same_until(seed, own, &body) {
+        return None;
+    }
+    let name = known_name(&body, ctx)?.clone();
+    if ctx.body_name_shared(&body, &name) {
+        return None;
+    }
+    // The source has to copy the step alone too. The changed body can have as many faces.
+    let state = states.bodies_after(own)?;
+    let before = states.bodies_after(seed)?;
+    if face_count(&state, &copy) != face_count(&before, &body) {
+        return None;
+    }
+    let bodies = held(&state)?;
+    if bodies.len() > MAX_BODIES
+        || !bodies.contains(&body.as_str())
+        || !states.proven_consumed(own)?.is_empty()
+        || !bodies
+            .iter()
+            .all(|id| *id == copy || states.unchanged_by(own, id))
+    {
+        return None;
+    }
+    let count = bodies.len();
+    Some(Mirrored {
+        copy,
+        seed: name,
+        state,
+        count,
+    })
+}
+
+/// How many faces the body `id` has in the stored `state`.
+fn face_count(state: &Value, id: &str) -> usize {
+    let owners = state.get("face_owners").and_then(Value::as_array);
+    let owners = owners.into_iter().flatten();
+    owners
+        .filter(|row| row.get("body").and_then(Value::as_str) == Some(id))
+        .count()
+}
+
+/// Names the copy of the mirror `feature`, the last of `history`'s features. SolidCraft (0.69 and
+/// newer) gives the copy of a step that made a body the name the mirror states for it. It gets one
+/// only when a replay shows it where the source has it. Without that, later steps can't use it.
+fn tell_copy(
+    feature: &Value,
+    mirrored: &Mirrored,
+    unnamed: bool,
+    ctx: &mut Context,
+    history: &mut History,
+    params: &[Value],
+    check: &mut infer::Check<'_>,
+) {
+    let Some(step) = feature.get("id").and_then(Value::as_str) else {
+        return;
+    };
+    let Some(name) = sole_name(feature, &mirrored.copy, unnamed, ctx) else {
+        return;
+    };
+    let assumed = check.assumes_match();
+    if assumed {
+        // Only a copy that a replay could show may count as shown.
+        if !carried::can_be_found(&mirrored.state, &mirrored.copy) {
+            return;
+        }
+    } else if let Err(why) = shown_copy(mirrored, &name, ctx, history, params, check) {
+        ctx.untold.insert(step.to_owned(), why);
+        return;
+    }
+    let made = [sole_made(&mirrored.copy, &name)];
+    if assumed {
+        check.assumed_picks(picks(feature, &made, false, ctx));
+    }
+    let Some(fields) = history.features.last_mut().and_then(Value::as_object_mut) else {
+        return;
+    };
+    fields.insert("body_names".to_owned(), json!([name]));
+    bind(feature, &made, unnamed, ctx);
+}
+
+/// Whether the replay of the history up to the mirror makes the copy, called `name`, where the
+/// source has it and out of the repeated step alone. `Err` says why not.
+fn shown_copy(
+    mirrored: &Mirrored,
+    name: &String,
+    ctx: &Context,
+    history: &History,
+    params: &[Value],
+    check: &mut infer::Check<'_>,
+) -> Result<(), String> {
+    let names = std::slice::from_ref(name);
+    let replay = rebuilt_as(names, mirrored.count, ctx, history, params, check)?;
+    if carried::stored_body(&mirrored.state, &mirrored.copy, &replay) != Some(name) {
+        return Err(NOT_SHOWN.to_owned());
+    }
+    // The flat faces of the step can all be there still on the body as later steps left it, so a
+    // copy of that one passes the test above. It then has the faces of that body, all of them.
+    let areas = |name: &str| -> Option<Vec<f64>> {
+        let at = replay.bodies.iter().position(|(body, _)| body == name)?;
+        let mut areas: Vec<f64> = replay.faces.get(at)?.iter().map(|face| face.area).collect();
+        areas.sort_by(f64::total_cmp);
+        Some(areas)
+    };
+    match (areas(name), areas(&mirrored.seed)) {
+        (Some(copied), Some(now)) if !same_areas(&copied, &now) => Ok(()),
+        _ => Err(NOT_THE_STEP.to_owned()),
+    }
+}
+
+/// Whether the sorted areas `one` and `other` can be those of a body and its mirror image. Two
+/// bodies wrongly taken for that only cost a copy its name.
+fn same_areas(one: &[f64], other: &[f64]) -> bool {
+    one.len() == other.len()
+        && one
+            .iter()
+            .zip(other)
+            .all(|(a, b)| (a - b).abs() <= crate::tolerances::AREA_RELATIVE * a.abs().max(b.abs()))
 }
 
 /// Names the pieces the cut `feature` left of a body, when a later step picks one that is a new
@@ -1172,6 +1363,13 @@ pub(super) fn name_sole(
     unnamed: bool,
     ctx: &mut Context,
 ) -> Option<String> {
+    let name = sole_name(feature, id, unnamed, ctx)?;
+    bind(feature, &[sole_made(id, &name)], unnamed, ctx);
+    Some(name)
+}
+
+/// The name [`name_sole`] gives the one body `id` that `feature` made.
+fn sole_name(feature: &Value, id: &str, unnamed: bool, ctx: &Context) -> Option<String> {
     if !picked_later(feature, &BTreeSet::from([id]), ctx) {
         return None;
     }
@@ -1180,17 +1378,18 @@ pub(super) fn name_sole(
         .and_then(|row| row.get("name")?.as_str())
         .filter(|name| !unnamed && kept_by_pattern(name) && !ctx.body_name_taken(name))
         .map(str::to_owned);
-    let name =
-        own.or_else(|| numbered(|name| !ctx.body_name_taken(name) && !source_name(name, ctx)))?;
-    let sole = Made {
+    own.or_else(|| numbered(|name| !ctx.body_name_taken(name) && !source_name(name, ctx)))
+}
+
+/// The one body `id` a step made, to be bound to `name`.
+fn sole_made(id: &str, name: &str) -> Made {
+    Made {
         id: id.to_owned(),
-        name: name.clone(),
+        name: name.to_owned(),
         bound: false,
         held: false,
         solid: Some(0),
-    };
-    bind(feature, &[sole], unnamed, ctx);
-    Some(name)
+    }
 }
 
 /// Lets later steps use the names of the bodies that were found. `unnamed` is whether a body that
@@ -1825,6 +2024,182 @@ pub(super) mod tests {
         let mut check = Solids(vec![-50.0, 50.0], 0);
         let written = write(1, &model, &mut ctx, &mut History::default(), &mut check);
         assert_eq!(written, json!(["Body 2", "Body 3"]));
+    }
+
+    /// The blocks of a rebuilt body, by where each starts and ends along X.
+    type Boxes<'a> = &'a [(f64, f64)];
+
+    /// Rebuilds "Block" as the first boxes, and the copy a mirror names as the second, when it
+    /// makes one. Counts the replays.
+    struct Mirrors<'a>(Boxes<'a>, Option<Boxes<'a>>, usize);
+
+    impl infer::Host for Mirrors<'_> {
+        fn fit(
+            &mut self,
+            _: &History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> infer::Fit {
+            infer::Fit::Unknown
+        }
+
+        fn rebuilt(
+            &mut self,
+            prefix: &History,
+            after: u64,
+            allowed: Allowed,
+        ) -> Result<Replay, String> {
+            assert_eq!(allowed, Allowed::Pieces);
+            self.2 += 1;
+            let last = prefix.features.last().unwrap();
+            assert_eq!(last["id"], after);
+            // The step is still repeated, not the body.
+            assert_eq!(last["features"], json!(["Step 1"]));
+            let blocks = |boxes: Boxes<'_>| -> Vec<Block<'static>> {
+                let block = |(low, high): &(f64, f64)| ("", [*low, 0.0, 0.0], [*high, 10.0, 10.0]);
+                boxes.iter().map(block).collect()
+            };
+            let seed = blocks(self.0);
+            let copy = self.1.map(blocks);
+            let mut bodies: Vec<(&str, &[Block<'_>])> = vec![("Block", seed.as_slice())];
+            if let Some(copy) = &copy {
+                bodies.push((last["body_names"][0].as_str().unwrap(), copy.as_slice()));
+            }
+            Ok(replay(&bodies))
+        }
+    }
+
+    /// The blocks the source holds after the steps 1, 2 and 3.
+    type States<'a> = [&'a [(&'a str, f64)]; 3];
+
+    /// Mirrors the steps `seeds`, where step 1 made the left body, "Block", and step 2 changed it.
+    /// `states` are the blocks the source holds after the steps 1, 2 and 3. Gives the name of the
+    /// copy in the mirror, the one a later step finds it by, and why it has none.
+    fn mirrored(
+        seeds: &[usize],
+        states: States<'_>,
+        version: crate::SolidCraftVersion,
+        check: &mut infer::Check<'_>,
+    ) -> (Value, Option<String>, Option<String>) {
+        let [made, changed, after] = states;
+        let source = stored(&[(1, made), (2, changed), (3, after)]);
+        let mut model = rows(&[], &[]);
+        let row = model["features"][2].clone();
+        model["features"].as_array_mut().unwrap().push(row);
+        let seeds: Vec<Value> = seeds
+            .iter()
+            .map(|n| json!({"kind": "feature", "value": step(*n)}))
+            .collect();
+        model["features"][2]["definition"]["value"] = json!({"kind": "pattern", "value": {
+            "seeds": seeds, "pattern": {"kind": "mirror"}}});
+        model["features"][3]["id"] = json!(step(4));
+        model["features"][3]["ordinal"] = json!(4);
+        model["features"][3]["definition"]["value"] =
+            json!({"kind": "combine", "value": {"bodies": [RIGHT]}});
+        let mut ctx = context(&source, &model);
+        ctx.target_version = version;
+        ctx.generated_bodies
+            .push(((step(1), LEFT.to_owned()), "Block".to_owned()));
+        // The mirror was written as one whose copy has no name.
+        ctx.unnamed_bodies = true;
+        let mut history = History::default();
+        history
+            .features
+            .push(json!({"id": 1, "name": "Step 1", "type": "extrude",
+            "operation": "new_body", "body_names": ["Block"]}));
+        history
+            .features
+            .push(json!({"id": 2, "name": "Step 2", "type": "extrude",
+            "operation": "join", "targets": ["Block"]}));
+        let repeated: Vec<String> = seeds
+            .iter()
+            .enumerate()
+            .map(|(at, _)| format!("Step {}", at + 1))
+            .collect();
+        history
+            .features
+            .push(json!({"id": 3, "name": "Step 3", "type": "mirror", "features": repeated}));
+        let feature = &model["features"][2];
+        tell_apart(feature, 2, false, &mut ctx, &mut history, &[], check);
+        let found = name(&ctx, RIGHT);
+        assert_eq!(ctx.unnamed_bodies, found.is_none());
+        assert_eq!(name(&ctx, LEFT).unwrap(), "Block");
+        (
+            history.features[2]["body_names"].clone(),
+            found,
+            ctx.untold.get(&step(3)).cloned(),
+        )
+    }
+
+    /// Step 2 stores the left body elsewhere than step 1 did, so it changed it.
+    const CHANGED: States<'static> = [
+        &[("left", 40.0)],
+        &[("left", 50.0)],
+        &[("left", 50.0), ("right", -50.0)],
+    ];
+
+    /// What SolidCraft makes of the left body: the block of step 1 and what step 2 joined to it.
+    const JOINED: Boxes<'static> = &[(50.0, 60.0), (70.0, 75.0)];
+
+    #[test]
+    fn a_mirror_of_a_step_names_the_copy_of_a_body_changed_since() {
+        let new = crate::SolidCraftVersion::V0_69_0;
+        let named = (json!(["Body 1"]), Some("Body 1".to_owned()), None);
+        let mut check = Mirrors(JOINED, Some(&[(-50.0, -40.0)]), 0);
+        assert_eq!(mirrored(&[1], CHANGED, new, &mut check), named);
+        assert_eq!(check.2, 1);
+        // A copy that touches the body it was made from is a body of its own all the same.
+        let touching: States<'_> = [CHANGED[0], CHANGED[1], &[("left", 50.0), ("right", 40.0)]];
+        let mut check = Mirrors(JOINED, Some(&[(40.0, 50.0)]), 0);
+        assert_eq!(mirrored(&[1], touching, new, &mut check), named);
+        // It has no name where SolidCraft joined the two.
+        let mut check = Mirrors(&[(40.0, 65.0)], None, 0);
+        let none = |why: &str| (Value::Null, None::<String>, Some(why.to_owned()));
+        assert_eq!(mirrored(&[1], touching, new, &mut check), none(NOT_SHOWN));
+    }
+
+    #[test]
+    fn a_mirror_that_copies_the_changed_body_names_nothing() {
+        let new = crate::SolidCraftVersion::V0_69_0;
+        let none = |why: &str| (Value::Null, None::<String>, Some(why.to_owned()));
+        // Each flat face of the source's copy is there, and so is what step 2 joined.
+        let both: Boxes<'_> = &[(-50.0, -40.0), (-65.0, -60.0)];
+        let mut check = Mirrors(JOINED, Some(both), 0);
+        assert_eq!(mirrored(&[1], CHANGED, new, &mut check), none(NOT_THE_STEP));
+        // The copy is at another place.
+        let mut check = Mirrors(JOINED, Some(&[(-80.0, -70.0)]), 0);
+        assert_eq!(mirrored(&[1], CHANGED, new, &mut check), none(NOT_SHOWN));
+        // Without a replay nothing shows it.
+        assert_eq!(
+            mirrored(&[1], CHANGED, new, &mut infer::Unmeasured),
+            none(NOT_ASKED)
+        );
+    }
+
+    #[test]
+    fn only_a_mirror_of_one_step_with_one_copy_is_replayed() {
+        let new = crate::SolidCraftVersion::V0_69_0;
+        let old = crate::SolidCraftVersion::V0_68_0;
+        let copies: &[(&str, f64)] = &[("left", 50.0), ("right", -50.0), ("low", 100.0)];
+        let moved: &[(&str, f64)] = &[("left", 55.0), ("right", -50.0)];
+        let [made, changed, _] = CHANGED;
+        let cases: [(&[usize], States<'_>, crate::SolidCraftVersion); 5] = [
+            // An older target, which does not take the name, and several steps.
+            (&[1], CHANGED, old),
+            (&[1, 2], CHANGED, new),
+            // Two copies, and a mirror that changed the body it repeats.
+            (&[1], [made, changed, copies], new),
+            (&[1], [made, changed, moved], new),
+            // A body no step has changed is mirrored itself.
+            (&[1], [changed, changed, CHANGED[2]], new),
+        ];
+        for (seeds, states, version) in cases {
+            let mut check = Mirrors(JOINED, Some(&[(-50.0, -40.0)]), 0);
+            let found = mirrored(seeds, states, version, &mut check);
+            assert_eq!(found, (Value::Null, None, None));
+            assert_eq!(check.2, 0);
+        }
     }
 
     /// Rebuilds a cut body as two pieces at these X positions: the one that keeps the name

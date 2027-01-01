@@ -1114,8 +1114,9 @@ pub(super) fn mirror(
 /// one step that made one body, the stored states show that body as that step left it, and a later
 /// step picks the copy.
 ///
-/// SolidCraft names the copy of a repeated step itself, so no later step could use it. A mirror of
-/// the body makes the same copy and can name it.
+/// A mirror of the body makes the same copy as one of the step, and can name it without a replay.
+/// Where a step since then changed the body, the mirror repeats the step, and a replay has to show
+/// the copy before it gets a name ([`super::made_together::tell_apart`]).
 pub(super) fn mirrors_a_made_body(
     source: &Value,
     definition: &Value,
