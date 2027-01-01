@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 
 use super::{constraints, name, Context};
 
+mod doubled_side;
+
 /// Positions closer than this (mm) are one point.
 pub(super) const COINCIDENT: f64 = 1e-6;
 
@@ -341,6 +343,22 @@ pub(crate) fn map(
             );
         }
         constraints.push(joint);
+    }
+    let drawn = doubled_side::Drawn {
+        sketch: sketch_id,
+        entities: &entities,
+        turn,
+        frame: [origin, x, y],
+    };
+    if let Some(gap) = doubled_side::close(&drawn, &constraints, &mut builder, ctx) {
+        report.push(
+            Severity::Info,
+            format!("sketch \"{name}\""),
+            format!(
+                "a side that two picked regions share is drawn twice, {gap:.7} mm apart; one of \
+                 the lines is written on the other, where the source's body has its one face",
+            ),
+        );
     }
     let ties: Vec<&Value> = ctx
         .arena("sketch_constraints")
