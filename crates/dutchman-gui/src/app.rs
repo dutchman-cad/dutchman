@@ -4591,7 +4591,7 @@ impl App {
                 worker::pick(Pick::Models(None), self.sender.clone(), ui.ctx().clone());
             }
             if let Some(path) = &self.options.models_dir {
-                platform::path_line(ui, &display(path), RichText::new);
+                platform::path_line(ui, &display(path), |path| RichText::new(path.to_owned()));
             }
         });
         ui.end_row();
