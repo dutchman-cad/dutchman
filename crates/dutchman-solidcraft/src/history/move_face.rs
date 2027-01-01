@@ -934,6 +934,7 @@ mod tests {
             },
             |_, _, _| Ok(infer::Fit::Unknown),
             |_, _| Err("no emboss in this history".to_owned()),
+            |_| None,
         );
         let history = mapping.result.unwrap();
         if let Some(reason) = mapping.features[1].reason.clone() {
