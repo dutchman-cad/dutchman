@@ -5249,6 +5249,131 @@ fn only_sketches_may_stand_between_a_component_remove_and_the_state_before_it() 
     }
 }
 
+/// A block, the Fusion step `missed` and a later cut, where the states around `missed` hold the
+/// same cube. The one after it holds `saved` as well, and `third` edits the later cut.
+fn with_missed_step(missed: Value, saved: bool, third: impl FnOnce(&mut Value)) -> CadIr {
+    let mut later = extrude(3, Some(blind(1.0)), cut());
+    third(&mut later);
+    let ir = design_only(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Missed", missed),
+            feature(3, "Later", later),
+        ],
+        vec![
+            square_sketch(1, 1),
+            square_sketch(2, 2),
+            square_sketch(3, 3),
+        ],
+        None,
+    );
+    let before = serde_json::to_value(&ir.geometry).unwrap();
+    let mut after = before.clone();
+    if saved {
+        super::states::tests::save_edge(&mut after, "saved");
+    }
+    let state = |n: u32, records: &Value| {
+        json!({"id":format!("test:design:evaluation#{n}"),"scope":SCOPE,"status":"current",
+            "of":{"kind":"state","value":{"kind":"after",
+                "value":{"kind":"feature","value":feature_id(n)}}},
+            "content":{"base":{"kind":"empty"},"delta":{
+                "records":records,"removed":[],"names":[],"owners":{},
+                "members":{},"instance_bodies":[],"poses":[]}}})
+    };
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, &before), state(2, &after)]);
+    let text = wire
+        .to_string()
+        .replace("test:design:feature#", "f3d:design:feature#");
+    crate::ir_wire::from_str(&text).unwrap()
+}
+
+/// The row of the step "Missed" and what the projection reported of it.
+fn missed_row(ir: &CadIr) -> (Value, String) {
+    let mut report = Report::default();
+    let (rows, _) = super::project(ir, &mut report).unwrap();
+    let rows = rows["features"].as_array().unwrap();
+    let row = rows.iter().find(|row| row["name"] == "Missed").unwrap();
+    let noted = report.losses().iter();
+    let noted = noted.filter(|loss| loss.code.as_deref() == Some(CODE_FEATURE));
+    let noted: Vec<_> = noted.map(|loss| loss.detail.clone()).collect();
+    (row.clone(), noted.join("; "))
+}
+
+fn marked_idle(row: &Value) -> bool {
+    row["source_properties"][super::CHANGES_NO_BODY] == "true"
+}
+
+#[test]
+fn a_fusion_step_that_changes_no_body_is_marked_and_still_projected() {
+    let unread = || {
+        json!({"kind":"unresolved","value":{"family":"extrude","native_options":{},
+            "source_settings":{}}})
+    };
+    // A step that can't be read keeps its reason, and doesn't claim to stop the history.
+    let (row, noted) = missed_row(&with_missed_step(unread(), true, |_| {}));
+    assert!(marked_idle(&row), "{row}");
+    assert!(operation(&row)["value"]["projection_reason"].is_string());
+    assert!(
+        noted.contains("the history can go on without it"),
+        "{noted}"
+    );
+    assert!(!noted.contains("stops here"), "{noted}");
+    // One that can be read is projected as ever.
+    for boolean in ["cut", "join", "intersect"] {
+        let boolean = json!({"kind": "apply", "op": {"kind": boolean}});
+        let step = extrude(2, Some(blind(2.0)), boolean);
+        let (row, _) = missed_row(&with_missed_step(step, true, |_| {}));
+        assert!(marked_idle(&row), "{row}");
+        assert_eq!(operation(&row)["kind"], "extrude");
+    }
+    // A new body can't be one that changes nothing, whatever the states say.
+    let step = extrude(2, Some(blind(2.0)), new_body());
+    let (row, _) = missed_row(&with_missed_step(step, true, |_| {}));
+    assert!(!marked_idle(&row), "{row}");
+}
+
+#[test]
+fn a_step_whose_result_a_later_step_uses_is_not_marked_as_idle() {
+    let step = || {
+        json!({"kind":"unresolved","value":{"family":"extrude","native_options":{},
+            "source_settings":{}}})
+    };
+    let pick = |later: &mut Value, body: Value| {
+        later["value"]["output"]["boolean"]["targets"] = json!({"kind": "selected",
+            "at": {"kind": "input"}, "picks": {"kind": "named", "value": [body]}});
+    };
+    let picks: [(&str, Value, bool); 3] = [
+        (
+            "the cube",
+            json!({"target": {"kind": "native", "value": {}},
+                "resolved": [{"kind": "body", "value": "synthetic:cube:body#0"}]}),
+            true,
+        ),
+        (
+            "the saved edge",
+            json!({"target": {"kind": "native", "value": {}},
+                "resolved": [{"kind": "body", "value": "synthetic:saved:body#0"}]}),
+            false,
+        ),
+        (
+            "the step",
+            json!({"target": {"kind": "feature_result", "value": feature_id(2)}}),
+            false,
+        ),
+    ];
+    for (case, body, idle) in picks {
+        let ir = with_missed_step(step(), true, |later| pick(later, body));
+        let (row, noted) = missed_row(&ir);
+        assert_eq!(marked_idle(&row), idle, "{case}");
+        assert_eq!(
+            noted.contains("the history stops here"),
+            !idle,
+            "{case}: {noted}"
+        );
+    }
+}
+
 #[test]
 fn only_a_fusion_sketch_item_that_places_no_sketch_stays_a_sketch_row() {
     let operation = json!({"kind":"unresolved",

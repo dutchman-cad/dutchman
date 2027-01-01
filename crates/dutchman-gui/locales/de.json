@@ -463,6 +463,10 @@
     "source": "Dutchman worked out which faces a flange's height is measured from, because the file doesn't state it, and the result matched the source; check it if the shape looks wrong.",
     "text": "Dutchman hat ermittelt, von welchen Flächen aus die Höhe einer Lasche gemessen wird, weil die Datei das nicht angibt. Das Ergebnis stimmt mit der Quelle überein; prüfe es, falls die Form falsch aussieht."
   },
+  "result.note_37": {
+    "source": "A step that changes nothing in this file couldn't be rebuilt, so it was left out. If you edit an earlier step so that it would matter, add it again in SolidCraft.",
+    "text": "Ein Schritt, der in dieser Datei nichts ändert, konnte nicht rekonstruiert werden und wurde weggelassen. Wenn er nach dem Bearbeiten eines früheren Schritts etwas ändern würde, fügen Sie ihn in SolidCraft neu hinzu."
+  },
   "result.reportfile": {
     "source": "Report this file…",
     "text": "Diese Datei melden…"

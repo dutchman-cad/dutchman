@@ -285,6 +285,12 @@ pub(crate) struct Doubts {
     /// Where a timeline's rollback marker stands is not known, nor then which of its last steps
     /// the current state holds. The state stored after a step is that step's all the same.
     marker_unread: bool,
+    /// The steps that store no state, so that the one after each is the one before it.
+    held: BTreeSet<String>,
+    /// The scopes whose states leave out bodies, also single ones that no state holds.
+    too_few: BTreeSet<String>,
+    /// A loss about such steps or bodies did not read: any can be meant.
+    gaps_unread: bool,
     /// What else is not certain of the design itself, and of the designs merged into it.
     own: Unproven,
     merged: Unproven,
@@ -410,6 +416,7 @@ impl Doubts {
                 &mut read.own
             };
             unproven.take(code, text);
+            read.take_gaps(code, text, from.is_some());
             if code == DERIVED_BASE {
                 let merged = from.is_some();
                 match derived_base_step(text, ir, |step| of_merged_design(step) == merged) {
@@ -463,6 +470,51 @@ impl Doubts {
         self.unusable.extend(other.unusable);
         self.nothing_usable |= other.nothing_usable;
         self.marker_unread |= other.marker_unread;
+        self.held.extend(other.held);
+        self.too_few.extend(other.too_few);
+        self.gaps_unread |= other.gaps_unread;
+    }
+
+    /// Notes what a loss with this code and text says of steps without a state and of bodies that
+    /// no state holds. One about a `merged` design can name them by other ids than this one.
+    fn take_gaps(&mut self, code: &str, text: &str, merged: bool) {
+        let scope = text
+            .strip_prefix("scope ")
+            .and_then(|text| text.split_once(": "))
+            .filter(|_| !merged);
+        match (code, scope) {
+            ("f3d/history.state-held", Some((_, text))) => {
+                let steps = match reading(code) {
+                    Some(Reading::Named(forms)) => forms.iter().find_map(|form| named(form, text)),
+                    _ => None,
+                };
+                match steps {
+                    Some((_, steps)) => self.held.extend(steps.into_iter().map(str::to_owned)),
+                    None => self.gaps_unread = true,
+                }
+            }
+            ("f3d/history.state-body-omitted" | "f3d/history.states-unread", Some((scope, _))) => {
+                self.too_few.insert(scope.to_owned());
+            }
+            (
+                "f3d/history.state-held"
+                | "f3d/history.state-body-omitted"
+                | "f3d/history.states-unread",
+                None,
+            ) => self.gaps_unread = true,
+            _ => {}
+        }
+    }
+
+    /// Whether the states around `step`, of the scope `scope`, can be equal although it changed a
+    /// body: the file stores none after it, the one before it holds a body no step accounts for,
+    /// or a body is in no state.
+    pub(super) fn may_hide_change(&self, step: &str, scope: &str) -> bool {
+        self.gaps_unread
+            || self.too_few.contains(scope)
+            || self.held.contains(step)
+            || self.unread_steps.contains(step)
+            || self.unborn.iter().any(|(at, _)| at == step)
     }
 
     /// What is not certain of the states around `feature`, for a use that needs them proven.

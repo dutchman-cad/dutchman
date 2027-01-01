@@ -65,6 +65,9 @@ To share a document with us, send the .onshape-bundle; never send your keys.
 
 Features whose source records that they changed no geometry are reported as `left_out`
 with reason "changes no geometry in the source"; later features can keep editable history.
+A Fusion cut, join, or intersection that changes no body in the file gets the same row, but only
+when it can't be rebuilt. It isn't counted as rebuilt. If you edit an earlier step so that this one
+would change the shape, SolidCraft won't bring it back; add it there yourself.
 
 If a reader supplies only CADIR v11 design history, the final geometry is kept and
 the report says its ordered selections and evaluation states are not mapped yet.

@@ -32,6 +32,7 @@ use super::omitted::OmittedBodies;
 
 mod chains;
 mod hole_change;
+mod idle;
 pub mod measures;
 mod motion;
 mod pasted;
@@ -208,7 +209,8 @@ pub(super) struct Touched {
     pub(super) made: Vec<String>,
 }
 
-/// The most bodies, faces, and edges a state may hold for [`StateIndex::rewritten`].
+/// The most bodies, faces, and edges a state may hold for [`StateIndex::rewritten`] and
+/// [`StateIndex::idle`].
 const REWRITTEN_BODIES: usize = 10_000;
 const REWRITTEN_FACES: usize = 100_000;
 const REWRITTEN_EDGES: usize = 1_000_000;
@@ -2179,11 +2181,7 @@ impl<'a> StateIndex<'a> {
         let before = self.step_state(place, false)?;
         let records = self.step_state(place, true)?.records().clone();
         // Counted before the two states are compared record by record.
-        if [before.records(), &records].into_iter().any(|held| {
-            held.bodies.len() > REWRITTEN_BODIES
-                || held.faces.len() > REWRITTEN_FACES
-                || held.edges.len() > REWRITTEN_EDGES
-        }) {
+        if [before.records(), &records].into_iter().any(too_large) {
             return Err(
                 "the states around it hold too many bodies, faces, or edges to compare".into(),
             );
@@ -3575,6 +3573,13 @@ fn bodies(index: &StateIndex<'_>, scope: &DesignScope, position: &Position) -> O
     Some((evaluation.id.as_str().to_owned(), named, state))
 }
 
+/// Whether a state holds too much to be compared with another record by record.
+fn too_large(held: &Topology) -> bool {
+    held.bodies.len() > REWRITTEN_BODIES
+        || held.faces.len() > REWRITTEN_FACES
+        || held.edges.len() > REWRITTEN_EDGES
+}
+
 /// Whether two readings of one body have the same shape: the same records, whatever name, color,
 /// visibility and source object they carry.
 fn same_shape(one: &BTreeMap<String, Value>, other: &BTreeMap<String, Value>) -> bool {
@@ -4774,4 +4779,4 @@ fn by_id<T: serde::Serialize, R>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

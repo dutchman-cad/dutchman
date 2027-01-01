@@ -3722,6 +3722,7 @@ A loss may have a null code when only a human-readable explanation is available.
 | `history/point-end-fixed` | An extrude that ends at a point in the source ends at a fixed distance in the design, and no longer follows the point. |
 | `history/faceless-body-left-out` | Stored geometry with no solid or surface is left out of editable history; a later step that uses it stops. A stored mesh or subdivision cage, or a body whose faces were not read, still stops the history. |
 | `history/split-face-left-out` | The split-face feature is left out of editable history. |
+| `history/idle-step-left-out` | A Fusion cut, join, or intersection that can't be rebuilt is left out of editable history, and later features go on, because the states the file stores show that it changes no body. Its row is `left_out` with reason `changes no geometry in the source`, and it isn't counted as rebuilt. Editing an earlier feature in SolidCraft won't bring it back. |
 | `history/split-options-unread` | A body split's native options were not read; exactly one rebuilt result matched the bodies recorded after it. |
 | `history/k-factor-unchecked` | The file doesn't say for certain the K-factor of a sheet-metal step's bends. It changes only the flat pattern, so no comparison of the folded body can confirm it. |
 | `history/step-component-assumed` | The file doesn't say which component a step belongs to; it is in this one by its place in the file or by the bodies it changes. |

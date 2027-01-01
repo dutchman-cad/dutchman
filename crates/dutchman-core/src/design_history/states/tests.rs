@@ -1387,6 +1387,193 @@ fn a_rewrite_lists_the_changed_bodies_and_leaves_the_others_and_the_wires_out() 
     );
 }
 
+/// Adds the saved edge `name` to `records`: a wire body with one region, one shell and this edge.
+pub(crate) fn save_edge(records: &mut Value, name: &str) {
+    let id = |of: &str| format!("synthetic:{name}:{of}#0");
+    let mut edge = records["edges"][0].clone();
+    edge["id"] = json!(id("edge"));
+    for (arena, record) in [
+        ("edges", edge),
+        ("bodies", json!({"id": id("body"), "kind": "wire"})),
+        (
+            "regions",
+            json!({"id": id("region"), "body": id("body"), "shells": [id("shell")]}),
+        ),
+        (
+            "shells",
+            json!({"id": id("shell"), "region": id("region"),
+                "members": [{"kind": "wire_edge", "id": id("edge")}]}),
+        ),
+    ] {
+        records[arena].as_array_mut().unwrap().push(record);
+    }
+}
+
+#[test]
+fn equal_states_around_a_step_prove_it_idle_whatever_edges_are_saved() {
+    let idle = |states: &dyn Fn(&Value) -> Vec<Value>| {
+        let ir = history(|earlier, _| states(earlier));
+        super::StateIndex::new(&ir).idle(&feature_id(2))
+    };
+    let saved = |records: &Value, names: &[&str]| {
+        let mut records = records.clone();
+        for name in names {
+            save_edge(&mut records, name);
+        }
+        records
+    };
+    assert_eq!(
+        idle(&|cube| vec![state(1, 1, cube), state(2, 2, cube)]),
+        Some(Default::default())
+    );
+    // What it added is known, without the vertices and the line the cube holds as well.
+    let added = idle(&|cube| {
+        vec![
+            state(1, 1, &saved(cube, &["old"])),
+            state(2, 2, &saved(cube, &["old", "new"])),
+        ]
+    });
+    let new = ["body", "edge", "region", "shell"].map(|of| format!("synthetic:new:{of}#0"));
+    assert_eq!(added, Some(new.into_iter().collect()));
+    // Saved edges can go as well.
+    let fewer = idle(&|cube| vec![state(1, 1, &saved(cube, &["old"])), state(2, 2, cube)]);
+    assert_eq!(fewer, Some(Default::default()));
+    // A name and a color are no shape.
+    let looks = idle(&|cube| {
+        let mut after = cube.clone();
+        after["bodies"][0]["visible"] = json!(false);
+        vec![state(1, 1, cube), state(2, 2, &after)]
+    });
+    assert!(looks.is_some());
+}
+
+#[test]
+fn a_different_or_doubtful_state_does_not_prove_a_step_idle() {
+    type States<'a> = &'a dyn Fn(&Value, &Value) -> Vec<Value>;
+    let moved = |cube: &Value| {
+        let mut after = cube.clone();
+        change(&mut after, "unit cube");
+        after
+    };
+    let second = |cube: &Value| {
+        let text = cube
+            .to_string()
+            .replace("synthetic:earlier:", "synthetic:second:");
+        let more: Value = serde_json::from_str(&text).unwrap();
+        let mut both = cube.clone();
+        for (arena, rows) in more.as_object().unwrap() {
+            let rows = rows.as_array().unwrap().iter().cloned();
+            both[arena].as_array_mut().unwrap().extend(rows);
+        }
+        both
+    };
+    // A wire that is more than one saved edge can be a body someone drew.
+    let drawn = |cube: &Value| {
+        let mut after = cube.clone();
+        save_edge(&mut after, "drawn");
+        let member = json!({"kind": "wire_edge", "id": after["edges"][1]["id"]});
+        let shells = after["shells"].as_array_mut().unwrap();
+        let members = shells.last_mut().unwrap()["members"].as_array_mut();
+        members.unwrap().push(member);
+        after
+    };
+    let named = |cube: &Value| {
+        let mut after = state(2, 2, cube);
+        after["content"]["delta"]["names"] = json!([
+            [{"kind": "body", "value": "synthetic:earlier:body#0"},
+                {"name": {"kind": "generated", "value": {"kind": "body",
+                    "feature": feature_id(2), "role": {"kind": "body"}, "index": 0}}}]
+        ]);
+        after
+    };
+    let cases: [(&str, States<'_>); 11] = [
+        ("a moved body", &|cube, _| {
+            vec![state(1, 1, cube), state(2, 2, &moved(cube))]
+        }),
+        ("a new body", &|cube, _| {
+            vec![state(1, 1, cube), state(2, 2, &second(cube))]
+        }),
+        ("a body less", &|cube, _| {
+            vec![state(1, 1, &second(cube)), state(2, 2, cube)]
+        }),
+        ("no body left", &|cube, nothing| {
+            vec![state(1, 1, cube), state(2, 2, nothing)]
+        }),
+        ("a drawn wire", &|cube, _| {
+            vec![state(1, 1, cube), state(2, 2, &drawn(cube))]
+        }),
+        ("a name by the step", &|cube, _| {
+            vec![state(1, 1, cube), named(cube)]
+        }),
+        ("no state before", &|cube, _| vec![state(2, 2, cube)]),
+        ("no state after", &|cube, _| vec![state(1, 1, cube)]),
+        ("a stale state", &|cube, _| {
+            let mut after = state(2, 2, cube);
+            after["status"] = json!("stale");
+            vec![state(1, 1, cube), after]
+        }),
+        ("two states after", &|cube, _| {
+            vec![state(1, 1, cube), state(2, 2, cube), state(3, 2, cube)]
+        }),
+        ("no state anywhere", &|_, _| Vec::new()),
+    ];
+    for (case, states) in cases {
+        let ir = history(states);
+        let idle = super::StateIndex::new(&ir).idle(&feature_id(2));
+        assert_eq!(idle, None, "{case}");
+    }
+}
+
+#[test]
+fn a_state_the_reader_filled_in_does_not_prove_a_step_idle() {
+    let ir = history(|cube, _| vec![state(1, 1, cube), state(2, 2, cube)]);
+    let of = |step: u32| feature_id(step);
+    for (code, detail, proven) in [
+        (
+            "f3d/history.state-held",
+            format!("scope {SCOPE}: features {} store no history state: the state after each is taken to be the state that each history holds at it.", of(2)),
+            false,
+        ),
+        // The state before is then that of the step before it.
+        (
+            "f3d/history.state-held",
+            format!("scope {SCOPE}: features {} store no history state: the state after each is taken to be the state that each history holds at it.", of(1)),
+            true,
+        ),
+        (
+            "f3d/history.state-held",
+            format!("scope {SCOPE}: worded in another way."),
+            false,
+        ),
+        (
+            "f3d/history.state-inferred",
+            format!("scope {SCOPE}: the state after feature {} is taken to be state 7 of a/BREP.1.smbh: x.", of(2)),
+            false,
+        ),
+        (
+            "f3d/history.state-unread",
+            format!("scope {SCOPE}: the state after feature {} is not stated: x.", of(2)),
+            false,
+        ),
+        (
+            "f3d/history.state-unread",
+            format!("scope {SCOPE}: the state before feature {} is not stated: x.", of(2)),
+            false,
+        ),
+        // The step can have changed a body that is in no state.
+        (
+            "f3d/history.state-body-omitted",
+            format!("scope {SCOPE}: the states after its timeline items omit the bodies synthetic:lost:body#0 of the head of a/BREP.1.smbh: the owner of their body-map pairs is not known."),
+            false,
+        ),
+    ] {
+        let mut index = super::StateIndex::new(&ir);
+        assert!(index.idle(&of(2)).is_some());
+        index.doubt(doubts(&ir, code, &detail));
+        assert_eq!(index.idle(&of(2)).is_some(), proven, "{detail}");
+    }
+}
+
 #[test]
 fn a_rewritten_body_of_another_component_is_refused() {
     let ir = history(|_, _| Vec::new());

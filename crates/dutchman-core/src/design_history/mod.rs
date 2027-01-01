@@ -271,6 +271,9 @@ pub const CODE_STORED_REGION: &str = "design-history/profile-region-from-body";
 pub const CODE_PRODUCED_FACE: &str = "design-history/face-from-producer";
 /// Final body identities that could not be attached to timeline producers.
 pub const CODE_UNBOUND_PARTS: &str = "design-history/parts-unbound";
+/// The source property of a row whose step changes no body, as the stored states around it prove.
+/// A writer may leave such a step out where it can't rebuild it.
+pub const CHANGES_NO_BODY: &str = "changes_no_body";
 /// The loss code of a feature the projection leaves to the mapper as an unmapped feature.
 pub const CODE_FEATURE: &str = "design-history/feature-not-projected";
 /// The loss code of a history the projection declines as a whole.
@@ -719,7 +722,10 @@ fn project_planned<'a>(
         plan.order.refusals.entry(id).or_insert(reason);
     }
     let body_targets = body_targets::settle(&mut plan, &rewritten.every_body);
-    let mut out = Rows::default();
+    let mut out = Rows {
+        idle: std::mem::take(&mut plan.idle_steps),
+        ..Rows::default()
+    };
     plan.result_topologies = result_topologies;
     let named = body_targets.results(&plan.result_topologies);
     plan.result_topologies.extend(named);
@@ -960,6 +966,9 @@ struct Plan<'a> {
     idle_meshes: BTreeSet<String>,
     /// The Removes of a component whose states show that they changed no body.
     idle_removes: BTreeSet<String>,
+    /// The cuts, joins and intersections whose states show that they changed no body, and of
+    /// which nothing else in the design uses anything.
+    idle_steps: BTreeSet<String>,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
     /// Unread joins whose stored input state holds a body, cannot be read or is ambiguous.
@@ -1182,6 +1191,80 @@ impl<'a> Plan<'a> {
                     .and_then(Value::as_str)
                     .is_some_and(states::measures::removes_component)
         })
+    }
+
+    /// Whether the Fusion feature `id` cuts, joins or intersects bodies, so that it can miss all
+    /// of them. One that was not read counts when its family can do so.
+    fn may_miss_every_body(&self, id: &str) -> bool {
+        let Some(operation) = self
+            .features
+            .get(id)
+            .filter(|_| id.starts_with("f3d:"))
+            .and_then(|feature| feature.pointer("/definition/operation"))
+        else {
+            return false;
+        };
+        if kind(operation) == Some("unresolved") {
+            return matches!(
+                text(payload(operation), "family"),
+                Some("extrude" | "revolve" | "sweep" | "loft")
+            );
+        }
+        let boolean = payload(operation).pointer("/output/boolean");
+        boolean.and_then(kind) == Some("apply")
+            && matches!(
+                boolean.and_then(|boolean| boolean.get("op")).and_then(kind),
+                Some("join" | "cut" | "intersect")
+            )
+    }
+
+    /// Those of `idle`, steps with the records each added, of which nothing else in the design
+    /// names the step or such a record.
+    fn unused_steps(&self, idle: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<String> {
+        let mut unused: BTreeSet<String> = idle.keys().cloned().collect();
+        if unused.is_empty() {
+            return unused;
+        }
+        let mut steps: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (step, added) in idle {
+            for name in added.iter().chain(std::iter::once(step)) {
+                steps.entry(name).or_default().push(step);
+            }
+        }
+        let mut uses = |owner: &str, value: &Value| {
+            let mut names = Vec::new();
+            crate::assembly::strings(value, &mut names);
+            for step in names.iter().filter_map(|name| steps.get(name)).flatten() {
+                if *step != owner {
+                    unused.remove(*step);
+                }
+            }
+        };
+        for (id, feature) in &self.features {
+            for key in ["definition", "placement", "driven_by"] {
+                if let Some(value) = feature.get(key) {
+                    uses(id, value);
+                }
+            }
+        }
+        for arena in [
+            "sketches",
+            "sketch_entities",
+            "sketch_constraints",
+            "spatial_sketches",
+            "spatial_sketch_entities",
+            "spatial_sketch_constraints",
+        ] {
+            // The feature that owns a sketch is no use of its result.
+            for (_, value) in json::rows(self.design, arena)
+                .filter_map(Value::as_object)
+                .flatten()
+                .filter(|(key, _)| *key != "owner")
+            {
+                uses("", value);
+            }
+        }
+        unused
     }
 
     /// Whether a native feature nothing refers to may be left out, once the states before and
@@ -1484,6 +1567,7 @@ impl<'a> Plan<'a> {
             references: BTreeMap::new(),
             idle_meshes: BTreeSet::new(),
             idle_removes: BTreeSet::new(),
+            idle_steps: BTreeSet::new(),
             result_topologies: Vec::new(),
             made_flats: BTreeMap::new(),
             positions,
@@ -2770,6 +2854,8 @@ struct Rows {
     unprojected: usize,
     rolled_back: usize,
     stated: BTreeMap<String, StatedFeature>,
+    /// The steps whose rows are marked as ones that change no body.
+    idle: BTreeSet<String>,
 }
 
 /// What every feature row states about the feature itself.
@@ -2794,6 +2880,9 @@ impl Rows {
         properties.insert("projected_from".to_owned(), json!("design"));
         if header.rolled_back {
             properties.insert("rolled_back".to_owned(), json!("true"));
+        }
+        if self.idle.contains(&header.id) {
+            properties.insert(CHANGES_NO_BODY.to_owned(), json!("true"));
         }
         if !header.bound.is_empty() {
             properties.insert("bound_parameter".to_owned(), json!(header.bound.join(", ")));
@@ -3208,12 +3297,17 @@ impl Rows {
         }
         set_operation(&mut row, operation);
         self.unprojected += 1;
+        let after = if self.idle.contains(&header.id) {
+            "it changes no shape in the file, so the history can go on without it"
+        } else {
+            "the history stops here"
+        };
         report.push_coded(
             Severity::Degraded,
             &header.name,
             CODE_FEATURE,
             format!(
-                "the {label} feature is not projected from the design layer yet: {reason}; the history stops here"
+                "the {label} feature is not projected from the design layer yet: {reason}; {after}"
             ),
         );
         self.features.push(row);

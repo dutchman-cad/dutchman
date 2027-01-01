@@ -5080,7 +5080,7 @@ fn step_maps(step: &FeatureOutcome) -> bool {
         FeatureStatus::Mapped | FeatureStatus::NotNeeded => true,
         FeatureStatus::LeftOut => matches!(
             step.reason.as_deref(),
-            Some("suppressed in the source" | "changes no geometry in the source")
+            Some("suppressed in the source" | history::NO_CHANGE)
         ),
         FeatureStatus::Blocked | FeatureStatus::Frozen => false,
     }

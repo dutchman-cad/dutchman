@@ -220,6 +220,7 @@ pub(super) fn read(
     let mut target_windows = BTreeMap::new();
     let mut step_changes = BTreeMap::new();
     let mut datum_inputs = BTreeSet::new();
+    let mut idle_steps = BTreeMap::new();
     let mut imports = imported::Answers::default();
     for (_, read) in reads {
         match read {
@@ -434,6 +435,11 @@ pub(super) fn read(
                 if plan.named_targets(id).next().is_some() {
                     step_changes.insert(id.clone(), index.changed_bodies(id));
                 }
+                if plan.may_miss_every_body(id) {
+                    if let Some(added) = index.idle(id) {
+                        idle_steps.insert(id.clone(), added);
+                    }
+                }
                 let unchanged = may_be_empty.contains(id)
                     && if plan.removes_component(id) {
                         index.unchanged_past_sketches(id)
@@ -528,6 +534,7 @@ pub(super) fn read(
     plan.target_producers = target_producers;
     plan.target_windows = target_windows;
     plan.datum_inputs = datum_inputs;
+    plan.idle_steps = plan.unused_steps(&idle_steps);
     step_changes.retain(|id, _| plan.targets_one_of_several(id));
     plan.step_changes = step_changes;
     plan.collect_pinned_faces(&extents, extent_faces);
