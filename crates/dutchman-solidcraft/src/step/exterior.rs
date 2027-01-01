@@ -307,7 +307,8 @@ fn misplaced(geometry: &Topology) -> Vec<(usize, Vec<ShellId>)> {
 }
 
 /// The one shell that no other is known to pass. When its own size isn't known in full, the
-/// points it is known to have must reach around all the others.
+/// points it is known to have must reach around all the others. A thin one holds no other shell,
+/// so it is never the exterior, even when its box sticks out.
 fn exterior(shells: &[Extent]) -> Option<usize> {
     let mut all: Option<Span> = None;
     for shell in shells {
@@ -332,7 +333,7 @@ fn exterior(shells: &[Extent]) -> Option<usize> {
         let around = shells
             .iter()
             .enumerate()
-            .filter(|(at, _)| *at != left)
+            .filter(|(at, shell)| *at != left && !shell.is_thin())
             .all(|(_, shell)| shell.whole().is_some_and(|within| !within.passes(&reached)));
         if !around {
             return None;

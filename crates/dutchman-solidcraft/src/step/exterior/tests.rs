@@ -218,6 +218,17 @@ fn a_gap_too_thin_to_measure_goes_behind_the_exterior() {
 }
 
 #[test]
+fn a_thin_gap_whose_box_sticks_out_still_goes_behind_an_exterior_of_unknown_size() {
+    // The gap's box ends at 20.5, the known points of the other shell at 20.
+    let stored = [pressed(19.5, 5e-5), cube("outer", 0.0, 20.0, false)];
+    let ordered = first(&unknown_surface(solid_of(stored), "outer")).unwrap();
+    assert_eq!(order(&ordered), ["outer", "pressed"]);
+    assert_eq!(answer(&ordered), Inside::Unknown);
+    let thick = [pressed(19.5, 0.1), cube("outer", 0.0, 20.0, false)];
+    assert!(first(&unknown_surface(solid_of(thick), "outer")).is_none());
+}
+
+#[test]
 fn shells_that_do_not_enclose_each_other_keep_their_order() {
     // Beside each other, and one exactly on the other.
     let beside = ("beside", 40.0, 20.0, false);
