@@ -492,16 +492,9 @@ fn tell_pieces(
             return;
         }
     }
-    let Some((mut state, _)) = stored_after(step, &wanted, ctx) else {
+    let Some((state, _)) = stored_after(step, &wanted, ctx) else {
         return;
     };
-    if let (Some(states), Some(fields)) = (ctx.states(), state.as_object_mut()) {
-        let untouched = states.untouched_faces(step, &wanted);
-        let rows = untouched
-            .iter()
-            .map(|row| json!({"face": row.face, "body": row.body, "from": row.from}));
-        fields.insert(carried::UNTOUCHED.to_owned(), rows.collect());
-    }
     let mut trial: Vec<String> = Vec::with_capacity(new.len());
     for _ in &new {
         let Some(name) = numbered(|name| {
@@ -525,7 +518,14 @@ fn tell_pieces(
         } else {
             Allowed::Kept
         };
-        match find_pieces(&state, &new, &trial, allowed, ctx, history, params, check) {
+        let cut = WrittenCut {
+            step,
+            state: &state,
+            new: &new,
+            trial: &trial,
+            reached: &wanted,
+        };
+        match find_pieces(&cut, allowed, ctx, history, params, check) {
             Ok(places) => Some(places),
             Err((why, wrong)) => {
                 misplace(&wrong, &why, ctx);
@@ -683,15 +683,136 @@ enum Piece {
     Kept { name: String, at: usize },
 }
 
-/// Finds each of the `new` bodies of the stored `state` after a cut on the replay of the history
-/// up to it, the pieces the step names called `trial`. The replay counts against `allowed`. `Err`
+/// A cut as it was just written, and the state the source stores after it.
+struct WrittenCut<'a> {
+    step: &'a str,
+    state: &'a Value,
+    /// The new bodies the cut left.
+    new: &'a [String],
+    /// What the cut calls them.
+    trial: &'a [String],
+    /// These bodies, and all the written cut can reach.
+    reached: &'a BTreeSet<&'a str>,
+}
+
+/// Finds the pieces a cut left on one replay of the history up to it.
+struct Finder<'a, 'c> {
+    cut: &'a WrittenCut<'a>,
+    replay: &'a Replay,
+    ctx: &'a Context<'c>,
+    /// Whether the replay has as many bodies as the source, one of each name the cut gives.
+    complete: bool,
+    /// What the cut left as it was, read when a piece is not found without it.
+    left: std::cell::OnceCell<Option<Left>>,
+}
+
+/// What a cut left as it was of the one body it can reach.
+struct Left {
+    /// The name that body has here.
+    name: String,
+    /// The ids of its pieces after the cut.
+    pieces: Vec<String>,
+    /// The flat faces of the pieces that were there before the cut.
+    faces: BTreeSet<String>,
+}
+
+impl<'a, 'c> Finder<'a, 'c> {
+    fn new(cut: &'a WrittenCut<'a>, replay: &'a Replay, ctx: &'a Context<'c>) -> Self {
+        let held = cut.state.get("bodies").and_then(Value::as_array);
+        let has = |name: &String| replay.bodies.iter().any(|(body, _)| body == name);
+        Finder {
+            cut,
+            replay,
+            ctx,
+            complete: held.is_some_and(|held| held.len() == replay.bodies.len())
+                && cut.trial.iter().all(has),
+            left: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The name of the rebuilt body that the piece `id` is.
+    fn find(&self, id: &str) -> Option<&'a String> {
+        let state = self.cut.state;
+        if let Some(name) = carried::stored_body(state, id, self.replay) {
+            return Some(name);
+        }
+        // A replay with other bodies than the source shows too little for the rest.
+        if !self.complete || !carried::faces_lost(state, id, self.replay) {
+            return None;
+        }
+        let left = self.left.get_or_init(|| self.read()).as_ref()?;
+        let pieces: Vec<&str> = left.pieces.iter().map(String::as_str).collect();
+        let names: Vec<&String> = self.cut.trial.iter().chain([&left.name]).collect();
+        let divided = carried::Divided {
+            state,
+            pieces: &pieces,
+            untouched: &left.faces,
+            names: &names,
+        };
+        divided.piece(id, self.replay)
+    }
+
+    /// `None` when the written cut can reach several bodies, as a piece of another one could then
+    /// pass for a piece of this one, or when the states don't show that the pieces are all of it.
+    fn read(&self) -> Option<Left> {
+        let WrittenCut {
+            step,
+            state,
+            new,
+            reached,
+            ..
+        } = self.cut;
+        let is_new = |id: &str| new.iter().any(|new| new == id);
+        let mut names = BTreeSet::new();
+        for id in reached.iter().filter(|id| !is_new(id)) {
+            names.insert(known_name(id, self.ctx)?);
+        }
+        let (Some(name), 1) = (names.first(), names.len()) else {
+            return None;
+        };
+        let called = |id: &str| known_name(id, self.ctx).is_some_and(|known| known == *name);
+        let cut: Vec<&str> = held(state)?
+            .into_iter()
+            .filter(|id| !is_new(id) && called(id))
+            .collect();
+        if cut.len() > 1 {
+            return None;
+        }
+        let pieces: Vec<&str> = new.iter().map(String::as_str).chain(cut).collect();
+        let asked: BTreeSet<&str> = pieces
+            .iter()
+            .flat_map(|id| carried::flat_face_ids(state, id))
+            .collect();
+        let rows = self.ctx.states()?.untouched_faces(step, &asked);
+        // All of them were faces of the one body the cut divided.
+        let from: BTreeSet<&str> = rows.iter().map(|row| row.from.as_str()).collect();
+        let (Some(from), 1) = (from.first(), from.len()) else {
+            return None;
+        };
+        if !called(from) || cut_is_another(&pieces, new, from) {
+            return None;
+        }
+        Some(Left {
+            name: (*name).clone(),
+            pieces: pieces.into_iter().map(str::to_owned).collect(),
+            faces: rows.iter().map(|row| row.face.clone()).collect(),
+        })
+    }
+}
+
+/// Whether one of `pieces` that is not `new` is another body than `from`.
+fn cut_is_another(pieces: &[&str], new: &[String], from: &str) -> bool {
+    pieces
+        .iter()
+        .any(|id| *id != from && !new.iter().any(|new| new == id))
+}
+
+/// Finds each of the new bodies of the stored state after `cut` on the replay of the history up to
+/// it, the pieces the step names called as it says. The replay counts against `allowed`. `Err`
 /// says why, unless all of them are found, and gives the names of cut bodies that the replay shows
-/// on one of the `new` bodies.
-#[allow(clippy::too_many_arguments)]
+/// on one of the new bodies.
 fn find_pieces(
-    state: &Value,
-    new: &[String],
-    trial: &[String],
+    cut: &WrittenCut<'_>,
     allowed: Allowed,
     ctx: &Context,
     history: &History,
@@ -702,7 +823,7 @@ fn find_pieces(
     let mut prefix = infer::prefix(history, ctx, params);
     let fields = prefix.features.last_mut().and_then(Value::as_object_mut);
     let fields = fields.ok_or_else(|| refused(NOT_YET))?;
-    fields.insert("body_names".to_owned(), json!(trial));
+    fields.insert("body_names".to_owned(), json!(cut.trial));
     let id = fields
         .get("id")
         .and_then(Value::as_u64)
@@ -710,42 +831,28 @@ fn find_pieces(
     let replay = check
         .rebuilt(&prefix, id, allowed)
         .map_err(|why| refused(&why))?;
-    pieces_on(&replay, state, new, trial, ctx).map_err(|why| {
-        let on_new = new
-            .iter()
-            .filter_map(|id| carried::stored_body(state, id, &replay));
-        let wrong = on_new.filter(|name| !trial.contains(name)).cloned();
+    let finder = Finder::new(cut, &replay, ctx);
+    pieces_on(&finder).map_err(|why| {
+        let on_new = cut.new.iter().filter_map(|id| finder.find(id));
+        let wrong = on_new.filter(|name| !cut.trial.contains(name)).cloned();
         (why.to_owned(), wrong.collect())
     })
 }
 
-/// Where `replay` shows each of the `new` bodies of the stored `state`. `Err` says why, unless
+/// Where the replay shows each of the new bodies of the stored state. `Err` says why, unless
 /// each is on a solid of its own that can have its name, and the replay has as many bodies as the
 /// source.
-fn pieces_on(
-    replay: &Replay,
-    state: &Value,
-    new: &[String],
-    trial: &[String],
-    ctx: &Context,
-) -> Result<Vec<Piece>, &'static str> {
-    let held: Vec<&str> = state
-        .get("bodies")
-        .and_then(Value::as_array)
-        .and_then(|bodies| bodies.iter().map(Value::as_str).collect())
-        .ok_or(NOT_YET)?;
-    if replay.bodies.len() != held.len()
-        || !trial
-            .iter()
-            .all(|name| replay.bodies.iter().any(|(body, _)| body == name))
-    {
+fn pieces_on(finder: &Finder<'_, '_>) -> Result<Vec<Piece>, &'static str> {
+    let (new, trial, ctx) = (finder.cut.new, finder.cut.trial, finder.ctx);
+    let held = held(finder.cut.state).ok_or(NOT_YET)?;
+    if !finder.complete {
         return Err(NOT_SHOWN);
     }
     let place = |name: &String| trial.iter().position(|given| given == name);
     let mut taken: BTreeSet<usize> = BTreeSet::new();
     let mut found: Vec<Piece> = Vec::with_capacity(new.len());
     for id in new {
-        let name = carried::stored_body(state, id, replay).ok_or(NOT_SHOWN)?;
+        let name = finder.find(id).ok_or(NOT_SHOWN)?;
         let piece = match place(name) {
             Some(at) => Piece::Named(at),
             None => {
@@ -759,7 +866,7 @@ fn pieces_on(
                 if has_stated_name(name, ctx) || stated_name(id, ctx).is_some() {
                     return Err(NAMED_PIECE);
                 }
-                let at = carried::stored_body(state, body, replay).and_then(place);
+                let at = finder.find(body).and_then(place);
                 Piece::Kept {
                     name: name.clone(),
                     at: at.ok_or(NOT_SHOWN)?,
@@ -1360,19 +1467,21 @@ pub(super) mod tests {
         ])
     }
 
-    /// A design of four steps with the states stored after some of them: the blocks, 10 mm a
-    /// side, that the model holds there, each with its X position.
-    pub(in crate::history) fn stored(states: &[(usize, &[(&str, f64)])]) -> dutchman_core::Model {
-        let mut source = designed(
+    fn four_steps() -> dutchman_core::Model {
+        designed(
             cube(),
             (1..=4)
                 .map(|n| design_feature(n, &format!("Step {n}"), native_operation()))
                 .collect(),
             vec![],
             vec![],
-        );
-        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
-        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        )
+    }
+
+    /// A design of four steps with the states stored after some of them: the blocks, 10 mm a
+    /// side, that the model holds there, each with its X position.
+    pub(in crate::history) fn stored(states: &[(usize, &[(&str, f64)])]) -> dutchman_core::Model {
+        let source = four_steps();
         let block = cadmpeg_ir::examples::unit_cube().unwrap();
         let block = serde_json::to_value(&block.geometry).unwrap();
         let add = |records: &mut Value, name: &str, x: f64| {
@@ -1390,7 +1499,7 @@ pub(super) mod tests {
                 }
             }
         };
-        let evaluations: Vec<Value> = states
+        let states: Vec<(usize, Value)> = states
             .iter()
             .map(|(n, held)| {
                 let mut records = block.clone();
@@ -1400,6 +1509,22 @@ pub(super) mod tests {
                 for (name, x) in *held {
                     add(&mut records, name, *x);
                 }
+                (*n, records)
+            })
+            .collect();
+        stored_records(source, &states)
+    }
+
+    /// `source` with the records `states` stored after some of its steps.
+    fn stored_records(
+        mut source: dutchman_core::Model,
+        states: &[(usize, Value)],
+    ) -> dutchman_core::Model {
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let evaluations: Vec<Value> = states
+            .iter()
+            .map(|(n, records)| {
                 json!({
                     "id": format!("test:design:evaluation#{n}"), "scope": scope, "status": "current",
                     "of": {"kind": "state", "value": {"kind": "after",
@@ -2689,130 +2814,227 @@ pub(super) mod tests {
         assert_eq!(found(&[0.0, 10.0, 30.0, 40.0, 20.0]), None);
     }
 
-    /// The state after a cut that left "new" of the body "old". Each body has flat faces at these X
-    /// positions, those the cut changed first and then those it left as they were.
-    fn after_cut(old: [&[f64]; 2], new: [&[f64]; 2]) -> Value {
-        let at = |x: f64, [y, z]: [f64; 2]| json!({"x": x, "y": y, "z": z});
-        let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
-        let mut state = json!({"bodies": ["new", "old"], "face_owners": [], "face_geometry": [],
-            "edge_geometry": [], "untouched_faces": []});
-        for (body, faces) in [("old", old), ("new", new)] {
-            for (left, x) in faces
-                .iter()
-                .enumerate()
-                .flat_map(|(left, faces)| faces.iter().map(move |x| (left == 1, *x)))
-            {
-                let mut add = |key: &str, row: Value| state[key].as_array_mut().unwrap().push(row);
-                let face = format!("{body}{left}{x}");
-                add("face_owners", json!({"face": face, "body": body}));
-                let plane = json!({"kind": "plane"});
-                add("face_geometry", json!({"face": face, "surface": plane}));
-                if left {
-                    let row = json!({"face": face, "body": body, "from": "old"});
-                    add("untouched_faces", row);
+    /// A block of a stored state, 10 mm a side: its name, where it starts along X, and the body it
+    /// is part of. Its faces keep their ids whatever body that is.
+    type Lump<'a> = (&'a str, f64, &'a str);
+
+    /// The records of a state that holds these blocks where they are, without a placement.
+    fn lumps(blocks: &[Lump<'_>]) -> Value {
+        let cube = cadmpeg_ir::examples::unit_cube().unwrap();
+        let cube = serde_json::to_value(&cube.geometry).unwrap();
+        let mut records = cube.clone();
+        for rows in records.as_object_mut().unwrap().values_mut() {
+            *rows = json!([]);
+        }
+        let mut bodies = BTreeSet::new();
+        for (name, x, body) in blocks {
+            let text = cube.to_string();
+            let text = text.replace("synthetic:cube:", &format!("synthetic:{name}:"));
+            let mut more: Value = serde_json::from_str(&text).unwrap();
+            let own = format!("synthetic:{name}:body#0");
+            let owner = format!("synthetic:{body}:body#0");
+            let shift = |at: &mut Value| *at = json!(at.as_f64().unwrap() + x);
+            for row in more["points"].as_array_mut().unwrap() {
+                shift(&mut row["position"]["x"]);
+            }
+            for arena in ["curves", "surfaces"] {
+                for row in more[arena].as_array_mut().unwrap() {
+                    shift(&mut row["geometry"]["value"]["origin"]["x"]);
                 }
-                for k in 0..4 {
-                    let (from, to) = (corners[k], corners[(k + 1) % 4]);
-                    let mid = [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0];
-                    let row = json!({"edge": format!("{face}e{k}"), "faces": [face],
-                        "start": at(x, from), "end": at(x, to), "interior": at(x, mid)});
-                    add("edge_geometry", row);
+            }
+            for row in more["regions"].as_array_mut().unwrap() {
+                assert_eq!(row["body"], own.as_str());
+                row["body"] = json!(owner);
+            }
+            if bodies.insert(owner.clone()) {
+                more["bodies"][0]["id"] = json!(owner);
+            } else {
+                more["bodies"] = json!([]);
+            }
+            for (arena, rows) in more.as_object().unwrap() {
+                if let (Some(all), Some(rows)) = (records[arena].as_array_mut(), rows.as_array()) {
+                    all.extend(rows.clone());
                 }
             }
         }
-        state
+        records
     }
 
-    /// A rebuilt body of blocks that start at these X positions, 10 mm a side.
-    fn blocks_at(starts: &[f64]) -> Vec<Block<'static>> {
-        // Each block has names of its own, or the faces of two would share their edges.
-        let tags = ["a", "b", "c", "d"];
-        let blocks = tags.iter().zip(starts);
-        blocks
-            .map(|(tag, x)| (*tag, [*x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]))
-            .collect()
+    /// Rebuilds bodies of blocks that start at these X positions: "Body 1", those the step names,
+    /// and then the ones with a name of their own.
+    struct Divides<'a>(&'a [&'a [f64]], &'a [(&'a str, &'a [f64])]);
+
+    impl infer::Host for Divides<'_> {
+        fn fit(
+            &mut self,
+            _: &History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> infer::Fit {
+            infer::Fit::Unknown
+        }
+
+        fn rebuilt(&mut self, prefix: &History, _: u64, _: Allowed) -> Result<Replay, String> {
+            let given = prefix.features.last().unwrap()["body_names"].as_array();
+            let names = given.unwrap().iter().filter_map(Value::as_str);
+            let pieces = std::iter::once("Body 1")
+                .chain(names)
+                .zip(self.0.iter().copied());
+            // Each block has names of its own, or the faces of two would share their edges.
+            let tags = ["a", "b", "c", "d"];
+            let bodies: Vec<(&str, Vec<Block<'_>>)> = pieces
+                .chain(self.1.iter().copied())
+                .map(|(name, starts)| {
+                    let blocks = tags.iter().zip(starts);
+                    let block = |(tag, x): (&&'static str, &f64)| {
+                        (*tag, [*x, 0.0, 0.0], [x + 10.0, 10.0, 10.0])
+                    };
+                    (name, blocks.map(block).collect())
+                })
+                .collect();
+            let bodies: Vec<(&str, &[Block<'_>])> = bodies
+                .iter()
+                .map(|(name, blocks)| (*name, blocks.as_slice()))
+                .collect();
+            Ok(replay(&bodies))
+        }
     }
 
-    /// Which body of a cut the piece "new" is on a replay, and what that makes of the pieces.
-    fn found_piece(state: &Value, bodies: &[(&str, &[f64])]) -> (Option<String>, String) {
-        let blocks: Vec<(&str, Vec<Block<'_>>)> = bodies
-            .iter()
-            .map(|(name, starts)| (*name, blocks_at(starts)))
-            .collect();
-        let bodies: Vec<(&str, &[Block<'_>])> = blocks
-            .iter()
-            .map(|(name, blocks)| (*name, blocks.as_slice()))
-            .collect();
-        let replay = replay(&bodies);
-        let model = json!({"features": [], "bodies": []});
-        let mut ctx = Context::testing(&model);
-        ctx.generated_bodies
-            .push((("step".to_owned(), "old".to_owned()), "Body 1".to_owned()));
-        let (new, trial) = (["new".to_owned()], ["Body 2".to_owned()]);
-        let piece = match pieces_on(&replay, state, &new, &trial, &ctx) {
-            Ok(pieces) => match pieces.as_slice() {
-                [Piece::Named(0)] => "named".to_owned(),
-                [Piece::Kept { name, at: 0 }] => format!("kept {name}"),
-                _ => "other".to_owned(),
-            },
-            Err(why) => why.to_owned(),
-        };
-        let found = carried::stored_body(state, "new", &replay).cloned();
-        (found, piece)
+    /// What a cut gave its bodies: the names of the left, right and low body, those the step states,
+    /// and the ids of the bodies that no later step may pick.
+    type CutNames = ([Option<String>; 3], Value, Vec<String>);
+
+    /// Cuts "Body 1", the left body, where the states before and after hold the blocks `before` and
+    /// `after`, and a later step picks the right body. The low one, where `other` has it, is "Other"
+    /// and no part of the cut.
+    fn divide(
+        before: &[Lump<'_>],
+        after: &[Lump<'_>],
+        named: Value,
+        other: bool,
+        check: &mut infer::Check<'_>,
+    ) -> CutNames {
+        let source = stored_records(four_steps(), &[(1, lumps(before)), (2, lumps(after))]);
+        let mut model = rows(&[], &[RIGHT]);
+        model["bodies"] = named;
+        let mut ctx = context(&source, &model);
+        let body = |id: &str, name: &str| ((step(1), id.to_owned()), name.to_owned());
+        ctx.generated_bodies.push(body(LEFT, "Body 1"));
+        if other {
+            ctx.generated_bodies.push(body(LOW, "Other"));
+        }
+        let mut history = History::default();
+        history.features.push(json!({"id": 1, "type": "extrude",
+            "operation": "new_body", "body_names": ["Body 1"]}));
+        history.features.push(json!({"id": 2, "type": "extrude",
+            "operation": "cut", "targets": ["Body 1"]}));
+        let feature = &model["features"][1];
+        tell_apart(feature, 1, false, &mut ctx, &mut history, &[], check);
+        (
+            [LEFT, RIGHT, LOW].map(|id| name(&ctx, id)),
+            history.features[1]["body_names"].clone(),
+            ctx.misplaced.keys().cloned().collect(),
+        )
     }
 
-    /// Six faces of a piece that a cut changed, none of which comes back as the source has it.
-    const DIVIDED: &[f64] = &[301.0, 302.0, 303.0, 304.0, 305.0, 306.0];
+    /// The left body before the cut: two blocks.
+    const WHOLE: &[Lump<'static>] = &[("left", -50.0, "left"), ("right", 50.0, "left")];
+
+    /// After it: the right block is a body of its own, with six faces the cut made. They come first
+    /// in the state, and no replay here has them, as where SolidCraft leaves them divided.
+    const PIECES: [Lump<'static>; 3] = [
+        ("left", -50.0, "left"),
+        ("made", 300.0, "right"),
+        ("right", 50.0, "right"),
+    ];
+
+    fn some(names: [Option<&str>; 3]) -> [Option<String>; 3] {
+        names.map(|name| name.map(str::to_owned))
+    }
 
     #[test]
     fn a_piece_is_found_by_the_faces_its_cut_left_as_they_were() {
-        let state = after_cut(
-            [&[310.0], &[0.0, 10.0, 30.0, 40.0]],
-            [DIVIDED, &[100.0, 110.0, 130.0, 140.0]],
+        let none = json!([]);
+        let apart: &[&[f64]] = &[&[-50.0], &[50.0]];
+        let found = divide(
+            WHOLE,
+            &PIECES,
+            none.clone(),
+            false,
+            &mut Divides(apart, &[]),
         );
-        let some = |name: &str, piece: &str| (Some(name.to_owned()), piece.to_owned());
-        let none = (None, NOT_SHOWN.to_owned());
-        let apart: [(&str, &[f64]); 2] = [("Body 1", &[0.0, 30.0]), ("Body 2", &[100.0, 130.0])];
-        assert_eq!(found_piece(&state, &apart), some("Body 2", "named"));
-        // SolidCraft keeps the name of the cut body on the new piece.
-        let other: [(&str, &[f64]); 2] = [("Body 1", &[100.0, 130.0]), ("Body 2", &[0.0, 30.0])];
-        assert_eq!(found_piece(&state, &other), some("Body 1", "kept Body 1"));
-        // Nothing says which faces the cut left.
-        let mut unknown = state.clone();
-        unknown["untouched_faces"] = json!([]);
-        assert_eq!(found_piece(&unknown, &apart), none);
-        // Two of them are too few.
-        let few = after_cut(
-            [&[310.0], &[0.0, 10.0, 30.0, 40.0]],
-            [DIVIDED, &[100.0, 110.0]],
+        let names = some([Some("Body 1"), Some("Body 2"), None]);
+        assert_eq!(found, (names, json!(["Body 2"]), Vec::new()));
+        // SolidCraft keeps the name of the cut body on the new piece: the names change places.
+        let other: &[&[f64]] = &[&[50.0], &[-50.0]];
+        let found = divide(
+            WHOLE,
+            &PIECES,
+            none.clone(),
+            false,
+            &mut Divides(other, &[]),
         );
-        assert_eq!(found_piece(&few, &apart), none);
+        let names = some([Some("Body 2"), Some("Body 1"), None]);
+        assert_eq!(found, (names, json!(["Body 2"]), Vec::new()));
+        // They can't where the source has a name for the piece, so no step may use the wrong one.
+        let boss = json!([{"id": RIGHT, "name": "Boss"}]);
+        let found = divide(
+            WHOLE,
+            &PIECES,
+            boss.clone(),
+            false,
+            &mut Divides(other, &[]),
+        );
+        assert_eq!(found, (some([None; 3]), Value::Null, vec![LEFT.to_owned()]));
+        // A replay with another body than the source takes no name back.
+        let more: &[(&str, &[f64])] = &[("More", &[700.0])];
+        let found = divide(WHOLE, &PIECES, boss, false, &mut Divides(other, more));
+        let names = some([Some("Body 1"), None, None]);
+        assert_eq!(found, (names, Value::Null, Vec::new()));
+        // The state before the cut has the same block at another place: no face is as it was.
+        let moved: &[Lump<'_>] = &[("left", -50.0, "left"), ("right", 90.0, "left")];
+        let found = divide(moved, &PIECES, none, false, &mut Divides(apart, &[]));
+        let names = some([Some("Body 1"), None, None]);
+        assert_eq!(found, (names, Value::Null, Vec::new()));
     }
 
     #[test]
-    fn a_piece_is_not_found_on_a_solid_that_can_be_another() {
-        let state = after_cut(
-            [&[310.0], &[0.0, 10.0, 30.0, 40.0]],
-            [DIVIDED, &[100.0, 110.0, 130.0, 140.0]],
-        );
-        let none = (None, NOT_SHOWN.to_owned());
-        // The rebuilt cut did not divide the body, and there is another solid all the same.
-        let whole: [(&str, &[f64]); 2] =
-            [("Body 1", &[500.0]), ("Body 2", &[0.0, 30.0, 100.0, 130.0])];
-        assert_eq!(found_piece(&state, &whole), none);
-        // The faces of the piece are on two solids.
-        let divided: [(&str, &[f64]); 2] = [("Body 1", &[0.0, 30.0, 100.0]), ("Body 2", &[130.0])];
-        assert_eq!(found_piece(&state, &divided), none);
-        // Neither piece is where the source has it, and nothing is concluded from what is left.
-        let moved: [(&str, &[f64]); 2] = [("Body 1", &[700.0]), ("Body 2", &[800.0])];
-        assert_eq!(found_piece(&state, &moved), none);
-        // The cut body is not found, so its solid can be either.
-        let lost: [(&str, &[f64]); 2] = [("Body 1", &[700.0]), ("Body 2", &[100.0, 130.0])];
-        assert_eq!(found_piece(&state, &lost), none);
-        // No face shows where the cut body is.
-        let round = after_cut([&[310.0], &[]], [DIVIDED, &[100.0, 110.0, 130.0, 140.0]]);
-        let apart: [(&str, &[f64]); 2] = [("Body 1", &[0.0, 30.0]), ("Body 2", &[100.0, 130.0])];
-        assert_eq!(found_piece(&round, &apart), none);
+    fn a_body_the_cut_did_not_reach_is_never_taken_for_its_piece() {
+        // The low body stands where the right piece does, with the same faces.
+        let low: Lump<'_> = ("low", 50.0, "low");
+        let before = [WHOLE, &[low]].concat();
+        let after = [&PIECES[..], &[low]].concat();
+        let kept = some([Some("Body 1"), None, Some("Other")]);
+        let other: &[(&str, &[f64])] = &[("Other", &[50.0])];
+        for pieces in [
+            // The rebuilt cut divided nothing, and left another body.
+            &[&[-50.0, 50.0][..], &[500.0]],
+            // The faces of the piece are only on the low body.
+            &[&[-50.0][..], &[500.0]],
+            // Each piece is where it should be, and nothing tells the right one from the low body.
+            &[&[-50.0][..], &[50.0]],
+        ] {
+            let mut check = Divides(pieces, other);
+            let found = divide(&before, &after, json!([]), true, &mut check);
+            assert_eq!(found, (kept.clone(), Value::Null, Vec::new()), "{pieces:?}");
+        }
+    }
+
+    #[test]
+    fn a_piece_is_found_only_with_every_other_piece() {
+        // The low body is a new piece too, and the cut left none of its faces as it was.
+        let after = [&PIECES[..], &[("low", 100.0, "low")]].concat();
+        let kept = some([Some("Body 1"), None, None]);
+        // The name of the cut body is on the right piece, and nothing shows the low one.
+        let lost: &[&[f64]] = &[&[50.0], &[-50.0], &[500.0]];
+        let found = divide(WHOLE, &after, json!([]), false, &mut Divides(lost, &[]));
+        assert_eq!(found, (kept, Value::Null, Vec::new()));
+        // With the low one shown, all of them are found.
+        let shown: &[&[f64]] = &[&[-50.0], &[50.0], &[100.0]];
+        let found = divide(WHOLE, &after, json!([]), false, &mut Divides(shown, &[]));
+        let names = some([Some("Body 1"), Some("Body 2"), Some("Body 3")]);
+        assert_eq!(found, (names, json!(["Body 2", "Body 3"]), Vec::new()));
     }
 
     #[test]

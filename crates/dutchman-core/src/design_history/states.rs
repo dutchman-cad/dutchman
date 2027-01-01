@@ -224,6 +224,9 @@ const REWRITTEN_BODIES: usize = 10_000;
 const REWRITTEN_FACES: usize = 100_000;
 const REWRITTEN_EDGES: usize = 1_000_000;
 
+/// The most faces [`StateIndex::untouched_faces`] compares.
+pub const UNTOUCHED_FACES: usize = 512;
+
 /// The bodies a step replaces, see [`StateIndex::rewritten`].
 #[derive(Debug)]
 pub struct Rewritten {
@@ -2692,45 +2695,70 @@ impl<'a> StateIndex<'a> {
         Some(sampled)
     }
 
-    /// The faces of the bodies `wanted` right after `feature` that it left as they were: the state
-    /// right before it holds the same face, with the same edges at the same places. Empty when no
-    /// state says.
-    pub fn untouched_faces(&self, feature: &str, wanted: &BTreeSet<&str>) -> Vec<UntouchedFace> {
+    /// Those of `asked` that `feature` left as they were: the states right before and right after it
+    /// hold the same face, with the same edges at the same places. Both have to be the only ones
+    /// there, current, and evidence of the bodies that have the face. Empty when they are not, or
+    /// for more than [`UNTOUCHED_FACES`].
+    pub fn untouched_faces(&self, feature: &str, asked: &BTreeSet<&str>) -> Vec<UntouchedFace> {
         let read = || -> Option<Vec<UntouchedFace>> {
-            let place = self.outputs.places.get(feature)?;
-            if self.omits_around(place) {
+            if asked.len() > UNTOUCHED_FACES {
                 return None;
             }
-            let (_, _, before) = self.bodies_before(place)?;
-            let (_, _, after) = bodies(self, place.scope, &place.after)?;
+            let (Some(_), _) = self.around(feature)? else {
+                return None;
+            };
+            let place = self.outputs.places.get(feature)?;
+            let (at_before, _, before) = self.bodies_before(place)?;
+            let (at_after, _, after) = bodies(self, place.scope, &place.after)?;
             let (before, after) = (before.state.records(), after.state.records());
-            let (from, to) = (faces_bodies(before), faces_bodies(after));
-            let placed = |records: &Topology| -> BTreeMap<String, Value> {
-                let bodies = records.bodies.iter();
-                bodies
-                    .map(|body| (body.id.as_str().to_owned(), json!(body.transform)))
-                    .collect()
+            let large = |records: &Topology| {
+                records.bodies.len() > REWRITTEN_BODIES
+                    || records.faces.len() > REWRITTEN_FACES
+                    || records.edges.len() > REWRITTEN_EDGES
             };
-            let (place_before, place_after) = (placed(before), placed(after));
-            let found: Vec<UntouchedFace> = to
-                .iter()
-                .filter(|(_, body)| wanted.contains(**body))
-                .filter_map(|(face, body)| {
-                    let from = *from.get(face)?;
-                    (place_before.get(from)? == place_after.get(*body)?).then(|| UntouchedFace {
-                        face: (*face).to_owned(),
-                        body: (*body).to_owned(),
-                        from: from.to_owned(),
+            if large(before) || large(after) {
+                return None;
+            }
+            let sure = |evaluation: &String, body: &str| {
+                !self.may_hold_early(feature, body)
+                    && self.is_evidence(&StateBody {
+                        id: body.to_owned(),
+                        name: None,
+                        evaluation: evaluation.clone(),
+                        state_of: None,
                     })
-                })
-                .collect();
-            let faces: BTreeSet<&str> = found.iter().map(|row| row.face.as_str()).collect();
-            let (old, new) = (face_shapes(before, &faces)?, face_shapes(after, &faces)?);
-            let same = |row: &UntouchedFace| {
-                let shape = new.get(&row.face);
-                shape.is_some() && shape == old.get(&row.face)
             };
-            let found = found.iter().filter(|row| same(row)).cloned().collect();
+            let placed = |records: &Topology, id: &str| -> Option<Value> {
+                let body = records.bodies.iter().find(|body| body.id.as_str() == id)?;
+                Some(json!(body.transform))
+            };
+            let (from, to) = (faces_bodies(before), faces_bodies(after));
+            let mut pairs: BTreeMap<(&str, &str), Vec<&str>> = BTreeMap::new();
+            for face in asked {
+                if let (Some(from), Some(to)) = (from.get(face), to.get(face)) {
+                    pairs.entry((*from, *to)).or_default().push(*face);
+                }
+            }
+            pairs.retain(|(from, to), _| {
+                sure(&at_before, from)
+                    && sure(&at_after, to)
+                    && placed(before, from).is_some_and(|at| Some(at) == placed(after, to))
+            });
+            let faces: BTreeSet<&str> = pairs.values().flatten().copied().collect();
+            let (old, new) = (face_shapes(before, &faces)?, face_shapes(after, &faces)?);
+            let mut found = Vec::new();
+            for ((from, body), faces) in &pairs {
+                for face in faces {
+                    let shape = new.get(*face);
+                    if shape.is_some() && shape == old.get(*face) {
+                        found.push(UntouchedFace {
+                            face: (*face).to_owned(),
+                            body: (*body).to_owned(),
+                            from: (*from).to_owned(),
+                        });
+                    }
+                }
+            }
             Some(found)
         };
         read().unwrap_or_default()
