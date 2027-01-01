@@ -1349,7 +1349,9 @@ fn named(refused: &[MissingBody], missing: u64) -> Vec<MissingBody> {
 
 #[cfg(test)]
 mod tests {
-    use cadmpeg_ir::geometry::analytic::{ConeSurface, CylinderSurface, PlaneSurface};
+    use cadmpeg_ir::geometry::analytic::{CircleCurve, ConeSurface, CylinderSurface, PlaneSurface};
+    use cadmpeg_ir::geometry::CurveGeometry;
+    use cadmpeg_ir::topology::{Coedge, EdgeCarrier};
     use serde_json::{json, Value};
 
     use super::*;
@@ -2298,6 +2300,78 @@ mod tests {
             reported(&sheet, &flat_surface(3, 5, 5.0 * face)),
             (one, false)
         );
+    }
+
+    /// The cube as a surface body with its front bent outward, a quarter of a cylinder, and the
+    /// area it then has.
+    fn bent_cube() -> (Model, f64) {
+        let mut sheet = cube_as(BodyKind::Sheet);
+        let geometry = &mut sheet.ir.geometry;
+        let at: HashMap<_, _> = geometry
+            .vertices
+            .iter()
+            .map(|vertex| {
+                let point = geometry.points.iter().find(|row| row.id == vertex.point);
+                (vertex.id.clone(), point.unwrap().position().get())
+            })
+            .collect();
+        let most = |part: fn(&Point3) -> f64| at.values().map(part).fold(f64::MIN, f64::max);
+        let front = -most(|point| -point.y);
+        let (right, left) = (most(|point| point.x), -most(|point| -point.x));
+        let side = right - left;
+        let radius = side * 0.5f64.sqrt();
+        let center = |z| Point3::new(left + side * 0.5, front + side * 0.5, z);
+        let across = Vector3::new(1.0, 0.0, 0.0);
+        let mut bent = HashSet::new();
+        for edge in &mut geometry.edges {
+            let ends = edge.ends.as_ref().unwrap();
+            let (from, to) = (at[&ends.start], at[&ends.end]);
+            let in_front = [from, to].iter().all(|end| (end.y - front).abs() < 1e-9);
+            if !in_front || (from.z - to.z).abs() > 1e-9 {
+                continue;
+            }
+            let id = edge.curve().unwrap().clone();
+            let axis = Vector3::new(0.0, 0.0, (to.x - from.x).signum());
+            let circle = CircleCurve::try_new(center(from.z), axis, across, radius).unwrap();
+            let curve = geometry.curves.iter_mut().find(|row| row.id == id);
+            curve.unwrap().geometry = CurveGeometry::Solved(SolvedCurveGeometry::Circle(circle));
+            edge.carrier = EdgeCarrier::Curve(id);
+            bent.insert(edge.id.clone());
+        }
+        assert_eq!(bent.len(), 2);
+        // The front is the face with both of them.
+        let front = geometry.faces.iter().find(|face| {
+            let rings = geometry.loops.iter().filter(|ring| ring.face == face.id);
+            let coedges: HashSet<_> = rings.flat_map(|ring| ring.coedges()).collect();
+            let on = |row: &&Coedge| coedges.contains(&row.id) && bent.contains(&row.edge);
+            geometry.coedges.iter().filter(on).count() == 2
+        });
+        let surface = front.unwrap().surface.clone();
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let cylinder = CylinderSurface::try_new(center(0.0), up, across, radius).unwrap();
+        let row = geometry.surfaces.iter_mut().find(|row| row.id == surface);
+        row.unwrap().geometry = SurfaceGeometry::Solved(SolvedSurfaceGeometry::Cylinder(cylinder));
+        let quarter = std::f64::consts::FRAC_PI_2;
+        let area = side * (5.0 * side + radius * quarter) + side * side * 0.5 * (quarter - 1.0);
+        (sheet, area)
+    }
+
+    #[test]
+    fn round_faces_are_compared_by_their_area_too() {
+        let (sheet, area) = bent_cube();
+        let written = flat::written(&sheet.ir.geometry, &HashSet::new()).unwrap();
+        assert!((written.area() - area).abs() < 1e-9 * area);
+        assert_eq!(reported(&sheet, &flat_surface(3, 6, area)), (None, false));
+        // One is really gone, flat or round, and the report is incomplete.
+        for lost in [written.smallest(), area - 5.0 * written.smallest()] {
+            let mut report = Report::default();
+            opened(&sheet, &flat_surface(5, 5, area - lost), &mut report);
+            assert_eq!(
+                report.missing_geometry_message().as_deref(),
+                Some("1 of 6 faces is missing from \"Cover\".")
+            );
+            assert!(report.incomplete_message().is_some());
+        }
     }
 
     #[test]
