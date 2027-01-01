@@ -72,6 +72,7 @@ impl SolidCraftWriter {
                 refuted_copies: Some(Default::default()),
                 choices: Default::default(),
                 clock: Default::default(),
+                kept: Default::default(),
             },
             progress,
             source_losses,

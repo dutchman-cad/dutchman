@@ -621,6 +621,31 @@ which is how SolidCraft built a fillet without the field until now. SolidCraft p
 a fillet as `keep_edges` from 2027-01-10, which would change the shape of a design that leaves
 the field out. Older targets get no field, as before.
 
+Fusion can end a round on that far edge too, and its file does not say when it did. So a Fusion
+fillet of constant radius is tried again with `keep_edges` when the rebuilt part differs from the
+source, and kept that way only when the body then matches:
+
+- A whole history that differs from the final shape is replayed once more with all such fillets
+  changed together. If that matches, Dutchman looks for the fewest of them that still do, because a
+  match does not show that each one needs the setting: a round that fits its faces has the same
+  shape either way, and where SolidCraft can't keep an edge, it runs the round past it and warns.
+  Fillets with that warning go back to `roll_past` together, and up to 8 replays narrow down the
+  rest. If they don't settle it, every fillet stays at `roll_past`, and the history is checked step
+  by step as any other that differs.
+- A history that would stop at such a fillet is compared with the body the source stores right
+  after it, first with `roll_past` and then with `keep_edges`. Only when the first was measured to
+  differ and the second matches is the history built again with it, so that later steps are mapped
+  and proven on the right shape. When several fillets were found and the rebuild gains no steps or
+  loses one, the first fillet is tried alone.
+
+The report names each fillet kept this way, with the Info note `history/fillet-far-edge-kept`. A
+check that could not compare a pattern's copies measured no difference, so it is no reason to try.
+SolidCraft keeps the edge for a lone round only, so neither is a fillet that picks several edges on
+a body. Each of these replays has the same time and memory limits as any other check, and one that
+runs out changes nothing. Each time a history is built, at most 8 fillets are compared with their
+stored bodies, and a design is built again at most 4 times for them. With no stored body and no
+final shape to compare with, the fillet stays at `roll_past`.
+
 Constant-radius fillets and equal-setback chamfers keep editable history when their own
 feature input topology supplies edge midpoints, tangents, and endpoints, and each midpoint
 can be proven to pick exactly one edge of the pre-feature body, whatever history builds it.

@@ -4852,6 +4852,35 @@ pub(crate) fn opened_evaluation(value: &Value) -> bool {
     !eval.bodies.is_empty()
 }
 
+/// How SolidCraft says that a fillet told to keep the far edge of a narrower face ran past it.
+/// It can join several warnings of one feature.
+const ROLLED_PAST: &str = "Couldn't keep the edge here, so the round rolls past it.";
+
+/// The names of the features of `design` whose round ran past an edge it was told to keep.
+/// Empty when SolidCraft gives no answer.
+pub(crate) fn rolled_past(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    design: &[u8],
+) -> std::collections::BTreeSet<String> {
+    let Ok(value) = cli.measure(design, timeout, "history") else {
+        return Default::default();
+    };
+    value
+        .get("timeline")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row.get("warning")
+                .and_then(Value::as_str)
+                .is_some_and(|warning| warning.contains(ROLLED_PAST))
+        })
+        .filter_map(|row| row.get("name").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// A reusable answer must also pass the geometry reader's existing schema checks.
 pub(crate) fn reusable_evaluation(value: &Value) -> bool {
     parse(value).is_ok_and(|eval| timeline_outcome(&eval).is_none())

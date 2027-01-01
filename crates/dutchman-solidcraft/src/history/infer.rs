@@ -101,6 +101,12 @@ pub(crate) trait Host {
         Copies::Unchecked
     }
 
+    /// Whether an earlier pass over the same design proved that the fillet of source feature
+    /// `feature` ends on the far edge of a face narrower than it is.
+    fn keeps_edges(&self, _feature: &str) -> bool {
+        false
+    }
+
     /// Whether a sweep of a SolidWorks part that turns its section becomes a step.
     fn builds_twists(&self) -> bool {
         false
