@@ -1012,7 +1012,11 @@ fn a_solid_whose_faces_only_declare_their_side_keeps_what_they_declare_apart() {
     }
     // A gap in the boundary, which cadmpeg would report if every side were confirmed.
     let mut open = ring();
-    open["curves"][1]["geometry"]["value"]["center"]["z"] = json!(0.01);
+    let mut wider = open["surfaces"][0].clone();
+    wider["id"] = json!("synthetic:cube:surface#wider");
+    wider["geometry"]["value"]["minor_radius"] = json!(3.1);
+    open["surfaces"].as_array_mut().unwrap().push(wider);
+    open["faces"][1]["surface"] = json!("synthetic:cube:surface#wider");
     ir.geometry = serde_json::from_value(open).unwrap();
     let row = super::passed(&ir).and_then(|mut rows| rows.remove(CUBE));
     assert!(row.is_none_or(|row| row.declared.is_none()));
