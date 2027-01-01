@@ -922,6 +922,11 @@ Fusion sketch text maps to SolidCraft sketch text, and SolidCraft sets the lette
 font, bold, baseline start, angle, height, and the horizontal (left, center, right) and vertical
 (top, middle, bottom) alignment are kept. Width scaling, a medium weight, and top or bottom
 anchoring (which can sit differently in SolidCraft's font box) are reported as degraded notes.
+A text in a frame stands where its alignment puts it between the frame's sides: at the left, the
+center, or the right, with its baseline on the lower side or its capitals centered in the height.
+At the top of a frame, or with several lines in one, it is placed the same way with a degraded
+note, and a step that takes its letters is refused, as it is when the frame is no rectangle along
+the text.
 A text with no stored placement, or one laid out along a curve, is left out of its sketch
 with a degraded note, and the rest of the sketch maps. For fonts whose capital height is not
 known, the font's nominal height is used with a degraded note, and a step that takes those
