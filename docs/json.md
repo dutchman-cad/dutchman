@@ -377,6 +377,8 @@ geometry of that component.
 plane, axis, or point of another component where the step states it or where the components are
 now, and says why that isn't certain to be its place. The step doesn't stop for this, but it can
 for another reason: a revolve that ends at a plane isn't supported yet.
+Both of these begin with the name of the component they are about, or of the design for its own
+bodies.
 `history/body-shown` (Degraded, subject `history`) names the bodies of a finished assembly that are
 the original ones at their place and are shown, though the original hides them.
 `history/body-hidden` says the same of bodies that are hidden, though the original shows them.
@@ -400,6 +402,9 @@ The end or center of a line or curve doesn't count, because its line or curve st
 that are kept as the lines and splines of their letters, so their words and font are not
 editable. This adds no report fields or schema
 version. See [the port audit](cadir-v11.md).
+
+`solidcraft/large-design` (Degraded, subject `design file`) says the design was written in full, but
+is larger than the 256 MB SolidCraft opens unless its limit is raised, and how to raise it.
 
 OpenSCAD scripts add the format identifier `openscad` and extension `scad` to the existing
 format fields and listings. Their losses are at stage `map` with subject `openscad` (or `includes`
