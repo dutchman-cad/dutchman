@@ -30,6 +30,9 @@ use sides::{sides, Side};
 /// How much farther, in millimeters, another shell must reach before a shell is a cavity.
 const FARTHER_MM: f64 = 1e-3;
 
+/// A shell that is thinner than this, in millimeters, along some axis encloses next to nothing.
+const THIN_MM: f64 = 1e-3;
+
 /// A box, by its lowest and highest coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Span {
@@ -63,6 +66,13 @@ impl Span {
         for (high, next) in self.high.iter_mut().zip(other.high) {
             *high = high.max(next);
         }
+    }
+
+    fn is_thin(&self) -> bool {
+        self.low
+            .iter()
+            .zip(self.high)
+            .any(|(low, high)| high - low < THIN_MM)
     }
 
     /// Whether this box reaches farther than `other` in some direction.
@@ -122,7 +132,7 @@ pub(super) fn first(ir: &CadIr) -> Option<CadIr> {
         .flat_map(|(_, shells)| shells)
         .cloned()
         .collect();
-    let sides = sides(ir, &shells);
+    let sides = sides_or_thin(ir, &shells, &extents(&ir.geometry, shells.iter()));
     moved.retain(|(_, shells)| {
         shells.split_first().is_some_and(|(exterior, cavities)| {
             sides.get(exterior) != Some(&Side::Cavity)
@@ -139,6 +149,23 @@ pub(super) fn first(ir: &CadIr) -> Option<CadIr> {
         ir.geometry.regions.get_mut(at)?.set_shells(shells);
     }
     Some(ir)
+}
+
+/// The sides of `shells`, where one whose side can't be measured counts as a speck when its box
+/// is thin: two parts joined with a gap far below a micrometer leave such a shell, and its edges
+/// can miss its own faces by more than it is thick.
+fn sides_or_thin(
+    ir: &CadIr,
+    shells: &[ShellId],
+    extents: &HashMap<&ShellId, Extent>,
+) -> HashMap<ShellId, Side> {
+    let mut sides = sides(ir, shells);
+    for (shell, extent) in extents {
+        if extent.whole().is_some_and(|span| span.is_thin()) {
+            sides.entry((*shell).clone()).or_insert(Side::Speck);
+        }
+    }
+    sides
 }
 
 /// Whether the shells in their written order describe hollows inside one solid.
@@ -174,7 +201,7 @@ pub(super) fn inside(ir: &CadIr) -> HashMap<BodyId, Inside> {
         return HashMap::new();
     }
     let extents = extents(geometry, shells.iter());
-    let sides = sides(ir, &shells);
+    let sides = sides_or_thin(ir, &shells, &extents);
     let mut answers = HashMap::new();
     for region in regions {
         let shells: Vec<_> = region.stated_shells().collect();

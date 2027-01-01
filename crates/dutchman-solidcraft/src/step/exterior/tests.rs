@@ -142,6 +142,74 @@ fn the_cavities_keep_their_order_behind_the_exterior() {
     }
 }
 
+/// The shell of a hollow cube from 2 to 3, pressed to `height` along z, with one face turned over
+/// so that its volume can't be told.
+fn pressed(height: f64) -> Value {
+    fn press(value: &mut Value, height: f64) {
+        match value {
+            Value::Object(fields) => {
+                for (key, child) in fields {
+                    if key == "origin" || key == "position" {
+                        let z = child["z"].as_f64().unwrap();
+                        child["z"] = json!((z - 2.0) * height + 2.0);
+                    } else {
+                        press(child, height);
+                    }
+                }
+            }
+            Value::Array(rows) => rows.iter_mut().for_each(|row| press(row, height)),
+            _ => {}
+        }
+    }
+    let mut rows = cube("pressed", 2.0, 1.0, true);
+    press(&mut rows, height);
+    let upright: Vec<Value> = rows["curves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["geometry"]["value"]["direction"]["z"].as_f64() != Some(0.0))
+        .map(|row| row["id"].clone())
+        .collect();
+    assert_eq!(upright.len(), 4);
+    for edge in rows["edges"].as_array_mut().unwrap() {
+        if upright.contains(&edge["carrier"]["curve"]) {
+            for end in edge["carrier"]["param_range"].as_array_mut().unwrap() {
+                *end = json!(end.as_f64().unwrap() * height);
+            }
+        }
+    }
+    let sense = &mut rows["faces"][0]["sense"];
+    *sense = json!(if *sense == "forward" {
+        "reversed"
+    } else {
+        "forward"
+    });
+    rows
+}
+
+#[test]
+fn a_gap_too_thin_to_measure_goes_behind_the_exterior() {
+    let outer = || cube("outer", 0.0, 20.0, false);
+    let unmeasured = |ir: &CadIr| {
+        let shells: Vec<_> = ir.geometry.regions[0].stated_shells().cloned().collect();
+        let gap = shells
+            .iter()
+            .find(|shell| shell.as_str().contains(":pressed:"))
+            .unwrap();
+        !sides(ir, &shells).contains_key(gap)
+    };
+    let thin = solid_of([pressed(5e-5), outer()]);
+    assert!(unmeasured(&thin));
+    let ordered = first(&thin).unwrap();
+    assert_eq!(order(&ordered), ["outer", "pressed"]);
+    assert_eq!(answer(&ordered), Inside::Yes);
+    // A hollow that isn't thin stays where it was stored, and is reported.
+    let thick = solid_of([pressed(0.5), outer()]);
+    assert!(unmeasured(&thick));
+    assert!(first(&thick).is_none());
+    assert_eq!(answer(&thick), Inside::No);
+}
+
 #[test]
 fn shells_that_do_not_enclose_each_other_keep_their_order() {
     // Beside each other, and one exactly on the other.
