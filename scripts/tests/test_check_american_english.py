@@ -127,6 +127,13 @@ class AmericanEnglishCheck(unittest.TestCase):
     def test_every_allowlist_line_has_a_reason(self):
         self.assertTrue(check.allowed())
 
+    def test_a_file_that_is_skipped_has_no_hit(self):
+        for stem in check.STEMS + check.WORDS:
+            word = stem.partition("(")[0]
+            for text in (word, word.upper(), f"a_{word}_b", f"un{word}ed"):
+                self.assertTrue(check.may_have_hits(text), text)
+        self.assertFalse(check.may_have_hits("color center behavior recognized license gray canceled"))
+
     def test_the_repository_is_clean(self):
         used = set()
         self.assertEqual(check.violations(check.hits(), check.allowed(), used), [])
