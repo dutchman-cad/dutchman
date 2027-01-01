@@ -11362,3 +11362,72 @@ fn about_screenshots() {
     }
     std::fs::write(dir.join(format!("about-{language}.md")), index).unwrap();
 }
+
+/// The main screen in German, with nothing added and with one design. It runs itself again with
+/// the app's language set, as the other German pictures do.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn german_main_screen_screenshots() {
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::fs::canonicalize(dir).unwrap();
+    if std::env::var_os("DUTCHMAN_MAIN_SHOT_CHILD").is_none() {
+        let screenshot_state = screenshot_state::State::new();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "ui::german_main_screen_screenshots"])
+            .env("DUTCHMAN_MAIN_SHOT_CHILD", "1")
+            .env("DUTCHMAN_LANGUAGE", "de")
+            .env("DUTCHMAN_GUI_SCREENSHOTS", &dir)
+            .envs(screenshot_state.env())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let demo = screenshot_state::demo();
+    let design = demo.join("cube.f3d");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &design).unwrap();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_eframe(|cc| test_app(cc));
+    harness.ctx.set_theme(ThemePreference::Light);
+    harness.state_mut().preview_solidcraft(Some("0.66.0"));
+    harness.run_steps(8);
+    let mut index = String::new();
+    for label in [
+        "Dateien hinzufügen…",
+        "Link hinzufügen",
+        "Konvertieren",
+        "Einstellungen",
+    ] {
+        assert!(
+            harness.query_all_by_label(label).next().is_some(),
+            "{label} is not on the main screen"
+        );
+    }
+    shot(
+        &mut harness,
+        &dir,
+        &mut index,
+        "main-empty-de",
+        "day",
+        "The main screen in German with nothing added.",
+    );
+    harness.state_mut().add_inputs([design]);
+    harness.run_steps(8);
+    assert_eq!(harness.state().inputs_for_test().len(), 1);
+    assert!(harness
+        .query_all_by_label_contains("cube.f3d")
+        .next()
+        .is_some());
+    shot(
+        &mut harness,
+        &dir,
+        &mut index,
+        "main-one-design-de",
+        "day",
+        "The main screen in German with one design added.",
+    );
+    std::fs::write(dir.join("main-de.md"), index).unwrap();
+}
