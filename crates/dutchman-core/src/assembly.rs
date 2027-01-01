@@ -10340,7 +10340,7 @@ mod tests {
                     states[1]["content"]["base"] =
                         json!({"kind":"evaluation","value":"synthetic:consumed:evaluation#missing"})
                 }
-                _ => unreachable!(),
+                other => assert_eq!(other, "", "unknown case"),
             }
             // Unread evaluation references are deliberately not validated before the resolver.
             let ir = if problem == "unread base" {

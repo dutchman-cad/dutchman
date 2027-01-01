@@ -49,8 +49,8 @@ pub fn wire() -> Value {
         "name":name,"definition":{"operation":operation}})
     };
     let import = |body| {
-        json!({"kind":"import","value":{"bodies":[body],
-        "native_options":{},"source_settings":{}}})
+        json!({"kind":"stored","value":{"bodies":[body],"tessellations":[],
+        "origin":{"kind":"imported"},"native_options":{},"source_settings":{}}})
     };
     let pick = |body| {
         json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
