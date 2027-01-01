@@ -953,6 +953,7 @@ shown by their help; shared conversion options also apply to `doctor` and
 | `--models-dir` | Folder containing circuit board 3D models. |
 | `--output` | Output path (an alternative to the positional output). |
 | `--page` | Select one TechDraw page by object name (requires --to dxf). |
+| `--plain-dimensions` | Write dimensions as plain lines and text, for simple viewers and machine software that don't show dimensions (requires --to dxf). |
 | `--public-test` | Allow this report to be used in a public test case. |
 | `--report-id` | Reuse the anonymous file id from the diagnostic log or report key. |
 | `--send-summary` | Send only the anonymous summary after reviewing it; also requires --yes. |

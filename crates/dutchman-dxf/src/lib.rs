@@ -41,6 +41,16 @@ const DEFAULT_TEXT: f64 = 2.5;
 /// The most characters of one annotation.
 const MAX_TEXT: usize = 1_000_000;
 
+/// How a page's dimensions are written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dimensions {
+    /// As DXF dimensions, which a CAD program can edit.
+    #[default]
+    Real,
+    /// As the lines and text they are drawn with, for a program that does not show dimensions.
+    Plain,
+}
+
 /// A drawing record still to be written, as its lister places it.
 #[derive(Clone, Copy)]
 struct Listed<'a> {
@@ -85,12 +95,14 @@ pub fn safe_name(name: &str) -> String {
 pub fn pages(
     model: &Model,
     selected: Option<&str>,
+    dimensions: Dimensions,
     report: &mut Report,
 ) -> Result<Vec<Page>, Error> {
     pages_from_records(
         &model.ir.model.drawings,
         &model.ir.model.pmi,
         selected,
+        dimensions,
         report,
     )
 }
@@ -99,6 +111,7 @@ fn pages_from_records(
     drawings: &[Drawing],
     pmi: &[PmiAnnotation],
     selected: Option<&str>,
+    style: Dimensions,
     report: &mut Report,
 ) -> Result<Vec<Page>, Error> {
     if drawings.len() > 100_000
@@ -560,6 +573,10 @@ fn pages_from_records(
                         let drawn = draw_dimension(display, kind, &spot, text_at, |layout| {
                             dimensions::drawn(layout, &label, value, height)
                         });
+                        let drawn = match style {
+                            Dimensions::Real => drawn,
+                            Dimensions::Plain => drawn.map(Drawn::plain),
+                        };
                         if presentation.text.is_some()
                             && semantic.is_some_and(|dimension| {
                                 matches!(
@@ -586,7 +603,11 @@ fn pages_from_records(
                                     .into_iter()
                                     .map(|entity| ("DIMENSIONS".to_owned(), entity)),
                             );
-                            notes.push(Severity::Degraded, subject, "written as loose lines, arrows, and text, because a DXF dimension cannot hold its text of more than 250 characters; the source's line spacing, arrow style, and font family, and its link to the model's edges, are not carried");
+                            notes.push(Severity::Degraded, subject, if style == Dimensions::Plain {
+                                "written as plain lines and text, as asked; no program can edit it as a dimension, and the source's line spacing, arrow style, and font family are not carried"
+                            } else {
+                                "written as loose lines, arrows, and text, because a DXF dimension cannot hold its text of more than 250 characters; the source's line spacing, arrow style, and font family, and its link to the model's edges, are not carried"
+                            });
                         } else if let Some(Drawn::Dimension(entity)) = drawn {
                             lined_dimensions += 1;
                             document.entities.push(("DIMENSIONS".into(), entity));
@@ -596,16 +617,28 @@ fn pages_from_records(
                             if text.len() > MAX_TEXT {
                                 return Err(too_long());
                             }
-                            document.entities.push((
-                                "DIMENSIONS".into(),
-                                Entity::Paragraph {
-                                    position: text_at,
-                                    height,
-                                    rotation: 0.0,
-                                    attachment: 5,
-                                    text,
-                                },
-                            ));
+                            let plain = match style {
+                                Dimensions::Real => Vec::new(),
+                                Dimensions::Plain => label.drawn(text_at, height),
+                            };
+                            if !plain.is_empty() && plain.iter().all(Entity::fits) {
+                                document.entities.extend(
+                                    plain
+                                        .into_iter()
+                                        .map(|line| ("DIMENSIONS".to_owned(), line)),
+                                );
+                            } else {
+                                document.entities.push((
+                                    "DIMENSIONS".into(),
+                                    Entity::Paragraph {
+                                        position: text_at,
+                                        height,
+                                        rotation: 0.0,
+                                        attachment: 5,
+                                        text,
+                                    },
+                                ));
+                            }
                             if let Some(frame) = label.frame(text_at, height) {
                                 document.entities.push(("DIMENSIONS".into(), frame));
                             }
@@ -871,8 +904,32 @@ fn too_long() -> Error {
 enum Drawn {
     /// A DIMENSION, whose block holds its lines, arrows, and text.
     Dimension(Entity),
-    /// The same lines, arrows, and text by themselves, where the file cannot hold a DIMENSION.
+    /// The same lines, arrows, and text by themselves, where the file cannot hold a DIMENSION or
+    /// plain lines are asked for.
     Lines(Vec<Entity>),
+}
+
+impl Drawn {
+    /// The drawing as lines and text alone: an arrow is its outline, because not every simple
+    /// program shows a filled triangle.
+    fn plain(self) -> Self {
+        let drawing = match self {
+            Self::Dimension(Entity::Dimension(dimension)) => dimension.drawing,
+            Self::Dimension(entity) => vec![entity],
+            Self::Lines(lines) => lines,
+        };
+        Self::Lines(
+            drawing
+                .into_iter()
+                .flat_map(|entity| match entity {
+                    Entity::Solid { corners: [a, b, c] } => [(a, b), (b, c), (c, a)]
+                        .map(|(start, end)| Entity::Line { start, end })
+                        .to_vec(),
+                    other => vec![other],
+                })
+                .collect(),
+        )
+    }
 }
 
 /// What `draw` makes of the display's reference points once they are on the page, when the file
@@ -1035,7 +1092,11 @@ mod tests {
     }
 
     fn pages_of(model: &Model) -> Vec<Page> {
-        pages(model, None, &mut Report::default()).unwrap()
+        pages(model, None, Dimensions::Real, &mut Report::default()).unwrap()
+    }
+
+    fn plain_pages_of(model: &Model) -> Vec<Page> {
+        pages(model, None, Dimensions::Plain, &mut Report::default()).unwrap()
     }
 
     fn text_of(page: &Page) -> &str {
@@ -1371,6 +1432,39 @@ mod tests {
             (12.0, Some("12"))
         );
         assert_eq!(dimension.text(8), Some("DIMENSIONS"));
+
+        // As plain lines it reaches the same points and shows the same number.
+        let pages = plain_pages_of(&model);
+        let (plain, blocks) = check::check(&pages[0].bytes);
+        assert!(plain
+            .iter()
+            .all(|e| !matches!(e.kind.as_str(), "DIMENSION" | "SOLID")));
+        assert!(blocks.keys().all(|name| !name.starts_with("*D")));
+        let drawn: Vec<_> = plain
+            .iter()
+            .filter(|e| e.text(8) == Some("DIMENSIONS"))
+            .collect();
+        let from = |x: f64, y: f64| {
+            drawn.iter().any(|e| {
+                // An extension line starts a small gap away from its point.
+                e.kind == "LINE"
+                    && e.point(10)[0] == x
+                    && (e.point(10)[1] - y).abs() <= dimensions::GAP + 1e-9
+                    && e.point(11)[0] == x
+            })
+        };
+        assert!(from(20.0, 30.0) && from(44.0, 46.0), "{drawn:?}");
+        let texts: Vec<_> = drawn
+            .iter()
+            .filter(|e| e.kind == "TEXT")
+            .filter_map(|e| e.text(1))
+            .collect();
+        assert_eq!(texts, ["12"]);
+        assert!(says(
+            &pages[0],
+            "Dimension",
+            "plain lines and text, as asked"
+        ));
     }
 
     /// The front view turned a quarter, at twice its size.

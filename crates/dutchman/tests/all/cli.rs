@@ -3518,6 +3518,28 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
     assert!(pairs.contains(&("10", "120")));
     assert!(text.contains("Synthetic box"));
     assert!(!text.contains("%.2w"));
+    let plain = folder.path().join("plain.dxf");
+    let result = dutchman(&[
+        "convert",
+        input.to_str().unwrap(),
+        "--to",
+        "dxf",
+        "--page",
+        "Page",
+        "--plain-dimensions",
+        "-o",
+        plain.to_str().unwrap(),
+    ]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let plain = std::fs::read_to_string(&plain).unwrap();
+    assert!(text.contains("DIMENSION\n") && !plain.contains("DIMENSION\n"));
+    let refused = dutchman(&["convert", input.to_str().unwrap(), "--plain-dimensions"]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("requires --to dxf"));
     let retry = dutchman(&["convert", input.to_str().unwrap(), "--to", "dxf", "--json"]);
     assert!(retry.status.success());
     assert_eq!(std::fs::read_to_string(&output).unwrap(), text);
@@ -3549,7 +3571,13 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
         })
         .unwrap();
     model.ir.model.pmi[note].visible = Some(false);
-    let pages = dutchman_dxf::pages(&model, None, &mut dutchman_core::Report::default()).unwrap();
+    let pages = dutchman_dxf::pages(
+        &model,
+        None,
+        dutchman_dxf::Dimensions::Real,
+        &mut dutchman_core::Report::default(),
+    )
+    .unwrap();
     assert_eq!(pages[0].entities_per_layer["ANNOTATIONS"], 0);
     assert!(pages[0]
         .report
@@ -3563,7 +3591,13 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
         panic!("a note is a presentation")
     };
     presentation.text = Some("first\n\nthird".into());
-    let pages = dutchman_dxf::pages(&model, None, &mut dutchman_core::Report::default()).unwrap();
+    let pages = dutchman_dxf::pages(
+        &model,
+        None,
+        dutchman_dxf::Dimensions::Real,
+        &mut dutchman_core::Report::default(),
+    )
+    .unwrap();
     assert_eq!(pages[0].entities_per_layer["ANNOTATIONS"], 1);
     let text = String::from_utf8(pages[0].bytes.clone()).unwrap();
     assert!(text.contains("1\nfirst\\P\\Pthird\n"));
@@ -3681,8 +3715,13 @@ fn neutral_techdraw_fixtures_keep_templates_dimensions_and_units() {
             .join(format!("../dutchman-core/tests/fixtures/{fixture}.FCStd"));
         let model =
             dutchman_core::read_drawings(&input, &mut dutchman_core::Report::default()).unwrap();
-        let pages =
-            dutchman_dxf::pages(&model, None, &mut dutchman_core::Report::default()).unwrap();
+        let pages = dutchman_dxf::pages(
+            &model,
+            None,
+            dutchman_dxf::Dimensions::Real,
+            &mut dutchman_core::Report::default(),
+        )
+        .unwrap();
         assert_eq!(
             pages.len(),
             if value.is_none() { 2 } else { 1 },
@@ -3790,7 +3829,13 @@ fn neutral_view_curves_keep_placement_visibility_and_source_layers() {
         }
         stated.curves.push(serde_json::from_value(wire).unwrap());
     }
-    let pages = dutchman_dxf::pages(&model, None, &mut dutchman_core::Report::default()).unwrap();
+    let pages = dutchman_dxf::pages(
+        &model,
+        None,
+        dutchman_dxf::Dimensions::Real,
+        &mut dutchman_core::Report::default(),
+    )
+    .unwrap();
     let page = &pages[0];
     assert_eq!(page.entities_per_layer["VIEW_0_Front_COSMETIC_HIDDEN"], 1);
     assert_eq!(page.entities_per_layer["VIEW_0_Front_CENTER"], 1);

@@ -107,7 +107,7 @@ impl Label {
     }
 
     /// The text as single lines around `center`, which every reader of DXF shows.
-    fn drawn(&self, center: [f64; 2], height: f64) -> Vec<Entity> {
+    pub(crate) fn drawn(&self, center: [f64; 2], height: f64) -> Vec<Entity> {
         let text = self.plain();
         let [x, y] = center;
         let count = lines(&text).count() as f64;

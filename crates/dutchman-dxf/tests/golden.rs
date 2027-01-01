@@ -118,7 +118,13 @@ fn assert_pages(fixture: &str, expected: &[(&str, Vec<&str>)]) {
     let input = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../dutchman-core/tests/fixtures/{fixture}.FCStd"));
     let model = dutchman_core::read_drawings(&input, &mut Report::default()).unwrap();
-    let pages = dutchman_dxf::pages(&model, None, &mut Report::default()).unwrap();
+    let pages = dutchman_dxf::pages(
+        &model,
+        None,
+        dutchman_dxf::Dimensions::Real,
+        &mut Report::default(),
+    )
+    .unwrap();
     assert_eq!(pages.len(), expected.len(), "{fixture}");
     for (page, (name, expected)) in pages.iter().zip(expected) {
         assert_eq!(page.name, *name, "{fixture}");
@@ -200,4 +206,71 @@ fn the_same_page_with_a_longer_box_a_wider_circle_and_a_triangle() {
         "MTEXT DIMENSIONS 205,380 h2.5 at5 90\\U+00B0",
     ]);
     assert_pages("cadmpeg-techdraw-variants", &[("Page", lines)]);
+}
+
+/// Both outputs of a page say the same: the numbers stand at the same places, and everything but
+/// the dimensions is the same.
+#[test]
+fn plain_dimensions_show_the_same_numbers_at_the_same_places() {
+    for fixture in [
+        "techdraw",
+        "cadmpeg-techdraw-views",
+        "cadmpeg-techdraw-dimensions",
+        "cadmpeg-techdraw-variants",
+    ] {
+        let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../dutchman-core/tests/fixtures/{fixture}.FCStd"));
+        let model = dutchman_core::read_drawings(&input, &mut Report::default()).unwrap();
+        let page = |dimensions| {
+            let pages =
+                dutchman_dxf::pages(&model, None, dimensions, &mut Report::default()).unwrap();
+            check::check(&pages[0].bytes)
+        };
+        let on_dimensions = |entity: &&check::Record| layer(entity) == "DIMENSIONS";
+        let texts = |entities: &[check::Record]| {
+            let mut texts: Vec<_> = entities
+                .iter()
+                .filter(|entity| entity.kind == "TEXT")
+                .map(outline)
+                .collect();
+            texts.sort();
+            texts
+        };
+        let others = |entities: &[check::Record]| {
+            let mut others: Vec<_> = entities
+                .iter()
+                .filter(|entity| !on_dimensions(entity))
+                .map(outline)
+                .collect();
+            others.sort();
+            others
+        };
+        let (real, blocks) = page(dutchman_dxf::Dimensions::Real);
+        let (plain, none) = page(dutchman_dxf::Dimensions::Plain);
+        assert_eq!(others(&real), others(&plain), "{fixture}");
+        assert!(none.keys().all(|name| !name.starts_with("*D")), "{fixture}");
+        let plain: Vec<_> = plain.into_iter().filter(|e| on_dimensions(&e)).collect();
+        assert!(
+            plain
+                .iter()
+                .all(|e| ["LINE", "TEXT"].contains(&e.kind.as_str())),
+            "{fixture}"
+        );
+        // An angle has no lines, so it is a text by itself in both.
+        let angles = real
+            .iter()
+            .filter(|e| on_dimensions(e) && e.kind == "MTEXT");
+        let drawn: Vec<_> = blocks
+            .into_iter()
+            .filter(|(name, _)| name.starts_with("*D"))
+            .flat_map(|(_, entities)| entities)
+            .collect();
+        let (shown, found) = (texts(&drawn), texts(&plain));
+        assert_eq!(found.len(), shown.len() + angles.count(), "{fixture}");
+        assert!(!shown.is_empty(), "{fixture}");
+        assert!(
+            shown.iter().all(|text| found.contains(text)),
+            "{fixture}: {shown:?} {found:?}"
+        );
+    }
 }
