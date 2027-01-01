@@ -9872,7 +9872,7 @@ fn files_given_at_the_start_are_added_once() {
             app
         });
     h.run_steps(8);
-    assert_eq!(h.state().inputs_for_test(), [design.clone()]);
+    assert_eq!(h.state().inputs_for_test(), std::slice::from_ref(&design));
     let (sent, inbox) = std::sync::mpsc::channel();
     h.state_mut().set_design_inbox(inbox);
     let second = work.path().join("second.f3d");
