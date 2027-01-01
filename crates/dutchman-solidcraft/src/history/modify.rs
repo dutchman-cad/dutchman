@@ -2171,13 +2171,14 @@ fn line_plane(
 
 /// The plane of a splitting tool given as one sketch line, extended past its ends. The line is
 /// where the finished design has it, which need not be where it was when it split the body: only
-/// the shapes stored before and after the split show that this plane is the one that cut.
+/// the shapes stored before and after the split show that this plane is the one that cut. They
+/// also give the two pieces, as [`stored_halves`] does.
 fn stored_line_plane(
     source: &Value,
     selection: &Value,
     tool: &Value,
     ctx: &Context,
-) -> Result<([f64; 3], [f64; 3]), String> {
+) -> Result<([f64; 3], [f64; 3], [String; 2]), String> {
     if !crate::VersionGate::StoredResultSplit.supported(ctx.target_version) {
         return Err(format!(
             "splitting a body by a sketch line needs SolidCraft 0.69 or newer (target {})",
@@ -2204,10 +2205,10 @@ fn stored_line_plane(
                 .iter()
                 .all(|piece| has_face_on(piece, origin, normal))
         });
-    if !cut || stored_halves(source, selection, origin, normal, ctx).is_none() {
-        return Err("the shapes stored before and after it do not show two pieces that meet at its sketch line, so where it cuts is not certain; this is not supported yet, and the final shape is kept".to_owned());
-    }
-    Ok((origin, normal))
+    let halves = stored_halves(source, selection, origin, normal, ctx)
+        .filter(|_| cut)
+        .ok_or("the shapes stored before and after it do not show two pieces that meet at its sketch line, so where it cuts is not certain; this is not supported yet, and the final shape is kept")?;
+    Ok((origin, normal, halves))
 }
 
 /// Whether a stored piece has a flat face on the plane.
@@ -2627,14 +2628,17 @@ fn split_body(
     let tool = definition.get("tool").unwrap_or(&Value::Null);
     // The source states this only for a face tool whose "Extend Splitting Tool" is on.
     let extend = definition.get("extend").and_then(Value::as_bool) == Some(true);
+    let mut halves = halved.map(|body| body.halves);
     let (origin, normal) = match tool.get("kind").and_then(Value::as_str) {
         Some("plane") => plane_tool(tool, ctx, "splitting plane")?,
-        Some("sketch_line") => stored_line_plane(
-            source,
-            selection,
-            tool.get("value").unwrap_or(&Value::Null),
-            ctx,
-        )?,
+        Some("sketch_line") => {
+            let line = tool.get("value").unwrap_or(&Value::Null);
+            let (origin, normal, stored) = stored_line_plane(source, selection, line, ctx)?;
+            // A later step can move or take away a piece, so the finished design need not show
+            // which side kept the split body.
+            halves = Some(stored);
+            (origin, normal)
+        }
         Some("faces") => face_tool(
             source,
             tool.get("value").unwrap_or(&Value::Null),
@@ -2669,7 +2673,6 @@ fn split_body(
         }
         _ => return Err("its split kept pieces are not supported yet".into()),
     };
-    let halves = halved.map(|body| body.halves);
     let mut outputs: Vec<String> = match &halves {
         Some(halves) => halves.to_vec(),
         None => source
@@ -3060,14 +3063,27 @@ mod tests {
         kind: &'static str,
         version: crate::SolidCraftVersion,
     ) -> Result<Value, String> {
+        let finished = json!({"bodies": [{"id": "synthetic:cube:body#0", "name": null}]});
+        split_by_line_of(source, kind, version, finished, json!([])).map(|(out, _)| out)
+    }
+
+    /// [`split_by_line`] in a design that ends as `finished`, with the split's `outputs`. Also
+    /// gives the name of each body after the split, by its id.
+    fn split_by_line_of(
+        source: &dutchman_core::Model,
+        kind: &'static str,
+        version: crate::SolidCraftVersion,
+        finished: Value,
+        outputs: Value,
+    ) -> Result<(Value, std::collections::BTreeMap<String, String>), String> {
         use super::super::sketch::{Curve, Mapped, Shape};
         let split_id = "test:design:feature#2";
         let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
         let input = states.input_topology(split_id).unwrap();
         let targets = json!({"kind": "historical", "value": {
             "state": input["id"], "bodies": ["synthetic:cube:body#0"]}});
-        let model = json!({"bodies": [{"id": "synthetic:cube:body#0", "name": null}],
-            "feature_input_topologies": [input]});
+        let mut model = finished;
+        model["feature_input_topologies"] = json!([input]);
         let mut ctx = Context::testing(&model);
         ctx.set_source(source);
         ctx.target_version = version;
@@ -3097,8 +3113,95 @@ mod tests {
         );
         let definition = json!({"pieces": "all", "targets": targets,
             "tool": {"kind": "sketch_line", "value": {"sketch": "sketch", "line": "line"}}});
-        let row = json!({"id": split_id, "name": "Split", "outputs": []});
-        split(&row, &definition, &mut ctx)
+        let row = json!({"id": split_id, "name": "Split", "outputs": outputs});
+        let out = split(&row, &definition, &mut ctx)?;
+        let made = ctx.generated_bodies.iter();
+        let names = made
+            .map(|((_, id), name)| (id.clone(), name.clone()))
+            .chain(ctx.named_bodies.iter().cloned())
+            .collect();
+        Ok((out, names))
+    }
+
+    /// `source` with a saved edge in the state after its split. The reader keeps an edge that a
+    /// pick was saved with as a wire body of its own.
+    fn with_saved_edge(mut source: dutchman_core::Model) -> dutchman_core::Model {
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        wire["design"]["evaluations"][1]["content"]["delta"]["records"]["bodies"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "synthetic:saved:body#edge", "kind": "wire"}));
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        source
+    }
+
+    #[test]
+    fn a_sketch_line_split_keeps_the_name_on_the_split_body_whatever_happens_to_it_later() {
+        let (cube, other) = ("synthetic:cube:body#0", "synthetic:piece0:body#0");
+        // The finished design, each body with two corners at these X.
+        let finished = |bodies: &[(&str, &str, [f64; 2])]| {
+            let mut model = json!({"bodies": [], "regions": [], "faces": [],
+                "vertices": [], "points": []});
+            let mut add = |arena: &str, row: Value| model[arena].as_array_mut().unwrap().push(row);
+            for (id, name, ends) in bodies {
+                let vertex = |n: usize| format!("{id}-v{n}");
+                add(
+                    "bodies",
+                    json!({"id": id, "name": name, "regions": [vertex(0), vertex(1)]}),
+                );
+                for (n, x) in ends.iter().enumerate() {
+                    let point = format!("{id}-p{n}");
+                    add("vertices", json!({"id": vertex(n), "point": point}));
+                    add(
+                        "points",
+                        json!({"id": point, "position": {"x": x, "y": 0.0, "z": 0.0}}),
+                    );
+                }
+            }
+            model
+        };
+        // The line's own normal points to -X.
+        for (kept, gone, facing) in [(0.0, -10.0, 1.0), (-10.0, 0.0, -1.0)] {
+            let source = stored_split(kept, &[gone]);
+            let lid = (other, "Lid", [gone, gone + 10.0]);
+            for bodies in [
+                // As the split left it, moved to the other piece's side, and taken away.
+                vec![(cube, "Block", [kept, kept + 10.0]), lid],
+                vec![(cube, "Block", [gone, gone + 10.0]), lid],
+                vec![lid],
+            ] {
+                let newest = crate::SolidCraftVersion::V0_69_0;
+                let model = finished(&bodies);
+                let (out, names) =
+                    split_by_line_of(&source, "line", newest, model, json!([other])).unwrap();
+                assert_eq!(out["body"], "Block");
+                assert_eq!(out["body_names"], json!(["Lid"]), "{bodies:?}");
+                let axis = |key: &str| {
+                    let v = out["plane"]["plane"][key].as_array().unwrap();
+                    [0, 1, 2].map(|i| v[i].as_f64().unwrap())
+                };
+                let normal = cross(axis("x_dir"), axis("y_dir"));
+                assert!((normal[0] - facing).abs() < 1e-12, "{bodies:?}: {normal:?}");
+                let expected = [(cube, "Block"), (other, "Lid")];
+                let expected = expected.map(|(id, name)| (id.to_owned(), name.to_owned()));
+                assert_eq!(
+                    names,
+                    std::collections::BTreeMap::from(expected),
+                    "{bodies:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_saved_edge_beside_the_pieces_of_a_plane_split_leaves_them_named() {
+        let (cube, other) = ("synthetic:cube:body#0", "synthetic:piece0:body#0");
+        let source = with_saved_edge(stored_split(-50.0, &[50.0]));
+        for picked in [cube, other] {
+            let (_, removed, unnamed) = remove_after_split(&source, &[cube, other], picked);
+            assert!(!unnamed, "{picked}");
+            assert!(removed.is_ok(), "{picked}: {removed:?}");
+        }
     }
 
     #[test]
@@ -3118,14 +3221,7 @@ mod tests {
     #[test]
     fn a_saved_edge_beside_the_pieces_is_no_piece() {
         let newest = crate::SolidCraftVersion::V0_69_0;
-        let mut source = stored_split(-10.0, &[0.0]);
-        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
-        // The reader keeps an edge that a pick was saved with as a wire body of its own.
-        wire["design"]["evaluations"][1]["content"]["delta"]["records"]["bodies"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"id": "synthetic:saved:body#edge", "kind": "wire"}));
-        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let source = with_saved_edge(stored_split(-10.0, &[0.0]));
         let out = split_by_line(&source, "line", newest).unwrap();
         assert_eq!(out["type"], "split");
     }

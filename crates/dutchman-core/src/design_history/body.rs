@@ -2418,7 +2418,7 @@ fn extended_sketch_line<'a>(
         Some(extend) if extend == &json!({"kind":"extended"}) => {}
         // A line that ends inside the body may cut less than its plane does.
         Some(extend) if extend == &json!({"kind":"off"}) => {
-            return Err("splitting a body by a sketch line with \"Extend Splitting Tool\" off is not supported yet; turn it on in Fusion and convert again. The final shape is kept".into())
+            return Err("splitting a body by a sketch line with \"Extend Splitting Tool\" off is not supported yet, because the line may end inside the body; the final shape is kept".into())
         }
         _ => {
             return Err(
