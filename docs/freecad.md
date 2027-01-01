@@ -375,9 +375,9 @@ dutchman convert part.FCStd --to dxf --plain-dimensions
 ```
 
 Dimensions are written as real DXF dimensions, which a CAD program can edit. Some simple viewers
-and machine software don't show them, although each one also carries its picture. If the dimensions
-are missing where you open the file, convert again with `--plain-dimensions`: it writes them as
-plain lines and text in the same places.
+and machine software skip real dimensions, and then the drawing shows none of them. For such a
+program, convert with `--plain-dimensions`: it writes every dimension as plain lines and text in
+the same place.
 
 One ASCII DXF R2000 (`AC1015`) is written per page with `$INSUNITS=4` (mm) and
 metric measurement. Names are `part-<object name>.dxf`, in source page order;

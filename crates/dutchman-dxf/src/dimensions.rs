@@ -619,7 +619,7 @@ mod tests {
             ));
             let label = label(None, Some(&angle), None).unwrap();
             assert_eq!(label.main, "90°");
-            assert_eq!(label.coded(), "90\\U+00B0 {\\H0.7x;\\S+1^ -0.5;}");
+            assert_eq!(label.coded(), "90%%d {\\H0.7x;\\S+1^ -0.5;}");
         }
     }
 
@@ -644,7 +644,7 @@ mod tests {
         ));
         assert_eq!(
             label(None, Some(&diameter), None).unwrap().coded(),
-            "%%c30 \\U+00B10.1"
+            "%%c30 %%p0.1"
         );
         assert_eq!(
             label(Some("TYP"), Some(&diameter), None),

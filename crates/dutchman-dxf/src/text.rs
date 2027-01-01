@@ -11,13 +11,16 @@ const CHARACTER_WIDTH: f64 = 0.8;
 /// From one line of a text to the next, as a share of its height.
 pub(crate) const LINE_SPACING: f64 = 5.0 / 3.0;
 
-/// One line of text in ASCII. The diameter sign has its own control code; any other character
-/// outside printable ASCII, and any that DXF reads as a control code, is written by its number.
+/// One line of text in ASCII. The diameter, degree, and plus-minus signs have their own control
+/// codes, which more programs read than a character's number. Any other character outside printable
+/// ASCII, and any that DXF reads as a control code, is written by its number.
 pub(crate) fn escaped(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
         match c {
             '\u{2300}' => out.push_str("%%c"),
+            '°' => out.push_str("%%d"),
+            '±' => out.push_str("%%p"),
             '\t' => out.push(' '),
             c if c.is_control() => {}
             ' '..='~' if !matches!(c, '\\' | '%' | '{' | '}' | '^') => out.push(c),
@@ -68,7 +71,9 @@ mod tests {
     #[test]
     fn special_characters_become_control_codes() {
         assert_eq!(escaped("\u{2300}14"), "%%c14");
-        assert_eq!(escaped("90°"), "90\\U+00B0");
+        assert_eq!(escaped("90° ±0.5"), "90%%d %%p0.5");
+        // The same letters typed in a text are no control code.
+        assert_eq!(escaped("%%d"), "\\U+0025\\U+0025d");
         assert_eq!(
             escaped("a\\b{c}^5%"),
             "a\\U+005Cb\\U+007Bc\\U+007D\\U+005E5\\U+0025"

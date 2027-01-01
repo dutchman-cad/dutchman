@@ -188,7 +188,7 @@ fn a_radius_a_diameter_and_an_angle() {
     lines.extend([
         "DIMENSION DIMENSIONS radius 105,148.5 109.0142,154.2346 leader 234.9803 text 245,348.5 value 7 x1 R7",
         "DIMENSION DIMENSIONS diameter 109.0142,154.2346 100.9858,142.7654 leader 234.9803 text 245,348.5 value 14 x1 %%c14",
-        "MTEXT DIMENSIONS 205,380 h2.5 at5 90\\U+00B0",
+        "MTEXT DIMENSIONS 205,380 h2.5 at5 90%%d",
     ]);
     assert_pages("cadmpeg-techdraw-dimensions", &[("Page", lines)]);
 }
@@ -203,7 +203,7 @@ fn the_same_page_with_a_longer_box_a_wider_circle_and_a_triangle() {
         "DIMENSION DIMENSIONS radius 105,148.5 111.3081,157.5116 leader 230.9803 text 245,348.5 value 11 x1 R11",
         "DIMENSION DIMENSIONS diameter 111.3081,157.5116 98.6919,139.4884 leader 230.9803 text 245,348.5 value 22 x1 %%c22",
         "DIMENSION DIMENSIONS aligned 65,138.5 145,138.5 line 145,248.5 text 185,248.5 value 40 x0.5 40",
-        "MTEXT DIMENSIONS 205,380 h2.5 at5 90\\U+00B0",
+        "MTEXT DIMENSIONS 205,380 h2.5 at5 90%%d",
     ]);
     assert_pages("cadmpeg-techdraw-variants", &[("Page", lines)]);
 }
