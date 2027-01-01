@@ -21,11 +21,8 @@ fn differs(why: &str) -> Result<Fit, String> {
     Ok(Fit::Differs(why.to_owned()))
 }
 
-fn neither(why: &str, unplayed: bool) -> Judged {
-    Judged::Neither {
-        why: why.to_owned(),
-        unplayed,
-    }
+fn neither(why: &str) -> Judged {
+    Judged::Neither(why.to_owned())
 }
 
 /// A cut of two halves, each of which ends at a face that the source extends.
@@ -89,16 +86,11 @@ fn ends_that_nothing_proves_stay_and_say_why() {
     let refused = || Err("no replay".to_owned());
     let spent = || Ok(Fit::Exhausted("no time".to_owned()));
     for (plain, on, asks, wanted) in [
-        (
-            differs("plain"),
-            differs("extended"),
-            2,
-            neither(either, false),
-        ),
-        (refused(), differs("extended"), 2, neither(either, true)),
-        (refused(), refused(), 2, neither(&not_replayed, true)),
-        (Ok(Fit::Unknown), matches(), 1, neither(NOT_COMPARED, false)),
-        (spent(), matches(), 1, neither(&out_of_time, false)),
+        (differs("plain"), differs("extended"), 2, neither(either)),
+        (refused(), differs("extended"), 2, neither(either)),
+        (refused(), refused(), 2, neither(&not_replayed)),
+        (Ok(Fit::Unknown), matches(), 1, neither(NOT_COMPARED)),
+        (spent(), matches(), 1, neither(&out_of_time)),
     ] {
         let answer = |extended| {
             if extended {
@@ -112,7 +104,10 @@ fn ends_that_nothing_proves_stay_and_say_why() {
     // SolidCraft can't extend these, so nothing is replayed for them.
     for why in [TAPER, NEWER] {
         let never = |_| -> Result<Fit, String> { panic!("compared") };
-        assert_eq!(judged(json!(why), never), (neither(why, false), 0, 0));
+        assert_eq!(
+            judged(json!(why), never),
+            (Judged::Impossible(why.to_owned()), 0, 0)
+        );
     }
 }
 
@@ -152,12 +147,33 @@ fn every_pass_has_the_same_time_and_gets_the_same_answers() {
         assert_eq!(ask(2, None), differs("plain"));
         assert_eq!(ask(3, None), matches());
     }
-    // What ran out of time is asked again.
+    // So is that the time ran out, and a kept answer uses what the first one took off.
     let (mut other, _) = halves(Value::Null);
     extend(&mut other, &[2], true);
     let spent = || Ok(Fit::Exhausted("no time".to_owned()));
-    assert_eq!(ends.of(&other, 2, |_| spent()), spent());
-    assert_eq!(ends.of(&other, 2, |_| matches()), matches());
+    for _ in 0..2 {
+        ends.start();
+        let answer = ends.of(&other, 2, |left| {
+            left.set(second);
+            spent()
+        });
+        assert_eq!((answer, ends.left.get()), (spent(), second));
+    }
+}
+
+/// The plain and the extended end can both differ only because an earlier step, such as an
+/// extrude of a face on its assumed side, is still wrong.
+#[test]
+fn only_a_match_is_final_while_a_proof_is_pending() {
+    let (differs, _, _) = judged(Value::Null, |_| differs("an earlier step"));
+    assert!(!differs.is_final(true) && differs.is_final(false));
+    let (unplayed, _, _) = judged(Value::Null, |_| Err("no edges yet".to_owned()));
+    assert!(!unplayed.is_final(true));
+    for judged in [Judged::Plain, Judged::Extended] {
+        assert!(judged.is_final(true));
+    }
+    let (never, _, _) = judged(json!(TAPER), |_| matches());
+    assert!(never.is_final(true));
 }
 
 fn row(id: u64) -> FeatureOutcome {
@@ -214,7 +230,14 @@ fn proven(
             ],
             sources: [(1, 0), (2, 1), (3, 2)].into(),
             blends: vec![waits(1), waits(2)],
-            extended_ends: [(3, vec![3])].into(),
+            extended_ends: [(
+                3,
+                Waiting {
+                    ids: vec![3],
+                    added: true,
+                },
+            )]
+            .into(),
             mapped: 3,
             total: 3,
             next_id: 4,

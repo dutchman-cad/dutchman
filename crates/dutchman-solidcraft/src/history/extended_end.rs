@@ -6,17 +6,16 @@
 //! profile, so the plain end is written first and stays wherever the bodies stored right after
 //! the step confirm it. The extended end is taken only when it matches them and the plain one
 //! does not. Without such bodies the plain end stays, and a note says so.
-
 //!
-//! The end is settled as soon as the step is mapped, before anything is named or measured on its
-//! shape. Only where the history can't be replayed yet, because an earlier step waits for a proof
-//! or the step's own face does, is it settled among those proofs. What was measured for later
-//! steps in the meantime, such as their profiles, was measured on the plain end.
+//! A match settles the end as soon as the step is mapped, before anything is named or measured on
+//! its shape. So does the lack of one, unless a proof is still to come: it may change an earlier
+//! step or the side of the step's own face, and with it both results. Then the end is settled
+//! among the proofs, before its own result is compared for anything else. What was measured for
+//! later steps in the meantime, such as their profiles, was measured on the plain end.
 
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
-use dutchman_core::time::Instant;
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
@@ -26,7 +25,8 @@ use super::{infer::Fit, History};
 /// takes it off. Never written.
 pub(super) const EXTENDED_END: &str = "_extended_end";
 
-const CODE: &str = "history/extended-end-not-kept";
+/// The code of the note on an extrude that ends at a face as it is.
+pub const CODE: &str = "history/extended-end-not-kept";
 const KEPT: &str = "In the source this extrude ends at its end face extended past the edges. The converted one ends at the face as it is, which can differ where the profile reaches past the face";
 const NOT_COMPARED: &str = "the bodies stored after this step could not be compared";
 const TAPER: &str = "extending the face of a tapered extrude is not supported yet";
@@ -80,8 +80,23 @@ impl Extended {
     }
 
     /// The ends that [`History::extended_ends`] holds for a later proof.
-    pub(super) fn waiting(ids: Vec<u64>) -> Self {
+    fn waiting(ids: Vec<u64>) -> Self {
         Self { ids, why: None }
+    }
+}
+
+/// The ends of one step that wait for a proof.
+#[derive(Clone, Debug)]
+pub(crate) struct Waiting {
+    pub(super) ids: Vec<u64>,
+    /// Whether the proof was added for them alone. Nothing else may take it for one that the
+    /// step has for itself.
+    pub(super) added: bool,
+}
+
+impl Waiting {
+    pub(super) fn ends(self) -> Extended {
+        Extended::waiting(self.ids)
     }
 }
 
@@ -110,11 +125,17 @@ pub(super) enum Judged {
     /// Only the extended ends match, and the history has them now.
     Extended,
     /// Neither is shown, so the ends stay as they are.
-    Neither {
-        why: String,
-        /// The plain ends could not be replayed.
-        unplayed: bool,
-    },
+    Neither(String),
+    /// SolidCraft can't extend them, whatever the bodies show.
+    Impossible(String),
+}
+
+impl Judged {
+    /// Whether this stands. While a proof is `pending`, the shape before or of the step may still
+    /// change, and another comparison may say otherwise.
+    pub(super) fn is_final(&self, pending: bool) -> bool {
+        !(pending && matches!(self, Self::Neither(_)))
+    }
 }
 
 /// Settles `ends` in `history` by `compare`, which holds the history against the bodies stored
@@ -124,22 +145,17 @@ pub(super) fn judge(
     ends: &Extended,
     mut compare: impl FnMut(&mut History) -> Result<Fit, String>,
 ) -> Judged {
-    let neither = |why: &str, unplayed| Judged::Neither {
-        why: why.to_owned(),
-        unplayed,
-    };
     if let Some(why) = &ends.why {
-        return neither(why, false);
+        return Judged::Impossible(why.clone());
     }
-    let unplayed = match compare(history) {
+    match compare(history) {
         Ok(Fit::Matches(_)) => return Judged::Plain,
         // Nothing to compare with, or no time: the extended end can't be proven either.
-        Ok(Fit::Unknown) => return neither(NOT_COMPARED, false),
-        Ok(Fit::Exhausted(why)) => return neither(&format!("{NOT_COMPARED}: {why}"), false),
-        Ok(Fit::Differs(_)) => false,
+        Ok(Fit::Unknown) => return Judged::Neither(NOT_COMPARED.to_owned()),
+        Ok(Fit::Exhausted(why)) => return Judged::Neither(format!("{NOT_COMPARED}: {why}")),
         // SolidCraft can also refuse the plain end.
-        Err(_) => true,
-    };
+        Ok(Fit::Differs(_)) | Err(_) => {}
+    }
     extend(history, &ends.ids, true);
     let extended = compare(history);
     if matches!(extended, Ok(Fit::Matches(_))) {
@@ -153,7 +169,7 @@ pub(super) fn judge(
         Ok(Fit::Exhausted(why)) | Err(why) => format!("{NOT_COMPARED}: {why}"),
         _ => NOT_COMPARED.to_owned(),
     };
-    Judged::Neither { why, unplayed }
+    Judged::Neither(why)
 }
 
 /// Says that the step in source row `row` keeps its end at the face, and why. The note goes when
@@ -172,10 +188,12 @@ pub(super) fn note(
 
 /// The comparisons of extended ends with the stored bodies, with an allowance of time of their
 /// own. A design is mapped and proven several times, mostly with the same steps, so each answer
-/// is kept. It uses up the allowance each time as it did at first: every pass over the same steps
-/// ends the same.
+/// is kept, also that the time ran out. It uses up the allowance each time as it did at first:
+/// every pass over the same steps ends the same.
 #[derive(Default)]
 pub(crate) struct Comparisons {
+    /// The comparison itself leaves half of it unused, as it does with the time for steps read on
+    /// an assumption.
     limit: Duration,
     left: Cell<Duration>,
     known: RefCell<Vec<Compared>>,
@@ -227,19 +245,14 @@ impl Comparisons {
             self.left.set(before.saturating_sub(took));
             return fit;
         }
-        let started = Instant::now();
         let fit = run(&self.left);
-        let took = started.elapsed();
-        // What ran out of time says nothing of the same step with more time left.
-        if !matches!(fit, Ok(Fit::Exhausted(_))) {
-            self.known.borrow_mut().push(Compared {
-                features: features.to_vec(),
-                params: history.params.clone(),
-                sheet_rules: history.sheet_rules.clone(),
-                fit: fit.clone(),
-                took,
-            });
-        }
+        self.known.borrow_mut().push(Compared {
+            features: features.to_vec(),
+            params: history.params.clone(),
+            sheet_rules: history.sheet_rules.clone(),
+            fit: fit.clone(),
+            took: before.saturating_sub(self.left.get()),
+        });
         fit
     }
 }

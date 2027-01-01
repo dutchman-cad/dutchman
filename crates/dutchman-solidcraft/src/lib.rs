@@ -78,6 +78,7 @@ pub use verify::{
 pub use verify::{hide_console, watch_check_memory};
 
 use document::Live;
+pub use history::extended_end::CODE as EXTENDED_END_NOT_KEPT;
 pub use replay::replay_script;
 
 /// Why a part was not opened by itself. Low memory is said as such, also when the time of all

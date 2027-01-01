@@ -230,7 +230,7 @@ pub(crate) struct History {
     pub(crate) marker: Option<usize>,
     /// The extrudes that wait for a proof of their extended end faces, by the last feature of
     /// their step.
-    pub(crate) extended_ends: BTreeMap<u64, Vec<u64>>,
+    pub(crate) extended_ends: BTreeMap<u64, extended_end::Waiting>,
     /// The names of the source steps held as frozen shapes ([`base::freeze`],
     /// [`base::freeze_custom`]).
     pub(crate) frozen: Vec<String>,
@@ -1046,6 +1046,19 @@ impl History {
                 _ => None,
             }
         })
+    }
+
+    /// Whether `pending` was added only to settle an extended end face, `shift` rows further on
+    /// by now. The step has no proof for itself then.
+    pub(crate) fn settles_an_end_only(&self, pending: &blend::Pending, shift: usize) -> bool {
+        pending.result_only()
+            && self
+                .features
+                .get(pending.feature.saturating_add(shift))
+                .and_then(|feature| feature.get("id"))
+                .and_then(Value::as_u64)
+                .and_then(|id| self.extended_ends.get(&id))
+                .is_some_and(|ends| ends.added)
     }
 
     /// Whether the decoder read one of the steps on an assumption, and nothing proved it yet.
@@ -4270,16 +4283,17 @@ fn map_into(
                             check.end_fit(&prefix, &rows, last)
                         }))
                     };
-                    match judged {
+                    let pending = !ctx.blends.is_empty() || !history.hole_sides.is_empty();
+                    match judged.filter(|judged| judged.is_final(pending)) {
                         Some(extended_end::Judged::Plain | extended_end::Judged::Extended) => {}
-                        // An earlier step that waits for its proof can be why.
-                        Some(extended_end::Judged::Neither { why, unplayed })
-                            if !unplayed || ctx.blends.is_empty() =>
-                        {
-                            let step = (row, describe(feature));
-                            extended_end::note((step.0, &step.1), &why, report, references);
+                        Some(
+                            extended_end::Judged::Neither(why)
+                            | extended_end::Judged::Impossible(why),
+                        ) => {
+                            let subject = describe(feature);
+                            extended_end::note((row, &subject), &why, report, references);
                         }
-                        _ => waiting = Some(ends.ids),
+                        None => waiting = Some(ends.ids),
                     }
                 }
                 // One check of the result, after the face proofs, where a split extrude has
@@ -4331,8 +4345,10 @@ fn map_into(
                         .and_then(|row| row.get("id"))
                         .and_then(Value::as_u64);
                     if let Some(last) = last.filter(|_| same) {
-                        history.extended_ends.insert(last, ids);
-                        if !ctx.blends.iter().skip(blends).any(|p| p.extra.is_none()) {
+                        let added = !ctx.blends.iter().skip(blends).any(|p| p.extra.is_none());
+                        let ends = extended_end::Waiting { ids, added };
+                        history.extended_ends.insert(last, ends);
+                        if added {
                             let mut pending = extrude::result_only();
                             pending.feature = main;
                             pending.outcome = row;
@@ -4341,9 +4357,8 @@ fn map_into(
                         }
                     } else {
                         // Another end could leave other solids than the names were found on.
-                        let step = (row, describe(feature));
-                        let why = extended_end::NAMED;
-                        extended_end::note((step.0, &step.1), why, report, references);
+                        let (subject, why) = (describe(feature), extended_end::NAMED);
+                        extended_end::note((row, &subject), why, report, references);
                     }
                 }
             }
@@ -5231,6 +5246,24 @@ pub(crate) fn assumed_step(mut history: History, id: u64, reading: &'static str)
     }
 }
 
+/// Makes the feature `id` of `mapping` wait for a proof of its extended end face.
+#[cfg(test)]
+pub(crate) fn waiting_end(mapping: &mut Mapping, id: u64) {
+    let Ok(history) = &mut mapping.result else {
+        return;
+    };
+    let is = |feature: &Value| feature.get("id").and_then(Value::as_u64) == Some(id);
+    let mut pending = extrude::result_only();
+    pending.feature = history.features.iter().position(is).unwrap_or_default();
+    pending.outcome = history.sources.get(&id).copied().unwrap_or_default();
+    history.blends.push(pending);
+    let ends = extended_end::Waiting {
+        ids: vec![id],
+        added: true,
+    };
+    history.extended_ends.insert(id, ends);
+}
+
 /// What the result of one step is compared for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ResultCheck {
@@ -5696,7 +5729,9 @@ fn prove_blend_inputs(
                     .and_then(|feature| feature.get(extrude::BASE_FACE_LENGTH))
                     .and_then(Value::as_f64);
                 let next = blends
-                    .get(index.saturating_add(1))
+                    .iter()
+                    .skip(index.saturating_add(1))
+                    .find(|pending| !history.settles_an_end_only(pending, inserted))
                     .and_then(|p| p.face.as_ref());
                 let chosen = length.zip(next).and_then(|(length, next)| {
                     face_profile::cap_ending_at(face, current.is_some(), &caps, length, next)
@@ -5897,21 +5932,25 @@ fn prove_blend_inputs(
             }
         }
         // Which end it has is settled before its result is compared for anything else. Nothing
-        // is settled for a step that the history stops at or before.
+        // is settled for a step that the history stops at or before. The first proof of a step
+        // is the one that can turn its profile's face: an extrude of a face with an end at an
+        // object is never split into halves, and the proofs of end faces turn nothing.
         let ends = ends.and_then(|id| Some((id, history.extended_ends.remove(&id)?)));
-        if let Some((id, ids)) = ends.filter(|_| admitted && first.is_none()) {
-            let ends = extended_end::Extended::waiting(ids);
+        if let Some((id, waiting)) = ends.filter(|_| admitted && first.is_none()) {
+            let ends = waiting.ends();
             let judged = extended_end::judge(history, &ends, |history| {
                 result(history, id, false, ResultCheck::End)
             });
             match judged {
                 extended_end::Judged::Plain => {}
-                extended_end::Judged::Neither { why, .. } => extended_end::note(
-                    (pending.outcome, &pending.subject),
-                    &why,
-                    &mut mapping.notes,
-                    &mut mapping.references,
-                ),
+                extended_end::Judged::Neither(why) | extended_end::Judged::Impossible(why) => {
+                    extended_end::note(
+                        (pending.outcome, &pending.subject),
+                        &why,
+                        &mut mapping.notes,
+                        &mut mapping.references,
+                    );
+                }
                 extended_end::Judged::Extended if index.saturating_add(1) < blends.len() => {
                     let remaining: Vec<u64> = after
                         .iter()
@@ -11870,6 +11909,87 @@ mod end_face_chain_tests {
             feature.get(extrude::BASE_FACE_RESULT).is_none()
                 && feature.get(extrude::BASE_FACE_LENGTH).is_none()
         }));
+    }
+
+    /// The step between the two face extrudes waits only for its own extended end, which says
+    /// nothing of where the first one grew to.
+    #[test]
+    fn an_extended_end_between_face_extrudes_does_not_hide_the_next_face() {
+        let mut mapping = base_face_chain();
+        if let Ok(history) = &mut mapping.result {
+            let end = json!({"distance": "0 mm", "to": [0.0, 0.0, 1.0]});
+            let between = json!({"id": 7, "type": "extrude", "extent": end});
+            history.features.insert(3, between);
+            history.sources.insert(7, 3);
+            history.blends[1].feature = 5;
+        }
+        waiting_end(&mut mapping, 7);
+        if let Ok(history) = &mut mapping.result {
+            history.blends.swap(1, 2);
+        }
+        let mut asked = Vec::new();
+        prove_blends(
+            &mut mapping,
+            replay_chain,
+            matching,
+            |_, id, _, check| {
+                asked.push((id, check));
+                Ok(infer::Fit::Matches(infer::Measure {
+                    against: dutchman_core::InferredAgainst::StoredBodies,
+                    deviation: None,
+                }))
+            },
+            no_checkpoint,
+            |_, _| Err(String::new()),
+        );
+        assert_eq!(asked, [(7, ResultCheck::End)]);
+        let mapped = |row: &FeatureOutcome| row.status == FeatureStatus::Mapped;
+        assert!(
+            mapping.features.iter().all(mapped),
+            "{:?}",
+            mapping.features
+        );
+        let history = mapping.result.unwrap();
+        let sketch = history.features.iter().find(|f| f["id"] == 2).unwrap();
+        assert!((sketch["plane"]["plane"]["origin"][2].as_f64().unwrap() - 40.0).abs() < 1e-6);
+    }
+
+    /// The end of an extrude of a face is settled before its result is measured.
+    #[test]
+    fn a_face_extrude_is_judged_with_its_end_settled() {
+        let mut mapping = base_face_chain();
+        if let Ok(history) = &mut mapping.result {
+            history.blends.truncate(1);
+            history.features.truncate(3);
+            history.features[2][extrude::BASE_FACE_RESULT] = json!(true);
+            history.features[2]["extent"] = json!({"distance": "0 mm", "to": [0.0, 0.0, 1.0]});
+            let ends = extended_end::Waiting {
+                ids: vec![3],
+                added: false,
+            };
+            history.extended_ends.insert(3, ends);
+        }
+        let extended =
+            |history: &History| history.features[2]["extent"]["extend_to_face"] == json!(true);
+        prove_blends(
+            &mut mapping,
+            replay_chain,
+            |history, budget| {
+                assert!(extended(history));
+                matching(history, budget)
+            },
+            |history, _, _, _| {
+                Ok(if extended(history) {
+                    matching(history, std::time::Duration::ZERO)
+                } else {
+                    infer::Fit::Differs("plain".to_owned())
+                })
+            },
+            no_checkpoint,
+            |_, _| Err(String::new()),
+        );
+        assert_eq!(mapping.features[2].status, FeatureStatus::Mapped);
+        assert!(extended(mapping.result.as_ref().unwrap()));
     }
 
     /// Without the other end tried, the extrude stays on the recorded face and is refused.

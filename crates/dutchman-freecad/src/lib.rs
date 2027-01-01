@@ -131,6 +131,7 @@ impl FreeCadWriter {
         };
         let rebuilt = generated.is_ok() || partial.is_some();
         if rebuilt {
+            withdraw_face_ends(&mut mapping_report);
             report.append(mapping_report);
             for (name, note) in left_behind {
                 report.push(Severity::Degraded, &name, note);
@@ -191,6 +192,20 @@ impl FreeCadWriter {
         }
         script.push_str(&run::record(&model.name)?);
         Ok(rebuilt)
+    }
+}
+
+/// Takes back what mapping says of extrudes that end at a face as it is. No rebuild here has such
+/// an extrude: a partial one stops before it.
+fn withdraw_face_ends(report: &mut Report) {
+    let notes: Vec<(String, String)> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(dutchman_solidcraft::EXTENDED_END_NOT_KEPT))
+        .map(|loss| (loss.subject.clone(), loss.detail.clone()))
+        .collect();
+    for (subject, detail) in notes {
+        report.withdraw(&subject, &detail);
     }
 }
 

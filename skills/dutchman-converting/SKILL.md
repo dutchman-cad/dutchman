@@ -96,7 +96,9 @@ Missing frames in older bundles retain `onshape/history.not-supported` and final
 STEP geometry: ask the owner to fetch again with the current build. Fetching adds
 one uncached sketch-information call per Part Studio within `max_calls`. Do not
 infer attachment origins or x directions from support faces. Up-to-face ends keep
-their selected face; up-to-next ends require the stored construction proofs.
+their selected face, and a slanted or curved face that Fusion extends past its edges is extended
+only if the bodies the file stores after the step confirm it (else `history/extended-end-not-kept`
+says why); up-to-next ends require the stored construction proofs.
 A planar face at a slant to the sketch, for either a start or an end, needs
 SolidCraft 0.44 or newer as the target. Older targets keep a named loss and the
 final geometry. Symmetric non-blind bounds remain named losses.

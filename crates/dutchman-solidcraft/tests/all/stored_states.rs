@@ -1118,7 +1118,12 @@ fn assert_a_cut_to_an_extended_face_is_judged(writer: impl Fn(Outline) -> SolidC
         let (plain, as_drawn, none) = widened(stored, (false, stated), &writer(stored));
         assert_eq!((cuts, step.status), (plain, as_drawn.status));
         assert_eq!(none, None);
-        assert!(note.is_none_or(|note| note.contains(why)));
+        if step.status == FeatureStatus::Mapped {
+            let note = note.as_deref().unwrap();
+            assert!(note.contains(why), "{note}");
+        } else {
+            assert_eq!(note, None);
+        }
     }
 }
 

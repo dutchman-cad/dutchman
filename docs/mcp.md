@@ -1583,6 +1583,8 @@ sketch dimensions, extrude depths, and revolve angles driven; other values using
 written evaluated with `onshape/history.variable-evaluated`. Suppressed features do not
 produce variable-loss reports. Up-to-next ends resolve to the single planar
 input face reached by the whole profile; up-to-face ends retain their selected face.
+A slanted or curved face that Fusion extends past its edges is extended only if the bodies the file
+stores after the step confirm it; otherwise `history/extended-end-not-kept` says why.
 Extruding to or from a planar face at a slant to the sketch needs SolidCraft 0.44 or
 newer as the target; older targets retain a named loss and the final geometry.
 Planar up-to-face ends bounded by circles or mixed lines/arcs need SolidCraft

@@ -6,7 +6,7 @@ mod common;
 use dutchman_core::{Check, FeatureStatus, Mode, Model, Report, Severity, Writer};
 use serde_json::{json, Value};
 
-use super::{generate, readable, FreeCadWriter};
+use super::{generate, readable, withdraw_face_ends, FreeCadWriter};
 
 // Synthetic CADIR, following dutchman-solidcraft/tests/all/history.rs. The B-rep is
 // cadmpeg's generated cube; the history is authored here to test script text only.
@@ -774,6 +774,17 @@ fn assembly_occurrences_keep_nested_placements_and_independent_bodies() {
 fn step_freecad_cannot_read_is_refused_before_the_macro_is_written() {
     assert!(readable("#1 = LINE('',#2,#3);\n").is_ok());
     assert!(readable("#29 = CURVE_REPLICA('',#24,#28);\n").is_err());
+}
+
+#[test]
+fn a_note_on_an_extrude_that_is_never_written_here_is_taken_back() {
+    let mut report = Report::default();
+    let code = dutchman_solidcraft::EXTENDED_END_NOT_KEPT;
+    report.push_coded(Severity::Info, "Cut", code, "ends at the face as it is");
+    report.push(Severity::Info, "Cut", "another note");
+    withdraw_face_ends(&mut report);
+    let left: Vec<&str> = report.losses().iter().map(|l| l.detail.as_str()).collect();
+    assert_eq!(left, ["another note"]);
 }
 
 #[test]
