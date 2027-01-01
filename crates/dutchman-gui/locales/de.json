@@ -3477,7 +3477,7 @@
   },
   "ui.audit_15": {
     "source": "Onshape, public Fusion, or Google Drive file link",
-    "text": "Onshape-, öffentlicher Fusion- oder Google Drive-Dateilink"
+    "text": "Onshape-, Fusion- oder Google-Drive-Link"
   },
   "ui.audit_16": {
     "source": "Add link",
