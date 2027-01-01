@@ -1525,6 +1525,7 @@ fn a_flange_search_evaluates_the_original_once() {
         refuted_copies: None,
         choices: Default::default(),
         clock: Default::default(),
+        kept: Default::default(),
     };
     // With no time left for sketch profiles, nothing more is measured.
     measuring.clock.budget = Duration::ZERO;
@@ -1839,4 +1840,217 @@ fn a_whole_history_keeps_the_far_edge_when_only_that_matches_the_final_body() {
         assert_eq!(outcome, verify::Outcome::Matches);
         assert_eq!(history.features[3]["overflow"], overflow);
     }
+}
+
+const ROLLED_PAST: &str = "Couldn't keep the edge here, so the round rolls past it.";
+
+/// Answers a cube of 1000 mm3, less 50 for each live fillet of `needs` that runs past the face
+/// beside it. A live fillet of `warns` that is to keep an edge says that it ran past it. With
+/// `silent`, a design with a fillet of `needs` that runs past gets no answer.
+#[derive(Debug, Default)]
+struct Several {
+    needs: Vec<u64>,
+    warns: Vec<u64>,
+    silent: bool,
+    calls: Mutex<usize>,
+}
+
+impl SolidCraftEvaluator for Several {
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        *self.calls.lock().unwrap() += 1;
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(design)).unwrap();
+        let doc: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let mut past = 0.0;
+        let mut timeline = Vec::new();
+        for feature in doc["features"].as_array().unwrap() {
+            if feature["type"] != "fillet" || feature["suppressed"] == true {
+                continue;
+            }
+            let id = feature["id"].as_u64().unwrap();
+            let keeps = feature["overflow"] == "keep_edges";
+            if self.needs.contains(&id) && !keeps {
+                past += 1.0;
+            }
+            if self.warns.contains(&id) && keeps {
+                // SolidCraft joins the warnings of one feature.
+                timeline.push(json!({"name": feature["name"], "error": null,
+                    "warning": format!("Synthetic note; {ROLLED_PAST}")}));
+            }
+        }
+        if self.silent && past > 0.0 {
+            return Err("Synthetic silence".into());
+        }
+        Ok(
+            json!({"bodies": [{"name": "Body1", "volume_mm3": 1000.0 - 50.0 * past,
+                "area_mm2": 600.0, "faces": 6, "closed": true, "center_of_mass": [5, 5, 5],
+                "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}], "timeline": timeline}),
+        )
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no commands expected".into())
+    }
+}
+
+/// [`fixture`] followed by `count` fillets of one edge, with the ids from 5 on.
+fn rounds_fixture(count: u64) -> (Model, String, history::History) {
+    let (model, step, mut history) = fixture();
+    history.stored_bodies.clear();
+    for id in 5..5 + count {
+        history.features.push(
+            json!({"id": id, "type": "fillet", "name": format!("Round {id}"),
+            "suppressed": false, "radius": "12 mm", "style": {"type": "constant"},
+            "edges": [[5.0, 0.0, 10.0]], "overflow": "roll_past"}),
+        );
+        history.sources.insert(id, id as usize - 2);
+    }
+    history.next_id = 5 + count;
+    (model, step, history)
+}
+
+/// The fillets that keep an edge after the check of a whole history, its outcome, and how many
+/// designs SolidCraft was asked for.
+fn whole_check(
+    (model, step, mut history): (Model, String, history::History),
+    host: Several,
+) -> (Vec<u64>, verify::Outcome, usize) {
+    let host = std::sync::Arc::new(host);
+    let writer = SolidCraftWriter::new()
+        .evaluator(host.clone())
+        .target_version(Some(SolidCraftVersion::default()));
+    let written = writer
+        .history_design(&model, &history, &step, Live::History, false)
+        .unwrap();
+    let outcome = writer
+        .check_forms(
+            &model,
+            &mut history,
+            &step,
+            &written,
+            None,
+            &mut Report::default(),
+        )
+        .unwrap();
+    let kept = history
+        .features
+        .iter()
+        .filter(|feature| feature["overflow"] == "keep_edges")
+        .map(|feature| feature["id"].as_u64().unwrap())
+        .collect();
+    let calls = *host.calls.lock().unwrap();
+    (kept, outcome, calls)
+}
+
+#[test]
+fn only_the_rounds_of_a_whole_history_that_need_it_keep_an_edge() {
+    for needs in [vec![5], vec![6], vec![5, 6]] {
+        let host = Several {
+            needs: needs.clone(),
+            ..Default::default()
+        };
+        let (kept, outcome, _) = whole_check(rounds_fixture(2), host);
+        assert_eq!(outcome, verify::Outcome::Matches);
+        assert_eq!(kept, needs);
+    }
+}
+
+#[test]
+fn rounds_that_solidcraft_says_ran_past_the_edge_are_put_back_together() {
+    // Without the warnings, telling three of eight apart takes more replays than there are.
+    let host = Several {
+        needs: vec![6, 9, 12],
+        warns: vec![5, 7, 8, 10, 11],
+        ..Default::default()
+    };
+    let (kept, outcome, _) = whole_check(rounds_fixture(8), host);
+    assert_eq!(outcome, verify::Outcome::Matches);
+    assert_eq!(kept, [6, 9, 12]);
+}
+
+#[test]
+fn no_round_keeps_an_edge_when_the_replays_do_not_settle_which_ones_need_it() {
+    let host = Several {
+        needs: (5..21).collect(),
+        ..Default::default()
+    };
+    let (kept, outcome, calls) = whole_check(rounds_fixture(16), host);
+    assert!(matches!(outcome, verify::Outcome::Differs(_)));
+    assert!(kept.is_empty(), "{kept:?}");
+    // The first check and the one with all of them, and the limit; each opens two designs.
+    assert!(calls <= 2 * (2 + MAX_KEPT_REPLAYS), "{calls}");
+}
+
+#[test]
+fn an_unverified_pattern_or_an_older_target_gives_no_reason_to_keep_an_edge() {
+    let host = |silent| Several {
+        needs: vec![5],
+        silent,
+        ..Default::default()
+    };
+    let mut pattern = rounds_fixture(1);
+    pattern.2.pattern_replay_required = true;
+    let (kept, outcome, calls) = whole_check(pattern, host(true));
+    assert!(
+        matches!(&outcome, verify::Outcome::Differs(why) if why.starts_with(PATTERN_UNVERIFIED)),
+        "{outcome:?}"
+    );
+    assert_eq!((kept, calls), (vec![], 2));
+
+    let mut older = rounds_fixture(1);
+    for feature in &mut older.2.features {
+        feature.as_object_mut().unwrap().remove("overflow");
+    }
+    let (kept, outcome, calls) = whole_check(older, host(false));
+    assert!(matches!(outcome, verify::Outcome::Differs(_)));
+    assert_eq!((kept, calls), (vec![], 2));
+}
+
+#[test]
+fn a_stored_body_that_could_not_be_compared_is_no_reason_to_keep_an_edge() {
+    let (model, step, history) = rounded_fixture(&[4]);
+    let mut left = history.clone();
+    left.features.truncate(3);
+    for (silent, found) in [(false, vec![2]), (true, vec![])] {
+        let writer = SolidCraftWriter::new()
+            .evaluator(std::sync::Arc::new(Several {
+                needs: vec![4],
+                silent,
+                ..Default::default()
+            }))
+            .target_version(Some(SolidCraftVersion::default()));
+        let rows = writer.edges_to_keep(&model, &history, Some(&left), &step);
+        assert_eq!(rows.into_iter().collect::<Vec<_>>(), found);
+    }
+}
+
+#[test]
+fn a_rebuild_for_kept_edges_stands_only_when_it_gains_steps_and_loses_none() {
+    use dutchman_core::FeatureStatus::{Blocked, Mapped};
+    let (model, _, history) = fixture();
+    let built = |statuses: [dutchman_core::FeatureStatus; 4]| {
+        let mut mapping =
+            history::map(&model, &mut Report::default(), SolidCraftVersion::default());
+        mapping.result = Ok(history.clone());
+        mapping.features = ["base", "first", "second", "later"]
+            .into_iter()
+            .zip(statuses)
+            .map(|(name, status)| {
+                let mut row = outcome((name, status, None));
+                row.source_id = Some(name.to_owned());
+                row
+            })
+            .collect();
+        mapping
+    };
+    let before = built([Mapped, Blocked, Blocked, Blocked]);
+    let further = |after: &history::Mapping| goes_further(&before, after, "first");
+    // The second fillet failed for a reason of its own.
+    assert!(further(&built([Mapped, Mapped, Blocked, Blocked])));
+    assert!(further(&built([Mapped, Mapped, Mapped, Mapped])));
+    assert!(!further(&built([Mapped, Blocked, Blocked, Blocked])));
+    assert!(!further(&built([Mapped, Blocked, Mapped, Mapped])));
+    assert!(!further(&built([Blocked, Mapped, Mapped, Mapped])));
+    let mut refused = built([Mapped; 4]);
+    refused.result = Err("Synthetic refusal".to_owned());
+    assert!(!further(&refused));
 }

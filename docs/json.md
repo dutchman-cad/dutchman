@@ -4003,6 +4003,7 @@ A loss may have a null code when only a human-readable explanation is available.
 | `history/frozen-step` | A feature that can't be rebuilt is kept as the body the file stores right after it; later features build on that body. |
 | `history/adjust-pattern-imported` | A pattern that recomputes each copy (Fusion's Adjust) is kept as its stored result, because equal copies aren't proven; later features build on those bodies. |
 | `history/blend-listed-edges` | SolidCraft couldn't continue a fillet or chamfer along the tangent edges next to its picks, so it runs on the listed edges only. |
+| `history/fillet-far-edge-kept` | The file doesn't say whether a fillet runs past a narrower face beside it or ends on that face's far edge; it ends there, because the rebuilt body matches the original only that way. |
 | `history/pattern-compute-unknown-imported` | The file doesn't show how a pattern computes its copies, so its stored result is kept; later features build on those bodies. |
 | `history/pattern-compute-unknown-stopped` | The file doesn't show how a pattern computes its copies, and editable history ends before it. |
 | `history/sheet-cut-flat` | A cut in a sheet metal part was made with the sheet unfolded and folded back. |

@@ -620,32 +620,72 @@ const ROLL_PAST: &str = "roll_past";
 /// constant round only: a fillet of several edges runs past whatever it says.
 const KEEP_EDGES: &str = "keep_edges";
 
-/// Whether `feature` is a constant-radius fillet that says it runs past a narrower face. One
+/// Whether `feature` is a constant-radius fillet that says `overflow` of a narrower face. One
 /// written for a target without the field says nothing and is left alone.
-fn runs_past(feature: &Value) -> bool {
+fn constant_round(feature: &Value, overflow: &str) -> bool {
     feature.get("type").and_then(Value::as_str) == Some("fillet")
         && feature.pointer("/style/type").and_then(Value::as_str) == Some("constant")
-        && feature.get(OVERFLOW).and_then(Value::as_str) == Some(ROLL_PAST)
+        && feature.get(OVERFLOW).and_then(Value::as_str) == Some(overflow)
+}
+
+/// Whether `feature` is switched on and has one edge.
+fn is_lone(feature: &Value) -> bool {
+    feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+        && feature
+            .get("edges")
+            .and_then(Value::as_array)
+            .is_some_and(|edges| edges.len() == 1)
+}
+
+/// The source row of `feature` in `history`.
+fn row_of(history: &super::History, feature: &Value) -> Option<usize> {
+    let id = feature.get("id").and_then(Value::as_u64)?;
+    history.sources.get(&id).copied()
+}
+
+/// The lone constant rounds of `history` that say `overflow`, each with its source row.
+fn lone<'a>(
+    history: &'a super::History,
+    overflow: &'a str,
+) -> impl Iterator<Item = (usize, &'a Value)> {
+    history
+        .features
+        .iter()
+        .filter(move |feature| constant_round(feature, overflow) && is_lone(feature))
+        .filter_map(move |feature| Some((row_of(history, feature)?, feature)))
 }
 
 /// The source rows of `history` with a fillet that [`keep_edges`] can change the shape of: a
 /// constant round of one edge.
 pub(crate) fn lone_rounds(history: &super::History) -> BTreeSet<usize> {
-    history
-        .features
-        .iter()
-        .filter(|feature| {
-            runs_past(feature)
-                && feature.get("suppressed").and_then(Value::as_bool) != Some(true)
-                && feature
-                    .get("edges")
-                    .and_then(Value::as_array)
-                    .is_some_and(|edges| edges.len() == 1)
-        })
-        .filter_map(|feature| {
-            let id = feature.get("id").and_then(Value::as_u64)?;
-            history.sources.get(&id).copied()
-        })
+    lone(history, ROLL_PAST).map(|(row, _)| row).collect()
+}
+
+/// The source rows of `history` whose fillets were to keep an edge, and all ran past it in
+/// SolidCraft, which named them in `rolled`.
+pub(crate) fn rolled_rows(history: &super::History, rolled: &BTreeSet<String>) -> BTreeSet<usize> {
+    let mut rows: BTreeMap<usize, bool> = BTreeMap::new();
+    for (row, feature) in lone(history, KEEP_EDGES) {
+        let named = feature
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| rolled.contains(name));
+        let all = rows.entry(row).or_insert(true);
+        *all = *all && named;
+    }
+    rows.into_iter()
+        .filter(|(_, all)| *all)
+        .map(|(row, _)| row)
+        .collect()
+}
+
+/// The names of the fillets of `history` that keep an edge, one for each source step.
+pub(crate) fn kept_rounds(history: &super::History) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    lone(history, KEEP_EDGES)
+        .filter(|(row, _)| seen.insert(*row))
+        .filter_map(|(_, feature)| feature.get("name").and_then(Value::as_str))
+        .map(str::to_owned)
         .collect()
 }
 
@@ -658,7 +698,7 @@ pub(crate) fn keep_edges(history: &mut super::History, rows: &BTreeSet<usize>) {
             .get("id")
             .and_then(Value::as_u64)
             .and_then(|id| history.sources.get(&id));
-        if !row.is_some_and(|row| rows.contains(row)) || !runs_past(feature) {
+        if !row.is_some_and(|row| rows.contains(row)) || !constant_round(feature, ROLL_PAST) {
             continue;
         }
         if let Some(fields) = feature.as_object_mut() {
@@ -1116,6 +1156,11 @@ fn group(
                     "style".to_owned(),
                     json!({"type": if curvature { "curvature" } else { "constant" }}),
                 );
+                // Said here and not after mapping, so that what later steps are measured on has
+                // the right round.
+                if ctx.keeps_edges && !curvature && out.contains_key(OVERFLOW) {
+                    out.insert(OVERFLOW.to_owned(), json!(KEEP_EDGES));
+                }
             }
             Some("chordal") => {
                 // SolidCraft's chord style takes the same width the source gives: the distance
@@ -6897,6 +6942,35 @@ mod tests {
             "spec": {"kind": "distance", "distance": 1.0}}]);
         let (chamfer, _) = blend("chamfer", chamfer, json!({}), Some(newest)).unwrap();
         assert!(chamfer.get("overflow").is_none());
+    }
+
+    #[test]
+    fn a_fillet_found_to_keep_an_edge_says_so_as_it_is_mapped() {
+        let overflow = |law: Value, target: &str| {
+            let document = blend_edges();
+            let mut ctx = Context::testing(&document);
+            ctx.target_version = target.parse().unwrap();
+            ctx.keeps_edges = true;
+            let (mapped, _) = super::group(
+                &json!({"id": "f"}),
+                "fillet",
+                &json!({"edges": picks(&["a"]), "radius": law}),
+                &mut ctx,
+                &mut dutchman_core::Report::default(),
+                false,
+            )
+            .unwrap();
+            mapped.get("overflow").cloned()
+        };
+        let constant = json!({"kind": "constant", "radius": 2.0});
+        assert_eq!(
+            overflow(constant.clone(), "0.69.0"),
+            Some(json!("keep_edges"))
+        );
+        // SolidCraft keeps the edge for a constant radius only.
+        let chord = json!({"kind": "chordal", "chord_length": 2.0});
+        assert_eq!(overflow(chord, "0.69.0"), Some(json!("roll_past")));
+        assert_eq!(overflow(constant, "0.68.9"), None);
     }
 
     #[test]

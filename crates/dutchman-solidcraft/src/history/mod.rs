@@ -83,7 +83,9 @@ mod unchanged_step;
 mod wire;
 
 pub(crate) use blend::stored_result;
-pub(crate) use blend::{blend_listed_edges, keep_edges, lone_rounds, with_listed_blends};
+pub(crate) use blend::{
+    blend_listed_edges, keep_edges, kept_rounds, lone_rounds, rolled_rows, with_listed_blends,
+};
 pub(crate) use extrude::{
     is_open_cut, is_unmeasured, open_region_edges, rebuild_outside, stop_at_first_exit,
     CUTS_SECOND_PART, OUTSIDE_BOUNDS, OUTSIDE_NOTE, OUTSIDE_TARGETS, REACH_UNCHECKED,
@@ -2271,6 +2273,9 @@ pub(crate) struct Context<'a> {
     /// Whether the caller compares the copies of the pattern being mapped with the original
     /// ([`infer::Host::copies`]).
     copies: infer::Copies,
+    /// Whether the feature being mapped is a fillet that ends on the far edge of a face narrower
+    /// than it is ([`infer::Host::keeps_edges`]).
+    keeps_edges: bool,
     /// Set by the feature being mapped, to its source id: it is a pattern kept only where its
     /// copies are proven.
     copies_unknown: Option<String>,
@@ -2452,6 +2457,7 @@ impl<'a> Context<'a> {
             holes_unknown: false,
             overlap_unknown: false,
             copies: infer::Copies::default(),
+            keeps_edges: false,
             copies_unknown: None,
             copies_adjusted: false,
             wall_sides_unknown: false,
@@ -4173,6 +4179,10 @@ fn map_into(
             })
             .map(|id| check.copies(id))
             .unwrap_or_default();
+        ctx.keeps_edges = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| check.keeps_edges(id));
         let assumed = base::assumed_pick(feature, ctx.design, source_losses);
         let judged = operation_kind(feature) == Some("extrude");
         let split = several_sketches::one_sweep_per_chain(feature, &ctx);
