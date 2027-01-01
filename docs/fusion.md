@@ -655,7 +655,9 @@ includes circular arcs or whole circles, including a rounded corner or an earlie
 hole. The source's own input-edge ends, midpoints, and tangents establish the circular
 centers, radii, and common plane. SolidCraft must then rebuild exactly that bounded face
 before the hole; matching the plane alone is insufficient. Placements must lie inside the
-filled face, clear of its curved boundary and existing holes, and drill inward. An unsigned
+filled face, clear of its curved boundary and existing holes, and drill inward. On SolidCraft 0.69
+and newer, a hole may also stand over an opening of the face when it widens that opening: the whole
+rim it cuts lies on the face, clear of every edge. An unsigned
 axis takes its drilling side from the proven face. Non-planar faces other than the existing
 whole-cylinder radial-hole case remain refused with a specific reason. Without replay,
 conversion keeps the original geometry and reports why the hole history cannot map.

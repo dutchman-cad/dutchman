@@ -1006,7 +1006,7 @@ fn placement(
                 if definition.get("face").is_some_and(|face| !face.is_null()) {
                     let mut face = start_face(feature, definition.get("face"), ctx)?;
                     if dot(sub(position, face.point), face.normal).abs() > 1e-7
-                        || !face.contains(position)
+                        || !(face.contains(position) || widens(&face, position, definition, ctx))
                         || (face.entry.is_none() && dot(direction, face.normal) >= 0.0)
                     {
                         return Err("its placement does not drill into its entry face".to_owned());
@@ -1831,6 +1831,22 @@ fn round_face(
         low,
         high,
     }))
+}
+
+/// Whether a hole at `position`, over an opening of its entry face, starts on that face all the
+/// same: it widens the opening, so the whole rim it cuts lies on the face. SolidCraft starts a
+/// hole over the opening of a flat face in the plane of that face.
+fn widens(face: &PlanarFace, position: V3, definition: &Value, ctx: &Context) -> bool {
+    let shape = definition.get("shape");
+    let bore = shape.and_then(|shape| number(shape.get("diameter")));
+    // A counterbore or countersink cuts the face along its own, wider rim.
+    let recess = shape.and_then(|shape| number(shape.pointer("/construction/value/kind/diameter")));
+    ctx.target_version >= crate::SolidCraftVersion::V0_69_0
+        && face
+            .entry
+            .as_ref()
+            .zip(recess.or(bore))
+            .is_some_and(|(entry, rim)| entry.holds_circle(position, rim / 2.0))
 }
 
 /// A planar face with a point on its plane. Terminating caps also need that point
