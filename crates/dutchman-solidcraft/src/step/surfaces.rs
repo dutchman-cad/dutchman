@@ -87,13 +87,18 @@ fn parse(text: &str) -> Option<Step<'_>> {
             .start
             .checked_add(raw.trim_end().len())?
             .checked_sub(definition.len())?;
-        records.insert(
-            id.trim().parse::<u64>().ok()?,
-            Record {
-                at: start..start.checked_add(definition.len())?,
-                text: definition,
-            },
-        );
+        if records
+            .insert(
+                id.trim().parse::<u64>().ok()?,
+                Record {
+                    at: start..start.checked_add(definition.len())?,
+                    text: definition,
+                },
+            )
+            .is_some()
+        {
+            return None;
+        }
         if records.len() > MAX_RECORDS {
             return None;
         }
@@ -420,6 +425,12 @@ mod tests {
 #9=ADVANCED_FACE('',(#7),#22,.T.);#10=ADVANCED_FACE('',(#8),#23,.T.);\
 #11=CLOSED_SHELL('',(#9,#10));#12=MANIFOLD_SOLID_BREP('Lid''s',#11);\
 #13=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#12,#24),#25);ENDSEC;END-ISO-10303-21;";
+
+    #[test]
+    fn repeated_entity_numbers_have_no_unambiguous_items() {
+        let text = TWO_FACES.replace("ENDSEC;", "#12=MANIFOLD_SOLID_BREP('Other',#11);ENDSEC;");
+        assert!(items(&text).is_none());
+    }
 
     #[test]
     fn each_face_of_a_chosen_solid_gets_its_own_shell_and_edges() {

@@ -18,9 +18,35 @@ fn older_line(name: &str, edges: u64, tolerance: &str) -> String {
     )
 }
 
+fn unnamed_line(id: u64, edges: u64, gap: &str) -> String {
+    line("", edges, gap).replacen("solid ''", &format!("solid #{id}"), 1)
+}
+
+// Synthetic STEP records for label binding only; measurements come from the mock host.
+const UNNAMED: &str = "ISO-10303-21;DATA;#10=CLOSED_SHELL('',());\
+    #123=MANIFOLD_SOLID_BREP('',#10);ENDSEC;END-ISO-10303-21;";
+const TWO_UNNAMED: &str = "ISO-10303-21;\nDATA;\n#10=CLOSED_SHELL('',());\n\
+    #11=CLOSED_SHELL('',());\n#123=MANIFOLD_SOLID_BREP('',#10);\n\
+    #456=MANIFOLD_SOLID_BREP('',#11);\n\
+    #500=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#456,#123),#501);\n\
+    ENDSEC;END-ISO-10303-21;";
+
+fn import_design(imports: &[(&str, &[&str])]) -> Vec<u8> {
+    let mut container = crate::container::Container::empty();
+    let features: Vec<Value> = imports
+        .iter()
+        .enumerate()
+        .map(|(index, (step, names))| {
+            let blob = container.add_step(step.as_bytes()).unwrap();
+            json!({"id": index + 1, "type": "import", "step_blob": blob, "body_names": names})
+        })
+        .collect();
+    container.finish(&json!({"features": features})).unwrap()
+}
+
 fn found(name: &str, edges: u64, largest_mm: f64) -> Found {
     Found {
-        name: name.to_owned(),
+        solid: Solid::Named(name.to_owned()),
         edges,
         largest_mm,
     }
@@ -61,6 +87,10 @@ impl SolidCraftEvaluator for Host {
 }
 
 fn recorded(result: &Value) -> Report {
+    recorded_design(result, b"")
+}
+
+fn recorded_design(result: &Value, design: &[u8]) -> Report {
     let mut report = Report::default();
     report.set_outcome(Outcome {
         mode: Mode::Import,
@@ -69,12 +99,236 @@ fn recorded(result: &Value) -> Report {
     });
     record(
         result,
-        b"",
+        design,
         &Host(None),
         Duration::from_secs(1),
         &mut report,
     );
     report
+}
+
+#[test]
+fn an_unnamed_solid_bound_by_the_written_import_gets_the_named_verdict() {
+    let design = import_design(&[(UNNAMED, &["Body"])]);
+    for gap in ["0.02", "0.36"] {
+        let named = recorded(&evaluation(&["Body"], &line("Body", 4, gap)));
+        let result = evaluation(&["Body"], &unnamed_line(123, 4, gap));
+        let unnamed = recorded_design(&result, &design);
+        assert_eq!(unnamed.edge_gaps(), named.edge_gaps());
+        assert_eq!(unnamed.incomplete_message(), named.incomplete_message());
+        let notes = |report: &Report| {
+            report
+                .losses()
+                .iter()
+                .map(|loss| loss.detail.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(notes(&unnamed), notes(&named));
+        assert_eq!(
+            unnamed.outcome().unwrap().check,
+            named.outcome().unwrap().check
+        );
+    }
+}
+
+#[test]
+fn two_unnamed_solids_use_their_own_written_bindings_and_sizes() {
+    // The representation lists #456 first; neither numeric order nor evaluation order binds it.
+    let design = import_design(&[(TWO_UNNAMED, &["Large", "Small"])]);
+    let warning = format!(
+        "{}; {}",
+        unnamed_line(123, 2, "0.15"),
+        unnamed_line(456, 3, "0.14")
+    );
+    let mut result = evaluation(&["Small", "Large"], &warning);
+    result["bodies"][0]["bbox"]["max"] = json!([20, 0, 0]);
+    result["bodies"][1]["bbox"]["max"] = json!([1000, 0, 0]);
+    let report = recorded_design(&result, &design);
+    let gaps = report.edge_gaps();
+    assert_eq!(gaps.len(), 2);
+    assert_eq!((gaps[0].name.as_str(), gaps[0].edges), ("Small", 2));
+    assert_eq!((gaps[1].name.as_str(), gaps[1].edges), ("Large", 3));
+    assert!(gaps[0].needs_a_look);
+    assert!(!gaps[1].needs_a_look);
+    assert!(report.incomplete_message().is_some());
+}
+
+#[test]
+fn unknown_numbers_are_kept_and_judged_like_unmatched_names() {
+    let design = import_design(&[(UNNAMED, &["Body"])]);
+    for gap in ["0.02", "0.15", "0.36"] {
+        let mut result = evaluation(&["Body"], &unnamed_line(999, 2, gap));
+        // A kernel id is not evidence of the STEP entity number.
+        result["bodies"][0]["id"] = json!(999);
+        let unknown = recorded_design(&result, &design);
+        let unmatched = recorded(&evaluation(&["Body"], &line("Gone", 2, gap)));
+        assert_eq!(unknown.edge_gaps().len(), 1);
+        let (got, want) = (&unknown.edge_gaps()[0], &unmatched.edge_gaps()[0]);
+        assert_eq!(got.name, "");
+        assert_eq!(got.edges, want.edges);
+        assert_eq!(got.largest_mm, want.largest_mm);
+        assert_eq!(got.needs_a_look, want.needs_a_look);
+        assert_eq!(unknown.incomplete_message().is_some(), want.needs_a_look);
+        assert!(got.message().contains("of the part"));
+    }
+}
+
+#[test]
+fn ambiguous_numbers_and_names_do_not_choose_a_body() {
+    let duplicate_imports = import_design(&[(UNNAMED, &["Small"]), (UNNAMED, &["Large"])]);
+    let duplicate_names = import_design(&[(TWO_UNNAMED, &["Small", "Small"])]);
+    let missing_name = import_design(&[(UNNAMED, &[])]);
+    let repeated_entity = UNNAMED.replace("ENDSEC;", "#123=MANIFOLD_SOLID_BREP('',#10);ENDSEC;");
+    let repeated_entity = import_design(&[(&repeated_entity, &["Small"])]);
+    let unreadable_import = import_design(&[(UNNAMED, &["Small"]), ("not STEP", &["Large"])]);
+    for design in [
+        duplicate_imports,
+        duplicate_names,
+        missing_name,
+        repeated_entity,
+        unreadable_import,
+    ] {
+        let mut result = evaluation(&["Small", "Large"], &unnamed_line(123, 1, "5"));
+        result["timeline"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": 2}));
+        let report = recorded_design(&result, &design);
+        assert_eq!(report.edge_gaps().len(), 1);
+        assert_eq!(report.edge_gaps()[0].name, "");
+        assert!(report.edge_gaps()[0].needs_a_look);
+    }
+
+    // One explicit name shared by two measured bodies is ambiguous too.
+    let design = import_design(&[(UNNAMED, &["Same"])]);
+    let result = evaluation(&["Same", "Same"], &unnamed_line(123, 1, "5"));
+    assert_eq!(recorded_design(&result, &design).edge_gaps()[0].name, "");
+}
+
+#[test]
+fn separate_numeric_labels_are_not_merged_under_an_empty_name() {
+    let design = import_design(&[(TWO_UNNAMED, &["", ""])]);
+    let warning = format!(
+        "{}; {}",
+        unnamed_line(123, 2, "0.36"),
+        unnamed_line(456, 3, "0.02")
+    );
+    let result = evaluation(&["", ""], &warning);
+    let report = recorded_design(&result, &design);
+    assert_eq!(report.edge_gaps().len(), 2);
+    assert!(report.edge_gaps().iter().all(|gap| gap.name.is_empty()));
+    assert_eq!(report.edge_gaps()[0].edges, 2);
+    assert_eq!(report.edge_gaps()[1].edges, 3);
+    assert!(report.incomplete_message().is_some());
+}
+
+#[test]
+fn hashes_apostrophes_and_mixed_labels_keep_their_meaning() {
+    let name = "Bob's #123; solid #456: lid";
+    let warning = format!(
+        "{}; solid #123: 1 face was split; {}; {}",
+        line(name, 1, "0.02"),
+        unnamed_line(123, 2, "0.36"),
+        line("#123", 3, "0.15")
+    );
+    assert_eq!(
+        parse(&warning),
+        [
+            found(name, 1, 0.02),
+            Found {
+                solid: Solid::Entity(123),
+                edges: 2,
+                largest_mm: 0.36
+            },
+            found("#123", 3, 0.15),
+        ]
+    );
+    let design = import_design(&[(UNNAMED, &["Body"])]);
+    let report = recorded_design(&evaluation(&[name, "Body", "#123"], &warning), &design);
+    let names: Vec<_> = report
+        .edge_gaps()
+        .iter()
+        .map(|gap| gap.name.as_str())
+        .collect();
+    assert_eq!(names, ["Body", "#123", name]);
+}
+
+#[test]
+fn malformed_numeric_notes_are_ignored_without_a_panic() {
+    let good = unnamed_line(123, 2, "0.02");
+    for label in [
+        "solid #",
+        "solid #-123",
+        "solid #+123",
+        "solid #12x",
+        "solid #0",
+        "solid #18446744073709551616",
+        "solid #１２３",
+        "solid #123 ",
+        "solid #123x",
+        "solid '#123",
+        "solid 123",
+        "the solid #123",
+    ] {
+        let bad = good.replacen("solid #123", label, 1);
+        assert_eq!(parse(&bad), [], "{bad}");
+        assert_eq!(parse(&format!("{bad}; {good}")), parse(&good), "{bad}");
+        let named = line("Body", 2, "0.02");
+        assert_eq!(parse(&format!("{bad}; {named}")), parse(&named), "{bad}");
+    }
+    for bad in [
+        String::new(),
+        good.replace("2 edges", "0 edges"),
+        good.replace("2 edges", "18446744073709551616 edges"),
+        good.replace(": 2", ": x2"),
+        good.replace("0.02 mm", "nan mm"),
+        good.replace("#123: ", "#123:"),
+    ] {
+        assert_eq!(parse(&bad), [], "{bad}");
+    }
+    let result = evaluation(&["Body"], &good);
+    let report = recorded_design(&result, b"not a design archive");
+    assert_eq!(report.edge_gaps().len(), 1);
+    assert_eq!(report.edge_gaps()[0].name, "");
+}
+
+#[test]
+fn an_older_numeric_note_uses_the_same_tolerance_rule() {
+    let warning = older_line("", 2, "0.06").replacen("solid ''", "solid #123", 1);
+    let gaps = parse(&warning);
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0].solid, Solid::Entity(123));
+    assert_eq!(gaps[0].edges, 2);
+    assert!((gaps[0].largest_mm - 0.02).abs() < 1e-12);
+}
+
+#[test]
+fn numeric_notes_left_out_are_read_from_the_defects_or_the_step_import() {
+    let design = import_design(&[(TWO_UNNAMED, &["Cover", "Body"])]);
+    let shown = unnamed_line(456, 2, "0.02");
+    let hidden = unnamed_line(123, 3, "0.36");
+    for in_defects in [true, false] {
+        let mut result = evaluation(&["Cover", "Body"], &format!("{shown} (+1 more)"));
+        let host = if in_defects {
+            result["defects"] = json!([
+                {"kind": "repaired", "detail": shown},
+                {"kind": "repaired", "detail": hidden}
+            ]);
+            Host(None)
+        } else {
+            Host(Some(vec![shown.clone(), hidden.clone()]))
+        };
+        let mut report = Report::default();
+        record(&result, &design, &host, Duration::from_secs(1), &mut report);
+        assert_eq!(report.edge_gaps().len(), 2);
+        assert_eq!(report.edge_gaps()[0].name, "Body");
+        assert!(report.edge_gaps()[0].needs_a_look);
+        assert_eq!(report.edge_gaps()[1].name, "Cover");
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("geometry/edge-gaps-not-listed")));
+    }
 }
 
 #[test]
@@ -256,9 +510,15 @@ fn an_unmatched_name_is_judged_against_the_largest_body() {
     let gaps = judge(
         vec![found("Gone", 1, 0.15)],
         &BTreeMap::from([("A".to_owned(), 20.0), ("B".to_owned(), 100.0)]),
+        &BTreeMap::new(),
     );
     assert!(!gaps[0].needs_a_look);
-    assert!(!judge(vec![found("Gone", 1, 5.0)], &BTreeMap::new())[0].needs_a_look);
+    let gaps = judge(
+        vec![found("Gone", 1, 5.0)],
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    );
+    assert!(!gaps[0].needs_a_look);
 }
 
 #[test]
