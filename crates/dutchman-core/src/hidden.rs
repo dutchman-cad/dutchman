@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
 use crate::assembly::strings;
@@ -33,6 +34,49 @@ const BREP: [&str; 15] = [
     "subds",
     "tessellations",
 ];
+
+/// Shows the Fusion bodies that only the display flag of their presentation record hides.
+///
+/// cadmpeg hides a body when its browser node or that flag does. Fusion's own STEP export leaves
+/// out what the browser hides and holds the bodies with the flag alone, so they are parts of the
+/// design that a person expects to see.
+pub(crate) fn by_browser_node(model: &mut Model, report: &mut Report) {
+    let shown: BTreeSet<String> = model
+        .ir
+        .native
+        .namespace("f3d")
+        .and_then(|native| native.arenas().get("body_visibilities"))
+        .into_iter()
+        .flatten()
+        .filter(|record| record.field("visible").and_then(|value| value.as_bool()) == Some(true))
+        .filter(|record| {
+            record
+                .field("display")
+                .and_then(|display| display.get("shown")?.as_bool())
+                == Some(false)
+        })
+        .filter_map(|record| Some(record.field("body")?.as_str()?.to_owned()))
+        .collect();
+    let wrong = |body: &cadmpeg_ir::topology::Body| {
+        body.visible == Some(false) && shown.contains(body.id.as_str())
+    };
+    // Opening the bodies for writing drops the kept history rows.
+    if !model.ir.geometry.bodies.iter().any(wrong) {
+        return;
+    }
+    let mut count = 0_usize;
+    for body in &mut model.ir.geometry.bodies {
+        if wrong(body) {
+            body.visible = Some(true);
+            count = count.saturating_add(1);
+        }
+    }
+    if count > 0 {
+        report.push(Severity::Info, "bodies", format!(
+            "{count} Fusion bodies that the browser shows were kept visible, although their own display setting hides them"
+        ));
+    }
+}
 
 /// Fusion keeps consumed tools and removed bodies outside every component's body list.
 /// User-hidden component members remain available, even when their visibility cannot be
@@ -83,13 +127,20 @@ pub(crate) fn fusion(model: Model, report: &mut Report) -> Model {
                 .map(|b| b.id.as_str())
                 .chain(model.ir.geometry.faces.iter().map(|f| f.id.as_str()))
                 .collect();
-            let kept: BTreeSet<_> = shown
+            let kept: BTreeSet<String> = shown
                 .ir
                 .geometry
                 .bodies
                 .iter()
-                .map(|b| b.id.as_str())
-                .chain(shown.ir.geometry.faces.iter().map(|f| f.id.as_str()))
+                .map(|b| b.id.as_str().to_owned())
+                .chain(
+                    shown
+                        .ir
+                        .geometry
+                        .faces
+                        .iter()
+                        .map(|f| f.id.as_str().to_owned()),
+                )
                 .collect();
             shown.ir.model.appearance_bindings.retain(|binding| {
                 use cadmpeg_ir::appearance::AppearanceTarget;
@@ -173,11 +224,58 @@ fn filtered(model: &Model, fusion: bool) -> Result<Option<(Model, usize)>, Strin
             // The shown bodies are a subset of the file's: restate them.
             source_step: None,
             configuration_geometry: model.configuration_geometry.clone(),
+            preview: None,
+            linked_copies: model.linked_copies.clone(),
             merge_bodies: model.merge_bodies,
             openscad: model.openscad.clone(),
         },
         hidden,
     )))
+}
+
+/// Takes the bodies `left_out` out of `ir`, with the geometry, the meshes, and the colors that
+/// only they have. No definition and no position of the history lists them any more.
+pub(crate) fn leave_out(ir: &mut CadIr, left_out: &BTreeSet<String>) -> Result<(), String> {
+    use cadmpeg_ir::appearance::AppearanceTarget;
+    let unreached = {
+        let geometry = serde_json::to_value(&ir.geometry).map_err(|err| err.to_string())?;
+        let document = serde_json::json!({ "geometry": geometry });
+        unreached(&document, left_out)?
+    };
+    ir.geometry
+        .bodies
+        .retain(|body| !left_out.contains(body.id.as_str()));
+    crate::ir_retain::retain_geometry(&mut ir.geometry, &|id: &str| !unreached.contains(id));
+    // A mesh names its body, and no body names its mesh.
+    ir.model.tessellations.retain(|mesh| {
+        mesh.of
+            .body()
+            .is_none_or(|body| !left_out.contains(body.as_str()))
+    });
+    for definition in &mut ir.model.product_definitions {
+        definition
+            .bodies
+            .retain(|body| !left_out.contains(body.as_str()));
+    }
+    for scope in &mut ir.design.scopes {
+        scope
+            .unproduced
+            .retain(|body| !left_out.contains(body.as_str()));
+        for position in &mut scope.current {
+            position
+                .bodies
+                .retain(|body| !left_out.contains(body.as_str()));
+        }
+    }
+    ir.model
+        .appearance_bindings
+        .retain(|binding| match &binding.target.entity {
+            _ if binding.target.path.is_some() || binding.target.state.is_some() => true,
+            AppearanceTarget::Body(id) => !left_out.contains(id.as_str()),
+            AppearanceTarget::Face(id) => !unreached.contains(id.as_str()),
+            _ => true,
+        });
+    Ok(())
 }
 
 /// What `filtered` changes: the occurrences to hide, the hidden bodies, the input edges to
@@ -191,10 +289,17 @@ struct Plan {
 /// `None` when `filtered` leaves the model as it is.
 fn plan(model: &Model, fusion: bool) -> Result<Option<Plan>, String> {
     let bodies = &model.ir.geometry.bodies;
-    let mut document = crate::ir_wire::to_value(&model.ir).map_err(|err| err.to_string())?;
+    // Only a FreeCAD document says in its history what is hidden. The history of any other design
+    // stays unread, because its stored states can be many times the size of its bodies.
+    let freecad = model.ir.native.namespace("fcstd").is_some();
+    let mut document = if freecad {
+        crate::ir_wire::model_to_value(&model.ir)
+    } else {
+        crate::ir_wire::shapes_to_value(&model.ir)
+    }
+    .map_err(|err| err.to_string())?;
     // FreeCAD hides what a hidden container holds. Other formats say each body's and each
     // occurrence's own visibility, and the assembly writer keeps hidden occurrences hidden.
-    let freecad = document.pointer("/native/fcstd").is_some();
     let concealed = if freecad {
         propagate_visibility(&mut document)
     } else {
@@ -226,6 +331,16 @@ fn plan(model: &Model, fusion: bool) -> Result<Option<Plan>, String> {
     if (hidden == 0 && !visibility_changed) || (!fusion && hidden == bodies.len()) {
         return Ok(None);
     }
+    let unreached = unreached(&document, &hidden_ids)?;
+    Ok(Some(Plan {
+        concealed,
+        hidden_ids,
+        unreached,
+    }))
+}
+
+/// The geometry of `document` that only the bodies `left_out` reach.
+fn unreached(document: &Value, left_out: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
     let wire = document
         .get("geometry")
         .and_then(Value::as_object)
@@ -234,7 +349,7 @@ fn plan(model: &Model, fusion: bool) -> Result<Option<Plan>, String> {
     let shown_rows: Vec<&Value> = listed(wire.get("bodies"))
         .iter()
         .filter(|body| {
-            !hidden_ids.contains(body.get("id").and_then(Value::as_str).unwrap_or_default())
+            !left_out.contains(body.get("id").and_then(Value::as_str).unwrap_or_default())
         })
         .collect();
     let geometry: BTreeSet<&str> = wire
@@ -300,16 +415,11 @@ fn plan(model: &Model, fusion: bool) -> Result<Option<Plan>, String> {
             }
         }
     }
-    let unreached: BTreeSet<String> = geometry
+    Ok(geometry
         .iter()
         .filter(|id| !reached.contains(**id))
         .map(|id| (*id).to_owned())
-        .collect();
-    Ok(Some(Plan {
-        concealed,
-        hidden_ids,
-        unreached,
-    }))
+        .collect())
 }
 
 /// A definition used in any shown occurrence remains available. A hidden occurrence hides
@@ -466,7 +576,7 @@ fn propagate_visibility(document: &mut Value) -> BTreeSet<String> {
 
 /// cadmpeg retains decoded container membership and GUI properties even for a container
 /// with no shape. Use those records, never source XML, to propagate visibility to its shapes.
-fn hidden_objects(document: &Value) -> BTreeSet<&str> {
+pub(crate) fn hidden_objects(document: &Value) -> BTreeSet<&str> {
     let native = document.pointer("/native/fcstd").unwrap_or(&Value::Null);
     let providers: BTreeMap<&str, &str> = listed(native.get("gui_view_providers"))
         .iter()
@@ -546,7 +656,7 @@ fn listed(value: Option<&Value>) -> &[Value] {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
@@ -573,7 +683,7 @@ mod tests {
             {"id": "synthetic:test:binding#face", "target": {"entity": {"kind":"face","value":face}}, "appearance": "synthetic:test:appearance#red", "channels": {}},
             {"id": "synthetic:test:binding#missing", "target": {"entity": {"kind":"face","value":"synthetic:test:face#missing"}}, "appearance": "synthetic:test:appearance#red", "channels": {}}
         ]);
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let mut report = Report::default();
         let shown = fusion(model, &mut report);
         assert_eq!(shown.ir.geometry.bodies.len(), 1);
@@ -598,7 +708,7 @@ mod tests {
 
     /// cadmpeg's example 10 mm cube twice over: the second a copy of every geometry row under
     /// new ids, its body `visible` as given.
-    fn two_cubes(second_visible: Option<bool>) -> Model {
+    pub(crate) fn two_cubes(second_visible: Option<bool>) -> Model {
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/synthetic_cube.ipt");
         let part = crate::read(Format::InventorPart, &fixture, &mut Report::default()).unwrap();
@@ -649,8 +759,55 @@ mod tests {
             rows.extend(copies);
         }
         Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..part
+        }
+    }
+
+    #[test]
+    fn parts_taken_from_one_reading_are_those_taken_one_at_a_time() {
+        let model = two_cubes(Some(false));
+        let ids: Vec<&str> = model
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .map(|body| body.id.as_str())
+            .collect();
+        assert_eq!(ids.len(), 2);
+        let sets: Vec<Vec<&str>> = vec![vec![ids[1]], vec![ids[0]], ids.clone(), vec![ids[1]]];
+        let wire = |part: &Model| {
+            let document = crate::ir_wire::model_to_value(&part.ir).unwrap();
+            (part.name.clone(), document)
+        };
+        let shared = crate::with_body_parts(&model, |take| {
+            sets.iter()
+                .map(|bodies| wire(&take(bodies, "Part".to_owned()).unwrap()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+        let single: Vec<_> = sets
+            .iter()
+            .map(|bodies| wire(&crate::with_bodies(&model, bodies, "Part".to_owned()).unwrap()))
+            .collect();
+        assert_eq!(shared, single);
+        assert_ne!(shared[0], shared[1]);
+    }
+
+    #[test]
+    fn a_part_without_history_needs_no_reading_of_the_history() {
+        for model in [fusion_cut(), two_cubes(Some(false)), two_cubes(None)] {
+            let bodies = &model.ir.geometry.bodies;
+            let ids: Vec<&str> = bodies.iter().map(|body| body.id.as_str()).collect();
+            let whole = crate::ir_wire::model_to_value(&model.ir).unwrap();
+            for bodies in ids.iter().map(std::slice::from_ref).chain([ids.as_slice()]) {
+                let name = "Part".to_owned();
+                let expected =
+                    crate::assembly::geometry_only(&model, &whole, bodies, name.clone()).unwrap();
+                let part = crate::with_bodies(&model, bodies, name).unwrap();
+                let wire = |part: &Model| crate::ir_wire::model_to_value(&part.ir).unwrap();
+                assert_eq!(wire(&part), wire(&expected));
+            }
         }
     }
 
@@ -710,7 +867,7 @@ mod tests {
         m["product_definitions"] = json!([{"id": "test:model:component#box", "kind": "part", "bodies": [target], "bom_properties": {}}]);
         m["features"] = json!([{"id": "test:model:feature#cut", "ordinal": 0, "suppressed": false, "outputs": [target], "definition": {"kind": "operation", "value": {"kind": "combine", "value": {"op": "cut", "keep_tools": false, "operands": {"target": {"kind": "bodies", "value": [target]},
                     "tools": {"kind": "bodies", "value": [id("body", 0)]}}, "destination": "target_component"}}}, "dependencies": [], "source_properties": {}, "source_content": []}]);
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         model
     }
 
@@ -728,6 +885,55 @@ mod tests {
     }
 
     #[test]
+    fn only_the_browser_hides_a_fusion_body() {
+        use crate::design_history::PROJECTION_CALLS;
+        // The tool body is hidden; its record says what hides it.
+        for (record, expected) in [
+            (
+                json!({"visible": true, "display": {"shown": false}}),
+                Some(true),
+            ),
+            (
+                json!({"visible": false, "display": {"shown": false}}),
+                Some(false),
+            ),
+            (
+                json!({"visible": false, "display": {"shown": true}}),
+                Some(false),
+            ),
+            (json!({"visible": false}), Some(false)),
+        ] {
+            let mut model = fusion_cut();
+            let tool = model.ir.geometry.bodies[1].id.as_str().to_owned();
+            let mut fields = record.as_object().unwrap().clone();
+            fields.insert("body".to_owned(), json!(tool));
+            model
+                .ir
+                .native
+                .namespace_mut(cadmpeg_ir::codec_id!("f3d"))
+                .arenas_mut()
+                .insert(
+                    cadmpeg_core::text::NonBlankString::new("body_visibilities").unwrap(),
+                    vec![cadmpeg_ir::native::NativeRecord::new(
+                        cadmpeg_ir::ids::Identity::new("f3d:design:body-visibility#1").unwrap(),
+                        fields,
+                    )
+                    .unwrap()],
+                );
+            let mut report = Report::default();
+            let _ = model.ir.keep_history();
+            let before = PROJECTION_CALLS.with(std::cell::Cell::get);
+            by_browser_node(&mut model, &mut report);
+            assert_eq!(model.ir.geometry.bodies[1].visible, expected, "{record}");
+            // Only a changed body costs the kept history rows.
+            let _ = model.ir.keep_history();
+            let again = PROJECTION_CALLS.with(std::cell::Cell::get) - before;
+            assert_eq!(again, usize::from(expected == Some(true)), "{record}");
+            assert_eq!(report.losses().len(), usize::from(expected == Some(true)));
+        }
+    }
+
+    #[test]
     fn fusion_user_hidden_component_members_are_kept() {
         let mut model = fusion_cut();
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
@@ -736,7 +942,7 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(tool);
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let mut report = Report::default();
         let kept = fusion(model, &mut report);
         assert_eq!(kept.ir.geometry.bodies.len(), 2);
@@ -760,7 +966,7 @@ mod tests {
             "prototype": {"kind": "local", "definition": "test:model:component#tool"},
             "parent": {"kind": "root"}, "transform": crate::placement::IDENTITY,
             "scale": [1, 1, 1], "visible": false}]);
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let definitions = model.ir.model.product_definitions.clone();
         let mut report = Report::default();
         let kept = fusion(model, &mut report);
@@ -890,7 +1096,7 @@ mod tests {
         ];
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         wire["native"]["fcstd"] = json!({"objects":[{"id":"test:visibility:object#container", "type_name":"App::Part", "name":"Container"}]});
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         assert!(
             shown(&model).unwrap().is_none(),
             "the shown insertion keeps its shared geometry"
@@ -988,10 +1194,10 @@ mod tests {
         assert!(!hidden_bodies(&wire, &wire["model"]).contains(second.as_str().unwrap()));
         let _ = wire["model"]["occurrences"].as_array_mut().unwrap().pop();
         // Other formats state each occurrence's own visibility, so nothing is propagated.
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         assert!(shown(&model).unwrap().is_none());
         wire["native"]["fcstd"] = json!({"objects":[{"id":"test:visibility:object#container", "type_name":"App::Part", "name":"Container"}]});
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let (shown, count) = shown(&model).unwrap().unwrap();
         assert_eq!(count, 1);
         assert_eq!(shown.ir.geometry.bodies.len(), 1);
@@ -1030,7 +1236,7 @@ mod tests {
         m["curves"].as_array_mut().unwrap().extend(bases);
         m.insert("procedural_curves".to_owned(), json!(constructions));
         let model = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model
         };
         let (shown, _) = shown(&model).unwrap().unwrap();
@@ -1119,7 +1325,7 @@ mod tests {
         let mut model = two_cubes(Some(false));
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         wire["design"] = design;
-        model.ir = crate::ir_wire::from_value(wire).unwrap();
+        *model.ir = crate::ir_wire::from_value(wire).unwrap();
         let before = crate::design_history::states::input_topology(&model.ir, &feature_id(2))
             .expect("the state before the second feature");
         let (shown, _) = shown(&model).unwrap().unwrap();
@@ -1145,7 +1351,7 @@ mod tests {
             .map(|body| body["id"].clone())
             .collect();
         wire["model"]["product_definitions"] = json!([{"id": "fcstd:model:component#body", "kind": "part", "label": "Body", "bodies": ids, "bom_properties": {}}]);
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let (shown, _) = shown(&model).unwrap().unwrap();
         assert_eq!(shown.ir.geometry.bodies.len(), 1);
     }
@@ -1161,7 +1367,7 @@ mod tests {
         let mut model = two_cubes(Some(false));
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         wire["geometry"]["bodies"][0]["visible"] = json!(false);
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         assert!(shown(&model).unwrap().is_none());
     }
 }

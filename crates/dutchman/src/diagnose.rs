@@ -646,8 +646,10 @@ impl State {
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         dutchman_core::activity::pass_on(&mut command);
+        let started = Instant::now();
+        let read_limit = (self.settings.time_limit * READ_FACTOR).max(MIN_READ_LIMIT);
         let mut child = dutchman_core::activity::Process::from_spawn(
-            worker::spawn_retrying(&mut command),
+            dutchman_core::spawn_retrying(&mut command, started.checked_add(read_limit)),
             program,
             "check the design",
         )
@@ -666,8 +668,6 @@ impl State {
             }
         });
 
-        let started = Instant::now();
-        let read_limit = (self.settings.time_limit * READ_FACTOR).max(MIN_READ_LIMIT);
         let mut ctx = Ctx::default();
         let mut measured = Instant::now();
         let mut stopped_by: Option<Outcome> = None;

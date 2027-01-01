@@ -55,8 +55,8 @@ enum Reading {
     Harmless,
     /// The code says it all: no state of the document is evidence.
     Document,
-    /// No state of the scope with the timeline it names is evidence.
-    Timeline,
+    /// Where the rollback marker of the timeline it names stands is not known for certain.
+    Marker,
     /// Which component owns a body is not known for certain.
     Owners,
     /// The text says which features or bodies are meant.
@@ -92,7 +92,7 @@ fn reading(code: &str) -> Option<Reading> {
         "f3d/assembly.component-body-owner-placement-agreed" => Reading::Harmless,
 
         "f3d/history.record-framing-failed" => Reading::Document,
-        "f3d/history.rollback-unread" | "f3d/history.rollback-bound-unread" => Reading::Timeline,
+        "f3d/history.rollback-unread" | "f3d/history.rollback-bound-unread" => Reading::Marker,
         "f3d/assembly.component-body-owner-unresolved" => Reading::Owners,
 
         "f3d/history.state-tail-assumed" => {
@@ -143,6 +143,16 @@ fn reading(code: &str) -> Option<Reading> {
         "f3d/history.state-body-inherited" | "f3d/history.state-member-body-inherited" => {
             Reading::Named(const { &[form(HELD, " as the current geometry does", Bodies)] })
         }
+        // Newer than 0.7.11: a removed body may still be in the states after its removal.
+        "f3d/history.state-body-consumer-unresolved" => Reading::Named(
+            const {
+                &[form(
+                    "the states after its timeline items keep the bodies ",
+                    " whose removal has no one known timeline item: ",
+                    Bodies,
+                )]
+            },
+        ),
         "f3d/history.state-owner-assumed" => Reading::Named(
             const {
                 &[form(
@@ -166,6 +176,12 @@ fn reading(code: &str) -> Option<Reading> {
                 &[
                     form(
                         "the states after its timeline items omit the bodies ",
+                        "",
+                        TooFew,
+                    ),
+                    // Newer than 0.7.11: a stopped history whose bodies aren't known.
+                    form(
+                        "the states after its timeline items omit the states of ",
                         "",
                         TooFew,
                     ),
@@ -217,8 +233,83 @@ pub(super) struct Assumed {
     /// The features whose state may be short of a history's last changes, which are in the
     /// current state and in no step's.
     pub short: BTreeSet<At>,
+    /// The rollback marker may stand before some of the last items. A state is evidence only up
+    /// to the last item the file says is built.
+    pub marker_open: bool,
     /// None of the scope's states is evidence.
     pub unusable: bool,
+}
+
+/// The bodies the stored states hold on an assumption that a comparison of two states can't rest
+/// on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Doubts {
+    /// Held as the current geometry holds them, where no history gives them.
+    inherited: BTreeSet<String>,
+    /// Removed at no one known step, so that later states can still hold them.
+    lingering: BTreeSet<String>,
+    /// A loss about such bodies did not read: any body can be meant.
+    unread: bool,
+}
+
+impl Doubts {
+    pub(crate) fn read(losses: &[Loss]) -> Self {
+        let mut read = Self::default();
+        for loss in losses {
+            let Some(code) = loss.code.as_deref() else {
+                continue;
+            };
+            let bodies = match code {
+                "f3d/history.state-body-inherited" | "f3d/history.state-member-body-inherited" => {
+                    &mut read.inherited
+                }
+                "f3d/history.state-body-consumer-unresolved" => &mut read.lingering,
+                _ => continue,
+            };
+            let text = addressed(&loss.detail).1;
+            let text = text
+                .strip_prefix("scope ")
+                .and_then(|text| text.split_once(": "))
+                .map(|(_, text)| text);
+            let ids = match (reading(code), text) {
+                (Some(Reading::Named(forms)), Some(text)) => {
+                    forms.iter().find_map(|form| named(form, text))
+                }
+                _ => None,
+            };
+            match ids {
+                Some((_, ids)) => bodies.extend(ids.into_iter().map(str::to_owned)),
+                None => read.unread = true,
+            }
+        }
+        read
+    }
+
+    pub(crate) fn add(&mut self, other: Self) {
+        self.inherited.extend(other.inherited);
+        self.lingering.extend(other.lingering);
+        self.unread |= other.unread;
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        !self.unread && self.inherited.is_empty() && self.lingering.is_empty()
+    }
+
+    pub(super) fn unread(&self) -> bool {
+        self.unread
+    }
+
+    /// Whether a stored state that holds `body` as the current geometry does says nothing of its
+    /// shape there.
+    pub(super) fn inherits(&self, body: &str) -> bool {
+        self.inherited.contains(body)
+    }
+
+    /// Whether a stored state can hold `body`, which the current geometry does not, after the
+    /// step that removed it.
+    pub(super) fn lingers(&self, body: &str) -> bool {
+        self.lingering.contains(body)
+    }
 }
 
 /// The assumptions cadmpeg reports about the stored states of one document, by scope.
@@ -288,7 +379,7 @@ impl Qualifiers {
                 (Some(Reading::Harmless), _) => {}
                 (Some(Reading::Document), _) => read.unusable |= ours,
                 (Some(Reading::Owners), _) => read.owners_unsure |= ours,
-                (Some(Reading::Timeline), _) => {
+                (Some(Reading::Marker), _) => {
                     let scope =
                         text.strip_prefix("timeline ")
                             .and_then(|text| text.split_once(": "))
@@ -298,7 +389,7 @@ impl Qualifiers {
                                 })
                             });
                     match scope {
-                        Some(scope) => read.scope(scope.definition.as_str()).unusable = true,
+                        Some(scope) => read.scope(scope.definition.as_str()).marker_open = true,
                         None => unreadable = ours,
                     }
                 }
@@ -330,6 +421,11 @@ impl Qualifiers {
 
     fn scope(&mut self, scope: &str) -> &mut Assumed {
         self.scopes.entry(scope.to_owned()).or_default()
+    }
+
+    /// Whether the rollback marker of any timeline is not known for certain.
+    pub(super) fn marker_open(&self) -> bool {
+        self.scopes.values().any(|assumed| assumed.marker_open)
     }
 
     /// What is assumed about the states of `scope`. `None` when none of them is evidence.

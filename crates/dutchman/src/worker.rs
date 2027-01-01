@@ -10,7 +10,7 @@ use dutchman_core::activity::Process;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::{ExitCode, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,7 @@ use dutchman_core::Stage;
 use serde_json::{json, Value};
 
 use crate::batch::Job;
+use crate::choices::Preset;
 use crate::json::{self, CONVERT};
 use crate::{ConvertOptions, PartSearch};
 
@@ -106,7 +107,7 @@ impl Holder {
 
     /// With free memory low: records what this conversion holds, and says whether it stops.
     /// `confirmed` is false on the first low look, when the others may not have measured yet.
-    fn stop_message(&self, confirmed: bool) -> Option<String> {
+    fn stop_message(&self, confirmed: bool, preset: Preset) -> Option<String> {
         let own = resident_tree_bytes(self.0).unwrap_or(0);
         let mut holders = HOLDERS.lock().ok()?;
         holders.insert(self.0, own);
@@ -122,7 +123,8 @@ impl Holder {
         let total = holders
             .values()
             .fold(0u64, |all, held| all.saturating_add(*held));
-        let message = crate::stop::low_memory(total, own, crate::choices::available_memory())?;
+        let message =
+            crate::stop::low_memory(total, own, crate::choices::available_memory(), preset)?;
         *last = Some(Instant::now());
         Some(message)
     }
@@ -137,15 +139,15 @@ impl Drop for Holder {
 }
 
 /// Watches this process and what it started. When memory really runs low, stops them and
-/// calls `stopped`, which ends the program.
-pub fn watch_own_memory(stopped: impl FnOnce(String) + Send + 'static) {
-    let check = || {
+/// calls `stopped`, which ends the program. `preset` is the one it converts with.
+pub fn watch_own_memory(preset: Preset, stopped: impl FnOnce(String) + Send + 'static) {
+    let check = move || {
         let available = crate::choices::available_memory();
         if !crate::stop::memory_is_low(available) {
             return None;
         }
         let held = resident_tree_bytes(std::process::id())?;
-        crate::stop::low_memory(held, held, available)
+        crate::stop::low_memory(held, held, available, preset)
     };
     let first = check();
     std::thread::spawn(move || {
@@ -162,8 +164,9 @@ pub fn watch_own_memory(stopped: impl FnOnce(String) + Send + 'static) {
     });
 }
 
-/// The default time one file may take.
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(900);
+/// The default time one file may take. A file stopped by it is not written, so it has to leave
+/// room for the largest assemblies, whose checks take over ten minutes on a fast computer.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(1800);
 
 /// How long reading one design may take. A 137 MB Fusion design once sat 6.6 h with flat
 /// memory, stuck, and the 15 other designs in its archive never got a turn (2026-11-12). Large
@@ -403,6 +406,8 @@ impl ConvertOptions {
                     "fcstd"
                 } else if self.to == crate::OutputFormat::Solidworks {
                     "solidworks"
+                } else if self.to == crate::OutputFormat::Fusion {
+                    "fusion"
                 } else {
                     "freecad"
                 }
@@ -878,6 +883,12 @@ fn convert_once(
     for variable in ["TMPDIR", "TMP", "TEMP"] {
         command.env(variable, scratch.path());
     }
+    // Kept until the child has ended. Without it the conversion only depends on what this
+    // computer opened before, which is no reason to refuse it.
+    let imports = dutchman_solidcraft::ConversionImports::new().ok();
+    if let Some(imports) = &imports {
+        imports.pass_on(&mut command);
+    }
     command.env("DUTCHMAN_MEMBER_PROGRESS", "1");
     command
         .arg(WORKER_ARG)
@@ -890,8 +901,9 @@ fn convert_once(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     dutchman_core::activity::pass_on(&mut command);
+    let started = Instant::now();
     let child = dutchman_core::activity::Process::from_spawn(
-        spawn_retrying(&mut command),
+        dutchman_core::spawn_retrying(&mut command, started.checked_add(limits.timeout)),
         program,
         "convert the design",
     );
@@ -934,8 +946,9 @@ fn convert_once(
         let stopped = supervise(
             &mut child,
             limits,
+            started,
             &reading,
-            !options.no_memory_check,
+            (!options.no_memory_check).then_some(options.preset),
             shutdown,
         );
         let text = stdout
@@ -1385,16 +1398,17 @@ enum Stopped {
     Stuck(Option<String>),
 }
 
-/// Waits for `child`, stopping it when it runs past `limits`.
+/// Waits for `child`, stopping it when it runs past `limits`, or when memory runs low while
+/// it converts with the preset in `watch_memory`.
 fn supervise(
     child: &mut Process,
     limits: &Limits,
+    started: Instant,
     reading: &Mutex<Reading>,
-    watch_memory: bool,
+    watch_memory: Option<Preset>,
     shutdown: Option<StopSignal<'_>>,
 ) -> Stopped {
     let mut stopping = None;
-    let started = Instant::now();
     let mut measured = started;
     let mut looked = started;
     let mut first_look = true;
@@ -1451,7 +1465,9 @@ fn supervise(
                 }
             }
         }
-        if watch_memory && (first_look || looked.elapsed() >= LOW_MEMORY_POLL) {
+        if let Some(preset) =
+            watch_memory.filter(|_| first_look || looked.elapsed() >= LOW_MEMORY_POLL)
+        {
             first_look = false;
             looked = Instant::now();
             if crate::stop::memory_is_low(crate::choices::available_memory()) {
@@ -1459,7 +1475,7 @@ fn supervise(
                 let test = std::env::var_os("DUTCHMAN_TEST_LOW_MEMORY").is_some();
                 #[cfg(not(debug_assertions))]
                 let test = false;
-                if let Some(message) = holder.stop_message(was_low || test) {
+                if let Some(message) = holder.stop_message(was_low || test, preset) {
                     stop(child);
                     return Stopped::LowMemory(message);
                 }
@@ -1586,39 +1602,6 @@ pub(crate) fn resident_tree_bytes(pid: u32) -> Option<u64> {
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub(crate) fn resident_tree_bytes(pid: u32) -> Option<u64> {
     resident_bytes(pid)
-}
-
-/// Starts `command`, trying again a few times when the system says the program file is still
-/// open for writing ("text file busy"). Another thread forking at the wrong moment can hold a
-/// just-written program's write handle for an instant; the file is ready a moment later.
-pub(crate) fn spawn_retrying(command: &mut Command) -> std::io::Result<Child> {
-    // Doubling waits from 10 ms, about 2.5 s in all: on a loaded machine the other thread's child
-    // can take far longer than a few milliseconds to reach exec and drop the handle.
-    const TRIES: u32 = 9;
-    let mut attempt = 1;
-    loop {
-        match command.spawn() {
-            Err(err) if attempt < TRIES && is_text_file_busy(&err) => {
-                std::thread::sleep(Duration::from_millis(10 << (attempt - 1)));
-                attempt += 1;
-            }
-            other => return other,
-        }
-    }
-}
-
-/// ETXTBSY: the program file is open for writing somewhere.
-fn is_text_file_busy(err: &std::io::Error) -> bool {
-    #[cfg(unix)]
-    {
-        // 26 on Linux and macOS alike.
-        err.raw_os_error() == Some(26)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = err;
-        false
-    }
 }
 
 /// The memory process `pid` holds, in bytes, when it can be measured.
@@ -1963,37 +1946,6 @@ pub(crate) mod spawn_retry_tests {
         drop(file);
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-
-    /// A program still open for writing cannot start; it starts once the writer lets go.
-    #[test]
-    fn a_program_busy_for_an_instant_still_starts() {
-        use std::io::Write;
-        let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("busy-worker");
-        write_script(&program, "#!/bin/sh\nexit 0\n");
-        let mut writer = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&program)
-            .unwrap();
-        writer.write_all(b"# more\n").unwrap();
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(15));
-            drop(writer);
-        });
-        let mut child = spawn_retrying(&mut dutchman_core::background_command(&program)).unwrap();
-        assert!(child.wait().unwrap().success());
-        release.join().unwrap();
-    }
-
-    /// Any other failure is reported at once, without retrying.
-    #[test]
-    fn a_missing_program_fails_at_once() {
-        let err = spawn_retrying(&mut dutchman_core::background_command(
-            "/nonexistent/dutchman-worker",
-        ))
-        .unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
-    }
 }
 
 #[cfg(all(test, unix))]
@@ -2059,6 +2011,31 @@ mod output_kept_tests {
             !Path::new(&scratch).exists(),
             "worker scratch left: {scratch}"
         );
+    }
+
+    #[test]
+    fn the_store_of_imported_bodies_is_the_conversions_own_and_goes_when_it_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("store-path");
+        let output = dir.path().join("out.sc");
+        let program = fake_child(
+            dir.path(),
+            &format!(
+                "printf '%s' \"$SOLIDCRAFT_IMPORT_CACHE_DIR\" > \"$2\"\n\
+                 printf body > \"$SOLIDCRAFT_IMPORT_CACHE_DIR/body\"\n{WRITE_STAGE}\nsleep 30"
+            ),
+        );
+        let mut stores = Vec::new();
+        for _ in 0..2 {
+            let report = run_until_write_stage(&program, &job(&input, &output));
+            assert_eq!(report["ok"], false);
+            stores.push(std::fs::read_to_string(&input).unwrap());
+        }
+        assert!(!stores[0].is_empty());
+        assert_ne!(stores[0], stores[1]);
+        for store in stores {
+            assert!(!Path::new(&store).exists(), "store left: {store}");
+        }
     }
 
     /// The progress line a fake child prints when it reaches the write stage.

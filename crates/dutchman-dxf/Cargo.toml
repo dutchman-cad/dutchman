@@ -15,6 +15,7 @@ cadmpeg-ir.workspace = true
 # Internal cross-crate parity proofs; converters never enable this.
 
 [dev-dependencies]
+dutchman-core = { workspace = true, features = ["freecad"] }
 serde_json.workspace = true
 
 [lints]

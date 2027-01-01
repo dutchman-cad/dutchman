@@ -138,8 +138,13 @@ impl SolidCraftWriter {
             let log = tempfile::tempfile().map_err(|e| e.to_string())?;
             std::fs::write(&design, &bytes).map_err(|e| e.to_string())?;
             let timeout = self.timeout.min(Duration::from_secs(30));
+            // The build stored the imported bodies there.
+            let store = self.imports.store(&cli);
             let mut child =
                 crate::verify::spawn(&cli, "render a Parts library picture", |command| {
+                    if let Some(store) = &store {
+                        command.env(crate::import_store::VARIABLE, store);
+                    }
                     command
                         .arg("render")
                         .arg(&design)
@@ -160,10 +165,13 @@ impl SolidCraftWriter {
                     Ok(None) if started.elapsed() < timeout => {
                         std::thread::sleep(Duration::from_millis(20))
                     }
-                    _ => {
+                    unfinished => {
                         let _ = child.kill();
                         let _ = child.wait();
-                        return Err("SolidCraft picture rendering stopped or timed out".into());
+                        return Err(match unfinished {
+                            Ok(_) => crate::evaluator::ran_out(started.elapsed()),
+                            Err(_) => "SolidCraft picture rendering stopped".to_owned(),
+                        });
                     }
                 }
             }
@@ -175,7 +183,10 @@ impl SolidCraftWriter {
             add(&bytes, &png)
         };
         match render() {
-            Ok(pictured) => pictured,
+            Ok(pictured) => {
+                self.last_opening.picture_added(&bytes, &pictured);
+                pictured
+            }
             Err(why) => {
                 report.push(
                     Severity::Info,

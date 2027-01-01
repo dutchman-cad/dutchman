@@ -5,9 +5,10 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
-    # `labeled` is for the `ci-full` label, which runs the slow checks on the pull request. Any other
-    # label starts a run whose jobs are all skipped, in its own concurrency group.
-    types: [opened, synchronize, reopened, labeled]
+    # Never `labeled`: GitHub reads the required ci-result from a commit's newest CI run, so a run
+    # that a label started with nothing to check would block the pull request. ci-full.yml starts this
+    # workflow again for the `ci-full` label.
+    types: [opened, synchronize, reopened]
   schedule:
     - cron: "0 6 * * *"
   # The merge queue runs the slow checks that ordinary pull requests leave to it
@@ -30,7 +31,7 @@ permissions:
 # that waits, and it covers that commit's changes too. The run that started always finishes, and every
 # job has a time limit, so it cannot hold up main for good. A run started by hand has its own group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || github.event.action == 'labeled' && github.event.label.name != 'ci-full' && github.run_id || github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.run_id || 'run' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.run_id || 'run' }}
   # A started run on main finishes; a newer push cancels an older one elsewhere.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
@@ -41,6 +42,9 @@ env:
 # Rust build caches (Swatinem/rust-cache): every job names a shared-key per platform and profile,
 # so a pull request restores the cache main saved for the same job. Only pushes to main (and
 # runs started by hand on main) save, so pull requests and merge queue groups never evict each other's or main's cache.
+# GitHub keeps 10 GB per repository and drops the least used cache first. Linux, clippy, and macOS need
+# about 7 GB of it. Jobs that run mostly on main (Windows, Arm, plugin-host, msrv) save none: with
+# theirs, the Linux cache was gone before the next pull request could use it.
 
 jobs:
   # The light jobs (schedule-skip, changes, release-notes, ci-result) run on our small
@@ -76,14 +80,18 @@ jobs:
   # Decides what this run includes. Pull requests run the quick checks, the merge queue adds the slow
   # ones, and other runs always exercise the full matrix after merge.
   changes:
-    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (github.event.action != 'labeled' || github.event.label.name == 'ci-full')
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
       # pick-runners.sh reads the repository's queued and running jobs.
       actions: read
+      # The pull request's current labels.
+      pull-requests: read
     outputs:
+      # The pull request's labels when this run (or its latest repeat) started, as a JSON list.
+      labels: ${{ steps.labels.outputs.labels }}
       # 'true' when our Mac runner is idle (scripts/pick-runners.sh); otherwise macOS jobs use GitHub's.
       mac: ${{ steps.runners.outputs.mac }}
       # The whole matrix (ARM and macOS too): every run that is not a pull request or a queue group.
@@ -120,7 +128,7 @@ jobs:
       # The shipping plugin size check: every push to main; a pull request or queue group only when
       # it touches the plugin, its packaging or the cadmpeg pin. The plugin-size label asks for it on a
       # pull request that runs the slow checks.
-      plugin_size: ${{ steps.diff.outputs.code == 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || steps.diff.outputs.plugin == 'true' || (steps.slow.outputs.queue_checks == 'true' && contains(github.event.pull_request.labels.*.name, 'plugin-size'))) }}
+      plugin_size: ${{ steps.diff.outputs.code == 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || steps.diff.outputs.plugin == 'true' || (steps.slow.outputs.queue_checks == 'true' && contains(fromJSON(steps.labels.outputs.labels || '[]'), 'plugin-size'))) }}
       platform: ${{ steps.platform.outputs.platform }}
       # A pull request that touches macOS-specific code or packaging runs the macOS test; others
       # leave it to the merge queue and main, since GitHub's hosted macOS capacity is small.
@@ -150,12 +158,30 @@ jobs:
           FLYER_PLACES: ${{ vars.FLYER_PLACES }}
           FLYER_ONLINE: ${{ vars.FLYER_ONLINE }}
         run: bash scripts/pick-runners.sh
+      # Not the event's labels: a repeated run keeps the event it was first started with, and
+      # ci-full.yml repeats a run because a label was added since.
+      - name: Read the pull request's current labels
+        id: labels
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL: ${{ github.event.pull_request.number }}
+        run: |
+          for wait in 5 15 0; do
+            if labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL" --jq '[.labels[].name] | tojson'); then
+              echo "labels=$labels" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep "$wait"
+          done
+          echo "::error::The pull request's labels could not be read. Run this job again."
+          exit 1
       - name: Decide whether the slow checks run here
         id: slow
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          LABELS: ${{ steps.labels.outputs.labels }}
         run: python3 scripts/ci-needed-jobs.py decide --base 'HEAD^1' >> "$GITHUB_OUTPUT"
       # A pull request is checked out merged into main, so its first parent is main as it is now.
       # The event's own base stays the commit an older pull request was opened on, and everything
@@ -218,7 +244,7 @@ jobs:
           else
             echo "lockfile=false" >> "$GITHUB_OUTPUT"
           fi
-          if git diff --name-only "$BASE" HEAD | grep -qE '^(Cargo\.toml$|crates/dutchman-plugin(-measure)?/|scripts/(build-shipping-plugin|package-plugin)\.sh$|\.cargo/config\.toml$)' \
+          if git diff --name-only "$BASE" HEAD | grep -qE '^(Cargo\.toml$|crates/dutchman-plugin(-measure)?/|scripts/(build-shipping-plugin|shrink-plugin|package-plugin)\.sh$|\.cargo/config\.toml$)' \
             || git diff "$BASE" HEAD -- Cargo.toml Cargo.lock | grep -qE '^[-+][^-+].*cadmpeg'; then
             echo "plugin=true" >> "$GITHUB_OUTPUT"
           else
@@ -280,7 +306,7 @@ jobs:
         id: platform
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
-          WINDOWS_LABEL: ${{ steps.slow.outputs.queue_checks == 'true' && contains(github.event.pull_request.labels.*.name, 'windows') }}
+          WINDOWS_LABEL: ${{ steps.slow.outputs.queue_checks == 'true' && contains(fromJSON(steps.labels.outputs.labels || '[]'), 'windows') }}
         run: |
           args=()
           if [ "$WINDOWS_LABEL" = true ]; then args+=(--windows-label); fi
@@ -305,7 +331,7 @@ jobs:
           CODE: ${{ steps.diff.outputs.code }}
           LOCKFILE: ${{ steps.diff.outputs.lockfile }}
           PLUGIN: ${{ steps.diff.outputs.plugin }}
-          PLUGIN_SIZE: ${{ steps.diff.outputs.code == 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || steps.diff.outputs.plugin == 'true' || (steps.slow.outputs.queue_checks == 'true' && contains(github.event.pull_request.labels.*.name, 'plugin-size'))) }}
+          PLUGIN_SIZE: ${{ steps.diff.outputs.code == 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || steps.diff.outputs.plugin == 'true' || (steps.slow.outputs.queue_checks == 'true' && contains(fromJSON(steps.labels.outputs.labels || '[]'), 'plugin-size'))) }}
           PLATFORM: ${{ steps.platform.outputs.platform }}
           QUEUE_PASSED: ${{ steps.queue.outputs.queue_passed }}
         run: python3 scripts/assign-flyer.py | tee -a "$GITHUB_OUTPUT"
@@ -323,13 +349,13 @@ jobs:
         if: runner.environment != 'github-hosted'
         run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         if: runner.environment == 'github-hosted'
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
           echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-gui-shots" >> "$GITHUB_ENV"
+          bash scripts/ci-keep-target.sh "target-gui-shots"
           bash scripts/ci-runner-toolchain.sh
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
@@ -387,7 +413,7 @@ jobs:
       - run: cargo fmt --all --check
 
   release-notes:
-    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (github.event.action != 'labeled' || github.event.label.name == 'ci-full')
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
@@ -443,7 +469,14 @@ jobs:
             BASE=HEAD
           fi
           python3 scripts/check-version-gates.py --base "$BASE"
+      - name: Check that main has a release branch's fix
+        if: github.event_name == 'pull_request' && startsWith(github.base_ref, 'release-')
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PULL: ${{ github.event.pull_request.number }}
+        run: python3 scripts/check-release-line.py --pull "$PULL"
       - run: python3 scripts/check-version-claims.py
+      - run: python3 scripts/check-release-blockers.py
       - run: python3 scripts/check-test-accept.py
       - run: python3 scripts/check-doc-anchors.py
       - run: python3 scripts/changelog.py check
@@ -485,7 +518,7 @@ jobs:
         run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
       # Self-hosted runners use the toolchain their owner keeps current (checked, never installed).
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         if: runner.environment == 'github-hosted'
         with:
           components: clippy
@@ -495,9 +528,8 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-clippy" >> "$GITHUB_ENV"
-          # A crashed sccache server compiles locally instead of failing the job.
-          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "$GITHUB_ENV"; fi
+          bash scripts/ci-keep-target.sh "target-clippy"
+          bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh clippy
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
@@ -542,7 +574,7 @@ jobs:
         if: runner.environment != 'github-hosted'
         run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         if: runner.environment == 'github-hosted'
         with:
           targets: wasm32-wasip2,wasm32-unknown-unknown
@@ -551,8 +583,8 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-wasm" >> "$GITHUB_ENV"
-          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; fi
+          bash scripts/ci-keep-target.sh "target-$RUNNER_NAME-wasm"
+          bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh target:wasm32-wasip2 target:wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
@@ -598,7 +630,7 @@ jobs:
           sudo mkswap /plugin-swap
           sudo swapon /plugin-swap
           free -h
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         if: runner.environment == 'github-hosted'
         with:
           targets: wasm32-unknown-unknown
@@ -607,8 +639,8 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-plugin-size" >> "$GITHUB_ENV"
-          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; fi
+          bash scripts/ci-keep-target.sh "target-$RUNNER_NAME-plugin-size"
+          bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh target:wasm32-unknown-unknown
       - name: Install wasm-tools
         if: runner.environment == 'github-hosted'
@@ -632,7 +664,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.queue_checks == 'true' && needs.changes.outputs.code == 'true' && (needs.changes.outputs.full == 'true' || needs.changes.outputs.plugin == 'true')
     runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'plugin-host') && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
-    timeout-minutes: 90
+    timeout-minutes: 120
+    env:
+      # Incremental builds only fill the disk here; rust-cache turns them off in the other jobs.
+      CARGO_INCREMENTAL: "0"
     steps:
       # flyer is shared with other work: cap cargo's parallelism there. GitHub-hosted runners are untouched.
       - name: Cap cargo parallelism on the shared flyer runner
@@ -657,7 +692,7 @@ jobs:
       - name: Keep tests out of the runner's own Dutchman folders
         shell: bash
         run: echo "DUTCHMAN_USER_DIR=$RUNNER_TEMP/dutchman-user" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         if: runner.environment == 'github-hosted'
         with:
           targets: wasm32-unknown-unknown
@@ -666,14 +701,9 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-plugin-host" >> "$GITHUB_ENV"
-          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; fi
+          bash scripts/ci-keep-target.sh "target-$RUNNER_NAME-plugin-host"
+          bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh target:wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        if: runner.environment == 'github-hosted'
-        with:
-          shared-key: plugin-host
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Add swap for the plugin build
         if: runner.environment == 'github-hosted'
         run: |
@@ -712,8 +742,9 @@ jobs:
     # idle hosted runner, so its time limit allows for that.
     runs-on: ${{ matrix.os == 'ubuntu-latest' && contains(fromJSON(needs.changes.outputs.flyer_jobs), 'test') && fromJSON('["self-hosted", "flyer"]') || matrix.os }}
     # Windows gets 90: healthy runs already take 52 to 56 minutes on GitHub's runner, and a cancelled
-    # run costs the pull request its place in the queue.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || (contains(fromJSON(needs.changes.outputs.flyer_jobs), 'test') && 90 || 45) }}
+    # run costs the pull request its place in the queue. Linux gets 60: a run that builds everything
+    # takes 35 to 45.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || (contains(fromJSON(needs.changes.outputs.flyer_jobs), 'test') && 90 || 60) }}
     env:
       # Debug info is most of a cold Windows build's time and is not needed to run the tests.
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -750,15 +781,14 @@ jobs:
         run: bash scripts/ci-disk-space.sh
       # Self-hosted runners use the toolchain their owner keeps current; a job that installs or
       # updates it can pull files from under another runner's build.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         if: runner.environment == 'github-hosted'
       # Self-hosted runners keep their build between runs (target outside the cleaned checkout).
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target" >> "$GITHUB_ENV"
-          # A crashed sccache server compiles locally instead of failing the job.
-          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "$GITHUB_ENV"; fi
+          bash scripts/ci-keep-target.sh "target"
+          bash scripts/ci-sccache.sh
           # Check, never install: the doc-tests need rustdoc and the default link needs rust-lld.
           bash scripts/ci-runner-toolchain.sh
       - uses: Swatinem/rust-cache@v2
@@ -767,7 +797,7 @@ jobs:
           shared-key: test-${{ matrix.os }}-debug
           # Save the build even when a test fails, so the next run does not start cold.
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.os != 'windows-latest' }}
       # The desktop app's test seams (fixed checker text, previews, isolated folders) sit behind
       # its test-support feature. Turning it on in the workspace run tests them on every platform
       # in one build; a separate `-p dutchman-gui` run resolves its dependencies' features apart
@@ -822,6 +852,34 @@ jobs:
       - if: matrix.os == 'ubuntu-latest'
         run: cargo test --locked -p dutchman --no-default-features
 
+  # On main the merge queue has already passed the Linux leg, so test doesn't run it there. Only
+  # main saves caches, though: without this build no pull request finds one, and each builds every
+  # crate again (12 minutes). The environment and the key must stay those of test.
+  linux-cache:
+    needs: changes
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.code == 'true' && needs.changes.outputs.test_passed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash scripts/ci-disk-space.sh
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test-ubuntu-latest-debug
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - name: Build what the tests need
+        run: |
+          cargo nextest run --workspace --locked --features dutchman-gui/test-support --profile ci --no-run
+          cargo build --locked -p dutchman
+          cargo test --locked -p dutchman --no-default-features --no-run
+
   # The tests on Linux ARM64, as test runs them. GitHub's ARM runners are sometimes shut down
   # mid-job (exit code 143, "The runner has received a shutdown signal") or freeze until the
   # job times out; test-arm-again retries once, and ci-result counts that second try.
@@ -832,6 +890,8 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 230
     env:
+      # Incremental builds only fill the disk here; rust-cache turns them off in the other jobs.
+      CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       # Two compile jobs at a time keep the build within the ARM runner's memory; with one per
@@ -852,12 +912,7 @@ jobs:
         run: echo "DUTCHMAN_USER_DIR=$RUNNER_TEMP/dutchman-user" >> "$GITHUB_ENV"
       - name: Check free disk space
         run: bash scripts/ci-disk-space.sh
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: test-ubuntu-24.04-arm-debug
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
@@ -911,6 +966,8 @@ jobs:
       actions: read
       checks: read
     env:
+      # Incremental builds only fill the disk here; rust-cache turns them off in the other jobs.
+      CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       # Two compile jobs at a time keep the build within the ARM runner's memory; with one per
@@ -953,11 +1010,7 @@ jobs:
         run: echo "DUTCHMAN_USER_DIR=$RUNNER_TEMP/dutchman-user" >> "$GITHUB_ENV"
       - name: Check free disk space
         run: bash scripts/ci-disk-space.sh
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: test-ubuntu-24.04-arm-debug
-          save-if: false
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
@@ -1035,15 +1088,14 @@ jobs:
       - name: Keep tests out of the runner's own Dutchman folders
         shell: bash
         run: echo "DUTCHMAN_USER_DIR=$RUNNER_TEMP/dutchman-user" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         if: runner.environment == 'github-hosted'
       # Self-hosted runners keep their build between runs (target outside the cleaned checkout).
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target" >> "$GITHUB_ENV"
-          # A crashed sccache server compiles locally instead of failing the job.
-          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "$GITHUB_ENV"; fi
+          bash scripts/ci-keep-target.sh "target"
+          bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
@@ -1052,6 +1104,10 @@ jobs:
           save-if: false
       - run: "cargo test --locked -p dutchman --test all readme::"
       - run: cargo test --locked -p dutchman --test all cli::formats_markdown_matches_the_formats_page
+      - run: cargo test --locked -p dutchman --lib cli::guide_tests
+      - run: cargo test --locked -p dutchman --lib cli::documented_examples_tests
+      - run: cargo test --locked -p dutchman --lib cli::skill_options_tests
+      - run: "cargo test --locked -p dutchman-web --test all routes::"
 
   # macOS runs for Rust changes in the merge queue and on main, and for pull requests that touch
   # macOS-specific code or packaging. GitHub's hosted macOS capacity is small, so ordinary pull
@@ -1075,7 +1131,7 @@ jobs:
       - name: Keep tests out of the runner's own Dutchman folders
         shell: bash
         run: echo "DUTCHMAN_USER_DIR=$RUNNER_TEMP/dutchman-user" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: test-macos-latest-debug
@@ -1192,7 +1248,10 @@ jobs:
     # RUSTUP_TOOLCHAIN and never changes the box's default. GitHub-hosted otherwise.
     runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'msrv') && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
     # The check itself takes about 2 min; saving the cache on a busy hosted runner can take as long.
-    timeout-minutes: 10
+    timeout-minutes: 15
+    env:
+      # Incremental builds only fill the disk here; rust-cache turns them off in the other jobs.
+      CARGO_INCREMENTAL: "0"
     steps:
       # flyer is shared with other work: cap cargo's parallelism there. GitHub-hosted runners are untouched.
       - name: Cap cargo parallelism on the shared flyer runner
@@ -1222,11 +1281,6 @@ jobs:
           echo "RUSTUP_TOOLCHAIN=1.89" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-msrv" >> "$GITHUB_ENV"
           RUSTUP_TOOLCHAIN=1.89 bash scripts/ci-runner-toolchain.sh
-      - uses: Swatinem/rust-cache@v2
-        if: runner.environment == 'github-hosted'
-        with:
-          shared-key: msrv-linux-check
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --workspace --locked
 
   # Opens converted designs in the newest and oldest releases in the rolling 14-day
@@ -1285,15 +1339,14 @@ jobs:
       - name: Check free disk space
         if: runner.environment == 'github-hosted'
         run: bash scripts/ci-disk-space.sh
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         if: runner.environment == 'github-hosted'
       # Self-hosted runners keep their build between runs (target outside the cleaned checkout).
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-roundtrip" >> "$GITHUB_ENV"
-          # A crashed sccache server compiles locally instead of failing the job.
-          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "$GITHUB_ENV"; fi
+          bash scripts/ci-keep-target.sh "target-roundtrip"
+          bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh
       # The Linux test job's build covers this one: restoring its cache keeps a second copy of the
       # same dependencies out of the repository's cache storage.
@@ -1321,7 +1374,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SOLIDCRAFT_CACHE: solidcraft-cache
         run: |
-          # "newest" follows NEWEST_SOLIDCRAFT (0.69); retain the separate 0.18.2 floor job.
+          # "newest" follows NEWEST_SOLIDCRAFT (0.79); retain the separate 0.18.2 floor job.
           if [ "$SOLIDCRAFT_VERSION" = newest ]; then
             SOLIDCRAFT_VERSION=$(sed -n 's/^pub const NEWEST_SOLIDCRAFT: \[u64; 2\] = \[0, \([0-9]*\)\];$/0.\1/p' crates/dutchman-solidcraft/src/verify.rs)
             [[ $SOLIDCRAFT_VERSION =~ ^0\.[0-9]+$ ]] || { echo "NEWEST_SOLIDCRAFT not found" >&2; exit 1; }
@@ -1333,6 +1386,7 @@ jobs:
         with:
           path: solidcraft-cache
           key: solidcraft-${{ matrix.solidcraft.version }}-${{ hashFiles('crates/dutchman-solidcraft/src/verify.rs') }}
+      # eDrawings fixtures include repeated bodies and hidden instances.
       # Part fixtures hold a 10 mm cube; the assembly places two of those cubes. SolidWorks
       # designs stand up by convention (+90° about +X), so their boxes span -10..0 in Y.
       - name: Check converted geometry in SolidCraft
@@ -1343,7 +1397,10 @@ jobs:
             "$fixtures/generated_unit_cube.f3d=$cube" \
             "$fixtures/synthetic_cube.ipt=$cube" \
             "$fixtures/solidworks_cube.sldprt=1000:6:0,-10,0:10,0,10" \
-            "$fixtures/placed_cubes.sldasm=2000:12:0,-10,0:30,0,10"
+            "$fixtures/placed_cubes.sldasm=2000:12:0,-10,0:30,0,10" \
+            "$fixtures/synthetic_cube.eprt=$cube" \
+            "$fixtures/synthetic_assembly.easm=3000:18:0,0,0:50,40,15" \
+            "$fixtures/synthetic_sw_assembly.easm=9000:48:0,0,0:110.0000013,39.9999991,80.0000001"
       - name: Replay histories in SolidCraft
         run: |
           export SOLIDCRAFT_CLI="$PWD/solidcraft-${SOLIDCRAFT_VERSION}-linux-x86_64/bin/solidcraft-cli"
@@ -1357,6 +1414,7 @@ jobs:
         run: |
           export SOLIDCRAFT_CLI="$PWD/solidcraft-${SOLIDCRAFT_VERSION}-linux-x86_64/bin/solidcraft-cli"
           python3 -m unittest discover -s scripts/tests -p test_written_design_compare.py -v
+          python3 -m unittest discover -s scripts/tests -p test_release_retry.py -v
 
   # Share the Linux tools; queue groups run only the small placement smoke checks.
   placements:
@@ -1394,11 +1452,8 @@ jobs:
   # accepts a skipped job only when the changes job's outputs say this change doesn't need it, so an
   # unexpectedly skipped job never turns a partial run green.
   ci-result:
-    # A label other than ci-full checks nothing. Its skipped job must not carry the required name,
-    # because GitHub counts a skipped required check as passed.
-    name: ${{ github.event.action == 'labeled' && github.event.label.name != 'ci-full' && 'ci-result (label only)' || 'ci-result' }}
     needs: [pin-corpus, changes, fmt, release-notes, clippy, wasm, plugin-size, plugin-host, test, test-arm, test-arm-again, docs, test-macos, msrv, solidcraft-roundtrip, placements, release-build]
-    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && (github.event.action != 'labeled' || github.event.label.name == 'ci-full'))
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always())
     runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
@@ -1412,13 +1467,13 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          LABELS: ${{ needs.changes.outputs.labels }}
           RESULTS: ${{ toJSON(needs) }}
           RELEASE_BUILDS: ${{ inputs.release-builds }}
         run: python3 scripts/ci-needed-jobs.py check
 
   main-ci-signal:
-    needs: [changes, test, test-arm, test-arm-again, test-macos, wasm, msrv, solidcraft-roundtrip, placements, docker]
+    needs: [changes, fmt, release-notes, clippy, docs, plugin-size, plugin-host, test, test-arm, test-arm-again, test-macos, wasm, msrv, solidcraft-roundtrip, placements, docker]
     if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 5

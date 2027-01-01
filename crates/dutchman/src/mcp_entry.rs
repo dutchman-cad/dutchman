@@ -8,6 +8,7 @@ use crate as dutchman;
 use std::process::ExitCode;
 
 pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
+    dutchman_core::parallel::limit_reader_threads();
     if let Some(code) = dutchman::worker::run_if_worker() {
         return code;
     }

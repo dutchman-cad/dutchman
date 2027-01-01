@@ -185,7 +185,7 @@ pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
         "pattern" => {
             let seeds = value.get("seeds")?.as_array()?;
             let seed_kind = seeds.first()?.get("kind")?.as_str()?;
-            let seed = match seed_kind {
+            let mut seed = match seed_kind {
                 "feature" => {
                     let mut rows = Vec::new();
                     for seed in seeds {
@@ -210,6 +210,9 @@ pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
                 }
                 _ => return None,
             };
+            if let Some(method) = value.get("method") {
+                seed["method"] = method.clone();
+            }
             json!({"seeds":seed,"layout":layout(value.get("pattern")?)?,"instances":{"kind":"implicit","value":[]}})
         }
         _ => return None,

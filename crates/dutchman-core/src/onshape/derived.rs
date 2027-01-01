@@ -31,9 +31,14 @@ pub(super) fn reference(value: &Value, depth: usize) -> Mapping<Option<(&str, &s
         if let Some(object) = value.as_object() {
             for (key, value) in object {
                 match key.as_str() {
-                    "documentId" | "versionId" | "elementId" | "btType" => {},
-                    "parameterId" if value.as_str().is_some() => {},
-                    "configuration" if value.as_str() == Some("") => {},
+                    "documentId" | "versionId" | "elementId" | "btType"
+                    | "parameterName" | "nodeId" | "libraryRelationType" => {},
+                    "parameterId" if value.is_string() => {},
+                    "namespace" | "standardContentParametersId" if value.as_str() == Some("") => {},
+                    "elementLibraryData" | "partIdentity" if value.is_null() => {},
+                    "configuration"
+                        if value.as_str() == Some("")
+                            || value.as_array().is_some_and(Vec::is_empty) => {},
                     _ => return Err(format!("derived reference field {key} is not supported yet; its configuration and placement must be resolved")),
                 }
             }

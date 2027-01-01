@@ -6,7 +6,7 @@
 //! the coordinates of the component that owns the feature; that component gets one occurrence
 //! carrying the same stand-up as the converted solids, so meshes and solids share one frame.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Cursor, Read};
 
 use cadmpeg_ir::tessellation::Meshed;
@@ -24,6 +24,8 @@ const NORMALS_FROM: SolidCraftVersion = SolidCraftVersion::V0_45_0;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MeshBody {
     pub(crate) source_id: String,
+    /// The component definition whose coordinates it is in, when the source names one.
+    pub(crate) definition: Option<String>,
     pub(crate) name: String,
     /// x, y, z per vertex, millimeters.
     pub(crate) positions: Vec<f64>,
@@ -106,6 +108,10 @@ pub(crate) fn bodies(model: &Model, version: SolidCraftVersion) -> Vec<MeshBody>
         };
         bodies.push(MeshBody {
             source_id: tessellation.id.as_str().to_owned(),
+            definition: match &tessellation.of {
+                Meshed::Definition { definition, .. } => Some(definition.as_str().to_owned()),
+                _ => None,
+            },
             name: name.unwrap_or_else(|| format!("Mesh {}", bodies.len() + 1)),
             positions,
             triangles,
@@ -220,7 +226,7 @@ pub(crate) fn blob(body: &MeshBody) -> (String, Vec<u8>) {
 }
 
 /// The Mesh feature for `bodies`, in `component`.
-fn feature(model: &Model, id: u64, component: u64, bodies: &[MeshBody]) -> Value {
+pub(crate) fn feature(model: &Model, id: u64, component: u64, bodies: &[MeshBody]) -> Value {
     let meshes: Vec<Value> = bodies
         .iter()
         .map(|body| {
@@ -254,6 +260,106 @@ fn feature(model: &Model, id: u64, component: u64, bodies: &[MeshBody]) -> Value
     })
 }
 
+/// Whether `feature` builds the mesh `body`, its numbers in the document or in a part.
+fn holds(feature: &Value, body: &MeshBody) -> bool {
+    let part = blob(body).0;
+    feature
+        .get("meshes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|mesh| same(mesh, &part, body))
+}
+
+fn same(mesh: &Value, part: &str, body: &MeshBody) -> bool {
+    mesh.get("mesh_blob").and_then(Value::as_str) == Some(part)
+        || (mesh.get("positions") == Some(&json!(body.positions))
+            && mesh.get("triangles") == Some(&json!(body.triangles)))
+}
+
+/// Refuses numbers SolidCraft cannot open.
+fn check_numbers(bodies: &[MeshBody]) -> Result<(), Error> {
+    let good = bodies.iter().all(|body| {
+        body.positions
+            .iter()
+            .all(|n| n.is_finite() && n.abs() <= 1e9)
+            && body
+                .corner_normals
+                .iter()
+                .all(|n| n.is_finite() && n.abs() <= 1.0)
+    });
+    if good {
+        Ok(())
+    } else {
+        Err(Error::Encode("cannot save the design: numeric-range guard in mesh coordinates; use finite coordinates within the supported length range".to_owned()))
+    }
+}
+
+/// Says that each of `bodies` is kept.
+pub(crate) fn note_kept(bodies: &[MeshBody], report: &mut Report) {
+    for body in bodies {
+        report.push(
+            Severity::Info,
+            GEOMETRY,
+            format!(
+                "mesh kept as a mesh body ({} triangles)",
+                body.triangles.len() / 3
+            ),
+        );
+        if body.hidden {
+            report.push(
+                Severity::Info,
+                GEOMETRY,
+                "a mesh body hidden in the source is shown: SolidCraft's mesh bodies have no hidden state in the file",
+            );
+        }
+    }
+}
+
+/// The meshes to write into each component, so that every placement of a component places its
+/// meshes too: a mesh is in the coordinates of its definition. `homes` are the components written
+/// for each definition, each with the ones inside it that hold the same definition's own bodies.
+/// A component whose history builds a mesh already keeps that step alone, unless it stands
+/// in a copy kept for reference, which is no home. Meshes of the design itself are not among
+/// them: [`add_to_container`] writes those.
+pub(crate) fn at_home(
+    model: &Model,
+    version: SolidCraftVersion,
+    homes: &BTreeMap<String, Vec<Vec<u64>>>,
+    features: &[Value],
+) -> Result<Vec<(u64, Vec<MeshBody>)>, Error> {
+    let mut found: BTreeMap<String, Vec<MeshBody>> = BTreeMap::new();
+    for body in bodies(model, version) {
+        if let Some(definition) = body.definition.clone().filter(|id| homes.contains_key(id)) {
+            found.entry(definition).or_default().push(body);
+        }
+    }
+    let steps: Vec<(u64, &Value)> = features
+        .iter()
+        .filter(|feature| feature.get("type").and_then(Value::as_str) == Some("mesh_import"))
+        .filter_map(|feature| Some((feature.get("component")?.as_u64()?, feature)))
+        .collect();
+    let mut out = Vec::new();
+    for (definition, bodies) in found {
+        check_numbers(&bodies)?;
+        for home in homes.get(&definition).into_iter().flatten() {
+            let Some(component) = home.first() else {
+                continue;
+            };
+            let mut absent = bodies.clone();
+            absent.retain(|body| {
+                !steps
+                    .iter()
+                    .any(|(at, step)| home.contains(at) && holds(step, body))
+            });
+            if !absent.is_empty() {
+                out.push((*component, absent));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Adds `bodies` to `doc` as one Mesh feature in a component of their own, whose occurrence is
 /// stood up like the solids'. The ids come from the document's own counter.
 pub(crate) fn add_to_design(
@@ -263,19 +369,7 @@ pub(crate) fn add_to_design(
     stand_up: bool,
     report: &mut Report,
 ) -> Result<(), Error> {
-    for body in bodies {
-        if body
-            .positions
-            .iter()
-            .any(|n| !n.is_finite() || n.abs() > 1e9)
-            || body
-                .corner_normals
-                .iter()
-                .any(|n| !n.is_finite() || n.abs() > 1.0)
-        {
-            return Err(Error::Encode("cannot save the design: numeric-range guard in mesh coordinates; use finite coordinates within the supported length range".to_owned()));
-        }
-    }
+    check_numbers(bodies)?;
     let bad =
         || Error::Encode("cannot add the mesh bodies: the design document is malformed".to_owned());
     let fields = doc.as_object_mut().ok_or_else(bad)?;
@@ -345,24 +439,53 @@ pub(crate) fn add_to_design(
         feature(model, feature_id, component, bodies),
     );
     fields.insert("next_id".to_owned(), json!(feature_id + 1));
-    for body in bodies {
-        report.push(
-            Severity::Info,
-            GEOMETRY,
-            format!(
-                "mesh kept as a mesh body ({} triangles)",
-                body.triangles.len() / 3
-            ),
-        );
-        if body.hidden {
-            report.push(
-                Severity::Info,
-                GEOMETRY,
-                "a mesh body hidden in the source is shown: SolidCraft's mesh bodies have no hidden state in the file",
-            );
+    note_kept(bodies, report);
+    Ok(())
+}
+
+/// Moves the numbers of every mesh `doc` still spells out into parts of the container, and returns
+/// those parts. A saved design holds a mesh only as a part: SolidCraft refuses to open the whole
+/// file over one mesh whose numbers stand in the document.
+fn stow(doc: &mut Value) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    fn numbers<T: serde::de::DeserializeOwned>(mesh: &Value, key: &str) -> Result<Vec<T>, Error> {
+        match mesh.get(key) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(rows) => <Vec<T> as serde::Deserialize>::deserialize(rows)
+                .map_err(|err| Error::Encode(format!("cannot save the mesh's {key}: {err}"))),
         }
     }
-    Ok(())
+    let mut parts = Vec::new();
+    let meshes = doc
+        .get_mut("features")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter(|feature| feature.get("type").and_then(Value::as_str) == Some("mesh_import"))
+        .filter_map(|feature| feature.get_mut("meshes").and_then(Value::as_array_mut))
+        .flatten();
+    for mesh in meshes {
+        if mesh.get("mesh_blob").is_some() {
+            continue;
+        }
+        let (name, bytes) = blob(&MeshBody {
+            source_id: String::new(),
+            definition: None,
+            name: String::new(),
+            positions: numbers(mesh, "positions")?,
+            triangles: numbers(mesh, "triangles")?,
+            corner_normals: numbers(mesh, "corner_normals")?,
+            color: None,
+            hidden: false,
+        });
+        if let Some(fields) = mesh.as_object_mut() {
+            for key in ["positions", "triangles", "corner_normals"] {
+                fields.insert(key.to_owned(), json!([]));
+            }
+            fields.insert("mesh_blob".to_owned(), json!(name));
+        }
+        parts.push((name, bytes));
+    }
+    Ok(parts)
 }
 
 /// A finished design container with `bodies` added to its document. Every other part of the
@@ -387,37 +510,75 @@ pub(crate) fn add_to_container(
         file.read_to_end(&mut text).map_err(|e| encode(&e))?;
         serde_json::from_slice(&text).map_err(|e| encode(&e))?
     };
-    // Timeline imports already carry their mesh data, including during CLI replay.
-    // Only append meshes that are absent from the retained timeline.
+    // Timeline imports already carry their mesh data, in the document or, once SolidCraft saved
+    // it, in a part. Only append meshes that are absent from the retained timeline. A step in a
+    // copy kept for reference builds nothing.
+    let copies: BTreeSet<u64> = doc
+        .get("components")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|component| crate::document::is_editable_history(component))
+        .filter_map(|component| component.get("id").and_then(Value::as_u64))
+        .collect();
     let mut retained: Vec<Value> = doc
         .get("features")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter(|feature| feature.get("type").and_then(Value::as_str) == Some("mesh_import"))
+        .filter(|feature| {
+            let component = feature.get("component").and_then(Value::as_u64);
+            !component.is_some_and(|id| copies.contains(&id))
+        })
         .filter_map(|feature| feature.get("meshes").and_then(Value::as_array))
         .flatten()
         .cloned()
         .collect();
-    let remaining: Vec<MeshBody> = bodies
+    let mut remaining: Vec<MeshBody> = bodies
         .iter()
         .filter(|body| {
-            let found = retained.iter().position(|mesh| {
-                mesh.get("positions") == Some(&json!(body.positions))
-                    && mesh.get("triangles") == Some(&json!(body.triangles))
-            });
+            let part = blob(body).0;
+            let found = retained.iter().position(|mesh| same(mesh, &part, body));
             if let Some(index) = found {
                 retained.remove(index);
-                false
-            } else {
-                true
             }
+            found.is_none()
         })
         .cloned()
         .collect();
+    // What is left is the design's own. A mesh of a component that is placed, but not written,
+    // has no place here.
+    remaining.retain(|body| {
+        let placed = body.definition.as_deref().is_some_and(|definition| {
+            let mut placements = model.ir.model.occurrences.iter();
+            placements.any(|occurrence| {
+                occurrence.prototype.as_str() == definition && occurrence.suppressed != Some(true)
+            })
+        });
+        if placed {
+            report.push(
+                Severity::Degraded,
+                GEOMETRY,
+                format!(
+                    "the mesh \"{}\" is left out: the component that holds it is not in the design",
+                    body.name
+                ),
+            );
+            report.record_missing_geometry(dutchman_core::MissingGeometry {
+                name: body.name.clone(),
+                bodies: 1,
+                bodies_missing: 1,
+                ..Default::default()
+            });
+        }
+        !placed
+    });
     if !remaining.is_empty() {
         add_to_design(&mut doc, model, &remaining, stand_up, report)?;
     }
+    let mut parts = stow(&mut doc)?;
+    parts.extend(remaining.iter().map(blob));
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..source.len() {
         let file = source.by_index_raw(index).map_err(|e| encode(&e))?;
@@ -427,8 +588,7 @@ pub(crate) fn add_to_container(
         out.raw_copy_file(file).map_err(|e| encode(&e))?;
     }
     let mut written = BTreeSet::new();
-    for body in bodies {
-        let (name, bytes) = blob(body);
+    for (name, bytes) in parts {
         if !written.insert(name.clone()) || source.by_name(&name).is_ok() {
             continue;
         }
@@ -480,13 +640,15 @@ mod tests {
         let mut ir = cadmpeg_ir::CadIr::empty();
         ir.model.tessellations = tessellations;
         Model {
-            ir,
+            ir: ir.into(),
             fidelity: None,
             name: "Scan".to_owned(),
             source_file: Some("scan.f3d".to_owned()),
             assembly: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         }
@@ -549,6 +711,28 @@ mod tests {
                     .count(),
                 1
             );
+            // SolidCraft opens a saved mesh only from its part.
+            let expected = blob(&bodies(&model, version)[0]);
+            let mesh = &doc["features"][0]["meshes"][0];
+            assert_eq!(mesh["mesh_blob"], json!(expected.0));
+            for key in ["positions", "triangles", "corner_normals"] {
+                assert_eq!(mesh[key], json!([]), "{key}");
+            }
+            let mut part = Vec::new();
+            zip.by_name(&expected.0)
+                .unwrap()
+                .read_to_end(&mut part)
+                .unwrap();
+            assert_eq!(part, expected.1);
+            // Adding the bodies to the saved design again finds the mesh in its part.
+            let saved = zip.into_inner().into_inner();
+            let again =
+                add_to_container(&saved, &model, &bodies(&model, version), false, &mut report)
+                    .unwrap();
+            let mut zip = zip::ZipArchive::new(Cursor::new(again)).unwrap();
+            let again: Value =
+                serde_json::from_reader(zip.by_name("document.json").unwrap()).unwrap();
+            assert_eq!(again["features"], doc["features"]);
         }
         // A history consisting entirely of the base mesh also retains one import.
         let single = designed(model.clone(), vec![mesh.clone()], vec![], vec![]);
@@ -590,6 +774,7 @@ mod tests {
     fn numeric_mesh_guard_refuses_nan_before_serializing() {
         let body = MeshBody {
             source_id: String::new(),
+            definition: None,
             name: "Synthetic mesh".to_owned(),
             positions: vec![f64::NAN, 0.0, 0.0],
             triangles: vec![],
@@ -699,10 +884,49 @@ mod tests {
         assert_eq!(part, bytes);
     }
 
+    /// The copy of a history kept for reference is hidden, so its mesh is not in the design.
+    #[test]
+    fn a_mesh_only_a_hidden_history_holds_is_written_beside_the_solids() {
+        let model = model(vec![tetrahedron("f3d:model:tessellation#1")]);
+        let found = bodies(&model, SolidCraftVersion::default());
+        for (name, hidden, written) in [
+            ("Editable history (partial)", true, 2),
+            ("Editable history (unverified)", false, 2),
+            ("Scan", false, 1),
+        ] {
+            let mut component = json!({"id": 1, "name": name, "parent": 0});
+            if hidden {
+                component["history_hidden"] = json!(true);
+            }
+            let step = json!({"id": 3, "name": "Mesh", "type": "mesh_import", "component": 1,
+                "suppressed": true, "meshes": [{"positions": found[0].positions,
+                "triangles": found[0].triangles, "corner_normals": []}]});
+            let design = json!({"format": crate::FORMAT, "next_id": 4, "components": [component],
+                "occurrences": [{"id": 2, "name": "x:1", "component": 1, "parent": 0}],
+                "features": [step]});
+            let bytes = crate::container::Container::empty()
+                .finish(&design)
+                .unwrap();
+            let joined =
+                add_to_container(&bytes, &model, &found, false, &mut Report::default()).unwrap();
+            let mut archive = zip::ZipArchive::new(Cursor::new(joined)).unwrap();
+            let document: Value =
+                serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+            let steps = document["features"].as_array().unwrap();
+            assert_eq!(steps.len(), written, "{name}");
+            assert!(archive.by_name(&blob(&found[0]).0).is_ok());
+            if let Some(step) = steps.get(1) {
+                assert_eq!(step["suppressed"], false);
+                assert_ne!(step["component"], 1);
+            }
+        }
+    }
+
     #[test]
     fn shading_normals_make_a_shaded_part() {
         let body = MeshBody {
             source_id: String::new(),
+            definition: None,
             name: "n".to_owned(),
             positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
             triangles: vec![0, 1, 2],

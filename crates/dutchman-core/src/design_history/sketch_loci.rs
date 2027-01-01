@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 pub(super) struct Roles<'a> {
     entities: BTreeMap<&'a str, &'a Value>,
+    sketches: super::Ids<'a>,
 }
 impl<'a> Roles<'a> {
     pub(super) fn new(design: &'a Value) -> Self {
@@ -12,13 +13,20 @@ impl<'a> Roles<'a> {
             entities: rows(design, "sketch_entities")
                 .filter_map(|e| Some((text(e, "id")?, e)))
                 .collect(),
+            sketches: super::Ids::new(rows(design, "sketches").filter_map(|s| text(s, "id"))),
         }
+    }
+    /// The sketch an entity or constraint row names, in the spelling of the sketch's own row.
+    /// A name that resolves to no sketch row stays as stated.
+    pub(super) fn sketch_of(&self, row: &'a Value) -> Option<&'a str> {
+        let stated = text(row, "sketch")?;
+        Some(self.sketches.find(stated, true).unwrap_or(stated))
     }
     pub(super) fn entity(&self, sketch: &str, id: &str) -> Option<&'a Value> {
         self.entities
             .get(id)
             .copied()
-            .filter(|e| text(e, "sketch") == Some(sketch))
+            .filter(|e| self.sketch_of(e) == Some(sketch))
     }
     fn is_point(entity: &Value) -> bool {
         let curve = match entity.pointer("/definition/kind").and_then(Value::as_str) {

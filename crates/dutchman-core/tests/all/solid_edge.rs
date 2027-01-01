@@ -452,7 +452,7 @@ fn a_part_converts_as_geometry_and_the_report_says_the_history_is_not_read() {
             .unwrap();
         assert_eq!(note.severity, Severity::Degraded);
         assert!(
-            note.detail.contains("feature history is not read yet"),
+            note.detail.contains("no feature history could be read"),
             "{}",
             note.detail
         );
@@ -473,8 +473,7 @@ fn an_assembly_with_a_body_says_placements_and_history_are_not_read() {
         .find(|loss| loss.subject == "feature history")
         .unwrap();
     assert!(
-        note.detail
-            .contains("component placements are not read yet"),
+        note.detail.contains("no feature history could be read"),
         "{}",
         note.detail
     );
@@ -493,7 +492,10 @@ fn a_document_without_a_body_is_refused_with_what_to_do_next() {
     .unwrap_err();
     let message = err.to_string();
     assert!(!matches!(err, Error::NotSupportedYet { .. }), "{message}");
-    assert!(message.contains("component placements"), "{message}");
+    assert!(
+        message.contains("in the folder of the assembly"),
+        "{message}"
+    );
     assert!(message.contains(".par"), "{message}");
 
     let bytes = document(PART_CLASS, &[]);
@@ -501,7 +503,8 @@ fn a_document_without_a_body_is_refused_with_what_to_do_next() {
     let err = read_bytes(Format::SolidEdgePart, &path, &bytes, &mut Report::default())
         .unwrap_err()
         .to_string();
-    assert!(err.contains("feature history"), "{err}");
+    assert!(err.contains("stores no solid body"), "{err}");
+    assert!(err.contains("STEP"), "{err}");
 }
 
 #[test]
@@ -510,7 +513,12 @@ fn a_part_missing_its_primary_partition_is_not_reported_as_empty() {
     let path = scratch("missing-partition.par", &bytes);
     let mut report = Report::default();
     let error = read_bytes(Format::SolidEdgePart, &path, &bytes, &mut report).unwrap_err();
-    assert!(error.to_string().contains("no geometry could be read"));
+    // A part without the partition reads as one that stores no body, and still says how to
+    // convert a solid Solid Edge may show. It never tells the user to add one.
+    let message = error.to_string();
+    assert!(message.contains("stores no solid body"), "{message}");
+    assert!(message.contains("export a STEP file"), "{message}");
+    assert!(!message.contains("Add a solid body"), "{message}");
 }
 
 #[test]

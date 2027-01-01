@@ -463,10 +463,13 @@ pub fn convert_with(
         .stdout(file)
         .stderr(Stdio::null());
     dutchman_core::activity::pass_on(&mut command);
-    let mut child =
-        dutchman_core::activity::spawn(&mut command, "convert the design with a build to compare")
-            .map_err(|e| format!("could not start it: {e}"))?;
     let started = Instant::now();
+    let mut child = dutchman_core::activity::Process::from_spawn(
+        dutchman_core::spawn_retrying(&mut command, started.checked_add(limit)),
+        program,
+        "convert the design with a build to compare",
+    )
+    .map_err(|e| format!("could not start it: {e}"))?;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,

@@ -9,9 +9,9 @@ separate file, `dutchman-plugin.zip`, installed in SolidCraft with **Install plu
 ## Circuit boards: the electronics module
 
 Every Dutchman download since 0.4.0 includes `dutchman-electronics` beside the program.
-It reads Altium boards (`.PcbDoc`) and projects (`.PrjPcb`), and KiCad 9 and 10 boards
-(`.kicad_pcb`, file version 20241229 or later). Open older KiCad boards in KiCad 9 or 10
-and save them before converting.
+It reads Altium boards (`.PcbDoc`) and projects (`.PrjPcb`), KiCad 4 to 10 boards
+(`.kicad_pcb`), Eagle boards (`.brd`, also from Fusion Electronics), IPC-2581 files
+(`.xml`, revisions B to C), and ODB++ jobs as a ZIP.
 
 Use Settings → Check for update to update the electronics module into your per-user
 modules folder. That folder survives Dutchman updates. Settings shows the selected version
@@ -48,15 +48,25 @@ Get-FileHash dutchman-VERSION-x86_64-pc-windows-msvc.msi -Algorithm SHA256
 Get-Content dutchman-VERSION-x86_64-pc-windows-msvc.msi.sha256
 ```
 
-The installer needs no administrator rights. It installs `dutchman-gui.exe`, `dutchman.exe`,
-and `dutchman-mcp.exe` in `%LOCALAPPDATA%\Programs\Dutchman`, adds that folder to your user
+The wizard welcomes you, shows our license, and offers **Add a shortcut to the desktop**,
+which starts unchecked. On the finish page, **Open Dutchman now** starts checked; clear it
+if you want to open the app later. The installer needs no administrator rights. It installs
+`dutchman-gui.exe`, `dutchman.exe`, and `dutchman-mcp.exe` in `%LOCALAPPDATA%\Programs\Dutchman`, adds that folder to your user
 PATH, and adds **Dutchman Convert** to Start. Open a new terminal to use `dutchman --version`.
 Installed apps shows **Dutchman Convert**, its version, publisher **Dutchman CAD**, and icon.
 The programs carry their C runtime, so a fresh Windows needs no Visual C++ redistributable.
-Newer installers upgrade this copy in place; older versions are refused. Uninstall through
-Windows Settings removes the programs, shortcut, and PATH entry, and keeps
+Newer installers upgrade this copy in place and remember your desktop shortcut choice;
+older versions are refused. The install folder is fixed so desktop updates can find it.
+If Dutchman is running, the wizard offers to close it before replacing its files.
+Uninstall through Windows Settings removes the programs, shortcuts, and PATH entry, and keeps
 `%LOCALAPPDATA%\Dutchman` (including diagnostic logs) and the app's versioned settings in
 `%APPDATA%\Dutchman Convert VERSION\data`.
+
+For a silent install, use `msiexec /i "dutchman-VERSION-x86_64-pc-windows-msvc.msi" /qn /norestart`.
+It opens no app and adds no desktop shortcut by default. Add `ADDDESKTOPSHORTCUT=1` to request
+one. Upgrades, including silent desktop updates, keep the saved choice; use
+`ADDDESKTOPSHORTCUT=0` to clear it on an upgrade. The app's own updates, a repair, and
+an uninstall never open the app from the finish page.
 
 The [portable ZIP](#from-a-release-archive) remains available beside the installer. Choose
 one installation method; Scoop installations continue to update through Scoop.
@@ -135,7 +145,14 @@ Homebrew quarantines the apps it installs, so the app needs the
 
 From 0.1.3 on, each release has `dutchman-VERSION-macos-universal.dmg`: **Dutchman
 Convert.app** (named **Dutchman.app** in 0.1.5 and earlier), for Apple silicon and Intel Macs
-alike, with the `dutchman` and `dutchman-mcp` commands inside it.
+alike, with the `dutchman` and `dutchman-mcp` commands inside it. Dutchman Sync is enclosed
+in `Contents/Library/LoginItems/Dutchman Sync.app`; Homebrew's cask installs it with the app.
+Turn it on with **Keep this folder up to date**. You only drag one app.
+
+An older separate `Dutchman Sync.app` in Applications can be deleted. Quit it from the
+menu bar first if it is running. Opening the installed Dutchman app redirects an existing
+Dutchman Sync **Start at login** entry to the enclosed copy; it does not create a login entry.
+Move Dutchman to Applications before turning on **Start at login**.
 
 1. Open the disk image and drag **Dutchman Convert** onto **Applications**.
 2. Open it from Applications or Launchpad, where it is shown as **Dutchman** (the file is
@@ -375,9 +392,12 @@ it says so under the check option:
 
 Dutchman is made for the current SolidCraft (any release from the last two weeks);
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
-`convert`, `convert-all`, or `watch`. The current window is 0.58–0.69; roundtrip
+`convert`, `convert-all`, or `watch`. The current window is 0.67–0.79; roundtrip
 checks cover the 0.18.2 opens-in floor and newest release. Each design targets the found CLI's version,
-even with `--no-verify`, else the default (currently 0.60).
+even with `--no-verify`, else the default (currently 0.69).
+In that last case the report says "This file needs SolidCraft 0.69 or newer"; pick an older
+version with `--solidcraft-version`, the **Target SolidCraft** selector in the desktop app, or
+**Target SolidCraft version** on the web upload page.
 Versions below 0.18.2 and malformed versions are refused. Older targets remain accepted
 down to 0.18.2. Features that need a newer release block history with a named reason
 and preserve the original geometry as for other blockers.

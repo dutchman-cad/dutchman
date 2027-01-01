@@ -79,6 +79,7 @@ Run without options to start Dutchman Sync in the system tray. Starting it again
 window. Folders and settings are shared with the Dutchman app (docs/keep-up-to-date.md).";
 
 pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
+    dutchman_core::parallel::limit_reader_threads();
     if let Some(code) = dutchman::worker::run_if_worker() {
         return code;
     }
@@ -92,6 +93,19 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
         Some("--version" | "-V") => {
             println!("dutchman-sync {}", dutchman::BUILD_VERSION);
             return ExitCode::SUCCESS;
+        }
+        // Read-only packaging check: resolve the converter without starting the tray or a watcher.
+        Some("--print-converter") => {
+            return match std::env::current_exe() {
+                Ok(exe) => {
+                    println!("{}", app::converter(&exe).display());
+                    ExitCode::SUCCESS
+                }
+                Err(reason) => {
+                    eprintln!("dutchman-sync: cannot find the program: {reason}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         Some(app::WINDOW_ARG) => window::run(),
         Some(app::ADD_ARG) => {

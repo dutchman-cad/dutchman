@@ -101,6 +101,21 @@ fn grounding_uses_the_same_row_as_the_existing_ground_mapper() {
     );
 }
 #[test]
+fn a_fusion_component_grounded_to_its_parent_is_not_joined_to_the_design() {
+    let base = "f3d:model:occurrence#1";
+    let mut wire = document(vec![feature("fixed", joint(json!({"kind":"rigid"})))]);
+    let occurrences = wire["model"]["occurrences"].as_array_mut().unwrap();
+    occurrences.push(json!({"id":base}));
+    wire["design"]["scopes"][0]["occurrences"] =
+        json!({base:{"grounded":true},"a":{"grounded":true}});
+    let ids = |rows: &[Value]| -> Vec<Value> { rows.iter().map(|row| row["id"].clone()).collect() };
+    let result = read_for_export(&ReadView::from_test_document(wire.clone()), "assembly");
+    assert_eq!(ids(&result.rows), [json!("fixed"), json!("a:ground")]);
+    // Nor is it reported as a lost joint when the design's joints can't be read.
+    let lost = unread(&wire, "assembly", "a reason");
+    assert_eq!(ids(&lost), [json!("a:ground"), json!("fixed:unread:0")]);
+}
+#[test]
 fn place_constraints_use_feature_order_and_suppression() {
     let mut wire = document(vec![feature("place", joint(json!({"kind":"rigid"})))]);
     wire["design"]["features"][0]["definition"]["operation"] = json!({"kind":"place","value":{
@@ -261,6 +276,23 @@ fn a_joint_naming_an_unplaced_or_foreign_component_is_left_out_alone() {
     assert_eq!(
         result.rows[2]["frame_projection_error"],
         "it joins a component of another design"
+    );
+}
+
+#[test]
+fn a_joint_named_by_way_of_its_assembly_is_not_blamed_on_another_design() {
+    let mut value = joint(json!({"kind":"rigid"}));
+    for (index, id) in ["a", "b"].into_iter().enumerate() {
+        let step = |id: &str| json!([{"occurrence":{"kind":"occurrence","value":id}}]);
+        value["connectors"][index]["inputs"][0]["reference"]["value"]["picks"]["value"][0]
+            ["context"] = json!({"kind":"in_context","value":{
+            "assembly":{"definition":"assembly"},"own":step("a"),"target":step(id)}});
+    }
+    let result = read_document(document(vec![feature("named", value)]));
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(
+        result.rows[0]["frame_projection_error"],
+        "its parts are named by way of the assembly they are in, which can't be read yet"
     );
 }
 
@@ -656,6 +688,33 @@ fn a_joint_the_decoder_could_not_build_is_reported() {
 }
 
 #[test]
+fn a_suppressed_joint_the_decoder_could_not_build_is_not_reported() {
+    let mut step = feature("step", joint(json!({"kind":"rigid"})));
+    step["definition"]["operation"] = json!({"kind":"unresolved","value":{"family":"joint"}});
+    step["suppressed"] = json!({"kind":"literal","value":true});
+    let wire = document(vec![step, feature("joint", joint(json!({"kind":"rigid"})))]);
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert!(reasons(&result.rows).is_empty());
+    assert_eq!(result.rows.len(), 1);
+}
+
+#[test]
+fn a_configuration_that_overrides_feature_states_keeps_a_suppressed_joint_reported() {
+    let mut step = feature("step", joint(json!({"kind":"rigid"})));
+    step["definition"]["operation"] = json!({"kind":"unresolved","value":{"family":"joint"}});
+    step["suppressed"] = json!({"kind":"literal","value":true});
+    let mut wire = document(vec![step]);
+    wire["design"]["scopes"][0]["active_configuration"] = json!("config");
+    wire["design"]["configurations"] = json!([{"id":"config",
+        "overrides":{"features":{"step":{"suppressed":{"kind":"literal","value":false}}}}}]);
+    let result = read_for_export(&ReadView::from_test_document(wire.clone()), "assembly");
+    assert_eq!(result.source, Source::Declined);
+    let rows = unread(&wire, "assembly", "a reason");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], "step:unread:0");
+}
+
+#[test]
 fn an_unresolved_member_is_counted_once_with_or_without_its_locator() {
     for (number, reported) in [("2", 0), ("3", 1)] {
         let mut wire = anchored_group("host/00000000-0000-0000-0000-000000000000");
@@ -895,4 +954,107 @@ fn a_rest_position_never_leaves_a_joint_out_and_is_reported() {
         json!({"kind":"rigid"}),
     );
     assert_eq!(notes, "null");
+}
+
+/// A rigid group holding the block `anchor` to a part that it names only by keys, in a linked
+/// design that `copies` occurrences place.
+fn linked_group(listing: &str, copies: usize) -> Value {
+    let member = |id: &str| json!([{"occurrence":{"kind":"occurrence","value":id}}]);
+    let mut group = feature("group", joint(json!({"kind":"rigid"})));
+    group["definition"]["operation"] = json!({"kind":"rigid_group","value":{
+    "members":[member("anchor")],
+    "native_options":{
+        "f3d:locator.0":located("anchor", 3.),
+        "f3d:locator.1":located(listing, 5.),
+        "f3d:unresolved_member.1":{"kind":"text","value":{"kind":"literal","value":listing}},
+    }}});
+    let mut wire = document(vec![group]);
+    let inserts: Vec<_> = (1..=copies).map(|n| format!("insert{n}")).collect();
+    let mut occurrences = vec![
+        json!({"id":"anchor","native_ref":"record:anchor","transform":IDENTITY}),
+        json!({"id":"inner","prototype":"block","native_ref":"record:inner","transform":IDENTITY}),
+    ];
+    for id in &inserts {
+        occurrences.push(json!({"id":id,"prototype":"linked",
+            "native_ref":format!("record:{id}"),"transform":IDENTITY}));
+    }
+    let mut held = vec![json!("anchor")];
+    held.extend(inserts.iter().map(|id| json!(id)));
+    wire["model"] = json!({"occurrences":occurrences,"product_definitions":[
+        {"id":"assembly","storage":{"kind":"file"},"occurrences":held},
+        {"id":"linked","storage":{"kind":"file","source":{}},"occurrences":["inner"]},
+        {"id":"block","occurrences":[]}]});
+    let mut records = vec![json!({"id":"record:inner","occurrence_guid":"key-inner"})];
+    for id in &inserts {
+        records.push(json!({"id":format!("record:{id}"),"occurrence_guid":format!("key-{id}")}));
+    }
+    wire["native"] = json!({"f3d":{"design_component_occurrences":records}});
+    wire
+}
+
+#[test]
+fn a_rigid_group_member_named_by_keys_in_a_linked_design_is_held() {
+    for listing in ["key-insert1/key-inner", "insert1/object/key-inner"] {
+        let wire = linked_group(listing, 1);
+        let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+        assert_eq!(result.rows.len(), 1, "{:?}", result.rows);
+        assert!(reasons(&result.rows).is_empty());
+        let held = &result.rows[0]["operands"]["value"]["connectors"][1];
+        assert_eq!(held["operand"]["container"]["occurrence"], "insert1");
+        assert_eq!(
+            held["operand"]["container"]["occurrence_path"],
+            json!(["inner"])
+        );
+        assert_eq!(held["frame"][0][3], 5.0);
+    }
+}
+
+#[test]
+fn a_rigid_group_holds_only_the_copy_of_a_linked_design_its_keys_name() {
+    let wire = linked_group("key-insert2/key-inner", 2);
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(result.rows.len(), 1, "{:?}", result.rows);
+    assert!(reasons(&result.rows).is_empty());
+    let held = &result.rows[0]["operands"]["value"]["connectors"][1];
+    assert_eq!(held["operand"]["container"]["occurrence"], "insert2");
+    assert_eq!(
+        held["operand"]["container"]["occurrence_path"],
+        json!(["inner"])
+    );
+}
+
+#[test]
+fn a_rigid_group_member_that_cannot_be_found_or_told_apart_is_named() {
+    let unknown = "the design does not say which part this member of the rigid group is";
+    let several = "more than one part matches this member of the rigid group, so it isn't held";
+    for (listing, reason) in [("key-insert1/key-absent", unknown), ("key-inner", unknown)] {
+        let wire = linked_group(listing, 2);
+        let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+        assert_eq!(reasons(&result.rows), [reason], "{listing}");
+    }
+    // Both copies carry one key.
+    let mut wire = linked_group("key-insert1/key-inner", 2);
+    wire["native"]["f3d"]["design_component_occurrences"][2]["occurrence_guid"] =
+        json!("key-insert1");
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(reasons(&result.rows), [several]);
+}
+
+#[test]
+fn a_joint_with_no_facing_stated_says_that_one_is_assumed() {
+    let row = |alignment: Option<&str>| {
+        let mut source = joint(json!({"kind":"rigid"}));
+        match alignment {
+            Some(kind) => source["alignment"] = json!({"kind":kind}),
+            None => {
+                source.as_object_mut().unwrap().remove("alignment");
+            }
+        }
+        let view = ReadView::from_test_document(document(vec![feature("joint", source)]));
+        read_for_export(&view, "assembly").rows[0].clone()
+    };
+    assert_eq!(row(None)["facing_assumed"], true);
+    for stated in ["aligned", "opposed", "nearest"] {
+        assert!(row(Some(stated)).get("facing_assumed").is_none());
+    }
 }

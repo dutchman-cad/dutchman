@@ -593,7 +593,14 @@ fn an_unreadable_archive_suggests_recovery_in_text_and_json() {
     assert_eq!(report["error"]["stage"], "decode");
     assert_eq!(report["error"]["upstream"], "cadmpeg");
     let message = report["error"]["message"].as_str().unwrap();
-    assert_text_error_with_progress(&text, &input, &format!("dutchman: {message}"));
+    // A damaged archive also gets the way out for someone who still has the design in Fusion.
+    assert_eq!(
+        stderr.lines().collect::<Vec<_>>(),
+        [
+            format!("dutchman: {message}"),
+            format!("dutchman: {}", dutchman::fusion_advice::HINT),
+        ]
+    );
     assert!(!output.exists());
 }
 
@@ -722,6 +729,30 @@ fn convert_leaves_no_file_when_the_input_has_no_geometry() {
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("no geometry could be read"), "{stderr}");
+    assert!(!output.exists(), "no output file is created on failure");
+}
+
+#[test]
+fn convert_says_a_design_without_geometry_is_empty_in_text_and_json() {
+    let _integration_test = crate::parallel_test();
+    let input = fixture("empty_export.step");
+    let output = scratch("no-shapes.solidcraft");
+
+    let text = dutchman(&["convert", &input, output.to_str().unwrap()]);
+    assert_eq!(text.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&text.stderr);
+    assert!(stderr.contains("contains no shapes"), "{stderr}");
+
+    let out = dutchman(&["convert", "--json", &input, output.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let report = json_of(&out);
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["error"]["cause"], "empty_export");
+    assert_eq!(report["error"]["stage"], "input");
+    assert!(report["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("contains no shapes"));
     assert!(!output.exists(), "no output file is created on failure");
 }
 
@@ -1223,8 +1254,10 @@ fn formats_describes_the_included_board_module() {
             ".PrjPcb",
             ".kicad_pcb",
             "bundled with the app and command-line packages",
-            "KiCad 9 and 10",
-            "20241229",
+            "KiCad 4 to 10",
+            "Eagle `.brd` (also from Fusion Electronics)",
+            "IPC-2581",
+            "ODB++",
         ] {
             assert!(text.contains(expected), "missing {expected}: {text}");
         }
@@ -3438,10 +3471,10 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
         report["pages"][0]["dimension_representation"],
         "lines_and_text"
     );
-    assert_eq!(report["pages"][0]["entities_per_layer"]["DIMENSIONS"], 8);
+    assert_eq!(report["pages"][0]["entities_per_layer"]["DIMENSIONS"], 1);
     assert_eq!(report["pages"][0]["entities_per_layer"]["FRAME"], 6);
     assert_eq!(report["pages"][0]["entities_per_layer"]["TITLE_BLOCK"], 1);
-    assert_eq!(report["pages"][0]["entities_per_layer"]["ANNOTATIONS"], 2);
+    assert_eq!(report["pages"][0]["entities_per_layer"]["ANNOTATIONS"], 1);
     assert_eq!(report["pages"][0]["entities_per_layer"]["VIEW_0_Front"], 0);
     let losses = report["pages"][0]["losses"].as_array().unwrap();
     for subject in ["Front", "Top"] {
@@ -3457,7 +3490,7 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
             && loss["level"] == "Degraded"
             && loss["message"]
                 .as_str()
-                .is_some_and(|message| message.contains("generated non-associative lines"))),
+                .is_some_and(|message| message.contains("written as a DXF dimension"))),
         "{losses:?}"
     );
     let output = folder.path().join("box-Page.dxf");
@@ -3469,21 +3502,44 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
         .iter()
         .map(|[code, value]| (*code, *value))
         .collect();
-    assert_eq!(pairs.iter().filter(|p| **p == ("0", "TEXT")).count(), 4);
+    // The title is a line of text, and so is the dimension's text in its block. The note is one
+    // text of two lines.
+    assert_eq!(pairs.iter().filter(|p| **p == ("0", "TEXT")).count(), 2);
+    assert_eq!(pairs.iter().filter(|p| **p == ("0", "MTEXT")).count(), 1);
+    assert_eq!(
+        pairs.iter().filter(|p| **p == ("0", "DIMENSION")).count(),
+        1
+    );
     assert_eq!(
         pairs.iter().filter(|p| **p == ("8", "ANNOTATIONS")).count(),
-        2
+        1
     );
-    let annotation_entities: Vec<_> = text
-        .split("0\nTEXT\n")
-        .filter(|entity| entity.contains("8\nANNOTATIONS\n"))
-        .collect();
-    assert_eq!(annotation_entities.len(), 2);
-    assert!(annotation_entities[0].contains("20\n100\n40\n5\n"));
-    assert!(annotation_entities[1].contains("20\n93\n40\n5\n"));
+    assert!(pairs.contains(&("1", "Synthetic box\\P30 x 20 x 10 mm")));
     assert!(pairs.contains(&("10", "120")));
     assert!(text.contains("Synthetic box"));
     assert!(!text.contains("%.2w"));
+    let plain = folder.path().join("plain.dxf");
+    let result = dutchman(&[
+        "convert",
+        input.to_str().unwrap(),
+        "--to",
+        "dxf",
+        "--page",
+        "Page",
+        "--plain-dimensions",
+        "-o",
+        plain.to_str().unwrap(),
+    ]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let plain = std::fs::read_to_string(&plain).unwrap();
+    assert!(text.contains("DIMENSION\n") && !plain.contains("DIMENSION\n"));
+    let refused = dutchman(&["convert", input.to_str().unwrap(), "--plain-dimensions"]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("requires --to dxf"));
     let retry = dutchman(&["convert", input.to_str().unwrap(), "--to", "dxf", "--json"]);
     assert!(retry.status.success());
     assert_eq!(std::fs::read_to_string(&output).unwrap(), text);
@@ -3515,7 +3571,13 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
         })
         .unwrap();
     model.ir.model.pmi[note].visible = Some(false);
-    let pages = dutchman_dxf::pages(&model, None, &mut dutchman_core::Report::default()).unwrap();
+    let pages = dutchman_dxf::pages(
+        &model,
+        None,
+        dutchman_dxf::Dimensions::Real,
+        &mut dutchman_core::Report::default(),
+    )
+    .unwrap();
     assert_eq!(pages[0].entities_per_layer["ANNOTATIONS"], 0);
     assert!(pages[0]
         .report
@@ -3529,11 +3591,16 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
         panic!("a note is a presentation")
     };
     presentation.text = Some("first\n\nthird".into());
-    let pages = dutchman_dxf::pages(&model, None, &mut dutchman_core::Report::default()).unwrap();
-    assert_eq!(pages[0].entities_per_layer["ANNOTATIONS"], 2);
+    let pages = dutchman_dxf::pages(
+        &model,
+        None,
+        dutchman_dxf::Dimensions::Real,
+        &mut dutchman_core::Report::default(),
+    )
+    .unwrap();
+    assert_eq!(pages[0].entities_per_layer["ANNOTATIONS"], 1);
     let text = String::from_utf8(pages[0].bytes.clone()).unwrap();
-    assert!(text.contains("20\n86\n"));
-    assert!(!text.contains("20\n93\n"));
+    assert!(text.contains("1\nfirst\\P\\Pthird\n"));
 }
 
 #[cfg(feature = "freecad")]
@@ -3626,26 +3693,20 @@ fn drawing_only_pages_support_selection_and_output_rules() {
 fn neutral_techdraw_fixtures_keep_templates_dimensions_and_units() {
     let _integration_test = crate::parallel_test();
     for (fixture, value, dimension_entities, frame_entities, representation) in [
-        ("techdraw", Some("30"), 8, 6, "lines_and_text"),
+        ("techdraw", Some("30"), 1, 6, "lines_and_text"),
         ("techdraw-pages", None, 0, 6, "none"),
-        (
-            "cadmpeg-techdraw-views",
-            Some("30"),
-            24,
-            8,
-            "lines_and_text",
-        ),
+        ("cadmpeg-techdraw-views", Some("30"), 3, 8, "lines_and_text"),
         (
             "cadmpeg-techdraw-dimensions",
             Some("R7"),
-            35,
+            6,
             8,
             "partial_lines_and_text",
         ),
         (
             "cadmpeg-techdraw-variants",
             Some("R11"),
-            43,
+            7,
             8,
             "partial_lines_and_text",
         ),
@@ -3654,8 +3715,13 @@ fn neutral_techdraw_fixtures_keep_templates_dimensions_and_units() {
             .join(format!("../dutchman-core/tests/fixtures/{fixture}.FCStd"));
         let model =
             dutchman_core::read_drawings(&input, &mut dutchman_core::Report::default()).unwrap();
-        let pages =
-            dutchman_dxf::pages(&model, None, &mut dutchman_core::Report::default()).unwrap();
+        let pages = dutchman_dxf::pages(
+            &model,
+            None,
+            dutchman_dxf::Dimensions::Real,
+            &mut dutchman_core::Report::default(),
+        )
+        .unwrap();
         assert_eq!(
             pages.len(),
             if value.is_none() { 2 } else { 1 },
@@ -3676,9 +3742,12 @@ fn neutral_techdraw_fixtures_keep_templates_dimensions_and_units() {
             assert_eq!(page.entities_per_layer["TITLE_BLOCK"], 1, "{fixture}");
             assert!(page.entities_per_layer["ANNOTATIONS"] > 0, "{fixture}");
             assert!(text.contains("100\nAcDbText\n"), "{fixture}");
-            assert!(text.contains("40\n4\n"), "template text height: {fixture}");
+            assert!(
+                text.contains("40\n2.8\n"),
+                "template text height: {fixture}"
+            );
             let dimension_texts: Vec<_> = text
-                .split("0\nTEXT\n")
+                .split("0\nDIMENSION\n")
                 .skip(1)
                 .filter(|entity| entity.contains("8\nDIMENSIONS\n"))
                 .collect();
@@ -3760,38 +3829,47 @@ fn neutral_view_curves_keep_placement_visibility_and_source_layers() {
         }
         stated.curves.push(serde_json::from_value(wire).unwrap());
     }
-    let pages = dutchman_dxf::pages(&model, None, &mut dutchman_core::Report::default()).unwrap();
+    let pages = dutchman_dxf::pages(
+        &model,
+        None,
+        dutchman_dxf::Dimensions::Real,
+        &mut dutchman_core::Report::default(),
+    )
+    .unwrap();
     let page = &pages[0];
     assert_eq!(page.entities_per_layer["VIEW_0_Front_COSMETIC_HIDDEN"], 1);
     assert_eq!(page.entities_per_layer["VIEW_0_Front_CENTER"], 1);
     assert_eq!(page.entities_per_layer["VIEW_0_Front"], 0);
     let text = std::str::from_utf8(&page.bytes).unwrap();
-    assert!(text.contains("2\nVIEW_0_Front_COSMETIC_HIDDEN\n70\n0\n62\n7\n6\nHIDDEN\n"));
-    assert!(text.contains("2\nVIEW_0_Front_CENTER\n70\n0\n62\n7\n6\nCENTER\n"));
+    assert!(text.contains("2\nVIEW_0_Front_COSMETIC_HIDDEN\n70\n0\n62\n3\n6\nHIDDEN\n"));
+    assert!(text.contains("2\nVIEW_0_Front_CENTER\n70\n0\n62\n1\n6\nCENTER\n"));
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn an_estimate_above_free_memory_does_not_refuse() {
     let _integration_test = crate::parallel_test();
-    let Some(available) = dutchman::choices::available_memory() else {
-        return;
-    };
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("synthetic.step");
     let output = dir.path().join("never-written.sc");
-    // Sparse metadata is enough for the estimator; no design bytes are read or allocated.
-    std::fs::File::create(&input)
-        .unwrap()
-        .set_len(available.saturating_add(2_000_000_000))
-        .unwrap();
-    let out = dutchman(&[
-        "convert",
-        input.to_str().unwrap(),
-        output.to_str().unwrap(),
-        "--preset",
-        "full",
-        "--json",
-    ]);
+    // The estimator takes the file's size and the stated free memory; no design bytes are read.
+    let file = std::fs::File::create(&input).unwrap();
+    file.set_len(dutchman_core::MAX_INPUT_BYTES + 1).unwrap();
+    drop(file);
+    let out = dutchman_with(
+        &[
+            "convert",
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            "--preset",
+            "full",
+            "--json",
+        ],
+        &[
+            ("DUTCHMAN_TEST_MEMORY", "100000000,500000000"),
+            ("DUTCHMAN_SOLIDCRAFT_SEARCH", "none"),
+        ],
+    );
     assert_eq!(
         out.status.code(),
         Some(1),
@@ -3876,6 +3954,20 @@ fn running_low_on_memory_stops_a_conversion_with_exit_two_or_a_failed_result() {
         .as_str()
         .unwrap()
         .starts_with("stopped before this computer ran out of memory"));
+    // It advises a lighter preset only while there is one.
+    for (preset, advised) in [("standard", true), ("fast", false)] {
+        let stopped = low(&[
+            "convert",
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            "--json",
+            "--preset",
+            preset,
+        ]);
+        let report: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+        let message = report["error"]["message"].as_str().unwrap();
+        assert_eq!(message.contains("--preset fast"), advised, "{message}");
+    }
     let batch = low(&[
         "convert-all",
         input.to_str().unwrap(),
@@ -4117,6 +4209,7 @@ fn without_target_line(stdout: &str) -> Vec<&str> {
         .filter(|line| {
             !(line.starts_with("Found SolidCraft ")
                 && line.contains("newer than the supported range "))
+                && !line.starts_with("This file needs SolidCraft ")
         })
         .collect()
 }
@@ -4128,8 +4221,48 @@ fn target_line_filter_drops_the_whole_newer_version_notice() {
     let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
     let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
     let newer = format!("{major}.{}.0", minor + 1);
-    let stdout = format!("Target SolidCraft 0.60\nFound SolidCraft {newer}, newer than the supported range {range}. Designs are written for 0.60 and open fine in {newer}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.\nConverted design\n");
+    let stdout = format!("Target SolidCraft 0.69\nFound SolidCraft {newer}, newer than the supported range {range}. Designs are written for 0.69 and open fine in {newer}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.\nConverted design\n");
     assert_eq!(without_target_line(&stdout), vec!["Converted design"]);
+}
+
+#[test]
+fn a_conversion_without_solidcraft_says_once_which_release_the_file_needs() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        fixture("generated_unit_cube.f3d"),
+        dir.path().join("part.f3d"),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+            .current_dir(dir.path())
+            .args(["convert", "part.f3d", "--replace", "--no-verify"])
+            .args(args)
+            .env("PATH", "")
+            .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+            .env_remove("SOLIDCRAFT_CLI")
+            .test_output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let needs = |stdout: &str| {
+        stdout
+            .matches("This file needs SolidCraft 0.69 or newer")
+            .count()
+    };
+    let json: serde_json::Value = serde_json::from_str(&run(&["--json"])).unwrap();
+    assert_eq!(json["solidcraft"]["target_reason"], "no_cli");
+    assert_eq!(json["solidcraft"]["target"], "0.69");
+    let none = run(&[]);
+    assert_eq!(needs(&none), 1, "{none}");
+    let picked = run(&["--solidcraft-version", "0.60.0"]);
+    assert!(!picked.contains("This file needs"), "{picked}");
 }
 
 #[test]
@@ -4444,7 +4577,8 @@ fn diagnose_ranks_the_failing_part_first_and_part_reproduces_it_alone() {
         .unwrap()
         .contains(&format!("--part {first}")));
 
-    // That part alone fails; the others convert.
+    // That part alone fails; the others convert, and none of them is blamed for the link whose
+    // shape is not read. A part without geometry of its own is refused, never written empty.
     let scratch = tempfile::tempdir().unwrap();
     for (number, _) in &names {
         let output = scratch.path().join(format!("part{number}.sc"));
@@ -4470,7 +4604,17 @@ fn diagnose_ranks_the_failing_part_first_and_part_reproduces_it_alone() {
         if failing.contains(number) {
             assert_eq!(result["ok"], false, "{result}");
             assert_eq!(result["error"]["kind"], "restate");
-        } else if !is_container {
+        } else if is_container {
+            assert_eq!(result["ok"], false, "part {number}: {result}");
+            assert!(
+                matches!(
+                    result["error"]["kind"].as_str(),
+                    Some("assembly" | "no_geometry")
+                ),
+                "part {number}: {result}"
+            );
+            assert!(!output.exists());
+        } else {
             assert_eq!(result["ok"], true, "part {number}: {result}");
             assert!(output.is_file());
         }
@@ -5062,10 +5206,12 @@ fn a_conversion_the_machine_cannot_finish_stops_early_naming_the_largest_parts()
     assert!(stderr.contains("dutchman diagnose"), "{stderr}");
     assert!(stderr.contains("--part N"), "{stderr}");
     assert!(!output.exists());
-    // The override converts anyway; so does converting one part.
+    // The override converts anyway; so does converting one part. The whole design lacks a
+    // linked file and the shape of a link that shows another link, the part alone does not.
     let mut forced = args.to_vec();
     forced.push("--no-memory-check");
-    assert!(dutchman_with(&forced, &env).status.success());
+    assert_eq!(dutchman_with(&forced, &env).status.code(), Some(3));
+    assert!(output.is_file());
     let mut one = args.to_vec();
     one.extend(["--part", leaf.as_str()]);
     assert!(dutchman_with(&one, &env).status.success());
@@ -5410,8 +5556,10 @@ fn automatic_assembly_workers_use_the_synthetic_free_memory_budget() {
         ],
         &[("DUTCHMAN_TEST_MEMORY", "100000000,500000000")],
     );
-    assert!(
-        out.status.success(),
+    // The design is written; the shape of a link that shows another link is not read yet.
+    assert_eq!(
+        out.status.code(),
+        Some(3),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
@@ -7059,6 +7207,87 @@ fn convert_all_preserves_colliding_outputs_and_reports_the_rename() {
                 requested.to_str().unwrap()
             );
             assert!(dutchman::batch::text(&report, false).contains("saved as"));
+        }
+    }
+}
+
+/// Written out, an assembly without its part files would be an empty design that looks
+/// finished.
+#[test]
+fn an_assembly_without_any_of_its_part_files_is_refused() {
+    let _integration_test = crate::parallel_test();
+    for (assembly, part) in [
+        ("freecad-1.1.4-A01/A01a.FCStd", "P01a"),
+        ("alibre-asm-cc0/asm_two.AD_ASM", "asm_box"),
+    ] {
+        if assembly.ends_with(".FCStd") && !cfg!(feature = "freecad") {
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // Parts are also looked for in the folders above the assembly's own.
+        let folder = dir.path().join("a/b/c/d");
+        std::fs::create_dir_all(&folder).unwrap();
+        let input = folder.join(std::path::Path::new(assembly).file_name().unwrap());
+        std::fs::copy(fixture(assembly), &input).unwrap();
+        let mut targets = vec![("solidcraft", "sc")];
+        if cfg!(feature = "freecad") {
+            targets.push(("freecad", "FCMacro"));
+        }
+        for (target, extension) in targets {
+            let output = dir.path().join(format!("assembly.{extension}"));
+            let out = dutchman(&[
+                "convert",
+                input.to_str().unwrap(),
+                output.to_str().unwrap(),
+                "--to",
+                target,
+                "--no-verify",
+                "--no-memory-check",
+                "--json",
+                "--quiet",
+            ]);
+            let report = json_of(&out);
+            assert_eq!(out.status.code(), Some(1), "{assembly}: {report}");
+            assert_eq!(report["ok"], false, "{assembly}: {report}");
+            let message = report["error"]["message"].as_str().unwrap();
+            assert!(
+                message.contains("none of the assembly's parts could be found or read"),
+                "{assembly}: {message}"
+            );
+            assert!(message.contains(part), "{assembly}: {message}");
+            assert!(!output.exists(), "{assembly}: {target}");
+        }
+    }
+}
+
+#[test]
+fn fusion_exporter_hint_is_text_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("unreadable.f3d");
+    std::fs::write(&input, b"synthetic unreadable archive").unwrap();
+    for flags in [
+        vec![],
+        vec!["--json"],
+        vec!["--quiet"],
+        vec!["--json", "--quiet"],
+    ] {
+        let mut args = vec!["convert", input.to_str().unwrap(), "--no-verify"];
+        args.extend(flags.iter().copied());
+        let out = dutchman(&args);
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            stderr.matches(dutchman::fusion_advice::HINT).count(),
+            usize::from(flags.is_empty()),
+            "{stderr}"
+        );
+        if flags.contains(&"--json") {
+            let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(report["ok"], false);
+            assert_eq!(
+                report["fusion_exporter"]["install_command"],
+                "dutchman addin install fusion"
+            );
         }
     }
 }

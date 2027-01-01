@@ -8,9 +8,17 @@ use serde_json::Value;
 
 use crate::json;
 
+pub use dutchman_dxf::Dimensions;
+
 /// Converts all selected pages, planning every filename and encoding before writing files.
-pub fn convert(input: &Path, output: &Path, page: Option<&str>, replace: bool) -> Value {
-    match run(input, output, page, replace, None) {
+pub fn convert(
+    input: &Path,
+    output: &Path,
+    page: Option<&str>,
+    dimensions: Dimensions,
+    replace: bool,
+) -> Value {
+    match run(input, output, page, dimensions, replace, None) {
         Ok(value) => value,
         Err(error) => json::error(json::CONVERT, json::input(input), &error),
     }
@@ -21,12 +29,13 @@ pub fn convert_with_diagnostics(
     input: &Path,
     output: &Path,
     page: Option<&str>,
+    dimensions: Dimensions,
     replace: bool,
     options: &crate::ConvertOptions,
 ) -> Value {
     crate::diagnostics::run(input, options, &|_| {}, |callback, _| {
         let progress = dutchman_core::Progress::new(callback);
-        match run(input, output, page, replace, Some(&progress)) {
+        match run(input, output, page, dimensions, replace, Some(&progress)) {
             Ok(value) => value,
             Err(error) => json::error(json::CONVERT, json::input(input), &error),
         }
@@ -37,6 +46,7 @@ fn run(
     input: &Path,
     output: &Path,
     page: Option<&str>,
+    dimensions: Dimensions,
     replace: bool,
     progress: Option<&dutchman_core::Progress<'_>>,
 ) -> Result<Value, Error> {
@@ -56,7 +66,7 @@ fn run(
     stage(dutchman_core::Stage::Decode);
     let model = dutchman_core::read_drawings(input, &mut report)?;
     stage(dutchman_core::Stage::Map);
-    let pages = dutchman_dxf::pages(&model, page, &mut report)?;
+    let pages = dutchman_dxf::pages(&model, page, dimensions, &mut report)?;
     let directory = output.is_dir();
     if !directory
         && !output

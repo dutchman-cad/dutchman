@@ -53,10 +53,91 @@ fn solidworks_unit_cube_becomes_a_solidcraft_import() {
     converts_to_an_import("solidworks_cube.sldprt");
 }
 
+#[test]
+fn edrawings_cube_becomes_a_solidcraft_import() {
+    let _integration_test = crate::parallel_test();
+    // The golden has its own name: `synthetic_cube.document.json` is the Inventor cube's.
+    converts_to_a_named_import("synthetic_cube.eprt", "synthetic_cube_eprt");
+}
+
+/// An eDrawings assembly carries every part in its one file, so it converts through the
+/// components Dutchman reads from a single file, not through part files beside it.
+#[test]
+fn edrawings_assembly_becomes_solidcraft_components() {
+    let _integration_test = crate::parallel_test();
+    converts_an_edrawings_assembly("synthetic_assembly", 3);
+}
+
+/// The same for an assembly in the dialect SolidWorks writes directly: nested groups, a part
+/// of two bodies, a re-used body set and hidden parts.
+#[test]
+fn solidworks_written_edrawings_assembly_becomes_solidcraft_components() {
+    let _integration_test = crate::parallel_test();
+    converts_an_edrawings_assembly("synthetic_sw_assembly", 3);
+}
+
+fn converts_an_edrawings_assembly(stem: &str, min_occurrences: usize) {
+    let dir = std::env::temp_dir().join(format!("dutchman-e2e-asm-{stem}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let output = dir.join(format!("{stem}.solidcraft"));
+    let report = convert(
+        &fixture(&format!("{stem}.easm")),
+        &output,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    )
+    .unwrap();
+    for loss in report.losses() {
+        println!("{loss}");
+    }
+
+    let mut archive = ZipArchive::new(Cursor::new(std::fs::read(&output).unwrap())).unwrap();
+    let names: Vec<String> = (0..archive.len())
+        .map(|index| {
+            archive
+                .by_index(index)
+                .unwrap()
+                .name()
+                .unwrap()
+                .into_owned()
+        })
+        .collect();
+    assert!(
+        names.iter().any(|name| name == "container.json"),
+        "{names:?}"
+    );
+    let (document, _) = entry(&mut archive, "document.json");
+    let document: Value = serde_json::from_slice(&document).unwrap();
+    assert!(
+        document["occurrences"].as_array().unwrap().len() >= min_occurrences,
+        "the leaf instances and their groups are placed"
+    );
+
+    // Payload names depend on cadmpeg's STEP writer, not on the document.
+    let mut pretty = serde_json::to_string_pretty(&document).unwrap() + "\n";
+    for (index, blob) in names.iter().filter(|n| n.starts_with("blobs/")).enumerate() {
+        pretty = pretty.replace(blob.as_str(), &format!("blobs/<sha256-{index}>.step"));
+    }
+    let golden = golden(&format!("{stem}.document.json"));
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::write(&golden, &pretty).unwrap();
+    }
+    let expected = std::fs::read_to_string(&golden).unwrap();
+    assert_eq!(
+        pretty,
+        expected,
+        "document.json differs from {}",
+        golden.display()
+    );
+}
+
 /// Converts fixture `file`, which has no history, and checks the result is SolidCraft's
 /// import container with a document matching `tests/golden/<stem>.document.json`.
 fn converts_to_an_import(file: &str) {
     let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    converts_to_a_named_import(file, stem);
+}
+
+fn converts_to_a_named_import(file: &str, stem: &str) {
     let dir = std::env::temp_dir().join(format!("dutchman-e2e-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let output = dir.join(format!("{stem}.solidcraft"));
@@ -200,6 +281,7 @@ fn solidcraft_shows_every_face_of_each_cube() {
         "generated_unit_cube.f3d",
         "synthetic_cube.ipt",
         "solidworks_cube.sldprt",
+        "synthetic_cube.eprt",
     ] {
         let report = convert(
             &fixture(file),
@@ -211,10 +293,73 @@ fn solidcraft_shows_every_face_of_each_cube() {
             .losses()
             .iter()
             .filter(|loss| loss.subject == "geometry")
+            // A file without a second statement of its shape says so; that is no fault.
+            .filter(|loss| loss.code.as_deref() != Some("geometry/shape-not-compared"))
             .map(ToString::to_string)
             .collect();
         assert!(geometry.is_empty(), "{file}: {geometry:?}");
     }
+}
+
+/// The cube is read whole, and its display mesh shows another body inside it or beside it.
+#[test]
+fn a_part_smaller_than_its_display_mesh_is_partial() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::{read, Format, Preview, Report, Writer};
+    let Some(cli) = std::env::var_os(dutchman_solidcraft::CLI_ENV).map(PathBuf::from) else {
+        eprintln!("skipped: set SOLIDCRAFT_CLI to open the designs in SolidCraft");
+        return;
+    };
+    let mut model = read(
+        Format::SolidWorksPart,
+        &fixture("solidworks_cube.sldprt"),
+        &mut Report::default(),
+    )
+    .unwrap();
+    let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for point in &model.ir.geometry.points {
+        let at = point.position().get();
+        for (axis, at) in [at.x, at.y, at.z].into_iter().enumerate() {
+            low[axis] = low[axis].min(at);
+            high[axis] = high[axis].max(at);
+        }
+    }
+    let side = high[0] - low[0];
+    let whole = Preview {
+        size: [side; 3],
+        area: 6.0 * side * side,
+        corners: [side; 3],
+        apart: 0.0,
+    };
+    let writer = SolidCraftWriter::new().verification(Verification::With(cli));
+    let mut said = |preview: Preview| {
+        model.preview = Some(preview);
+        let mut report = Report::default();
+        let mut bytes = Vec::new();
+        writer.write(&model, &mut bytes, &mut report).unwrap();
+        assert!(!bytes.is_empty());
+        report.incomplete_message()
+    };
+    assert_eq!(said(whole), None);
+    let inside = said(Preview {
+        area: 7.5 * side * side,
+        ..whole
+    })
+    .unwrap();
+    assert!(
+        inside.contains("the preview in the file has an area of"),
+        "{inside}"
+    );
+    let beside = said(Preview {
+        size: [side, side, side * 4.0],
+        area: 12.0 * side * side,
+        ..whole
+    })
+    .unwrap();
+    assert!(
+        beside.contains("the preview in the file measures"),
+        "{beside}"
+    );
 }
 
 #[test]

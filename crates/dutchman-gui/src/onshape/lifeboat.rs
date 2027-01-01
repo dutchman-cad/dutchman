@@ -2,8 +2,11 @@
 //! writes a job file, reads the status file CAD Lifeboat keeps, and may start the CAD Lifeboat program.
 use crate::fusion_export::{agent, job};
 use crate::i18n::{self, Locale, Text};
+use crate::updates::sources::lifeboat;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
 
 /// Where to get CAD Lifeboat. Used nowhere else.
 pub const LIFEBOAT_DOWNLOAD_URL: &str = "https://github.com/cad-lifeboat/lifeboat/releases/latest";
@@ -11,6 +14,8 @@ pub const LIFEBOAT_DOWNLOAD_URL: &str = "https://github.com/cad-lifeboat/lifeboa
 /// CAD Lifeboat's agent file and job folder, under `~/.cad-export`.
 const AGENT_FILE: &str = "agents/lifeboat-onshape.json";
 const JOBS: &str = "onshape-jobs";
+/// How often to look for the app while the person finishes its installer.
+const INSTALLED_POLL: Duration = Duration::from_secs(5);
 
 /// The document id and the link's own tab (`/e/<id>`), when it has one, of a document link.
 pub fn source(link: &str) -> Result<(String, Option<String>), String> {
@@ -292,6 +297,20 @@ fn real_root(path: &Path) -> Option<String> {
     dutchman::onshape::bundle_design(path).map(|(_, root)| root)
 }
 
+/// What the install button is doing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum Install {
+    #[default]
+    Idle,
+    /// Downloading, checking, and running the app's installer.
+    Running,
+    /// The installer is open, and the person finishes it.
+    Opened,
+    /// The app is installed.
+    Ready,
+    Failed(String),
+}
+
 #[derive(Default)]
 pub struct Request {
     /// The `.cad-export` folder; `None` means the one under the home folder.
@@ -309,6 +328,16 @@ pub struct Request {
     pub launch_failed: bool,
     /// Starts CAD Lifeboat; `None` runs the real program. Tests set their own.
     pub starter: Option<fn() -> std::io::Result<()>>,
+    /// Installs CAD Lifeboat; `None` installs its latest release. Tests set their own.
+    pub installer: Option<fn() -> Result<(), String>>,
+    /// Whether CAD Lifeboat is installed; `None` looks on this computer. Tests set their own.
+    pub installed: Option<fn() -> bool>,
+    /// CAD Lifeboat could not be started because this computer does not have it.
+    missing: bool,
+    /// The link and output folder of a request that waits for CAD Lifeboat to be installed.
+    waiting: Option<(String, PathBuf)>,
+    install: Install,
+    steps: Option<Receiver<Install>>,
 }
 
 impl Request {
@@ -322,7 +351,7 @@ impl Request {
     }
 
     pub fn active(&self) -> bool {
-        self.id.is_some() && !self.finished
+        self.steps.is_some() || (self.id.is_some() && !self.finished)
     }
 
     /// Whether CAD Lifeboat is open, by its agent file.
@@ -347,9 +376,64 @@ impl Request {
             self.start_lifeboat();
             if self.launch_failed {
                 self.withdraw();
+                self.missing = !self.installed.unwrap_or(lifeboat::installed)();
+                self.waiting = Some((link.to_owned(), root.to_path_buf()));
             }
         }
         Ok(())
+    }
+
+    /// Installs CAD Lifeboat in the background. The request that found it missing goes on once
+    /// it is there.
+    fn start_install(&mut self, ctx: &eframe::egui::Context) {
+        let install = self
+            .installer
+            .unwrap_or(crate::updates::lifeboat_install::install_latest);
+        let installed = self.installed.unwrap_or(lifeboat::installed);
+        let (sender, receiver) = channel();
+        self.steps = Some(receiver);
+        self.install = Install::Running;
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let send = |step| {
+                let sent = sender.send(step).is_ok();
+                ctx.request_repaint();
+                sent
+            };
+            if let Err(why) = install() {
+                send(Install::Failed(why));
+                return;
+            }
+            // Some systems only open the installer. Nobody listens any more after Stop.
+            let mut there = installed();
+            while !there {
+                if !send(Install::Opened) {
+                    return;
+                }
+                there = installed();
+                // Also after the app turned up, because its files may still be on their way.
+                std::thread::sleep(INSTALLED_POLL);
+            }
+            send(Install::Ready);
+        });
+    }
+
+    /// Takes in what the install did, and sends the waiting request once the app is there.
+    fn poll_install(&mut self) {
+        while let Some(step) = self.steps.as_ref().and_then(|steps| steps.try_recv().ok()) {
+            if matches!(step, Install::Ready | Install::Failed(_)) {
+                self.steps = None;
+            }
+            self.install = step;
+        }
+        if self.install == Install::Ready {
+            self.install = Install::Idle;
+            if let Some((link, root)) = self.waiting.take() {
+                if let Err(why) = self.begin(&link, &root) {
+                    self.error = Some(why);
+                }
+            }
+        }
     }
 
     /// Takes back the job after a failed start, so a retry leaves one job: removes
@@ -407,6 +491,8 @@ impl Request {
         *self = Self {
             cad: Some(cad),
             starter: self.starter,
+            installer: self.installer,
+            installed: self.installed,
             id: Some(id),
             element,
             ..Self::default()
@@ -414,8 +500,13 @@ impl Request {
         Ok(())
     }
 
-    /// Stop = create `<id>.cancel`.
+    /// Stop = create `<id>.cancel`, or no longer wait for CAD Lifeboat to be installed.
     pub fn stop(&mut self) {
+        // While CAD Lifeboat is being installed there is no job yet, only the wait for it.
+        if self.steps.take().is_some() {
+            self.install = Install::Idle;
+            return;
+        }
         if let (Some(cad), Some(id)) = (&self.cad, &self.id) {
             if let Err(e) = job::cancel(&cad.join(JOBS), id) {
                 self.error = Some(e.to_string());
@@ -424,6 +515,7 @@ impl Request {
     }
 
     pub fn poll(&mut self) {
+        self.poll_install();
         self.poll_with(&real_root);
     }
 
@@ -482,9 +574,23 @@ impl Request {
         if self.id.is_some() && self.status.is_none() && !self.lifeboat_open() && !self.finished {
             ui.label(tr(Text::OnshapeLifeboatWaitingToOpen));
         }
-        if self.launch_failed {
-            ui.label(tr(Text::OnshapeLifeboatNotStarted));
-            ui.hyperlink_to(tr(Text::OnshapeLifeboatDownload), LIFEBOAT_DOWNLOAD_URL);
+        match self.install.clone() {
+            Install::Running => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(tr(Text::FusionWindowAppInstalling));
+                });
+            }
+            Install::Opened => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(tr(Text::OnshapeLifeboatFinishInstaller));
+                });
+            }
+            Install::Idle | Install::Ready | Install::Failed(_) if self.launch_failed => {
+                self.not_started(ui);
+            }
+            Install::Idle | Install::Ready | Install::Failed(_) => {}
         }
         if let Some(status) = &self.status {
             ui.label(status.headline());
@@ -513,6 +619,32 @@ impl Request {
         if self.active() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs(1));
+        }
+    }
+
+    /// CAD Lifeboat did not start: offers to install it when this computer does not have it, and
+    /// its download page when that is no help.
+    fn not_started(&mut self, ui: &mut eframe::egui::Ui) {
+        let tr = |text| i18n::text(Locale::default(), text);
+        if self.missing {
+            ui.label(tr(Text::FusionWindowAppMissingTitle));
+            if ui.button(tr(Text::FusionWindowAppInstall)).clicked() {
+                self.start_install(ui.ctx());
+            }
+            ui.small(tr(Text::OnshapeLifeboatInstallNote));
+        } else {
+            ui.label(tr(Text::OnshapeLifeboatNotStarted));
+        }
+        let failed = match &self.install {
+            Install::Failed(why) => Some(why),
+            _ => None,
+        };
+        if let Some(why) = failed {
+            let danger = crate::theme::palette(ui).danger;
+            ui.colored_label(danger, why);
+        }
+        if failed.is_some() || !self.missing {
+            ui.hyperlink_to(tr(Text::OnshapeLifeboatDownload), LIFEBOAT_DOWNLOAD_URL);
         }
     }
 }
@@ -702,6 +834,7 @@ mod tests {
         let mut r = Request {
             cad: Some(temp.path().to_path_buf()),
             starter: Some(|| Err(std::io::Error::other("no"))),
+            installed: Some(|| true),
             ..Request::default()
         };
         r.begin(LINK, temp.path()).unwrap();
@@ -957,6 +1090,15 @@ mod tests {
         ),
         (Text::OnshapeLifeboatDownload, "Download CAD Lifeboat"),
         (
+            Text::OnshapeLifeboatInstallNote,
+            "Downloads the installer of the latest release, checks it against the published \
+             checksums, and runs it. Your export then starts by itself.",
+        ),
+        (
+            Text::OnshapeLifeboatFinishInstaller,
+            "Finish CAD Lifeboat's installer. Your export then starts by itself.",
+        ),
+        (
             Text::OnshapeLifeboatStatusUnsupported,
             "CAD Lifeboat returned an unsupported status. Update CAD Lifeboat and try again.",
         ),
@@ -1048,7 +1190,7 @@ mod tests {
             );
             assert_eq!(
                 Status::parse(&json!({"protocol": 2, "id": "a"}), "a", locale),
-                Err(PLAIN[3].1.to_owned())
+                Err(PLAIN[5].1.to_owned())
             );
             assert_eq!(
                 Status::parse(
@@ -1056,7 +1198,7 @@ mod tests {
                     "a",
                     locale
                 ),
-                Err(PLAIN[4].1.to_owned())
+                Err(PLAIN[6].1.to_owned())
             );
         }
     }
@@ -1088,5 +1230,151 @@ mod tests {
         h.get_by_label(tr(Text::OnshapeLifeboatOpen)).click();
         h.run_steps(2);
         assert_eq!(h.state().pending, Some(PathBuf::from("two.onshape-bundle")));
+    }
+
+    type Window = egui_kittest::Harness<'static, Request>;
+
+    fn missing(
+        cad: &Path,
+        starter: fn() -> std::io::Result<()>,
+        installer: fn() -> Result<(), String>,
+        installed: fn() -> bool,
+    ) -> Window {
+        let mut request = Request {
+            cad: Some(cad.to_path_buf()),
+            starter: Some(starter),
+            installer: Some(installer),
+            installed: Some(installed),
+            ..Request::default()
+        };
+        request.begin(LINK, cad).unwrap();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(eframe::egui::vec2(600.0, 400.0))
+            .build_ui_state(
+                |ui, request: &mut Request| {
+                    request.poll();
+                    request.ui(ui);
+                },
+                request,
+            );
+        h.run_steps(2);
+        h
+    }
+
+    fn until(h: &mut Window, done: impl Fn(&Request) -> bool) {
+        for _ in 0..500 {
+            h.step();
+            if done(h.state()) {
+                h.run_steps(2);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the install did not get there");
+    }
+
+    fn jobs(cad: &Path) -> Vec<Value> {
+        std::fs::read_dir(cad.join(JOBS))
+            .unwrap()
+            .map(|entry| {
+                serde_json::from_slice(&std::fs::read(entry.unwrap().path()).unwrap()).unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_missing_app_is_installed_and_the_pasted_link_goes_on() {
+        use egui_kittest::kittest::Queryable;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static THERE: AtomicBool = AtomicBool::new(false);
+        static STARTED: AtomicBool = AtomicBool::new(false);
+        let temp = tempfile::tempdir().unwrap();
+        let mut h = missing(
+            temp.path(),
+            || {
+                if THERE.load(Ordering::SeqCst) {
+                    STARTED.store(true, Ordering::SeqCst);
+                    Ok(())
+                } else {
+                    Err(std::io::Error::other("not there"))
+                }
+            },
+            || {
+                THERE.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+            || THERE.load(Ordering::SeqCst),
+        );
+        let tr = |text| i18n::text(Locale::default(), text);
+        assert!(jobs(temp.path()).is_empty());
+        h.get_by_label(tr(Text::FusionWindowAppMissingTitle));
+        assert!(h
+            .query_by_label(tr(Text::OnshapeLifeboatDownload))
+            .is_none());
+        h.get_by_label(tr(Text::FusionWindowAppInstall)).click();
+        until(&mut h, |request| request.id.is_some());
+        assert!(STARTED.load(Ordering::SeqCst));
+        assert!(h.state().active() && !h.state().launch_failed);
+        let jobs = jobs(temp.path());
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0]["documents"], json!([LINK]));
+        assert!(h.query_by_label(tr(Text::FusionWindowAppInstall)).is_none());
+    }
+
+    #[test]
+    fn a_failed_install_says_why_and_keeps_the_download_page() {
+        use egui_kittest::kittest::Queryable;
+        let temp = tempfile::tempdir().unwrap();
+        let mut h = missing(
+            temp.path(),
+            || Err(std::io::Error::other("not there")),
+            || Err("The download does not match its checksum.".into()),
+            || false,
+        );
+        let tr = |text| i18n::text(Locale::default(), text);
+        h.get_by_label(tr(Text::FusionWindowAppInstall)).click();
+        until(&mut h, |r| matches!(r.install, Install::Failed(_)));
+        h.get_by_label("The download does not match its checksum.");
+        h.get_by_label(tr(Text::OnshapeLifeboatDownload));
+        // It can be tried again, and nothing was sent.
+        h.get_by_label(tr(Text::FusionWindowAppInstall));
+        assert!(!h.state().active() && jobs(temp.path()).is_empty());
+    }
+
+    #[test]
+    fn an_open_installer_is_waited_for_until_stop() {
+        use egui_kittest::kittest::Queryable;
+        let temp = tempfile::tempdir().unwrap();
+        let mut h = missing(
+            temp.path(),
+            || Err(std::io::Error::other("not there")),
+            || Ok(()),
+            || false,
+        );
+        let tr = |text| i18n::text(Locale::default(), text);
+        h.get_by_label(tr(Text::FusionWindowAppInstall)).click();
+        until(&mut h, |r| r.install == Install::Opened);
+        h.get_by_label(tr(Text::OnshapeLifeboatFinishInstaller));
+        assert!(h.state().active());
+        h.get_by_label(tr(Text::OnshapeLifeboatStop)).click();
+        h.run_steps(3);
+        assert!(!h.state().active() && jobs(temp.path()).is_empty());
+        h.get_by_label(tr(Text::FusionWindowAppInstall));
+    }
+
+    #[test]
+    fn an_installed_app_that_does_not_start_offers_no_install() {
+        use egui_kittest::kittest::Queryable;
+        let temp = tempfile::tempdir().unwrap();
+        let h = missing(
+            temp.path(),
+            || Err(std::io::Error::other("broken")),
+            || panic!("the app is already installed"),
+            || true,
+        );
+        let tr = |text| i18n::text(Locale::default(), text);
+        h.get_by_label(tr(Text::OnshapeLifeboatNotStarted));
+        h.get_by_label(tr(Text::OnshapeLifeboatDownload));
+        assert!(h.query_by_label(tr(Text::FusionWindowAppInstall)).is_none());
     }
 }

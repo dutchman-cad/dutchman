@@ -17,6 +17,11 @@ It converts exactly as `dutchman convert-all` does, each file in a process of it
 when it runs past its time or memory limit. Uploads and designs stay on the server, and are
 deleted after a while (an hour by default).
 
+Failed or incomplete Fusion archives, including lost history steps, show one Fusion exporter
+suggestion per batch. The releases link is for Fusion on your own computer; it does not install
+anything on the server. **Not now** hides it in this browser for this Dutchman version, using
+local browser storage when available.
+
 ## Project inputs
 
 Files whose names start with `~$` are lock files. They are ignored in project planning
@@ -59,8 +64,8 @@ It checks histories in SolidCraft when it finds `solidcraft-cli`, as the command
 ([Feature history](history.md)): set `SOLIDCRAFT_CLI` to
 its path, or put it on the server's `PATH`. The form's **Target SolidCraft version**
 accepts x.y.z, at least 0.18.2. Leave it empty to target the found CLI's version, else
-the default (currently 0.60). The rolling 14-day window is currently
-0.58–0.69; older targets get simplified features. FreeCAD helix history needs a target of 0.25 patch 1 or newer; older targets preserve
+the default (currently 0.69). The rolling 14-day window is currently
+0.67–0.79; older targets get simplified features. FreeCAD helix history needs a target of 0.25 patch 1 or newer; older targets preserve
 the original geometry and report the required version.
 
 ## Settings
@@ -89,7 +94,7 @@ them.
 | `--public-origin` | `DUTCHMAN_WEB_PUBLIC_ORIGIN` | none | Additional allowed browser origins, comma-separated, such as `https://cad.example.org` |
 | `--runs` | `DUTCHMAN_WEB_RUNS` | 2 | Uploads converted at once; more wait their turn |
 | `--jobs` | `DUTCHMAN_WEB_JOBS` | the machine's cores, at most 8 | Files of one upload converted at once |
-| `--timeout` | `DUTCHMAN_WEB_TIMEOUT` | 900 | Seconds one file may take |
+| `--timeout` | `DUTCHMAN_WEB_TIMEOUT` | 1800 | Seconds one file may take |
 | `--max-memory` | `DUTCHMAN_WEB_MAX_MEMORY` | 8192 | Megabytes one file may hold (0: no limit) |
 | `--output-dir` | `DUTCHMAN_WEB_OUTPUT` | none | A folder each job's designs are also saved in, such as a network share ([Save to a shared folder](#save-to-a-shared-folder)) |
 | `--solidcraft` | `DUTCHMAN_WEB_SOLIDCRAFT` | none | The SolidCraft web app's same-origin path ([Open in SolidCraft](#open-in-solidcraft)) |
@@ -228,6 +233,9 @@ Scripts can use the same server. Paths are relative to the server's address, und
 
 | Request | Returns |
 |---|---|
+| `GET /` | The upload page |
+| `POST /convert` | Sends the browser to `/jobs/<job>`, or shows the refusal on the page; accepts the same fields as `/api/convert`. |
+| `GET /jobs/<job>` | The results page of a job, while the job is kept |
 | `POST /api/convert`, a `multipart/form-data` body: `files` (one or more) and optionally `to` (`solidcraft` or `freecad`) and `import_only` (`true`) | The [`dutchman.convert-all/1`](json.md#dutchmanconvert-all1) report, with `job` and `designs_zip` added, a `private_report` (`id`, `size_bytes`) added to each failed file, and a `download` path added to each converted file's `output` (with `--output-dir`, `saved`, or `save_error`; with `--solidcraft`, `open` for SolidCraft designs). Paths in it are relative to the upload. A refused upload is `{"error": "…"}` with status 400, 403, 413, or 503 |
 | `GET /jobs/<job>/report.json` | The same report again, while the job is kept |
 | `GET /jobs/<job>/files/<path>` | One design |
@@ -235,10 +243,11 @@ Scripts can use the same server. Paths are relative to the server's address, und
 | `GET /healthz` | `ok`, without a password, for health checks |
 
 ```sh
-curl -u dutchman:choose-one -F files=@part.f3d -F files=@bracket.ipt http://server:8080/api/convert
+curl -u dutchman:choose-one -F files=@part.f3d -F files=@bracket.ipt http://127.0.0.1:8080/api/convert
 ```
 
-The page itself posts to `/convert`, which sends the browser on to `/jobs/<job>`.
+The page itself posts to `/convert`. Under `--base-path`, the bare path (`/dutchman`) answers with a
+permanent redirect to `/dutchman/`.
 
 ZIP directory data and ZIP64 extensible records are limited to 16 MiB each before
 the ZIP directory is allocated; entry budgets count every declared entry.

@@ -7,6 +7,8 @@ import json
 
 ROOT = Path(__file__).resolve().parents[2]
 GATE = "github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'"
+# Restarts the release itself, so it has to run while a release window is open.
+RUNS_DURING_RELEASES = 'release-retry.yml'
 
 
 def evaluate(expression, context):
@@ -147,8 +149,18 @@ class ReleaseWindowTests(unittest.TestCase):
                 text = path.read_text()
                 if scheduled_jobs(text) is not None:
                     scheduled.append(path.name)
-                    self.assertEqual(unguarded_jobs(text), [])
+                    if path.name != RUNS_DURING_RELEASES:
+                        self.assertEqual(unguarded_jobs(text), [])
         self.assertTrue(scheduled, "must discover scheduled workflows")
+
+    def test_the_one_workflow_that_runs_during_releases_stays_small(self):
+        text = (ROOT / '.github/workflows' / RUNS_DURING_RELEASES).read_text()
+        jobs = scheduled_jobs(text)
+        self.assertEqual(list(jobs), ['retry'])
+        self.assertRegex(jobs['retry'], r'(?m)^    runs-on: ubuntu-latest$')
+        self.assertRegex(jobs['retry'], r'(?m)^    timeout-minutes: 10$')
+        self.assertNotIn('cargo', text)
+        self.assertEqual(jobs['retry'].count('run:'), 1)
 
     def test_entry_jobs_and_status_jobs_require_gates(self):
         text = """on:
@@ -235,15 +247,6 @@ jobs:
         # A run started by hand on main neither waits for them nor replaces one.
         manual = [render(group, 'workflow_dispatch', run=run) for run in ('1', '2')]
         self.assertEqual(len({*manual, render(group, 'push')}), 3)
-        # The ci-full label replaces a pull request's run; any other label leaves it alone.
-        def labeled(label, run):
-            context = {'github.event_name': 'pull_request', 'github.ref': 'refs/pull/1/merge',
-                       'github.event.action': 'labeled', 'github.event.label.name': label,
-                       'github.run_id': run, 'github.workflow': 'CI'}
-            return re.sub(r'\$\{\{(.*?)\}\}', lambda m: str(evaluate(m[1], context)), group)
-        pushed = render(group, 'pull_request', ref='refs/pull/1/merge')
-        self.assertEqual(labeled('ci-full', '7'), pushed)
-        self.assertEqual(len({pushed, labeled('docs', '7'), labeled('docs', '8')}), 3)
         # Elsewhere a newer push still cancels the older run of the same ref only.
         self.assertEqual(render(cancel, 'pull_request', ref='refs/pull/1/merge'), 'True')
         self.assertNotEqual(render(group, 'pull_request', ref='refs/pull/1/merge'),
