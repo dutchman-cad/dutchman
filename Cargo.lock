@@ -1840,7 +1840,7 @@ dependencies = [
  "flate2",
  "icu_normalizer",
  "roxmltree 0.21.3",
- "rustix 1.1.6",
+ "rustix 1.1.7",
  "semver",
  "serde",
  "serde_json",
