@@ -13,7 +13,9 @@ on:
       - "skills/**"
       - "scripts/check-doc-links.py"
       - "scripts/tests/test_check_doc_links.py"
-      - ".github/workflows/doc-links.yml"
+      # A broken ci.yml starts no CI, so this workflow reads the files too.
+      - ".github/workflows/**"
+      - "scripts/tests/test_workflow_files.py"
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
@@ -36,6 +38,8 @@ jobs:
         if: runner.environment != 'github-hosted'
         run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
+      - name: Check that GitHub can read the workflow files
+        run: python3 -m unittest discover -s scripts/tests -p test_workflow_files.py -v
       - name: Name the cache week
         id: week
         run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"

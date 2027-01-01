@@ -873,7 +873,7 @@ what can be read; **Converts** describes what the output can keep.
 | Solid Edge sheet-metal part | `.psm` | Reads geometry | L2 | Geometry; the feature history isn't read yet, so no history is written |
 | Solid Edge assembly | `.asm` | Reads geometry | L2 | Placed parts and sub-assemblies, read from their files beside the assembly or in the project; assembly relationships aren't supported yet, so no joints are written |
 
-FreeCAD TechDraw pages are written into the converted SolidCraft design as a drawing (sheets and views), and also convert to DXF (`--to dxf`): page curves, dimension labels, annotations, and templates, with unsupported content reported as Dropped.
+FreeCAD TechDraw pages are written into the converted SolidCraft design as a drawing (sheets and views), and also convert to DXF (`--to dxf`): page curves, dimensions, annotations, and templates, with unsupported content reported as Dropped.
 
 Fusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools` (`dutchman library.tools`): tool geometry, holder, and cutting data, with every tool and field CamCraft has no place for named in the report. See docs/camcraft-tools.md.
 
@@ -1224,6 +1224,8 @@ editable history when the source's final body proves which face takes the distan
 Straight edges need a retained planar chamfer face; closed circles need a plane and a
 coaxial cylinder in the replay and both resulting circles in the source. Each body's
 chamfer is replayed in both face orders when needed and kept only where its cut matches.
+Where the final body shows neither order, the state a Fusion design stores just after the
+chamfer is looked at, when the file states it (see history.md).
 Missing evidence keeps the original geometry with a specific history reason. Existing
 history statuses, counts, and report fields are unchanged.
 
@@ -1363,8 +1365,8 @@ The [kit schema](json.md#dutchmanrepro1) describes these limits.
 
 ## Rebuild a small failing example
 
-`dutchman diagnose --narrow FILE --out RESULTS` now includes a numbered rebuild recipe for
-Fusion, Inventor, SolidWorks, and FreeCAD in `RESULTS/diagnose/kit/next-steps.md`. Recipes
+`dutchman diagnose --narrow part.f3d --out diagnosis` now includes a numbered rebuild recipe for
+Fusion, Inventor, SolidWorks, and FreeCAD in `diagnosis/diagnose/kit/next-steps.md`. Recipes
 use round starting sizes and the signature's options and profile counts. Unknown feature
 classes get a generic recipe. An exact match in the release's known-problem list gives a
 workaround or next-version fix advice before further narrowing when enough fields are known.
@@ -1499,7 +1501,7 @@ dutchman report --folder reports/converted --send-summary --yes
 
 `--public-test` separately permits a public test case and defaults off. The same command
 retries a failed submission only when you run it again. Saved desktop report folders can
-also be reviewed with `dutchman report --folder FOLDER`. MCP offers the same path through
+also be reviewed with `dutchman report --folder reports/converted`. MCP offers the same path through
 [`report_preview` and `report_submit`](mcp.md#report-preview-and-sending).
 
 Release builds send to Dutchman's report service; `DUTCHMAN_REPORT_ENDPOINT` at compile
@@ -1612,7 +1614,7 @@ exports the document on your computer and Dutchman opens the saved bundle (see
 `.onshape-bundle` converts offline with `dutchman convert`. With your own Onshape API keys,
 the command line fetches the document directly:
 
-`dutchman onshape fetch <document-url> --out snapshot.onshape-bundle`
+`dutchman onshape fetch '<document-url>' --out snapshot.onshape-bundle`
 uses the keys saved by `dutchman onshape login` (or Connect Onshape in the app), or `ONSHAPE_ACCESS_KEY`/`ONSHAPE_SECRET_KEY` for scripts, and prints the HTTP
 attempt count. It first estimates the calls the fetch needs and prints the estimate; above 50 (Onshape's Free plan allows 2,500 a year) it asks `y/N` on a terminal, and elsewhere stops unless you pass `--yes` or an explicit `--max-calls N`, which is a hard ceiling. In the app, a fetch above 50 estimated calls asks Continue or Cancel first. `--min-interval SECONDS` spaces the calls apart to stay under Onshape's rate limit; `--version VERSION_ID` selects an immutable version; `--json` prints
 `dutchman.onshape-fetch/1`. This fetcher saves API responses without converting CAD.
@@ -1885,7 +1887,7 @@ successful update; no failure report is written beside your design.
 
 ## Open a design from SolidCraft
 
-`dutchman from-solidcraft /abs/design.sc` opens the desktop actions for a design:
+`dutchman from-solidcraft design.sc` opens the desktop actions for a design:
 update it from its source, revisit the original conversion options, or report a
 problem privately. It starts the desktop app or hands the file to the running app,
 and emits no JSON. See [Send to App](send-to-app.md) for the SolidCraft setup and
@@ -1944,7 +1946,7 @@ Circuit board bodies now default to `file`: preserve the board’s own models an
 
 For project-local models, place a `3dmodels` folder beside the `.kicad_pcb`, containing KiCad’s `.3dshapes` folders with their usual layout. The project root is the folder holding the `.kicad_pro`; model paths using `${KIPRJMOD}` resolve to that project root, as in KiCad.
 
-For an assembly link, `dutchman onshape fetch URL --assembly-step` also requests a
+For an assembly link, `dutchman onshape fetch '<document-url>' --assembly-step` also requests a
 single placed assembly STEP. It is opt-in and costs 2 to 22 more API calls:
 submission, status polling, and download (longer translations need more polls).
 The STEP is saved beside the bundle and is not converted. A failed optional STEP
@@ -2494,3 +2496,6 @@ These surfaces stay in the design, and the note does not change the exit code or
 The source identifies them as sheet bodies; the note does not judge whether they were
 intentional. A solid that opens as a surface is reported separately as a geometry fault.
 A part containing only surfaces keeps its existing report wording.
+
+See the [environment variable reference](command-line.md#environment-variables) for
+runtime settings and platform paths, including their effects and defaults.

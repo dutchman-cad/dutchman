@@ -907,6 +907,8 @@ editable history when the source's final body proves which face takes the distan
 Straight edges need a retained planar chamfer face; closed circles need a plane and a
 coaxial cylinder in the replay and both resulting circles in the source. Each body's
 chamfer is replayed in both face orders when needed and kept only where its cut matches.
+Where the final body shows neither order, the state a Fusion design stores just after the
+chamfer is looked at, when the file states it (see history.md).
 Missing evidence keeps the original geometry with a specific history reason. Existing
 history statuses, counts, and report fields are unchanged.
 
@@ -2134,7 +2136,9 @@ view of its own.
 `partial_lines_and_text` when some have only text or are omitted, `text_only`
 when all dimensions have labels but no lines, `partial_text_only` when some labels
 are omitted and none have lines, `omitted_missing_ir` when none can be written,
-or `none` when the page has no visible dimension), and
+or `none` when the page has no visible dimension; a dimension with lines is one DXF
+DIMENSION entity, counted once in `entities_per_layer`, or with `--plain-dimensions` its
+lines and texts, each counted), and
 `losses` with the same fields as conversion losses. Info notes describe kept content;
 Degraded notes describe presentation changes; Dropped notes name unavailable view,
 dimension and template content and unmapped metadata/resources. IR gaps use

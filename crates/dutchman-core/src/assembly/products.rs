@@ -124,6 +124,21 @@ fn fusion_scope(namespace: &str) -> Option<&str> {
     }
 }
 
+/// The key of the archive member the Fusion native identity `id` was read from
+/// (`f3d:<member key>@<scope>`). `None` for one of the root file, or of another format.
+pub(super) fn member_key(id: &str) -> Option<&str> {
+    let (namespace, _) = id.strip_prefix("f3d:")?.split_once(':')?;
+    namespace.split_once('@').map(|(key, _)| key)
+}
+
+/// The key of the archive member whose file definition `id` is
+/// (`f3d:xref:product-definition#<member key>`, itself keyed when another member places it).
+pub(super) fn member_definition_key(id: &str) -> Option<&str> {
+    let local = id.strip_prefix("f3d:")?;
+    let local = local.split_once('@').map_or(local, |(_, local)| local);
+    local.strip_prefix("xref:product-definition#")
+}
+
 /// Whether the Fusion native identity `id` was read from an archive member rather than from
 /// the root file.
 pub(super) fn is_member_identity(id: &str) -> bool {
