@@ -594,8 +594,9 @@ pub(super) fn map(
         return Some(Err(match difference {
             Some(why) => format!("{unconfirmed}: {why}"),
             None if !final_state => format!(
-                "{unconfirmed}: later steps can change it, and no exact shape that the source \
-                 stores right after this step confirms it"
+                "{unconfirmed}: later steps can change it, and it could not be compared with an \
+                 exact shape that the source stores right after this step; either the source \
+                 stores none, or SolidCraft could not measure the rebuilt one"
             ),
             None => unconfirmed.to_owned(),
         }));
@@ -2674,7 +2675,10 @@ mod drawn_profile_tests {
             placed: 0,
         };
         let why = step(definition, false, &mut host).unwrap_err();
-        assert!(why.contains("no exact shape"), "{why}");
+        assert!(
+            why.contains("could not be compared with an exact shape"),
+            "{why}"
+        );
         host.whole = Fit::Differs("another volume".to_owned());
         let why = step(definition, false, &mut host).unwrap_err();
         assert!(why.ends_with("source body: another volume"), "{why}");

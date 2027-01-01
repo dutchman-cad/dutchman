@@ -247,7 +247,19 @@ fn charged(uses: usize, count: usize) -> Result<usize, String> {
 }
 
 /// The unit vector an extrude states as its direction.
+///
+/// Lengths along the normal of a sketch plane have a sign that 3D sketch curves do not show.
 fn travel(direction: &Value) -> Result<[f64; 3], String> {
+    let along_vector = direction
+        .get("lengths_along_normal")
+        .is_none_or(|stated| stated.is_null() || payload(stated) == &Value::Bool(false));
+    if !along_vector {
+        return Err(
+            "its lengths are stated along the normal of its profile plane, and a 3D sketch does \
+             not state that plane; this is not supported yet"
+                .to_owned(),
+        );
+    }
     direction
         .pointer("/direction/resolved")
         .and_then(vector)
@@ -468,6 +480,17 @@ mod tests {
     }
 
     #[test]
+    fn lengths_stated_along_the_vector_change_nothing() {
+        let plain = along([0.0, 0.0, 1.0]);
+        for stated in [Value::Null, json!({"kind":"literal","value":false})] {
+            let mut design = plain.clone();
+            design["features"][1]["definition"]["operation"]["value"]["direction"]
+                ["lengths_along_normal"] = stated;
+            assert_eq!(selected(&design), selected(&plain));
+        }
+    }
+
+    #[test]
     fn a_revolve_states_its_curves_without_a_travel() {
         let mut design = along([0.0, 0.0, 1.0]);
         design["features"][1]["definition"]["operation"]["kind"] = json!("revolve");
@@ -486,6 +509,8 @@ mod tests {
             ("twice", "twice"),
             ("missing", "the design does not hold"),
             ("vector", "vector is not resolved"),
+            ("signed", "along the normal of its profile plane"),
+            ("unread", "along the normal of its profile plane"),
             ("later", "not an earlier step"),
         ] {
             let mut design = along([0.0, 0.0, 1.0]);
@@ -511,6 +536,14 @@ mod tests {
                 "vector" => {
                     design["features"][1]["definition"]["operation"]["value"]["direction"]
                         ["direction"]["resolved"] = Value::Null
+                }
+                "signed" | "unread" => {
+                    design["features"][1]["definition"]["operation"]["value"]["direction"]
+                        ["lengths_along_normal"] = if case == "signed" {
+                        json!({"kind":"literal","value":true})
+                    } else {
+                        json!({"kind":"parameter","value":"p"})
+                    }
                 }
                 _ => design["spatial_sketches"][0]["owner"] = json!(feature_id(2)),
             }

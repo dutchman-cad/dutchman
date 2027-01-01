@@ -1601,8 +1601,9 @@ Decoded 3D sketches retain supported neutral joins, dimensions, axis directions
 and endpoint tangencies on SolidCraft 0.44 and newer; dimensions keep their
 parameters. Other relations are reported as not carried. A selected planar line
 loop can supply an extrude through a separate planar profile sketch only after
-the source body check confirms it. On SolidCraft 0.69 and newer, a revolve
-can also take flat closed outlines picked as curves of one 3D sketch; earlier
+the source body check confirms it. On SolidCraft 0.69 and newer, a revolve,
+or an extrude along a stated vector, can also take flat closed outlines picked as curves of one
+3D sketch; earlier
 targets name that gate and keep the original shape. A message saying its planar 3D sketch profile
 has not been confirmed means the original shape is retained. Earlier targets
 keep their existing output. See [Fusion conversion](fusion.md) for the
