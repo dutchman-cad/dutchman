@@ -172,9 +172,12 @@ whole, only the bodies in question are read, and of bodies that are too large th
 few flat faces; bodies made together there use the allowance of cuts and splits. A cut can leave
 a body in several pieces too. When a later step picks a new one, the same kind of replay has to
 show every new piece. Where SolidCraft leaves the cut body's name on another piece than Fusion,
-the names change places, unless Fusion has a name of its own for one of the two. Picking one body
-or one piece needs SolidCraft 0.69 or newer. When a later step picks the body that is left of
-several a join makes into one, the join names them as its targets, that body first: SolidCraft
+the names change places, unless Fusion has a name of its own for one of the two. When later steps
+pick only the cut body itself, a replay shows whether SolidCraft leaves its name on the same piece
+as Fusion, and the names change places where it doesn't; up to 4 such replays, 60 calls, and 30
+seconds are allowed on top. Picking one body or one piece needs SolidCraft 0.69 or newer.
+When a later step picks the body that is left of several a join makes into one, the join names
+them as its targets, that body first: SolidCraft
 keeps the first target the join meets, or the oldest body when none is named. Dutchman does so
 where SolidCraft would keep another body, or where the order it would take them in isn't known.
 The finished body then has the name and color Fusion keeps. This needs SolidCraft 0.69, and a

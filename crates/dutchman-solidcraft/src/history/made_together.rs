@@ -14,7 +14,8 @@
 //! name ([`unbind`]), unless it is the only one left.
 //!
 //! A cut can also leave a body in several pieces. SolidCraft keeps the name of the body on one
-//! of them and the step names the others, so a piece a later step picks is found the same way.
+//! of them and the step names the others, so a piece a later step picks is found the same way. The
+//! source can keep the body on another piece, so that is asked too when a later step picks it.
 //! A Split Body can leave several pieces on one side of its plane, which does not tell those apart.
 //! When a later step picks a piece, each of them is found on such a replay too ([`tell_split`]).
 //!
@@ -48,6 +49,13 @@ const TIME: Duration = infer::MEASURE_BUDGET;
 /// The time the replays of [`MAX_PIECE_REPLAYS`] may take together.
 const PIECE_TIME: Duration = Duration::from_secs(60);
 
+/// Most replays that show which piece of a cut body keeps its name, where later steps pick no other
+/// piece, for one history. They are allowed on top too: most only confirm the name.
+const MAX_KEPT_REPLAYS: usize = 4;
+
+/// The time the replays of [`MAX_KEPT_REPLAYS`] may take together.
+const KEPT_TIME: Duration = Duration::from_secs(30);
+
 /// Why nothing was replayed, or no body shown, as the end of the reason a later step stops with.
 pub(crate) const CHECKS_OFF: &str =
     "verification is turned off; turn it on so that a SolidCraft replay can show it";
@@ -71,6 +79,8 @@ pub(crate) enum Allowed {
     /// That of the pieces of cuts and splits, and of bodies made together in a state too large to
     /// read whole.
     Pieces,
+    /// That of the pieces that keep the names of cut bodies.
+    Kept,
 }
 
 /// What is left of one allowance.
@@ -101,6 +111,7 @@ pub(crate) struct Rebuilds {
     known: Vec<Rebuild>,
     together: Allowance,
     pieces: Allowance,
+    kept: Allowance,
 }
 
 struct Rebuild {
@@ -117,6 +128,7 @@ impl Default for Rebuilds {
             known: Vec::new(),
             together: Allowance::new(MAX_REPLAYS, TIME),
             pieces: Allowance::new(MAX_PIECE_REPLAYS, PIECE_TIME),
+            kept: Allowance::new(MAX_KEPT_REPLAYS, KEPT_TIME),
         }
     }
 }
@@ -126,6 +138,7 @@ impl Rebuilds {
     pub(crate) fn start(&mut self) {
         self.together = Allowance::new(MAX_REPLAYS, TIME);
         self.pieces = Allowance::new(MAX_PIECE_REPLAYS, PIECE_TIME);
+        self.kept = Allowance::new(MAX_KEPT_REPLAYS, KEPT_TIME);
     }
 
     /// The replay of `prefix`, from `run` unless it is known. `run` gets the calls and the time
@@ -139,6 +152,7 @@ impl Rebuilds {
         let own = match allowed {
             Allowed::MadeTogether => &mut self.together,
             Allowed::Pieces => &mut self.pieces,
+            Allowed::Kept => &mut self.kept,
         };
         let left = own.time.saturating_sub(own.spent);
         if own.asked >= own.most || left.is_zero() {
@@ -438,7 +452,8 @@ pub(super) fn tell_apart(
 }
 
 /// Names the pieces the cut `feature` left of a body, when a later step picks one that is a new
-/// body in the source. The cut was just written as the last of `history`'s features.
+/// body in the source, or the cut body itself and SolidCraft leaves its name on another piece. The
+/// cut was just written as the last of `history`'s features.
 fn tell_pieces(
     feature: &Value,
     ctx: &mut Context,
@@ -457,10 +472,15 @@ fn tell_pieces(
         return;
     };
     let ids: BTreeSet<&str> = new.iter().map(String::as_str).collect();
-    if new.iter().any(|id| known_name(id, ctx).is_some()) || !picked_later(feature, &ids, ctx) {
+    if new.iter().any(|id| known_name(id, ctx).is_some()) {
         return;
     }
     let wanted = with_cut_bodies(&ids, history, ctx);
+    let picks_new = picked_later(feature, &ids, ctx);
+    // Without a replay nothing says that the cut body's name is on another piece.
+    if !picks_new && (check.assumes_match() || !picked_later(feature, &wanted, ctx)) {
+        return;
+    }
     let Some((state, _)) = stored_after(step, &wanted, ctx) else {
         return;
     };
@@ -482,7 +502,12 @@ fn tell_pieces(
             .all(|id| carried::can_be_found(&state, id))
             .then(|| (0..new.len()).map(Piece::Named).collect())
     } else {
-        match find_pieces(&state, &new, &trial, ctx, history, params, check) {
+        let allowed = if picks_new {
+            Allowed::Pieces
+        } else {
+            Allowed::Kept
+        };
+        match find_pieces(&state, &new, &trial, allowed, ctx, history, params, check) {
             Ok(places) => Some(places),
             Err(why) => {
                 ctx.untold.insert(step.to_owned(), why);
@@ -493,6 +518,10 @@ fn tell_pieces(
     let Some(places) = places else {
         return;
     };
+    // The cut bodies are the pieces SolidCraft takes them for, and no step picks another.
+    if !picks_new && !places.iter().any(|at| matches!(at, Piece::Kept { .. })) {
+        return;
+    }
     let mut names = trial.clone();
     let mut made: Vec<Made> = Vec::with_capacity(new.len());
     let mut moved: Vec<(String, String)> = Vec::new();
@@ -584,12 +613,14 @@ enum Piece {
 }
 
 /// Finds each of the `new` bodies of the stored `state` after a cut on the replay of the history
-/// up to it, the pieces the step names called `trial`. `Err` says why, unless all of them are
-/// found.
+/// up to it, the pieces the step names called `trial`. The replay counts against `allowed`. `Err`
+/// says why, unless all of them are found.
+#[allow(clippy::too_many_arguments)]
 fn find_pieces(
     state: &Value,
     new: &[String],
     trial: &[String],
+    allowed: Allowed,
     ctx: &Context,
     history: &History,
     params: &[Value],
@@ -600,7 +631,7 @@ fn find_pieces(
     let fields = fields.ok_or(NOT_YET)?;
     fields.insert("body_names".to_owned(), json!(trial));
     let id = fields.get("id").and_then(Value::as_u64).ok_or(NOT_YET)?;
-    let replay = check.rebuilt(&prefix, id, Allowed::Pieces)?;
+    let replay = check.rebuilt(&prefix, id, allowed)?;
     pieces_on(&replay, state, new, trial, ctx).map_err(str::to_owned)
 }
 
@@ -1655,6 +1686,24 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_replays_of_kept_names_leave_the_others_theirs() {
+        let mut rebuilds = Rebuilds::default();
+        let step = |n: usize| asked(json!([{"id": n}]), json!([]));
+        let run = |_: &Budget, _: Duration| Some(Replay::default());
+        for _ in 0..2 {
+            rebuilds.start();
+            for n in 0..MAX_KEPT_REPLAYS {
+                assert!(rebuilds.of(Allowed::Kept, &step(n), run).is_ok());
+            }
+            let refused = rebuilds.of(Allowed::Kept, &step(99), run);
+            assert_eq!(refused.unwrap_err(), USED_UP);
+            for n in 0..MAX_PIECE_REPLAYS {
+                assert!(rebuilds.of(Allowed::Pieces, &step(n), run).is_ok());
+            }
+        }
+    }
+
+    #[test]
     fn the_replays_of_one_history_share_their_calls_and_their_time() {
         let mut rebuilds = Rebuilds::default();
         let step = |n: usize| asked(json!([{"id": n}]), json!([]));
@@ -1829,7 +1878,7 @@ pub(super) mod tests {
 
     /// Rebuilds a cut body as two pieces at these X positions: the one that keeps the name
     /// "Body 1", and the one the step names. Counts the replays.
-    struct Pieces([f64; 2], usize);
+    struct Pieces([f64; 2], usize, Allowed);
 
     impl infer::Host for Pieces {
         fn fit(
@@ -1848,7 +1897,7 @@ pub(super) mod tests {
             _: u64,
             allowed: Allowed,
         ) -> Result<Replay, String> {
-            assert_eq!(allowed, Allowed::Pieces);
+            assert_eq!(allowed, self.2);
             self.1 += 1;
             let given = &prefix.features.last().unwrap()["body_names"];
             let block =
@@ -1884,12 +1933,20 @@ pub(super) mod tests {
         history
             .features
             .push(json!({"id": 2, "type": "extrude", "operation": "cut"}));
-        let mut check = Pieces(solids, 0);
+        // No new piece picked is a question about the cut body alone.
+        let allowed = if picked.contains(&RIGHT) {
+            Allowed::Pieces
+        } else {
+            Allowed::Kept
+        };
+        let mut check = Pieces(solids, 0, allowed);
         let feature = &model["features"][1];
         tell_apart(feature, 1, false, &mut ctx, &mut history, &[], &mut check);
         assert!(!ctx.unnamed_bodies);
         assert_eq!(name(&ctx, "alias"), name(&ctx, LEFT));
-        if check.1 > 0 && name(&ctx, RIGHT).is_none() {
+        // Nothing changes where the cut body keeps its name on the same piece.
+        let confirmed = allowed == Allowed::Kept && solids == [-50.0, 50.0];
+        if check.1 > 0 && name(&ctx, RIGHT).is_none() && !confirmed {
             // The replay shows it on the piece that keeps the name, and it has one of its own.
             let shown = solids == [50.0, -50.0];
             let why = if shown { NAMED_PIECE } else { NOT_SHOWN };
@@ -1933,6 +1990,45 @@ pub(super) mod tests {
             let left = (Value::Null, one.clone(), None, asked);
             assert_eq!(cut(bodies, &[picked], solids), left);
         }
+    }
+
+    #[test]
+    fn a_later_step_can_pick_the_cut_body_where_solidcraft_names_another_piece_so() {
+        let (one, two) = ("Body 1".to_owned(), "Body 2".to_owned());
+        let none = json!([]);
+        // The source keeps the body on the left. SolidCraft has its name on the right piece.
+        assert_eq!(
+            cut(none.clone(), &[LEFT], [50.0, -50.0]),
+            (json!(["Body 2"]), two, Some(one.clone()), 1)
+        );
+        // It is the same piece, the replay does not show it, or the source names the body.
+        let named = json!([{"id": LEFT, "name": "Base"}]);
+        for (bodies, solids) in [
+            (none.clone(), [-50.0, 50.0]),
+            (none, [50.0, -30.0]),
+            (named, [50.0, -50.0]),
+        ] {
+            let left = (Value::Null, one.clone(), None, 1);
+            assert_eq!(cut(bodies, &[LEFT], solids), left);
+        }
+    }
+
+    #[test]
+    fn a_plan_leaves_the_name_of_a_cut_body_as_it_is() {
+        let left = ("left", -50.0);
+        let source = stored(&[(1, &[left]), (2, &[left, ("right", 50.0)])]);
+        let model = rows(&[], &[LEFT]);
+        let mut ctx = context(&source, &model);
+        ctx.generated_bodies
+            .push(((step(1), LEFT.to_owned()), "Body 1".to_owned()));
+        let mut history = History::default();
+        let written = json!({"id": 2, "type": "extrude", "operation": "cut"});
+        history.features.push(written.clone());
+        let mut check = Planned(Vec::new());
+        let feature = &model["features"][1];
+        tell_apart(feature, 0, false, &mut ctx, &mut history, &[], &mut check);
+        assert_eq!(history.features, [written]);
+        assert!(check.0.is_empty() && name(&ctx, RIGHT).is_none());
     }
 
     /// Rebuilds two cut bodies at these X positions: the first piece of each keeps its name, and
