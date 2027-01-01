@@ -314,10 +314,11 @@ one out. A stored body of several separate pieces can't show a difference: STEP 
 in as a body of its own.
 
 A loop on a closed surface like a torus bounds two regions, and the file only declares which one is
-the face. Where nothing else in the file confirms that, the body has no known measures, and it alone
-never stops a history. The replay can confirm it: when the replayed body has the volume, center of
-mass, and box that the declared side gives, and the other side would give a volume more than 1e-3
-off, the step is confirmed if everything else in it agrees too.
+the face. Where nothing else in the file confirms that, the body has no known measures, and it shows
+no difference. The replay can confirm it: when the replayed body has the volume, center of mass, and
+box that the declared sides give, the step is confirmed if everything else in it agrees too. This
+needs a body of one closed shell, in which turning round any choice of those faces changes the
+volume by more than 1e-3.
 
 Not every step can be compared. A state is unknown, neither a match nor a difference, where the
 file stores none, where cadmpeg reports that it inferred the state, or where a body can't be

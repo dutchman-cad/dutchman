@@ -644,8 +644,8 @@ pub(crate) fn compare(stored: &StoredStep, replayed: &[Replayed]) -> Agreement {
 }
 
 /// `stored` with the measures its bodies have when their faces cover what the file declares.
-/// `None` when no body needs that, or when the other reading of one would hardly show in its
-/// volume, so that no replay could tell which of the two is right.
+/// `None` when no body needs that, or when another side of one of its faces would hardly show in
+/// the volume, so that no replay could tell which is right.
 fn as_declared(stored: &StoredStep) -> Option<StoredStep> {
     let needed = |body: &MeasuredBody| body.volume.is_none() && body.declared.is_some();
     if stored.bodies.len() > MAX_BODIES || !stored.bodies.iter().any(needed) {
@@ -655,8 +655,8 @@ fn as_declared(stored: &StoredStep) -> Option<StoredStep> {
     for body in step.bodies.iter_mut().filter(|body| needed(body)) {
         let declared = body.declared?;
         let (volume, error) = declared.volume;
-        let apart = (volume - declared.otherwise).abs();
-        if volume <= 0.0 || !apart.is_finite() || apart <= OPEN_VOLUME * volume + error.max(0.0) {
+        let hidden = OPEN_VOLUME * volume + error.max(0.0);
+        if volume <= 0.0 || !declared.least_change.is_finite() || declared.least_change <= hidden {
             return None;
         }
         body.bounds = Some(declared.bounds);
@@ -1630,7 +1630,7 @@ mod tests {
             volume: known.volume.unwrap(),
             centroid: known.centroid.unwrap(),
             volume_computing: 0.0,
-            otherwise: 1100.0,
+            least_change: 100.0,
         };
         (want.bounds, want.faces, want.volume) = (None, None, None);
         (want.centroid, want.volume_computing) = (None, f64::INFINITY);
@@ -1651,10 +1651,10 @@ mod tests {
             change(&mut other);
             assert_eq!(with(Some(declared), other), Agreement::Unknown);
         }
-        // Where both regions give nearly one volume, the replay can't tell them apart.
-        for otherwise in [1000.5, f64::NAN] {
+        // Where a side hardly changes the volume, the replay can't tell them apart.
+        for least_change in [0.5, f64::NAN] {
             let near = Declared {
-                otherwise,
+                least_change,
                 ..declared
             };
             assert_eq!(with(Some(near), got), Agreement::Unknown);

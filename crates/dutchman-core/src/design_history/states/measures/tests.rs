@@ -907,9 +907,15 @@ fn adjacent_faces_of_one_surface_count_once() {
     assert!(super::face_counts(&unread).is_empty());
 }
 
-/// The cube's body as a ring instead, 20 mm across its center line and 6 mm thick, cut into an
-/// upper and a lower face along the two circles at half its height.
+/// [`ring_from`] as the source states it.
 fn ring() -> Value {
+    ring_from(3.0, "forward")
+}
+
+/// The cube's body as a ring instead, 20 mm across its center line and 6 mm thick, cut into an
+/// upper and a lower face along the two circles at half its height. Its surface has the stored
+/// tube radius `tube` and its faces `sense`.
+fn ring_from(tube: f64, sense: &str) -> Value {
     let id = |kind: &str, key: &str| format!("synthetic:cube:{kind}#{key}");
     let mut records = serde_json::to_value(&design(|_, _| Vec::new()).geometry).unwrap();
     let shell = records["shells"][0]["id"].clone();
@@ -917,7 +923,7 @@ fn ring() -> Value {
     let (up, along) = (json!({"x": 0.0, "y": 0.0, "z": 1.0}), point(1.0));
     records["surfaces"] = json!([{"id": id("surface", "ring"), "geometry": {"kind": "solved",
         "value": {"kind": "torus", "center": point(0.0), "axis": up, "ref_direction": along,
-            "major_radius": 10.0, "minor_radius": 3.0}}}]);
+            "major_radius": 10.0, "minor_radius": tube}}}]);
     for arena in [
         "points", "vertices", "curves", "edges", "faces", "loops", "coedges", "pcurves",
     ] {
@@ -955,7 +961,7 @@ fn ring() -> Value {
         add(
             "faces",
             json!({"id": id("face", half), "shell": shell, "surface": id("surface", "ring"),
-                "sense": "forward", "loops": {"kind": "unspecified", "loops": loops}}),
+                "sense": sense, "loops": {"kind": "unspecified", "loops": loops}}),
         );
         for (circle, sense) in ["outer", "inner"].into_iter().zip(senses) {
             let coedge = id("coedge", &named(half, circle));
@@ -978,14 +984,22 @@ fn ring() -> Value {
 #[test]
 fn a_solid_whose_faces_only_declare_their_side_keeps_what_they_declare_apart() {
     let mut ir = design(|_, _| Vec::new());
+    // A tube radius below zero turns the normal of the surface round, and the faces turn it back.
+    ir.geometry = serde_json::from_value(ring_from(-3.0, "reversed")).unwrap();
+    let turned = super::passed(&ir).unwrap().remove(CUBE).unwrap();
     ir.geometry = serde_json::from_value(ring()).unwrap();
     let row = super::passed(&ir).unwrap().remove(CUBE).unwrap();
+    let change = |row: &super::Row| row.declared.as_ref().map(|it| it.least_change);
+    assert_eq!(change(&turned), change(&row));
     assert!(row.bounds.is_none() && row.volume.is_none() && row.centroid.is_none());
     let declared = row.declared.unwrap();
-    // 2 * pi^2 * 10 * 3^2. The other region of each face is the other half, turned inside out.
+    // 2 * pi^2 * 10 * 3^2. Either half turned inside out takes all of that away.
     let volume = 180.0 * std::f64::consts::PI.powi(2);
     assert!((declared.volume.0 - volume).abs() < 1e-6, "{declared:?}");
-    assert!((declared.otherwise + volume).abs() < 1e-6, "{declared:?}");
+    assert!(
+        (declared.least_change - volume).abs() < 1e-6,
+        "{declared:?}"
+    );
     assert!(declared.volume_computing < 1e-6);
     assert!(declared.centroid.0.iter().all(|at| at.abs() < 1e-6));
     let (low, high) = declared.bounds.outer;
@@ -995,6 +1009,12 @@ fn a_solid_whose_faces_only_declare_their_side_keeps_what_they_declare_apart() {
     for (at, want) in high.iter().zip([13.0, 13.0, 3.0]) {
         assert!((at - want).abs() < 1e-6, "{declared:?}");
     }
+    // A gap in the boundary, which cadmpeg would report if every side were confirmed.
+    let mut open = ring();
+    open["curves"][1]["geometry"]["value"]["center"]["z"] = json!(0.01);
+    ir.geometry = serde_json::from_value(open).unwrap();
+    let row = super::passed(&ir).and_then(|mut rows| rows.remove(CUBE));
+    assert!(row.is_none_or(|row| row.declared.is_none()));
     // A body whose measures are all known has nothing to declare.
     let cube = design(|_, _| Vec::new());
     let row = super::passed(&cube).unwrap().remove(CUBE).unwrap();
