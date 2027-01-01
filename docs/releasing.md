@@ -308,6 +308,10 @@ tests. The MSI build pins WiX and `WixToolset.UI.wixext` to 4.0.6 together in
 `LICENSE` during packaging. Keep the per-user destination and existing component Guids
 stable when changing the wizard. The desktop shortcut has its own component and HKCU key path.
 
+The macOS job opens the finished disk image in Finder and keeps a picture in light and in dark mode
+as the `macos-installer-pages` artifact. Look at both before a release. A missing picture doesn't
+fail the build.
+
 The Windows installer checks cover quiet installs, saved desktop shortcut choices through
 upgrades, repair, and shortcut removal on uninstall. The interactive check walks Welcome,
 License, options, progress, and finish with UI Automation, including Back and Next. It opens
