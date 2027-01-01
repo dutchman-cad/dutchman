@@ -616,6 +616,57 @@ const OVERFLOW: &str = "overflow";
 /// the field.
 const ROLL_PAST: &str = "roll_past";
 
+/// The round ends on the far edge, which stays where it is. SolidCraft does this for a lone
+/// constant round only: a fillet of several edges runs past whatever it says.
+const KEEP_EDGES: &str = "keep_edges";
+
+/// Whether `feature` is a constant-radius fillet that says it runs past a narrower face. One
+/// written for a target without the field says nothing and is left alone.
+fn runs_past(feature: &Value) -> bool {
+    feature.get("type").and_then(Value::as_str) == Some("fillet")
+        && feature.pointer("/style/type").and_then(Value::as_str) == Some("constant")
+        && feature.get(OVERFLOW).and_then(Value::as_str) == Some(ROLL_PAST)
+}
+
+/// The source rows of `history` with a fillet that [`keep_edges`] can change the shape of: a
+/// constant round of one edge.
+pub(crate) fn lone_rounds(history: &super::History) -> BTreeSet<usize> {
+    history
+        .features
+        .iter()
+        .filter(|feature| {
+            runs_past(feature)
+                && feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+                && feature
+                    .get("edges")
+                    .and_then(Value::as_array)
+                    .is_some_and(|edges| edges.len() == 1)
+        })
+        .filter_map(|feature| {
+            let id = feature.get("id").and_then(Value::as_u64)?;
+            history.sources.get(&id).copied()
+        })
+        .collect()
+}
+
+/// Makes the constant-radius fillets of the source rows `rows` end on the far edge of a face
+/// narrower than they are. All blends of a source step say the same, so that the choice does not
+/// depend on whether its edges are already sorted by body.
+pub(crate) fn keep_edges(history: &mut super::History, rows: &BTreeSet<usize>) {
+    for feature in &mut history.features {
+        let row = feature
+            .get("id")
+            .and_then(Value::as_u64)
+            .and_then(|id| history.sources.get(&id));
+        if !row.is_some_and(|row| rows.contains(row)) || !runs_past(feature) {
+            continue;
+        }
+        if let Some(fields) = feature.as_object_mut() {
+            fields.insert(OVERFLOW.to_owned(), json!(KEEP_EDGES));
+        }
+    }
+}
+
 /// What SolidCraft adds to the refusal of a blend when the tangent chains it ran the blend along
 /// reach past the picked edges.
 const CHAIN_HINT: &str = "with it off, tangent_chain: false, only the picked edges are blended";

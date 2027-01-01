@@ -620,6 +620,23 @@ which is how SolidCraft built a fillet without the field until now. SolidCraft p
 a fillet as `keep_edges` from 2027-01-10, which would change the shape of a design that leaves
 the field out. Older targets get no field, as before.
 
+Fusion can end a round on that far edge too, and its file does not say when it did. So a Fusion
+fillet of constant radius is tried again with `keep_edges` when the rebuilt part differs from the
+source, and kept that way only when the body then matches:
+
+- A whole history that differs from the final shape is replayed once more with all such fillets
+  changed together. A round that fits its faces has the same shape either way. If that replay
+  does not match, every fillet stays at `roll_past` for the next check.
+- A history that would stop at such a fillet is compared with the body the source stores right
+  after it, first with `roll_past` and then with `keep_edges`. Only when the second alone matches
+  is the history built again with it, so that later steps are proven on the right shape.
+
+SolidCraft keeps the edge for a lone round only, so a fillet that picks several edges on a body
+is not a reason to try. Each of these replays has the same time and memory limits as any other
+check, and one that runs out changes nothing. Each time a history is built, at most 8 fillets are
+compared with their stored bodies, and a design is built again at most 4 times for them. With no
+stored body and no final shape to compare with, the fillet stays at `roll_past`.
+
 Constant-radius fillets and equal-setback chamfers keep editable history when their own
 feature input topology supplies edge midpoints, tangents, and endpoints, and each midpoint
 can be proven to pick exactly one edge of the pre-feature body, whatever history builds it.

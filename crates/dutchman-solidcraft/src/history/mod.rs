@@ -83,7 +83,7 @@ mod unchanged_step;
 mod wire;
 
 pub(crate) use blend::stored_result;
-pub(crate) use blend::{blend_listed_edges, with_listed_blends};
+pub(crate) use blend::{blend_listed_edges, keep_edges, lone_rounds, with_listed_blends};
 pub(crate) use extrude::{
     is_open_cut, is_unmeasured, open_region_edges, rebuild_outside, stop_at_first_exit,
     CUTS_SECOND_PART, OUTSIDE_BOUNDS, OUTSIDE_NOTE, OUTSIDE_TARGETS, REACH_UNCHECKED,

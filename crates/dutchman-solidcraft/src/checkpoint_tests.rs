@@ -1705,3 +1705,138 @@ fn a_partial_history_with_a_filled_hole_never_says_that_its_bodies_match() {
         }
     }
 }
+
+/// Answers a 10 mm cube of 1000 mm3, or of `past` while a live fillet runs past the face beside
+/// it, and counts the designs it is asked for.
+#[derive(Debug)]
+struct Narrow {
+    past: f64,
+    calls: Mutex<usize>,
+}
+
+impl SolidCraftEvaluator for Narrow {
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        *self.calls.lock().unwrap() += 1;
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(design)).unwrap();
+        let doc: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let past = doc["features"].as_array().unwrap().iter().any(|feature| {
+            feature["type"] == "fillet"
+                && feature["suppressed"] != true
+                && feature["overflow"] == "roll_past"
+        });
+        let volume = if past { self.past } else { 1000.0 };
+        Ok(
+            json!({"bodies": [{"name": "Body1", "volume_mm3": volume, "area_mm2": 600.0,
+                "faces": 6, "closed": true, "center_of_mass": [5, 5, 5],
+                "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}], "timeline": []}),
+        )
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no commands expected".into())
+    }
+}
+
+/// [`stated_fixture`] with each feature of `rounds`, by id, as a fillet of one edge.
+fn rounded_fixture(rounds: &[u64]) -> (Model, String, history::History) {
+    let (model, step, mut history) = stated_fixture();
+    for feature in &mut history.features {
+        let id = feature["id"].as_u64().unwrap();
+        if rounds.contains(&id) {
+            *feature = json!({"id": id, "type": "fillet", "name": format!("Round {id}"),
+                "suppressed": false, "radius": "12 mm", "style": {"type": "constant"},
+                "edges": [[5.0, 0.0, 10.0]], "overflow": "roll_past"});
+        }
+    }
+    (model, step, history)
+}
+
+/// The rows whose fillets keep an edge after the check left the first `kept` features, and how
+/// many replays that took.
+fn edges_kept(
+    (model, step, history): &(Model, String, history::History),
+    past: f64,
+    kept: usize,
+) -> (Vec<usize>, usize) {
+    let host = std::sync::Arc::new(Narrow {
+        past,
+        calls: Mutex::default(),
+    });
+    let writer = SolidCraftWriter::new()
+        .evaluator(host.clone())
+        .target_version(Some(SolidCraftVersion::default()));
+    let mut left = history.clone();
+    left.features.truncate(kept);
+    let rows = writer.edges_to_keep(model, history, Some(&left), step);
+    let calls = *host.calls.lock().unwrap();
+    (rows.into_iter().collect(), calls)
+}
+
+#[test]
+fn a_round_keeps_the_far_edge_only_when_the_stored_body_then_matches() {
+    let fixture = rounded_fixture(&[4]);
+    assert_eq!(edges_kept(&fixture, 900.0, 3), (vec![2], 2));
+    // The history did not end at the fillet.
+    assert_eq!(edges_kept(&fixture, 900.0, 4), (vec![], 0));
+    assert_eq!(edges_kept(&fixture, 900.0, 2), (vec![], 0));
+    // The stored body has the round that runs past: nothing else is tried.
+    assert_eq!(edges_kept(&fixture, 1000.0, 3), (vec![], 1));
+    // Neither round makes the stored body.
+    let mut neither = rounded_fixture(&[4]);
+    set_volume(&mut neither.2, 2, Some(950.0));
+    assert_eq!(edges_kept(&neither, 900.0, 3), (vec![], 2));
+    // No stored body to compare with.
+    let mut unstated = rounded_fixture(&[4]);
+    unstated.2.stored_states.remove(&2);
+    assert_eq!(edges_kept(&unstated, 900.0, 3), (vec![], 0));
+}
+
+#[test]
+fn later_rounds_that_keep_an_edge_are_found_in_the_same_pass() {
+    assert_eq!(
+        edges_kept(&rounded_fixture(&[3, 4]), 900.0, 2),
+        (vec![1, 2], 4)
+    );
+}
+
+#[test]
+fn only_a_lone_constant_round_of_a_fusion_design_is_tried_again() {
+    for (key, value) in [
+        ("edges", json!([[5.0, 0.0, 10.0], [0.0, 5.0, 10.0]])),
+        ("style", json!({"type": "chord"})),
+        ("type", json!("chamfer")),
+        ("suppressed", json!(true)),
+        // A target without the field.
+        ("overflow", Value::Null),
+    ] {
+        let mut fixture = rounded_fixture(&[4]);
+        fixture.2.features[3][key] = value;
+        assert_eq!(edges_kept(&fixture, 900.0, 3), (vec![], 0), "{key}");
+    }
+    let (_, step, history) = rounded_fixture(&[4]);
+    let other = crate::testing::from_format("inventor");
+    assert_eq!(edges_kept(&(other, step, history), 900.0, 3), (vec![], 0));
+}
+
+#[test]
+fn a_whole_history_keeps_the_far_edge_when_only_that_matches_the_final_body() {
+    // The round that runs past is kept wherever it matches.
+    for (past, overflow) in [(900.0, "keep_edges"), (1000.0, "roll_past")] {
+        let (model, step, mut history) = rounded_fixture(&[4]);
+        let writer = SolidCraftWriter::new()
+            .evaluator(std::sync::Arc::new(Narrow {
+                past,
+                calls: Mutex::default(),
+            }))
+            .target_version(Some(SolidCraftVersion::default()));
+        let written = writer
+            .history_design(&model, &history, &step, Live::History, false)
+            .unwrap();
+        let mut report = Report::default();
+        let outcome = writer
+            .check_forms(&model, &mut history, &step, &written, None, &mut report)
+            .unwrap();
+        assert_eq!(outcome, verify::Outcome::Matches);
+        assert_eq!(history.features[3]["overflow"], overflow);
+    }
+}

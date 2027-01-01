@@ -4102,6 +4102,18 @@ impl SolidCraftWriter {
                 }
             }
         }
+        if matches!(&outcome, verify::Outcome::Differs(why) if !verify::original_is_open(why)) {
+            if let Some(kept) = Self::with_kept_edges(model, history) {
+                let written = self.history_design(model, &kept, step, Live::History, false)?;
+                let mut second = Report::default();
+                let retried = self.check(model, &kept, step, &written, progress, &mut second)?;
+                if matches!(retried, verify::Outcome::Matches) {
+                    *history = kept;
+                    report.append(second);
+                    return Ok(retried);
+                }
+            }
+        }
         let outcome = match outcome {
             verify::Outcome::Differs(why) => {
                 let circles = !history::spline_loft::circle_lofts(history, model).is_empty();
@@ -4180,12 +4192,92 @@ impl SolidCraftWriter {
             .collect()
     }
 
+    /// The source rows of a Fusion `history` whose round may end on the far edge of a face it is
+    /// wider than. Fusion can do either, and the file does not say which.
+    fn lone_rounds(model: &Model, history: &history::History) -> std::collections::BTreeSet<usize> {
+        let fusion = model
+            .ir
+            .source
+            .as_ref()
+            .is_some_and(|source| source.format() == "f3d");
+        if fusion {
+            history::lone_rounds(history)
+        } else {
+            Default::default()
+        }
+    }
+
+    /// `history` with every one of its [`Self::lone_rounds`] ending on the far edge. A round that
+    /// fits its faces is the same either way, so one replay answers for all of them.
+    fn with_kept_edges(model: &Model, history: &history::History) -> Option<history::History> {
+        let rows = Self::lone_rounds(model, history);
+        if rows.is_empty() {
+            return None;
+        }
+        let mut kept = history.clone();
+        history::keep_edges(&mut kept, &rows);
+        Some(kept)
+    }
+
+    /// The source rows of the fillets that match the body the source stores after them only when
+    /// they end on the far edge of a narrower face. `before` is the history before its check cut
+    /// it to `left`. Only a history that now ends at such a fillet is looked at, and only fillets
+    /// with a stored body: each costs at most two replays, and [`MAX_KEPT_EDGES`] are tried.
+    fn edges_to_keep(
+        &self,
+        model: &Model,
+        before: &history::History,
+        left: Option<&history::History>,
+        step: &str,
+    ) -> std::collections::BTreeSet<usize> {
+        let mut found = std::collections::BTreeSet::new();
+        let first = history::stored_states::steps(before)
+            .into_iter()
+            .map(|(_, row)| row)
+            .find(|row| !left.is_some_and(|left| left.keeps(*row)));
+        let rounds = Self::lone_rounds(model, before);
+        let Some(first) = first.filter(|first| rounds.contains(first)) else {
+            return found;
+        };
+        let confirms = |history: &history::History, row: usize| {
+            let mut asked = history.clone();
+            asked.stored_states.retain(|stated, _| *stated == row);
+            self.state_walk(model, &asked, step)
+                .confirmed
+                .contains(&row)
+        };
+        let mut trial = before.clone();
+        let stated = rounds
+            .range(first..)
+            .filter(|row| before.stored_states.contains_key(*row));
+        for row in stated.take(MAX_KEPT_EDGES) {
+            // When the first one matches as it is, the history ends there for another reason.
+            if confirms(&trial, *row) {
+                if found.is_empty() {
+                    break;
+                }
+                continue;
+            }
+            let mut kept = trial.clone();
+            history::keep_edges(&mut kept, &[*row].into());
+            if !confirms(&kept, *row) {
+                break;
+            }
+            trial = kept;
+            found.insert(*row);
+        }
+        found
+    }
+
     /// Maps, proves and checks `model`'s history. An extrude that names only its sketch is
     /// written with every profile of it; when the check rejects that step, the profiles it takes
     /// are measured ([`history::infer::whole_sketch`]) and the history is built again with them.
     /// A design whose check passes, and one that stops elsewhere, is built once. The measuring
     /// and the rebuilds share one [`history::infer::whole_sketch::Clock`]; when it runs out, the
     /// result so far, with its refusal, stands.
+    /// A history that ends at a fillet which matches its stored body only when it keeps the far
+    /// edge of a narrower face ([`Self::edges_to_keep`]) is built again with that, at most
+    /// [`MAX_KEPT_ROUNDS`] times, because later steps were proven on the other shape.
     /// `part`: the design is one part of an assembly, so a history that is nothing but stored
     /// bodies is checked too, and no stopped history is continued from a stored body.
     #[allow(clippy::too_many_arguments)]
@@ -4213,23 +4305,60 @@ impl SolidCraftWriter {
         };
         // Counted over every round of judging patterns, so that they share one limit.
         let mut measured: usize = 0;
+        // The fillets, by source feature id, that keep the far edge of a narrower face.
+        let mut keeping = std::collections::BTreeSet::new();
+        let mut kept_rounds: usize = 0;
         loop {
-            let Some((mut built, mut rejected, mut refutable)) =
-                self.build_history_once(&mut host, None, losses, part, evaluator)?
+            let Some((mut built, mut rejected, mut refutable, mut rounds)) =
+                self.build_history_once(&mut host, None, losses, part, evaluator, &keeping)?
             else {
                 return Err(Error::Encode("the history was not built".to_owned()));
             };
-            while measured < MAX_MEASURED_SKETCHES {
-                let Some(step) = rejected.take() else { break };
+            loop {
+                let retry = rejected.take().filter(|_| measured < MAX_MEASURED_SKETCHES);
+                let Some(step) = retry else {
+                    if rounds.is_empty() || kept_rounds >= MAX_KEPT_ROUNDS {
+                        break;
+                    }
+                    kept_rounds = kept_rounds.saturating_add(1);
+                    let wider: std::collections::BTreeSet<String> =
+                        keeping.union(&rounds).cloned().collect();
+                    let Some(again) =
+                        self.build_history_once(&mut host, None, losses, part, evaluator, &wider)?
+                    else {
+                        break;
+                    };
+                    // Unless every one of them now stays, the result so far stands.
+                    let mapping = &again.0.mapping;
+                    let stays = |id: &String| {
+                        mapping.features.iter().any(|feature| {
+                            feature.source_id.as_ref() == Some(id)
+                                && feature.status == FeatureStatus::Mapped
+                        })
+                    };
+                    if mapping.result.is_err() || !rounds.iter().all(stays) {
+                        break;
+                    }
+                    keeping = wider;
+                    (built, rejected, refutable, rounds) = again;
+                    continue;
+                };
                 measured = measured.saturating_add(1);
                 if history::infer::Host::sketch_time(&mut host).is_zero() {
-                    break;
+                    // Without a sketch to measure, the fillets are next.
+                    continue;
                 }
                 let row = step.row;
-                let Some((again, next, more)) =
-                    self.build_history_once(&mut host, Some(step), losses, part, evaluator)?
+                let Some((again, next, more, wider)) = self.build_history_once(
+                    &mut host,
+                    Some(step),
+                    losses,
+                    part,
+                    evaluator,
+                    &keeping,
+                )?
                 else {
-                    break;
+                    continue;
                 };
                 // The profiles matched at their own step. Unless that keeps the step in the
                 // whole history too, the first result and its refusal stand.
@@ -4240,9 +4369,9 @@ impl SolidCraftWriter {
                         .get(row)
                         .is_some_and(|feature| feature.status == FeatureStatus::Mapped);
                 if !keeps {
-                    break;
+                    continue;
                 }
-                (built, rejected, refutable) = (again, next, more);
+                (built, rejected, refutable, rounds) = (again, next, more, wider);
             }
             // Patterns are judged only now, after every retry of an earlier step: a stored
             // result imported in their place must not cover for a step that is wrong.
@@ -4275,7 +4404,8 @@ impl SolidCraftWriter {
     /// One pass of [`Self::build_history`], with the step whose whole sketch was rejected in it,
     /// if one was, and the patterns it speaks against ([`refutable_patterns`]). With `retry`,
     /// that step's profiles are measured first; `None` when that finds no single answer, before
-    /// anything is proved or checked again.
+    /// anything is proved or checked again. The fillets in `keeping`, by source feature id, end on
+    /// the far edge of a narrower face; the last part of the result names more of them.
     fn build_history_once(
         &self,
         host: &mut Measuring<'_, '_>,
@@ -4283,6 +4413,7 @@ impl SolidCraftWriter {
         losses: &[dutchman_core::Loss],
         part: bool,
         evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
+        keeping: &std::collections::BTreeSet<String>,
     ) -> Result<Option<Pass>, Error> {
         let (model, step, stored, progress) = (host.model, host.step, host.stored, host.progress);
         let mut checks = Report::default();
@@ -4316,6 +4447,19 @@ impl SolidCraftWriter {
                 if let Err(why) = history::base::restate(history, model) {
                     mapping.result = Err(why);
                 }
+            }
+            let rows = mapping
+                .features
+                .iter()
+                .enumerate()
+                .filter(|(_, feature)| {
+                    let id = feature.source_id.as_ref();
+                    id.is_some_and(|id| keeping.contains(id))
+                })
+                .map(|(row, _)| row)
+                .collect();
+            if let Ok(history) = &mut mapping.result {
+                history::keep_edges(history, &rows);
             }
             self.prove_blends(model, &mut mapping, step, host.stored, progress)?;
             // After the proofs, which replay the steps past the end too.
@@ -4378,6 +4522,15 @@ impl SolidCraftWriter {
         }
         self.measure_states(&mut mapping, checked.as_ref(), stored, model);
         let whole = WholeSketches::of(&mapping);
+        // What the check may cut, kept while it holds a round to try another way.
+        let uncut = mapping
+            .result
+            .as_ref()
+            .ok()
+            .filter(|history| {
+                !history.stored_states.is_empty() && !Self::lone_rounds(model, history).is_empty()
+            })
+            .cloned();
         let partial = if let Some(verify::Outcome::Differs(why)) = &checked {
             Some(self.partial(
                 model,
@@ -4407,6 +4560,13 @@ impl SolidCraftWriter {
             })
         });
         let refutable = refutable_patterns(&mapping, &written, unproven, &adjusted);
+        let rounds = uncut
+            .filter(|_| partial.is_some())
+            .map(|uncut| self.edges_to_keep(model, &uncut, mapping.result.as_ref().ok(), step))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|row| mapping.features.get(row)?.source_id.clone())
+            .collect();
         Ok(Some((
             BuiltHistory {
                 mapping,
@@ -4418,6 +4578,7 @@ impl SolidCraftWriter {
             },
             rejected,
             refutable,
+            rounds,
         )))
     }
 
@@ -4586,6 +4747,13 @@ impl SolidCraftWriter {
 /// again.
 const MAX_MEASURED_SKETCHES: usize = 16;
 
+/// The fillets tried with the far edge of a narrower face kept, at most, each time a history is
+/// built.
+const MAX_KEPT_EDGES: usize = 8;
+
+/// The most rebuilds of one design for such fillets.
+const MAX_KEPT_ROUNDS: usize = 4;
+
 /// The most rebuilds of one design to judge its patterns of unknown compute option. A round
 /// refutes every pattern its pass compared and did not bear out, but not those after a cut, so
 /// a design can ask for one round for each pattern. The last round writes and replaces none but
@@ -4629,12 +4797,13 @@ impl JudgedPatterns {
 }
 
 /// What one pass of building a history gives: the history, the whole-sketch step to measure
-/// next, and the patterns not to write again, each with its source row and whether its stored
-/// result may stand in.
+/// next, the patterns not to write again, each with its source row and whether its stored
+/// result may stand in, and the fillets to build again with the far edge kept.
 type Pass = (
     BuiltHistory,
     Option<RejectedStep>,
     Vec<(usize, String, bool)>,
+    std::collections::BTreeSet<String>,
 );
 
 /// The rows of the steps that are written and build bodies.
