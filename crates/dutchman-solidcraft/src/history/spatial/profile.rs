@@ -849,7 +849,7 @@ fn nesting(
         .and_then(|regions| whole_boundaries(&table, regions, mapped))
         .map(Some)
         .ok_or_else(|| {
-            "the outlines of its 3D sketch profile touch, cross or cannot be followed, so the \
+            "the outlines of its 3D sketch profile touch, cross, or cannot be followed, so the \
              regions they bound are not known; this is not supported yet"
                 .to_owned()
         })
