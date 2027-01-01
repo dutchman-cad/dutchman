@@ -11,5 +11,8 @@ repository.workspace = true
 semver = "1"
 serde_json.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+win32job = "2.1.0"
+
 [lints]
 workspace = true

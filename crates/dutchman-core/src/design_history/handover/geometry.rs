@@ -119,12 +119,12 @@ fn flat_pole(value: &Value) -> Option<Vec<f64>> {
     point2(value).map(|p| p.to_vec())
 }
 
-fn space_pole(value: &Value) -> Option<Vec<f64>> {
+pub(super) fn space_pole(value: &Value) -> Option<Vec<f64>> {
     vector(value).map(|p| p.to_vec())
 }
 
 /// A B-spline: degree, the full knot list, the poles, and a weight for each when it is rational.
-fn spline(curve: &Value, pole: fn(&Value) -> Option<Vec<f64>>) -> Option<Value> {
+pub(super) fn spline(curve: &Value, pole: fn(&Value) -> Option<Vec<f64>>) -> Option<Value> {
     let points = curve.pointer("/poles/points")?.as_array()?;
     let rational = curve.get("poles").and_then(kind) == Some("rational");
     let mut poles = Vec::with_capacity(points.len());

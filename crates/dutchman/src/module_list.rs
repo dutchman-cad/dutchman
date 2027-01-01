@@ -11,7 +11,9 @@
 
 mod cli;
 
-pub use cli::{run_install, run_list, run_remove, InstallArgs, ListArgs, RemoveArgs};
+pub use cli::{
+    run_install, run_list, run_remove, run_update, InstallArgs, ListArgs, RemoveArgs, UpdateArgs,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
@@ -42,7 +44,7 @@ pub const MAX_INDEX: u64 = 4 << 20;
 /// The most modules in the list.
 pub const MAX_ENTRIES: usize = 2000;
 /// The most bytes of one program, as for the Electronics updater.
-pub const MAX_PROGRAM: u64 = 256 << 20;
+pub const MAX_PROGRAM: u64 = module_package::MAX_PROGRAM;
 /// The most bytes of our own small files (the record, the saved copy of the list).
 const MAX_SMALL: u64 = 6 << 20;
 const MAX_RECORDS: usize = 2000;
@@ -661,6 +663,10 @@ pub struct Seen {
     pub path: PathBuf,
     /// Why its version is not known, when it is not.
     pub problem: Option<String>,
+    /// The extensions it reads and writes, as recorded when we installed it. `None` when the
+    /// program is not ours, changed since, or the record did not keep them.
+    pub reads: Option<Vec<String>>,
+    pub writes: Option<Vec<String>>,
 }
 
 /// The modules in `folder`, without starting any: what we recorded when we installed one, as long
@@ -671,26 +677,33 @@ pub fn found_in(folder: &Path) -> Vec<Seen> {
         .into_iter()
         .map(|(name, path)| {
             let record = records.iter().find(|record| record.name == name);
-            let same = record.is_some_and(|record| {
-                module_package::sha256_file(&path, MAX_PROGRAM)
-                    .is_ok_and(|(hash, _)| hash == record.sha256)
-            });
+            let hash = record.map(|_| module_package::sha256_file(&path, MAX_PROGRAM));
+            let unreadable = matches!(hash, Some(Err(_)));
+            let same = record.is_some_and(
+                |record| matches!(&hash, Some(Ok((hash, _))) if *hash == record.sha256),
+            );
             let version = record
                 .filter(|_| same)
                 .and_then(|record| semver::Version::parse(&record.version).ok());
             let problem = match (record, same) {
                 (None, _) => Some("we did not install it, so we do not know its version"),
+                (Some(_), false) if unreadable => {
+                    Some("we could not check its program, so we do not know its version")
+                }
                 (Some(_), false) => {
                     Some("it changed since we installed it, so we do not know its version")
                 }
                 (Some(_), true) if version.is_none() => Some("its version was not recorded"),
                 (Some(_), true) => None,
             };
+            let kept = record.filter(|_| same);
             Seen {
                 name,
                 version,
                 path,
                 problem: problem.map(str::to_owned),
+                reads: kept.and_then(|record| record.reads.clone()),
+                writes: kept.and_then(|record| record.writes.clone()),
             }
         })
         .collect()
@@ -794,8 +807,15 @@ pub struct Record {
     /// The SHA-256 of the installed program.
     pub sha256: String,
     pub repository: String,
+    /// Who the list said made it. `None` for a record made before this was kept.
+    pub author: Option<String>,
     /// When, as `YYYY-MM-DDTHH:MM:SSZ`.
     pub time: String,
+    /// The extensions the list said it reads. `None` for a record made before this was kept,
+    /// when they are not known; `Some` of an empty list when it reads none.
+    pub reads: Option<Vec<String>>,
+    /// The extensions the list said it writes, with the same two meanings of `None` and empty.
+    pub writes: Option<Vec<String>>,
 }
 
 /// The program's file name for this computer.
@@ -833,7 +853,14 @@ pub fn read_records(folder: &Path) -> Vec<Record> {
                         version: text(item, "version")?,
                         sha256: text(item, "sha256")?,
                         repository: text(item, "repository")?,
+                        author: text(item, "author"),
                         time: text(item, "time")?,
+                        reads: item
+                            .as_object()
+                            .and_then(|object| extensions(object, "reads").ok()),
+                        writes: item
+                            .as_object()
+                            .and_then(|object| extensions(object, "writes").ok()),
                     })
                 })
                 .collect()
@@ -850,7 +877,10 @@ fn write_records(folder: &Path, records: &[Record]) -> Result<(), String> {
                 "version": record.version,
                 "sha256": record.sha256,
                 "repository": record.repository,
+                "author": record.author,
                 "time": record.time,
+                "reads": record.reads,
+                "writes": record.writes,
             })
         })
         .collect();
@@ -942,6 +972,16 @@ pub struct Plan {
     pub replaces: Option<String>,
     /// It replaces a program we did not install (only with `force`).
     pub replaces_other: bool,
+    /// Who stands behind the module now, when that is not who did when we installed it.
+    pub changed: Option<Changed>,
+}
+
+/// What differs between the module we installed and the one the list offers now. Each field is
+/// the old value, when it differs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    pub repository: Option<String>,
+    pub author: Option<String>,
 }
 
 /// The answer to "can I install this?"
@@ -999,6 +1039,7 @@ pub fn prepare(
     let target = folder.join(program_file(name));
     let mut replaces = None;
     let mut replaces_other = false;
+    let mut changed = None;
     match std::fs::symlink_metadata(&target) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(format!(
@@ -1026,6 +1067,16 @@ pub fn prepare(
                             listed: entry.version.to_string(),
                         });
                     }
+                    // An author we did not record is not known to have changed.
+                    let repository =
+                        (record.repository != entry.repository).then(|| record.repository.clone());
+                    let author = record
+                        .author
+                        .clone()
+                        .filter(|author| *author != entry.author);
+                    if repository.is_some() || author.is_some() {
+                        changed = Some(Changed { repository, author });
+                    }
                     replaces = Some(record.version);
                 }
                 None if force => replaces_other = true,
@@ -1046,7 +1097,105 @@ pub fn prepare(
         target,
         replaces,
         replaces_other,
+        changed,
     })))
+}
+
+/// What `dutchman module update` will try, from the list and what is installed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdatePlan {
+    /// Modules we installed, unchanged since, with a newer version listed.
+    pub ready: Vec<Plan>,
+    /// Installed modules the list has withdrawn, and why. Never updated.
+    pub withdrawn: Vec<Warning>,
+    /// A module that cannot be updated, and why.
+    pub problems: Vec<Warning>,
+}
+
+/// Which modules to update: the `names`, or, when there are none, every installed module that
+/// has a newer version listed. Reads the modules folder; changes nothing. A program we did not
+/// install, or that changed since, is left alone.
+pub fn plan_update(
+    list: &List,
+    names: &[String],
+    folder: &Path,
+    platform: Option<&str>,
+) -> UpdatePlan {
+    let found = found_in(folder);
+    let asked = !names.is_empty();
+    let wanted: Vec<String> = if asked {
+        let mut seen = BTreeSet::new();
+        names
+            .iter()
+            .filter(|name| seen.insert((*name).clone()))
+            .cloned()
+            .collect()
+    } else {
+        found.iter().map(|one| one.name.clone()).collect()
+    };
+    let mut plan = UpdatePlan::default();
+    for name in wanted {
+        let shown = clean(&name);
+        let problem = |plan: &mut UpdatePlan, reason: String| {
+            plan.problems.push(Warning {
+                name: shown.clone(),
+                reason,
+            });
+        };
+        if name == "electronics" {
+            if asked {
+                problem(
+                    &mut plan,
+                    "The Electronics module has its own updater: use Check for update in Settings."
+                        .into(),
+                );
+            }
+            continue;
+        }
+        let Some(seen) = found.iter().find(|one| one.name == name) else {
+            if asked {
+                problem(&mut plan, format!("{shown} is not installed."));
+            }
+            continue;
+        };
+        let Some(entry) = list.entries.iter().find(|entry| entry.name == name) else {
+            if asked {
+                problem(&mut plan, format!("{shown} is not on the list."));
+            }
+            continue;
+        };
+        if let Some(reason) = &entry.withdrawn {
+            plan.withdrawn.push(Warning {
+                name: name.clone(),
+                reason: reason.clone(),
+            });
+            continue;
+        }
+        let Some(have) = &seen.version else {
+            if asked {
+                let why = seen
+                    .problem
+                    .as_deref()
+                    .unwrap_or("its version is not known");
+                problem(
+                    &mut plan,
+                    format!(
+                        "We left {shown} alone: {why}. To replace it anyway, run `dutchman module install {shown} --force`."
+                    ),
+                );
+            }
+            continue;
+        };
+        let newer = *have < entry.version;
+        match prepare(list, &name, folder, platform, false) {
+            Ok(Prepared::Ready(ready)) => plan.ready.push(*ready),
+            Ok(Prepared::Current { .. }) => {}
+            // Only a module with something newer listed is worth a word when nothing was named.
+            Err(why) if asked || newer => problem(&mut plan, why),
+            Err(_) => {}
+        }
+    }
+    plan
 }
 
 /// What an install did.
@@ -1104,11 +1253,11 @@ pub fn install(world: &dyn World, plan: &Plan, folder: &Path) -> Result<Installe
         .prefix(DOWNLOAD_PREFIX)
         .tempdir_in(folder)
         .map_err(|error| format!("The download could not be prepared: {error}"))?;
-    let download = stage.path().join("download");
-    let mut file = std::fs::File::create(&download)
+    let mut file = tempfile::NamedTempFile::new_in(stage.path())
         .map_err(|error| format!("The download could not be prepared: {error}"))?;
     let got = world.get(&plan.asset.url, plan.asset.size, &mut file);
-    drop(file);
+    // Closed here, so that it can be opened again on Windows.
+    let download = file.into_temp_path();
     got.map_err(|why| format!("The download failed: {why}."))?;
 
     // Checked before anything is unpacked or run.
@@ -1198,22 +1347,41 @@ pub fn install(world: &dyn World, plan: &Plan, folder: &Path) -> Result<Installe
     }
     // The person may have taken a while to answer, and the download takes time too: look again.
     still_replaceable(plan, folder)?;
-    unpacked
-        .persist(&plan.target)
-        .map_err(|error| format!("The module could not be put in place: {}", error.error))?;
-
-    let mut records: Vec<Record> = read_records(folder)
-        .into_iter()
+    let old_records = read_records(folder);
+    let mut records: Vec<Record> = old_records
+        .iter()
         .filter(|record| record.name != *name)
+        .cloned()
         .collect();
     records.push(Record {
         name: name.clone(),
         version: plan.entry.version.to_string(),
         sha256: program_hash,
         repository: plan.entry.repository.clone(),
+        author: Some(plan.entry.author.clone()),
         time: iso_time(world.now()),
+        reads: Some(plan.entry.reads.clone()),
+        writes: Some(plan.entry.writes.clone()),
     });
-    let recorded = write_records(folder, &records).is_ok();
+    // Replacing a program we installed: the record goes first, so a record that cannot be saved
+    // leaves the old program and its true record. If the program then cannot be put in place,
+    // the old record goes back.
+    let replacing = plan.replaces.is_some();
+    if replacing {
+        write_records(folder, &records).map_err(|why| {
+            format!("We could not save our record of the new version ({why}), so the old version stays.")
+        })?;
+    }
+    if let Err(error) = unpacked.persist(&plan.target) {
+        if replacing {
+            let _ = write_records(folder, &old_records);
+        }
+        return Err(format!(
+            "The module could not be put in place: {}",
+            error.error
+        ));
+    }
+    let recorded = replacing || write_records(folder, &records).is_ok();
     Ok(Installed {
         name: name.clone(),
         version: plan.entry.version.to_string(),

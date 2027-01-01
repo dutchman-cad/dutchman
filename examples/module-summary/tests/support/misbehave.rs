@@ -24,7 +24,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("info") => info(&mode),
-        Some("write") => write(&mode, Path::new(&args[3])),
+        Some("write") => write(&mode, Path::new(&args[1]), Path::new(&args[3])),
         Some("linger") => std::thread::sleep(Duration::from_secs(20)),
         _ => std::process::exit(2),
     }
@@ -61,8 +61,81 @@ fn cwd() -> PathBuf {
     std::env::current_dir().unwrap()
 }
 
-fn write(mode: &str, out: &Path) {
+/// The ids of the steps in the handover's history, as a reply that gives each one `outcome`.
+fn report_all(folder: &Path, outcome: &str) -> Value {
+    let history: Value = std::fs::read(folder.join("history.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(Value::Null);
+    let steps = history["steps"].as_array().cloned().unwrap_or_default();
+    Value::Array(
+        steps
+            .iter()
+            .map(|step| json!({"id": step["id"], "outcome": outcome, "reason": "not written"}))
+            .collect(),
+    )
+}
+
+fn refuse(message: &str) -> ! {
+    println!("{}", json!({"ok": false, "message": message}));
+    std::process::exit(1);
+}
+
+/// What a sound module does with a folder that holds no history.
+fn need_history(folder: &Path) {
+    if !folder.join("history.json").exists() {
+        refuse("this folder holds no history.json");
+    }
+}
+
+fn write(mode: &str, folder: &Path, out: &Path) {
     match mode {
+        // Writes into the folder it was given, which is its input.
+        "scribble" => {
+            need_history(folder);
+            std::fs::write(folder.join("extra.txt"), "x").unwrap();
+            std::fs::write(out, "hello").unwrap();
+            ok(report_all(folder, "dropped"));
+        }
+        // Fails on a field it does not know.
+        "strict-fields" => {
+            need_history(folder);
+            let text = std::fs::read_to_string(folder.join("history.json")).unwrap_or_default();
+            if text.contains("x_future") {
+                refuse("unexpected field x_future");
+            }
+            std::fs::write(out, "hello").unwrap();
+            ok(report_all(folder, "dropped"));
+        }
+        // Says it mapped every step, also one of a kind it cannot know.
+        "maps-all" => {
+            need_history(folder);
+            std::fs::write(out, "hello").unwrap();
+            ok(report_all(folder, "mapped"));
+        }
+        // Refuses a folder with no history, but does not say why.
+        "silent" => {
+            if !folder.join("history.json").exists() {
+                std::process::exit(1);
+            }
+            std::fs::write(out, "hello").unwrap();
+            ok(report_all(folder, "dropped"));
+        }
+        // Gives every limit-respecting answer except that it reports some reasons too long.
+        "long-text" => {
+            need_history(folder);
+            std::fs::write(out, "hello").unwrap();
+            let mut steps = report_all(folder, "dropped");
+            if let Some(first) = steps.get_mut(0) {
+                first["reason"] = json!("r".repeat(600));
+            }
+            println!(
+                "{}",
+                json!({"schema": "dutchman.module-written/1", "ok": true, "history": "none",
+                       "steps": steps,
+                       "notes": [{"severity": "Odd", "message": "x"}, {"message": "y".repeat(1500), "severity": "Info"}]})
+            );
+        }
         "hang" => std::thread::sleep(Duration::from_secs(60)),
         // Ends at once, but leaves a program of its own behind that holds its output open.
         "leftover" => {

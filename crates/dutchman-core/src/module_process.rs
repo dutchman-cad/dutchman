@@ -15,6 +15,8 @@ use std::time::Duration;
 
 use crate::time::Instant;
 
+use crate::module_tree::Tree;
+
 /// The most a module may write into its output folder.
 pub(crate) const MAX_OUTPUT_BYTES: u64 = 4 << 30;
 /// The most files a module may write into its output folder.
@@ -50,6 +52,12 @@ pub(crate) struct Options<'a> {
     /// The program was written a moment ago: a start that finds the file still open for writing
     /// ("text file busy") is tried again within the same time limit.
     pub just_written: bool,
+    /// Whether the program gets a process group (on Windows, a job) of its own, so that a stop
+    /// reaches the programs it started too.
+    pub apart: bool,
+    /// Set by the caller to stop the program: it is killed with the programs it
+    /// started, and [`Run::canceled`] is set.
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 impl<'a> Options<'a> {
@@ -62,6 +70,8 @@ impl<'a> Options<'a> {
             cwd: None,
             watch: None,
             just_written: false,
+            apart: false,
+            cancel: None,
         }
     }
 }
@@ -76,6 +86,8 @@ pub(crate) struct Run {
     pub flooded: bool,
     /// The watched folder grew past its limit and the program was stopped.
     pub overfull: bool,
+    /// The caller asked to stop and the program was stopped.
+    pub canceled: bool,
 }
 
 /// Whether an environment variable's name says it holds a secret. These are not passed on to a
@@ -193,36 +205,38 @@ pub(crate) fn run_with(
         }
     }
     let deadline = Instant::now() + timeout;
-    let mut child = if options.just_written {
-        crate::activity::Process::from_spawn(
-            crate::spawn_retrying(&mut command, Some(deadline)),
-            &program,
-            purpose,
-        )?
-    } else {
-        crate::activity::spawn(&mut command, purpose)?
-    };
+    let retry_until = options.just_written.then_some(deadline);
+    let mut tree = Tree::spawn(&mut command, purpose, options.apart, retry_until)?;
     let cut = Arc::new(AtomicBool::new(false));
-    let stdout = child.stdout.take().map(|p| {
+    let stdout = tree.process.stdout.take().map(|p| {
         drain(
             p,
             options.stdout_cap,
             options.strict_stdout.then(|| Arc::clone(&cut)),
         )
     });
-    let stderr = child
+    let stderr = tree
+        .process
         .stderr
         .take()
         .map(|p| drain(p, MAX_STDERR_BYTES, None));
     let mut next_watch = Instant::now() + WATCH_EVERY;
-    let (mut timed_out, mut flooded, mut overfull) = (false, false, false);
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break Some(status);
+    let (mut timed_out, mut flooded, mut overfull, mut canceled) = (false, false, false, false);
+    let asked_to_stop = || {
+        options
+            .cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    };
+    let ended = loop {
+        if tree.ended()? {
+            break true;
         }
         let now = Instant::now();
         if now >= deadline {
             timed_out = true;
+        } else if asked_to_stop() {
+            canceled = true;
         } else if cut.load(Ordering::Relaxed) {
             flooded = true;
         } else if let Some(watch) = &options.watch {
@@ -231,16 +245,14 @@ pub(crate) fn run_with(
                 overfull = over_limit(watch.dir, watch.bytes);
             }
         }
-        if timed_out || flooded || overfull {
-            let _ = child.kill();
-            let _ = child.wait();
-            break None;
+        if timed_out || flooded || overfull || canceled {
+            break false;
         }
         std::thread::sleep(Duration::from_millis(10));
     };
     // A module that ended can leave a child behind that still holds its output open. Waiting for
     // that child is part of the time the module has.
-    if options.strict_stdout && status.is_some() {
+    if options.strict_stdout && ended {
         let open = |handle: &Option<std::thread::JoinHandle<Vec<u8>>>| {
             handle.as_ref().is_some_and(|handle| !handle.is_finished())
         };
@@ -249,11 +261,17 @@ pub(crate) fn run_with(
                 timed_out = true;
                 break;
             }
+            if asked_to_stop() {
+                canceled = true;
+                break;
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    // After a stop a child of the module may still hold the pipes: leave the readers behind.
-    let stopped = timed_out || flooded || overfull;
+    let stopped = timed_out || flooded || overfull || canceled;
+    let after_stop = stopped.then(|| tree.stop());
+    // After a stop a program that left the module's group may still hold the pipes: leave the
+    // readers behind.
     let collect = |handle: Option<std::thread::JoinHandle<Vec<u8>>>| {
         if stopped {
             return Vec::new();
@@ -262,6 +280,11 @@ pub(crate) fn run_with(
     };
     let stdout = collect(stdout);
     let stderr = collect(stderr);
+    // Collected last: a Ctrl+C while the output is still read reaches what holds it open.
+    let status = match after_stop {
+        Some(status) => status.filter(|_| ended),
+        None => Some(tree.leave()?),
+    };
     // The program may have ended before the reader noticed that its reply was too long.
     let flooded = flooded || cut.load(Ordering::Relaxed);
     Ok(Run {
@@ -271,6 +294,7 @@ pub(crate) fn run_with(
         timed_out,
         flooded,
         overfull,
+        canceled,
     })
 }
 
@@ -387,5 +411,123 @@ mod tests {
         assert!(over_limit(dir.path(), 9));
         assert!(measure(dir.path(), 9, "x module").is_err());
         assert!(measure(dir.path(), 10, "x module").is_ok());
+    }
+
+    /// Whether the program is still there. One that ended and was not collected yet is not.
+    #[cfg(unix)]
+    fn runs(pid: &str) -> bool {
+        let listed = crate::background_command("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .unwrap();
+        let state = lossy(&listed.stdout);
+        !state.trim().is_empty() && !state.trim().starts_with('Z')
+    }
+
+    /// Runs a shell script whose `$1` is the file it writes its child's process id to. The run
+    /// is canceled as soon as that file is there, when `cancel` is set. Fails when the child
+    /// outlives the run.
+    #[cfg(unix)]
+    fn run_with_child(script: &str, cancel: bool, timeout: Duration) -> Option<Run> {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pid");
+        let flag = Arc::new(AtomicBool::new(false));
+        let options = Options {
+            stdout_cap: 10,
+            strict_stdout: true,
+            apart: true,
+            cancel: Some(Arc::clone(&flag)),
+            ..Options::plain()
+        };
+        let ended = AtomicBool::new(false);
+        let run = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while cancel && !ended.load(Ordering::Relaxed) {
+                    if file.exists() {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+            let args = ["-c", script, "module"].map(OsStr::new);
+            let args = [args[0], args[1], args[2], file.as_os_str()];
+            let run = run_with(Path::new("/bin/sh"), &args, timeout, "test", &options);
+            ended.store(true, Ordering::Relaxed);
+            run.unwrap()
+        });
+        // Without the file, the time was over before the script came to start its child.
+        let pid = std::fs::read_to_string(&file).ok()?;
+        let pid = pid.trim();
+        assert!(!pid.is_empty());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while runs(pid) {
+            assert!(
+                Instant::now() < deadline,
+                "the module's child {pid} runs on"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Some(run)
+    }
+
+    /// Starts a child and writes its process id in one step, so a reader never sees half of it.
+    #[cfg(unix)]
+    const START_CHILD: &str = "sleep 120 & echo $! > \"$1.new\"; mv \"$1.new\" \"$1\"";
+
+    #[cfg(unix)]
+    const LONG: Duration = Duration::from_secs(60);
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancel_stops_what_the_module_started() {
+        let run = run_with_child(&format!("{START_CHILD}; wait"), true, LONG).unwrap();
+        assert!(run.canceled && !run.timed_out);
+        assert!(run.status.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancel_stops_what_an_ended_module_left_behind() {
+        let run = run_with_child(START_CHILD, true, LONG).unwrap();
+        assert!(run.canceled && !run.timed_out);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn too_much_output_stops_what_the_module_started() {
+        let script = format!("{START_CHILD}; echo more than ten bytes; wait");
+        let run = run_with_child(&script, false, LONG).unwrap();
+        assert!(run.flooded && !run.timed_out);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_time_limit_stops_what_the_module_started() {
+        // A longer limit follows only when this computer was too busy to start the child in time.
+        let run = [1, 5, 25]
+            .into_iter()
+            .find_map(|limit| {
+                let limit = Duration::from_secs(limit);
+                run_with_child(&format!("{START_CHILD}; wait"), false, limit)
+            })
+            .unwrap();
+        assert!(run.timed_out);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_finished_module_leaves_behind_goes_on() {
+        let script = "sleep 120 >/dev/null 2>&1 & echo $!";
+        let args = ["-c", script].map(OsStr::new);
+        let options = Options {
+            apart: true,
+            ..Options::plain()
+        };
+        let run = run_with(Path::new("/bin/sh"), &args, LONG, "test", &options).unwrap();
+        assert!(run.status.is_some_and(|status| status.success()));
+        let pid = lossy(&run.stdout).trim().to_owned();
+        let left = runs(&pid);
+        let _ = crate::background_command("kill").arg(&pid).status();
+        assert!(left);
     }
 }

@@ -127,6 +127,7 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
             }
         },
     }
+    dutchman::shutdown::stop_modules_on_signal();
     let (sent, incoming) = channel();
     let guard = if let Some(dir) = dutchman::sync_state::config_dir() {
         match dutchman_gui::desktop_instance::launch(
@@ -198,6 +199,8 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
     drop(ready);
     let _ = watchdog.join();
     drop(guard);
+    // A module still writing for the closed window would outlive the app, with no time limit.
+    dutchman_core::stop_modules();
     finish(result)
 }
 

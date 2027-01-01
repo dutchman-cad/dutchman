@@ -13,11 +13,17 @@ use crate::time::Instant;
 /// is the caller's existing time limit: waits use that budget, and the caller must keep
 /// the same deadline when waiting for the child. All errors are returned unchanged.
 pub fn spawn_retrying(command: &mut Command, deadline: Option<Instant>) -> io::Result<Child> {
-    retry(
-        || command.spawn(),
-        std::thread::sleep,
-        || deadline.map(|end| end.saturating_duration_since(Instant::now())),
-    )
+    retry_busy(|| command.spawn(), deadline)
+}
+
+/// [`spawn_retrying`] for a caller that does more than start the program in each try.
+pub(crate) fn retry_busy<T>(
+    spawn: impl FnMut() -> io::Result<T>,
+    deadline: Option<Instant>,
+) -> io::Result<T> {
+    retry(spawn, std::thread::sleep, || {
+        deadline.map(|end| end.saturating_duration_since(Instant::now()))
+    })
 }
 
 fn retry<T>(

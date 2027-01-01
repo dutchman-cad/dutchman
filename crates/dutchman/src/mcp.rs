@@ -37,7 +37,7 @@ pub fn serve(input: impl BufRead, output: impl Write + Send) -> io::Result<()> {
 fn serve_with(
     mut input: impl BufRead,
     mut output: impl Write + Send,
-    handle: impl Fn(&str, &AtomicBool) -> Option<Value> + Send,
+    handle: impl Fn(&str, &Arc<AtomicBool>) -> Option<Value> + Send,
 ) -> io::Result<()> {
     // Keep reading notifications while the sequential executor waits for a converter.
     // Register before enqueueing so cancellation also reaches a queued request.
@@ -136,10 +136,10 @@ fn skip_line(input: &mut impl BufRead) -> io::Result<()> {
 
 /// The reply to one message, or `None` for a notification.
 pub fn handle(message: &str) -> Option<Value> {
-    handle_with_cancel(message, &AtomicBool::new(false))
+    handle_with_cancel(message, &Arc::new(AtomicBool::new(false)))
 }
 
-fn handle_with_cancel(message: &str, cancelled: &AtomicBool) -> Option<Value> {
+fn handle_with_cancel(message: &str, cancelled: &Arc<AtomicBool>) -> Option<Value> {
     if message.len() > MAX_MESSAGE && !message.ends_with('\n') {
         return Some(error(
             Value::Null,
@@ -185,7 +185,11 @@ fn error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-fn answer(method: &str, params: &Value, cancelled: &AtomicBool) -> Result<Value, (i64, String)> {
+fn answer(
+    method: &str,
+    params: &Value,
+    cancelled: &Arc<AtomicBool>,
+) -> Result<Value, (i64, String)> {
     match method {
         "initialize" => {
             let asked = params.get("protocolVersion").and_then(Value::as_str);
@@ -205,7 +209,7 @@ fn answer(method: &str, params: &Value, cancelled: &AtomicBool) -> Result<Value,
                      inspect to see what a file would carry across, contents to list its \
                      bodies, features, and parameters with what maps, convert for one file, \
                      convert_all for many. Paths are on the machine running this server; give \
-                     absolute paths. Use diagnose_narrow for anonymous local failure narrowing and rebuild recipes; no diagnostic tool sends files.",
+                     absolute paths. Use list_modules and design_history to see the installed modules and a design's feature history, and module_write to write a design with an installed module. Use diagnose_narrow for anonymous local failure narrowing and rebuild recipes; no diagnostic tool sends files.",
                     dutchman_core::Format::supported_names()
                 ),
             }))
@@ -250,6 +254,18 @@ fn answer(method: &str, params: &Value, cancelled: &AtomicBool) -> Result<Value,
                 }
                 "compare_step" => (compare_step(arguments), "dutchman.compare-step/1"),
                 "doctor" => (doctor_tool(arguments), crate::doctor::SCHEMA),
+                "list_modules" => (
+                    module_tools::list_modules(arguments),
+                    module_tools::MODULES_SCHEMA,
+                ),
+                "design_history" => (
+                    module_tools::design_history(arguments),
+                    "dutchman.history/1",
+                ),
+                "module_write" => (
+                    module_tools::module_write(arguments, cancelled),
+                    crate::modules::WRITE_SCHEMA,
+                ),
 
                 "extract_repro" => (extract_repro(arguments), crate::diagnose::bundle::SCHEMA),
                 "verify_repro" => (verify_repro(arguments), crate::diagnose::bundle::SCHEMA),
@@ -675,6 +691,7 @@ fn tools() -> Value {
     ]);
     if let Some(list) = listed.as_array_mut() {
         list.extend(diagnostic_tools());
+        list.extend(module_tools::tools());
     }
     listed
 }
@@ -988,6 +1005,8 @@ fn part_search(arguments: &Arguments) -> Result<PartSearch, String> {
             Some(_) => return Err("board_mask must be conformal or flat".to_owned()),
         },
         models_dir: None,
+        with_module: None,
+        module_sha256: None,
         board_variant: arguments
             .get("board_variant")
             .map(|v| {
@@ -1103,6 +1122,8 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         board_mask: search.board_mask,
         board_variant: search.board_variant.clone(),
         models_dir: search.models_dir.clone(),
+        with_module: None,
+        module_sha256: None,
         part: None,
     })
 }
@@ -2148,6 +2169,9 @@ mod pace_options_tests {
         }
     }
 }
+
+#[path = "mcp_modules.rs"]
+mod module_tools;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
