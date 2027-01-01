@@ -60,10 +60,18 @@ fn cube(name: &str, low: f64, size: f64, cavity: bool) -> Value {
 /// One solid whose region holds the shells of `cubes` (name, low corner, size, cavity) in this
 /// order.
 fn solid(cubes: &[(&str, f64, f64, bool)]) -> CadIr {
+    solid_of(
+        cubes
+            .iter()
+            .map(|(name, low, size, cavity)| cube(name, *low, *size, *cavity)),
+    )
+}
+
+/// One solid whose region holds the shell of each of `parts` in this order.
+fn solid_of(parts: impl IntoIterator<Item = Value>) -> CadIr {
     let mut all: Option<Value> = None;
     let mut shells = Vec::new();
-    for (name, low, size, cavity) in cubes {
-        let mut rows = cube(name, *low, *size, *cavity);
+    for mut rows in parts {
         shells.push(rows["shells"][0]["id"].clone());
         let Some(all) = &mut all else {
             all = Some(rows);
@@ -367,4 +375,133 @@ fn a_cavity_that_touches_the_wall_is_still_a_cavity() {
     let touching = ("touching", 0.0, 2.0, true);
     let ir = solid(&[touching, OUTER]);
     assert_eq!(order(&first(&ir).unwrap()), ["outer", "touching"]);
+}
+
+/// A lens in the middle of `OUTER`, 6 mm across and 2 mm thick, of two caps that share one
+/// circle. The circle alone doesn't tell the small cap from the rest of its sphere.
+fn lens(cavity: bool) -> Value {
+    let center = |z: f64| json!({"x": 10.0, "y": 10.0, "z": z});
+    let axis = json!({"x": 0.0, "y": 0.0, "z": 1.0});
+    let across = json!({"x": 1.0, "y": 0.0, "z": 0.0});
+    let id = |row: &str| format!("synthetic:lens:{row}");
+    let mut rows = cube("lens", 0.0, 1.0, false);
+    let mut set = |arena: &str, value: Value| rows[arena] = value;
+    set(
+        "points",
+        json!([{"id": id("point#0"), "position": {"x": 13.0, "y": 10.0, "z": 10.0}}]),
+    );
+    set(
+        "vertices",
+        json!([{"id": id("vertex#0"), "point": id("point#0")}]),
+    );
+    set(
+        "curves",
+        json!([{"id": id("curve#0"), "geometry": {"kind": "solved", "value": {
+            "kind": "circle", "center": center(10.0), "axis": axis, "ref_direction": across,
+            "radius": 3.0,
+        }}}]),
+    );
+    set(
+        "edges",
+        json!([{
+            "id": id("edge#0"),
+            "carrier": {"curve": id("curve#0"), "param_range": [0.0, std::f64::consts::TAU]},
+            "ends": {"start": id("vertex#0"), "end": id("vertex#0")},
+        }]),
+    );
+    let caps = [("top", "bottom", 6.0, true), ("bottom", "top", 14.0, false)];
+    let each = |row: &dyn Fn(&str, &str, f64, bool) -> Value| {
+        Value::Array(
+            caps.iter()
+                .map(|(name, other, z, up)| row(name, other, *z, *up))
+                .collect(),
+        )
+    };
+    let sense = |forward: bool| if forward { "forward" } else { "reversed" };
+    set(
+        "surfaces",
+        each(&|name, _, z, _| {
+            json!({"id": id(&format!("surface#{name}")), "geometry": {"kind": "solved", "value": {
+                "kind": "sphere", "center": center(z), "axis": axis, "ref_direction": across,
+                "radius": 5.0,
+            }}})
+        }),
+    );
+    set(
+        "faces",
+        each(&|name, _, _, _| {
+            json!({
+                "id": id(&format!("face#{name}")), "shell": id("shell#0"),
+                "surface": id(&format!("surface#{name}")), "sense": sense(!cavity),
+                "loops": {"kind": "unspecified", "loops": [id(&format!("loop#{name}"))]},
+            })
+        }),
+    );
+    set(
+        "loops",
+        each(&|name, _, _, _| {
+            json!({
+                "id": id(&format!("loop#{name}")), "face": id(&format!("face#{name}")),
+                "boundary": {
+                    "kind": "ring", "coedges": [id(&format!("coedge#{name}"))], "vertex_uses": [],
+                },
+            })
+        }),
+    );
+    set(
+        "coedges",
+        each(&|name, other, _, up| {
+            json!({
+                "id": id(&format!("coedge#{name}")), "owner_loop": id(&format!("loop#{name}")),
+                "edge": id("edge#0"), "radial_next": id(&format!("coedge#{other}")),
+                "sense": sense(up != cavity), "pcurves": [],
+            })
+        }),
+    );
+    rows
+}
+
+#[test]
+fn a_cavity_with_faces_that_could_be_another_piece_of_their_surface_is_a_cavity() {
+    let outer = || cube("outer", 0.0, 20.0, false);
+    let ir = solid_of([lens(true), outer()]);
+    assert_eq!(side_of(&ir, "lens"), Some(Side::Cavity));
+    assert_eq!(order(&first(&ir).unwrap()), ["outer", "lens"]);
+
+    let ir = solid_of([lens(false), outer()]);
+    assert_eq!(side_of(&ir, "lens"), Some(Side::Material));
+    assert!(first(&ir).is_none());
+}
+
+#[test]
+fn faces_that_are_all_turned_over_make_no_cavity() {
+    let turned = |faces: &[usize]| {
+        let mut piece = lens(false);
+        for face in faces {
+            piece["faces"][*face]["sense"] = json!("reversed");
+        }
+        solid_of([piece, cube("outer", 0.0, 20.0, false)])
+    };
+    // Both close again around the rest of each sphere. The smaller shell is a piece of material.
+    let ir = turned(&[0, 1]);
+    assert_eq!(side_of(&ir, "lens"), None);
+    assert!(first(&ir).is_none());
+    // One closes around the rest of its own sphere alone. A cavity of that shape is stored with
+    // exactly these faces, and the other pieces make a cavity, too: nothing says otherwise.
+    for face in [0, 1] {
+        let ir = turned(&[face]);
+        assert_eq!(side_of(&ir, "lens"), Some(Side::Cavity), "{face}");
+        assert_eq!(order(&first(&ir).unwrap()), ["outer", "lens"]);
+    }
+}
+
+#[test]
+fn a_speck_does_not_hold_up_the_order() {
+    let speck = ("speck", 15.5, 0.05, false);
+    let ir = solid(&[SMALL, speck, OUTER]);
+    assert_eq!(side_of(&ir, "speck"), Some(Side::Speck));
+    assert_eq!(order(&first(&ir).unwrap()), ["outer", "small", "speck"]);
+    // A piece that is large enough to matter does.
+    let piece = ("piece", 15.5, 0.2, false);
+    assert!(first(&solid(&[SMALL, piece, OUTER])).is_none());
 }

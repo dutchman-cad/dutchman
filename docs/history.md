@@ -1882,10 +1882,10 @@ where the two touch in the source to within 0.001 mm or share an end point, for 
 target, and name the ones left out. An Extrude cut that misses one of its target bodies
 now says so.
 
-For SolidCraft 0.78 targets, we keep design format 23, the 0.18.2 floor, and every
+For SolidCraft 0.78 and 0.79 targets, we keep design format 23, the 0.18.2 floor, and every
 existing writer gate. SolidCraft 0.78 can refuse a Fillet or Chamfer that earlier versions
-built at the wrong size, so a step like that can stop there. The history check then names
-the step.
+built at the wrong size, and 0.79 also an Offset Face that would cut the crest off a spline
+wall, so a step like that can stop there. The history check then names the step.
 
 The default target moved from SolidCraft 0.60 to 0.69 when 0.60 left the 14-day window.
 No existing threshold moved. The found version is capped at the default, so an installed

@@ -17,11 +17,21 @@ use cadmpeg_measure::{
     state_document, MeasureInput, MeasureOptions, Measurer, Selection, WorkProfile,
 };
 
+/// The largest volume, in cubic millimeters, of a shell that is too small to matter: a cube of
+/// 0.1 mm. Its sign can lie within its own errors.
+const SPECK_MM3: f64 = 1e-3;
+
+/// How many times larger the shell that the other pieces of its surfaces make must be before it is
+/// ruled out. Two shells of about the same size on different sides leave the side open.
+const TIMES_LARGER: f64 = 8.0;
+
 /// What a closed shell bounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Side {
     Material,
     Cavity,
+    /// Hardly anything, on whichever side.
+    Speck,
 }
 
 /// The side of each of `shells` that can be told for certain. Each is measured as the only shell
@@ -95,33 +105,67 @@ fn measured(ir: &CadIr, shells: &[ShellId]) -> Option<HashMap<ShellId, Side>> {
 
 /// The sign of a shell's volume, when it is larger than the errors stated for it.
 fn side(row: &BodyMeasures) -> Option<Side> {
-    let (volume, error) = match row.volume().as_ref()? {
-        Quantity::Measured(volume) => (
+    match row.volume().as_ref()? {
+        Quantity::Measured(volume) => sign(
             volume.value().value.get(),
             volume.numeric_error().get() + volume.model_uncertainty().get(),
         ),
-        // The measured body states its shell as the outer one. Where all faces agree with each
-        // other, only a negative volume conflicts with that.
-        Quantity::Unavailable(volume)
-            if volume.reason() == UnavailableReason::VolumeOrientationConflict
-                && *row.orientation().consistent() == Some(true) =>
-        {
-            let volume = volume
-                .candidates()
-                .iter()
-                .find(|candidate| candidate.reading() == Reading::FaceSense)?;
-            (
-                volume.value().value.get(),
-                volume.numeric_error().get() + volume.model_uncertainty().get(),
-            )
+        Quantity::Unavailable(volume) => {
+            let side = |reading| {
+                let volume = volume
+                    .candidates()
+                    .iter()
+                    .find(|candidate| candidate.reading() == reading)?;
+                let size = volume.value().value.get();
+                let error = volume.numeric_error().get() + volume.model_uncertainty().get();
+                Some((sign(size, error)?, size.abs()))
+            };
+            let (stated, size) = side(Reading::FaceSense)?;
+            match volume.reason() {
+                // The measured body states its shell as the outer one. Where all faces agree with
+                // each other, only a negative volume conflicts with that.
+                UnavailableReason::VolumeOrientationConflict
+                    if *row.orientation().consistent() == Some(true) =>
+                {
+                    Some(stated)
+                }
+                // The edges of some faces don't tell which of two pieces of their surface is
+                // meant. With the other pieces the shell can lie on the other side. Then the
+                // stated ones count only when they make by far the smaller shell: faces that are
+                // all turned over by mistake make the larger one.
+                UnavailableReason::VolumeOrientationUnverified if closes(row) => {
+                    if stated == Side::Speck {
+                        return Some(stated);
+                    }
+                    let (other, other_size) = side(Reading::Complement)?;
+                    (other == stated || size * TIMES_LARGER < other_size).then_some(stated)
+                }
+                _ => None,
+            }
         }
-        Quantity::Unavailable(_) => return None,
-    };
-    if volume > error {
+    }
+}
+
+fn sign(volume: f64, error: f64) -> Option<Side> {
+    if volume.abs() + error < SPECK_MM3 {
+        Some(Side::Speck)
+    } else if volume > error {
         Some(Side::Material)
     } else if -volume > error {
         Some(Side::Cavity)
     } else {
         None
     }
+}
+
+/// Whether the areas of a shell's faces cancel out in every direction, as those of a closed
+/// shell do when no face is turned over.
+fn closes(row: &BodyMeasures) -> bool {
+    row.orientation()
+        .closure_flux()
+        .as_ref()
+        .and_then(|flux| flux.face_sense().measured())
+        .is_some_and(|flux| {
+            flux.value().value.get() <= flux.numeric_error().get() + flux.model_uncertainty().get()
+        })
 }

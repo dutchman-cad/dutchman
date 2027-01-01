@@ -9,7 +9,8 @@
 //! A cavity lies within the exterior, so the exterior reaches at least as far as every other
 //! shell in all six directions. A shell that provably does not isn't the exterior. When that
 //! leaves exactly one shell, and the faces of every other one look into a cavity, it is moved to
-//! the front; otherwise the order stays as it was read.
+//! the front; otherwise the order stays as it was read. A shell too small to matter doesn't
+//! hold that up.
 //! The size of that one doesn't have to be known in full, as long as its known points already
 //! reach around every cavity.
 
@@ -127,7 +128,7 @@ pub(super) fn first(ir: &CadIr) -> Option<CadIr> {
             sides.get(exterior) != Some(&Side::Cavity)
                 && cavities
                     .iter()
-                    .all(|shell| sides.get(shell) == Some(&Side::Cavity))
+                    .all(|shell| matches!(sides.get(shell), Some(Side::Cavity | Side::Speck)))
         })
     });
     if moved.is_empty() {
