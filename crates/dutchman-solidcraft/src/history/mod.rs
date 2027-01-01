@@ -228,6 +228,9 @@ pub(crate) struct History {
     /// the bar, so the document's timeline marker is written there and the body the source
     /// stores is the body at the marker. `None` when the source rolls back nothing.
     pub(crate) marker: Option<usize>,
+    /// The extrudes that wait for a proof of their extended end faces, by the last feature of
+    /// their step.
+    pub(crate) extended_ends: BTreeMap<u64, Vec<u64>>,
     /// The names of the source steps held as frozen shapes ([`base::freeze`],
     /// [`base::freeze_custom`]).
     pub(crate) frozen: Vec<String>,
@@ -237,9 +240,6 @@ pub(crate) struct History {
     /// The same of the pastes that hold their copies as the source stores them, and of extrudes
     /// that end at a face as it is ([`extended_end::note`]).
     pub(crate) paste_notes: Vec<(usize, String, String)>,
-    /// The extrudes that wait for a proof of their extended end faces, by the last feature of
-    /// their step.
-    pub(crate) extended_ends: BTreeMap<u64, Vec<u64>>,
     /// The row of the last source feature that builds the geometry the source ends with, whose
     /// result is therefore the source's final shape. `None` when no feature is known to be it.
     pub(crate) last_builder: Option<usize>,

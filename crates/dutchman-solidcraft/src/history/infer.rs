@@ -138,6 +138,18 @@ pub(crate) trait Host {
         Fit::Unknown
     }
 
+    /// Holds the replay of `prefix`, which ends with the feature `id`, against the bodies a Fusion
+    /// design stores right after that step, with the change the step makes. `rows` has the source
+    /// feature of each row. `Unknown` when nothing is stored there, or nothing is measured.
+    fn end_fit(
+        &mut self,
+        _prefix: &History,
+        _rows: &[Option<String>],
+        _id: u64,
+    ) -> Result<Fit, String> {
+        Ok(Fit::Unknown)
+    }
+
     /// The mapping of a timeline begins: what is allowed once for a history is allowed again.
     fn start_history(&mut self) {}
 
@@ -154,18 +166,6 @@ pub(crate) trait Host {
         _allowed: super::made_together::Allowed,
     ) -> Result<crate::verify::Replay, String> {
         Err(super::made_together::NOT_ASKED.to_owned())
-    }
-
-    /// Holds the replay of `prefix`, which ends with the feature `id`, against the bodies a Fusion
-    /// design stores right after that step, with the change the step makes. `rows` has the source
-    /// feature of each row. `Unknown` when nothing is stored there, or nothing is measured.
-    fn end_fit(
-        &mut self,
-        _prefix: &History,
-        _rows: &[Option<String>],
-        _id: u64,
-    ) -> Result<Fit, String> {
-        Ok(Fit::Unknown)
     }
 
     /// Whether the two histories make the same solids. `None` when that was not measured.

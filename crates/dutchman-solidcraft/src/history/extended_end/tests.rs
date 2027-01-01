@@ -53,7 +53,7 @@ fn extended(history: &History) -> usize {
 }
 
 /// Judges both halves, with `answer` giving each comparison by whether they are extended. Gives
-/// the judgement, how many ends are extended after it, and how often it was compared.
+/// the judgment, how many ends are extended after it, and how often it was compared.
 fn judged(why: Value, answer: impl Fn(bool) -> Result<Fit, String>) -> (Judged, usize, usize) {
     let (mut history, ends) = halves(why);
     let mut asked = 0;

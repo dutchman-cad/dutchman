@@ -843,6 +843,7 @@ mod history_tests {
             next_ends: Default::default(),
             next_groups: Default::default(),
             late_joins: Default::default(),
+            extended_ends: Default::default(),
             hole_sides: Default::default(),
             hidden: Vec::new(),
             shown: Vec::new(),
@@ -865,7 +866,6 @@ mod history_tests {
             frozen: Vec::new(),
             frozen_losses: Vec::new(),
             paste_notes: Vec::new(),
-            extended_ends: Default::default(),
         }
     }
 
