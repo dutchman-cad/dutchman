@@ -46,6 +46,8 @@ pub(super) struct Written {
 pub(super) enum Area {
     /// All of it is there.
     Whole,
+    /// All but less than the limit, which a tiny face may fit into.
+    Close,
     /// At least one face is gone.
     Short,
     /// Too close to tell, or not comparable.
@@ -85,6 +87,8 @@ impl Written {
         let half = self.smallest * 0.5;
         if lacks.abs() <= limit.min(half) {
             Area::Whole
+        } else if lacks.abs() <= limit {
+            Area::Close
         } else if lacks > limit && lacks >= half && !self.round {
             Area::Short
         } else {
@@ -94,20 +98,27 @@ impl Written {
 }
 
 /// How many of the `faces` written are missing, by area and by the faces SolidCraft holds.
-/// `merged` is how many it can merge at most, and `None` leaves the answer to the faces it shows.
+/// `merged` is how many it can merge at most, and `shown` is how many are missing by the faces it
+/// shows, which is the answer where the area says nothing.
 pub(super) fn missing(
     written: Option<Written>,
     opened: Option<Opened>,
     faces: u64,
     merged: u64,
-) -> Option<u64> {
-    let (written, opened) = (written?, opened?);
-    let unexplained = faces.saturating_sub(opened.held).saturating_sub(merged);
+    shown: u64,
+) -> u64 {
+    let (Some(written), Some(opened)) = (written, opened) else {
+        return shown;
+    };
+    let fewer = faces.saturating_sub(opened.held);
+    let unexplained = fewer.saturating_sub(merged);
     match written.compare(opened) {
-        // A face gone without its area missing would need another one in its place.
-        Area::Whole => (unexplained == 0).then_some(0),
-        Area::Short => Some(unexplained.max(1)),
-        Area::Unknown => None,
+        Area::Whole if unexplained == 0 => 0,
+        // A face gone without its area missing would need another one in its place. All others
+        // are held, so what SolidCraft shows as one isn't missing. This never clears a file.
+        Area::Whole | Area::Close => shown.min(fewer.max(1)),
+        Area::Short => unexplained.max(1),
+        Area::Unknown => shown,
     }
 }
 
@@ -605,8 +616,17 @@ mod tests {
             held: 5,
             area: 999.9995,
         };
-        assert_eq!(tiny.compare(near), Area::Unknown);
+        assert_eq!(tiny.compare(near), Area::Close);
         assert_eq!(said(1000.1), Area::Unknown);
+        // One tiny face may be gone, but not the seven that SolidCraft shows as others.
+        let missing = |held, shown| {
+            let opened = Opened { held, ..near };
+            super::missing(Some(tiny), Some(opened), 6, 1, shown)
+        };
+        assert_eq!(missing(5, 7), 1);
+        assert_eq!(missing(6, 7), 1);
+        assert_eq!(missing(3, 7), 3);
+        assert_eq!(missing(5, 0), 0);
         // With an arc, only the whole area proves something.
         let round = Written {
             round: true,
