@@ -68,12 +68,12 @@
     "text": "fehlend"
   },
   "board_models.standin_one": {
-    "source": "part uses a stand-in body because its 3D model wasn't found",
-    "text": "Bauteil verwendet einen Ersatzkörper, weil sein 3D-Modell nicht gefunden wurde"
+    "source": "part uses a stand-in body instead of its own 3D model",
+    "text": "Bauteil verwendet einen Ersatzkörper statt seines eigenen 3D-Modells"
   },
   "board_models.standin_many": {
-    "source": "parts use stand-in bodies because their 3D models weren't found",
-    "text": "Bauteile verwenden Ersatzkörper, weil ihre 3D-Modelle nicht gefunden wurden"
+    "source": "parts use stand-in bodies instead of their own 3D models",
+    "text": "Bauteile verwenden Ersatzkörper statt ihrer eigenen 3D-Modelle"
   },
   "board_models.fallback": {
     "source": "stand-in body; KiCad model not found at",

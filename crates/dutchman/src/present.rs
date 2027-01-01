@@ -2137,8 +2137,8 @@ pub fn board_model_text_with(report: &Value, tr: &dyn Fn(&str) -> String) -> Opt
         (
             "standard",
             Some("standard"),
-            "part uses a stand-in body because its 3D model wasn't found",
-            "parts use stand-in bodies because their 3D models weren't found",
+            "part uses a stand-in body instead of its own 3D model",
+            "parts use stand-in bodies instead of their own 3D models",
             "stand-in body; KiCad model not found at",
         ),
         (
@@ -2276,7 +2276,7 @@ mod board_models_tests {
         .unwrap();
         let report = serde_json::json!({"board_model_sources":value["model_sources"],"board_missing_models":value["missing_models"],"kicad_install_found":value["kicad_install_found"]});
         let text = board_model_text(&report).unwrap();
-        assert!(text.contains("3 parts use stand-in bodies because their 3D models weren't found"));
+        assert!(text.contains("3 parts use stand-in bodies instead of their own 3D models"));
         assert!(text.contains("R1 (R_0603_1608Metric): stand-in body; KiCad model not found at ${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step"));
         assert!(board_models_need_folder(&report));
     }
@@ -2309,7 +2309,7 @@ mod board_models_tests {
             {"designator":"U1","footprint":"QFN","link":"chip.step","fallback":"standard"}
         ]});
         let card = board_model_text(&report).unwrap();
-        assert!(card.contains("1 part uses a stand-in body because its 3D model wasn't found\n    U1 (QFN): stand-in body; KiCad model not found at chip.step\n1 part was left out because its 3D model wasn't found\n    J1 (Connector): KiCad model not found at connector.step"));
+        assert!(card.contains("1 part uses a stand-in body instead of its own 3D model\n    U1 (QFN): stand-in body; KiCad model not found at chip.step\n1 part was left out because its 3D model wasn't found\n    J1 (Connector): KiCad model not found at connector.step"));
         let standin = report["board_missing_models"][1].clone();
         let omitted = report["board_missing_models"][0].clone();
         let mut rows = vec![standin; 7];
@@ -2318,7 +2318,7 @@ mod board_models_tests {
         report["board_model_sources"]["standard"] = serde_json::json!(7);
         report["board_model_sources"]["missing"] = serde_json::json!(8);
         let card = board_model_text(&report).unwrap();
-        assert!(card.contains("7 parts use stand-in bodies because their 3D models weren't found"));
+        assert!(card.contains("7 parts use stand-in bodies instead of their own 3D models"));
         assert!(card.contains("8 parts were left out because their 3D models weren't found"));
         assert_eq!(card.matches("    U1 (QFN):").count(), 5);
         assert_eq!(card.matches("    J1 (Connector):").count(), 5);
@@ -2368,7 +2368,7 @@ mod board_models_tests {
         ));
         assert!(text.contains("    U1 (QFN): stand-in body; KiCad model not found at ${KIPRJMOD}/3dmodels/Generic.3dshapes/chip.step"));
         assert!(!text.contains(BOARD_MODELS_HELP));
-        assert!(text.contains("1 part uses a stand-in body because its 3D model wasn't found"));
+        assert!(text.contains("1 part uses a stand-in body instead of its own 3D model"));
         let no_standins = serde_json::json!({"board_model_sources":{"kicad":2,"standard":0}});
         assert!(!board_model_text(&no_standins).unwrap().contains("stand-in"));
         assert!(!board_models_need_folder(&report));
@@ -2382,7 +2382,7 @@ mod board_models_tests {
         let plural = serde_json::json!({"board_model_sources":{"standard":2}});
         assert_eq!(
             board_model_text(&plural).unwrap(),
-            "2 parts use stand-in bodies because their 3D models weren't found"
+            "2 parts use stand-in bodies instead of their own 3D models"
         );
         let mut found = report.clone();
         found["kicad_install_found"] = serde_json::json!(true);
