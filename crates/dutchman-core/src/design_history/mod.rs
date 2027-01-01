@@ -59,6 +59,7 @@ mod imported;
 mod json;
 pub(crate) mod left_out;
 mod loft;
+pub mod moved_body;
 mod native_picks;
 pub mod omitted;
 mod ops;
@@ -655,6 +656,16 @@ fn project_planned<'a>(
     }
 
     plan.split_out = ir.fragment;
+    plan.same_design = plan
+        .features
+        .iter()
+        .filter(|(id, feature)| {
+            feature
+                .pointer("/definition/operation")
+                .is_some_and(|operation| moved_body::within_design(ir, id, operation))
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
     plan.placed_components = ir.model.occurrences.iter().any(|occurrence| {
         occurrence.transform != Some(cadmpeg_ir::transform::Transform::identity())
     });
@@ -760,7 +771,10 @@ fn project_planned<'a>(
         plan.order.refusals.entry(id).or_insert(reason);
     }
     let body_targets = body_targets::settle(&mut plan, &rewritten.every_body);
-    let mut out = Rows::default();
+    let mut out = Rows {
+        same_design: std::mem::take(&mut plan.same_design),
+        ..Rows::default()
+    };
     plan.result_topologies = result_topologies;
     let named = body_targets.results(&plan.result_topologies);
     plan.result_topologies.extend(named);
@@ -1022,6 +1036,8 @@ struct Plan<'a> {
     saved_general_count: usize,
     /// The design is a part cut out of a larger one, whose other components it does not hold.
     split_out: bool,
+    /// The steps that bring in a body of another component of this same design.
+    same_design: BTreeSet<String>,
     /// Whether an occurrence places its component away from the design's frame, or nothing
     /// says that it does not.
     placed_components: bool,
@@ -1445,6 +1461,7 @@ impl<'a> Plan<'a> {
             final_solids: 0,
             saved_general_count: 0,
             split_out: false,
+            same_design: BTreeSet::new(),
             placed_components: false,
             final_body_count: None,
             saves_sheet: false,
@@ -2723,6 +2740,8 @@ struct Rows {
     unprojected: usize,
     rolled_back: usize,
     stated: BTreeMap<String, StatedFeature>,
+    /// The steps that bring in a body of another component of this same design.
+    same_design: BTreeSet<String>,
 }
 
 /// What every feature row states about the feature itself.
@@ -2906,6 +2925,15 @@ impl Rows {
                     .and_then(|value| value.remove("construction_notes"));
                 let mut row = self.row(&header);
                 set_dependencies(&mut row, &dependencies);
+                if let Some((from, to)) = moved_body::renamed(operation) {
+                    if let Some(properties) = row
+                        .get_mut("source_properties")
+                        .and_then(Value::as_object_mut)
+                    {
+                        properties.insert("moved_from".into(), json!(from));
+                        properties.insert("moved_to".into(), json!(to));
+                    }
+                }
                 if kind(operation) == Some("datum") && payload(operation).get("link").is_some() {
                     if let Some(properties) = row
                         .get_mut("source_properties")
@@ -3040,7 +3068,19 @@ impl Rows {
                             assumption,
                         );
                     }
-                    if link_severed {
+                    if link_severed && self.same_design.contains(&header.id) {
+                        // A part that builds the body itself gets nothing from this step.
+                        if moved_body::in_operation(operation).is_none() {
+                            let why = moved_body::kept_solid(operation)
+                                .map_or_else(String::new, |why| format!(": {why}"));
+                            report.push_coded(
+                                Severity::Degraded,
+                                &header.name,
+                                moved_body::CODE_WITHOUT_STEPS,
+                                format!("{}{why}", moved_body::WITHOUT_STEPS),
+                            );
+                        }
+                    } else if link_severed {
                         report.push_coded(
                             Severity::Degraded,
                             &header.name,

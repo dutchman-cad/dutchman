@@ -365,6 +365,15 @@ pub(super) fn retain(
         .filter(|pin| !own.contains(pin.as_str()))
         .cloned()
         .collect();
+    // Before such a move the body is stored in the coordinates of the component it came from.
+    let moved: BTreeSet<String> = slice
+        .features
+        .iter()
+        .filter(|feature| {
+            crate::design_history::moved_body::moved(feature).is_some_and(|moved| moved.elsewhere())
+        })
+        .map(|feature| feature.id.as_str().to_owned())
+        .collect();
     let retained = super::stored_states::retain(
         slice,
         bodies,
@@ -376,6 +385,7 @@ pub(super) fn retain(
             members: &primary.members,
             container: scope.roots.first().ok_or("the slice has no timeline")?,
             pins: &pins,
+            moved: &moved,
         },
     )?;
     slice.evaluations = retained.evaluations;

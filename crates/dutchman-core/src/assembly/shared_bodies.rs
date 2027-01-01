@@ -111,6 +111,20 @@ impl Finals<'_> {
             .map(|id| (*id).to_owned())
             .collect()
     }
+
+    /// Every body in the group of `body`, itself included, final or not. Empty where it was not
+    /// read.
+    pub fn together(&self, body: &str) -> BTreeSet<String> {
+        let group = |number: usize| self.group.get(number);
+        let Some(own) = self.numbers.get(body).and_then(|&number| group(number)) else {
+            return BTreeSet::new();
+        };
+        self.numbers
+            .iter()
+            .filter(|(_, &number)| group(number) == Some(own))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -209,6 +223,13 @@ mod tests {
                 if read {
                     connected += usize::from(want.iter().any(|id| *id != body));
                     assert_eq!(found.of(&body), want, "{body} in {states:?}");
+                    let together = found.together(&body);
+                    assert!(together.contains(&body));
+                    let last: BTreeSet<String> = together
+                        .into_iter()
+                        .filter(|id| finals.contains(id.as_str()))
+                        .collect();
+                    assert_eq!(last, want, "{body} in {states:?}");
                 } else {
                     assert!(found.of(&body).is_empty());
                 }

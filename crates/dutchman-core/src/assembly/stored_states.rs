@@ -68,6 +68,8 @@ pub(super) struct Index {
     finals: BTreeSet<String>,
     /// The bodies the history made that are gone at its end, and the steps that use them.
     pub consumed: super::consumed::Consumed,
+    /// The bodies that were moved into another component.
+    pub moves: super::moved_bodies::Moves,
     /// The bodies whose geometry reaches a record, in any state.
     bodies_of: Vec<Vec<usize>>,
     /// The records each body reaches in any state, itself included.
@@ -245,6 +247,18 @@ impl Index {
             feature_bodies: self.feature_bodies.clone(),
             settled: self.settled.clone(),
             consumed: self.consumed.clone(),
+            moved: self.moves.steps.clone(),
+            given: self
+                .moves
+                .found
+                .iter()
+                .flat_map(|found| {
+                    found
+                        .bodies
+                        .iter()
+                        .map(|body| (body.clone(), found.part.clone()))
+                })
+                .collect(),
         }
     }
 
@@ -277,6 +291,7 @@ impl Index {
                 .map(|body| body.id.as_str().to_owned())
                 .collect(),
             consumed: super::consumed::Consumed::default(),
+            moves: super::moved_bodies::Moves::default(),
             bodies_of: Vec::new(),
             reach: BTreeMap::new(),
             touched: Vec::new(),
@@ -775,6 +790,24 @@ impl Index {
             &|scope| stored.omits_in(scope),
         );
         self.consumed = consumed;
+        let moves = super::moved_bodies::find(
+            ir,
+            &histories,
+            &super::moved_bodies::Shown {
+                stored: &stored,
+                shared: &shared,
+                feature_bodies: &self.feature_bodies,
+                settled: &self.settled,
+                opened: &self.opened,
+                holders: &|id| {
+                    self.bodies(id)
+                        .filter_map(|number| names.get(&number))
+                        .map(|id| (*id).to_owned())
+                        .collect()
+                },
+            },
+        );
+        self.moves = moves;
         for (id, body) in &fitting {
             let changed = self.feature_bodies.get(*id);
             let Some(changed) = changed.filter(|changed| changed.len() == 1) else {
@@ -1223,6 +1256,9 @@ pub(super) struct Timeline<'a> {
     pub container: &'a ContainerId,
     /// The features that picks of the slice are pinned to and the slice leaves out.
     pub pins: &'a BTreeSet<String>,
+    /// The features before which the states hold a body of the slice in the coordinates of
+    /// another component, so that none of those states is one of the slice's.
+    pub moved: &'a BTreeSet<String>,
 }
 
 /// What a slice keeps of the stored states.
@@ -1434,6 +1470,16 @@ pub(super) fn retain(
                 }
             }
         }
+    }
+
+    // Each state is written whole or over one written before it, so the later ones stay complete.
+    if let Some(first) = timeline
+        .moved
+        .iter()
+        .filter_map(|id| ranks.get(id.as_str()))
+        .max()
+    {
+        chosen.retain(|rank, _| rank >= first);
     }
 
     // A state's chain back to the one its source chain starts from.

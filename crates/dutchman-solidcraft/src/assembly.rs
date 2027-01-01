@@ -340,6 +340,7 @@ pub(crate) fn write(
         emitted_sketches: BTreeMap::new(),
         design_rows: None,
         slice_sketches: BTreeMap::new(),
+        followed_moves: BTreeSet::new(),
         definition_components: BTreeMap::new(),
         homes: BTreeMap::new(),
         written_sketches: BTreeSet::new(),
@@ -1200,14 +1201,23 @@ pub(crate) fn prepare_history(
         .filter(|feature| held.get(feature.id.as_str()) != Some(&stated(feature)))
         .map(|feature| feature.id.as_str().to_owned())
         .collect();
+    // The moves whose bodies this history builds itself, so that they bring none in.
+    let moves: BTreeSet<String> = visited
+        .ir
+        .design
+        .features
+        .iter()
+        .filter(|feature| dutchman_core::design_history::moved_body::moved(feature).is_some())
+        .map(|feature| feature.id.as_str().to_owned())
+        .collect();
     let mut with = prepare(&visited)?;
-    let rebuilt = rebuilds(&with.mapping.features, &added);
+    let rebuilt = rebuilds(&with.mapping.features, &added, &moves);
     if rebuilt && verified_whole(&with) {
         with.visited = Some(Box::new(visited));
         return Ok(with);
     }
     let mut without = prepare(part)?;
-    if rebuilt && !verified_whole(&without) && keeps_more(&with, &without) {
+    if rebuilt && !verified_whole(&without) && keeps_more(&with, &without, &moves) {
         with.visited = Some(Box::new(visited));
         return Ok(with);
     }
@@ -1215,8 +1225,14 @@ pub(crate) fn prepare_history(
         Severity::Degraded,
         HISTORY,
         "history/visiting-step-unmatched",
-        "steps of other components that change this part are left out: its history with them \
-         could not be shown to match the original bodies",
+        if moves.is_empty() {
+            "steps of other components that change this part are left out: its history with them \
+             could not be shown to match the original bodies"
+        } else {
+            "the steps that built a body before it was moved into this part are left out, with any \
+             other steps of other components that change this part: its history with them could \
+             not be shown to match the original bodies"
+        },
     );
     Ok(without)
 }
@@ -1231,21 +1247,29 @@ pub(crate) fn verified_whole(prepared: &PreparedHistory) -> bool {
             .is_ok_and(|history| history.stop.is_none())
 }
 
-/// Whether each of the `added` rows was rebuilt and, but for a sketch, compared.
-fn rebuilds(rows: &[FeatureOutcome], added: &[String]) -> bool {
+/// Whether each of the `added` rows was rebuilt and, but for a sketch, compared. With `moves`, the
+/// planes, axes and points that came with a moved body build nothing to compare either, and the
+/// moves themselves must bring no body in.
+fn rebuilds(rows: &[FeatureOutcome], added: &[String], moves: &BTreeSet<String>) -> bool {
     !added.is_empty()
         && added.iter().all(|id| {
             rows.iter()
                 .find(|row| row.source_id.as_ref() == Some(id))
                 .is_some_and(|row| {
+                    if moves.contains(id) {
+                        return row.status == FeatureStatus::NotNeeded;
+                    }
+                    let draws =
+                        row.kind == "sketch" || !moves.is_empty() && row.kind.starts_with("datum");
                     row.status == FeatureStatus::Mapped && !row.body_unchecked
-                        || row.kind == "sketch" && row.status != FeatureStatus::Blocked
+                        || draws && row.status != FeatureStatus::Blocked
                 })
         })
 }
 
-/// Whether the partial history `with` was compared and keeps every step `without` keeps.
-fn keeps_more(with: &PreparedHistory, without: &PreparedHistory) -> bool {
+/// Whether the partial history `with` was compared and keeps every step `without` keeps. One of
+/// the `moves` that brings no body in is kept: the steps before it build that body.
+fn keeps_more(with: &PreparedHistory, without: &PreparedHistory, moves: &BTreeSet<String>) -> bool {
     if !matches!(with.partial_check, Some(Check::Partial(_))) || with.mapping.result.is_err() {
         return false;
     }
@@ -1260,7 +1284,10 @@ fn keeps_more(with: &PreparedHistory, without: &PreparedHistory) -> bool {
         .all(|row| {
             with.mapping.features.iter().any(|other| {
                 other.source_id == row.source_id
-                    && (other.status == row.status || other.status == FeatureStatus::Mapped)
+                    && (other.status == row.status
+                        || other.status == FeatureStatus::Mapped
+                        || other.status == FeatureStatus::NotNeeded
+                            && row.source_id.as_ref().is_some_and(|id| moves.contains(id)))
                     && (!other.body_unchecked || row.body_unchecked)
             })
         })
@@ -1662,6 +1689,8 @@ struct Builder<'r> {
     /// The component of the first part whose slice of the source holds each sketch (by its
     /// CADIR id): where a sketch no part wrote itself belongs.
     slice_sketches: BTreeMap<String, u64>,
+    /// The moves of a body whose steps a written part holds.
+    followed_moves: BTreeSet<String>,
     /// The component written for each component definition (CADIR product definition id), the
     /// outermost one where a sub-assembly and its own bodies share a definition.
     definition_components: BTreeMap<String, u64>,
@@ -2440,6 +2469,13 @@ impl Builder<'_> {
             )?,
         };
         let part = visited.as_deref().unwrap_or(part);
+        if visited.is_some() && mapping.result.is_ok() {
+            dutchman_core::design_history::moved_body::withdraw_followed(
+                &part.ir,
+                &mut self.followed_moves,
+                self.report,
+            );
+        }
         if visited.is_some() && self.writer.sketches {
             for sketch in &part.ir.design.sketches {
                 self.slice_sketches
@@ -4269,6 +4305,41 @@ mod feature_history_accounting_tests {
             .as_deref()
             .unwrap()
             .contains("no stored state"));
+    }
+
+    #[test]
+    fn a_followed_move_counts_only_when_it_brings_no_body_in() {
+        let source = ["extrude", "datum_plane", "base_feature"]
+            .map(|kind| json!({"id": kind, "definition": {"kind": kind}, "ordinal": 0}));
+        let mut rows = Vec::new();
+        let empty = model(cadmpeg_ir::CadIr::empty());
+        retain_unassigned_rows(&empty, &source, &mut rows);
+        let ids: Vec<String> = ["extrude", "datum_plane", "base_feature"]
+            .map(str::to_owned)
+            .to_vec();
+        for (row, id) in rows.iter_mut().zip(&ids) {
+            row.kind.clone_from(id);
+            row.body_unchecked = false;
+            row.status = if id == "extrude" {
+                FeatureStatus::Mapped
+            } else {
+                FeatureStatus::NotNeeded
+            };
+        }
+        let moves = BTreeSet::from(["base_feature".to_owned()]);
+        assert!(rebuilds(&rows, &ids, &moves));
+        // Without a move, only a rebuilt step or a sketch counts.
+        assert!(!rebuilds(&rows, &ids, &BTreeSet::new()));
+        for (at, status) in [
+            (0, FeatureStatus::Frozen),
+            (1, FeatureStatus::Blocked),
+            // The move brings its body in, beside the one the steps build.
+            (2, FeatureStatus::Mapped),
+        ] {
+            let mut other = rows.clone();
+            other[at].status = status;
+            assert!(!rebuilds(&other, &ids, &moves), "{at}");
+        }
     }
 
     #[test]

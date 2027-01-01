@@ -1339,6 +1339,45 @@ impl<'a> StateIndex<'a> {
         (!removed.is_empty()).then_some(removed)
     }
 
+    /// Whether `feature` took the bodies `from` out of the model and put `to` in their place, as
+    /// a move does. `false` when it left all of `from` there, as a copy does. `None` when the
+    /// states stored around it don't show one of the two.
+    pub(crate) fn replaced(
+        &self,
+        feature: &str,
+        from: &BTreeSet<String>,
+        to: &BTreeSet<String>,
+    ) -> Option<bool> {
+        if self.rests_on_assumed(feature) {
+            return None;
+        }
+        let place = self.outputs.places.get(feature)?;
+        let bodies = |after: bool| -> Option<BTreeSet<String>> {
+            let state = self.step_state(place, after).ok()?;
+            let bodies = state.records().bodies.iter();
+            Some(bodies.map(|body| body.id.as_str().to_owned()).collect())
+        };
+        let (before, after) = (bodies(false)?, bodies(true)?);
+        // What it adds must be new, or the same body in another component.
+        if !from.is_subset(&before)
+            || !to.is_subset(&after)
+            || to
+                .iter()
+                .any(|id| before.contains(id) && !from.contains(id))
+        {
+            return None;
+        }
+        let left = from
+            .iter()
+            .filter(|id| after.contains(*id) && !to.contains(*id))
+            .count();
+        match left {
+            0 => Some(true),
+            left if left == from.len() => Some(false),
+            _ => None,
+        }
+    }
+
     /// The bodies the model holds right before `feature`, or `None` when no stored state says,
     /// or the one there is out of date or not the only one.
     /// Sketches and datums before the step store no state of their own and change no body, so the

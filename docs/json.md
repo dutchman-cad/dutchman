@@ -3662,6 +3662,16 @@ feature name, and the feature's row has the status `left_out`. The rebuilt part 
 match the original before the history is shown. A later step that uses the construction
 geometry has the status `blocked`, and its reason names the construction step.
 
+The `design-history/moved-body-without-steps` degraded note, with the feature name as
+subject, identifies a step that brings in a body moved or copied from elsewhere in the same
+design, usually from another component. The body comes over as a solid, without the steps
+that built it. For a moved body whose steps were looked for, the detail ends with the reason
+they stay out, for example "the body was moved or copied more than once". A
+body copied from another file has the code `design-history/linked-copy-severed` instead.
+When the part does build the moved body itself, the row of the move holds no body. If the
+move gave the body a new id, `source_properties.moved_from` and `source_properties.moved_to`
+hold the old and the new one.
+
 The `design-history/target-with-copies` informational note, with the feature name as
 subject, says that the design names the target body only by the step that made it, and that
 the copies a pattern or mirror made of that body are taken as part of it. The report fields
@@ -4020,7 +4030,7 @@ A loss may have a null code when only a human-readable explanation is available.
 | `history/sheet-cut-solid` | A cut reaches a bend where SolidCraft can't keep the sheet, so the part is a plain solid from that step on, with no flat pattern. |
 | `history/sheet-side-from-body` | The side of its sketch on which a flat sheet lies comes from the saved body, because the file doesn't state it. |
 | `history/visiting-step-left-out` | A step of another component changes this part and is left out of its editable history. |
-| `history/visiting-step-unmatched` | Steps of other components that change this part are left out, because the history with them couldn't be shown to match the original bodies. |
+| `history/visiting-step-unmatched` | Steps of other components that change this part, or that built a body before it was moved into this part, are left out, because the history with them couldn't be shown to match the original bodies. |
 | `onshape/history.parameter-not-projected` | A setting of an Onshape feature isn't read; the feature isn't rebuilt from it. |
 | `onshape/split.consumed-tool-retained` | An Onshape split uses up its tool, but the reader still lists the tool as a body. |
 | `history/omitted-solid` | A feature that makes a solid left out of the design (for example, one whose void can't be written as a closed shell) is left out of editable history. |

@@ -14,6 +14,7 @@ use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
 use super::strings;
+use crate::design_history::states::measures::only_occurrences;
 use crate::design_history::ScopeHistory;
 
 /// The most nested values read of one step.
@@ -94,6 +95,11 @@ pub(crate) struct StepBodies {
     /// The steps whose whole change is known.
     pub settled: BTreeSet<String>,
     pub consumed: Consumed,
+    /// Why the steps that built a body before it was moved into another component are in no part.
+    pub moved: BTreeMap<String, String>,
+    /// The part that takes the steps of a moved body, by each identity the body had, and by each
+    /// body used up in building it.
+    pub given: BTreeMap<String, String>,
 }
 
 /// The steps that can be left out, and for each other step what keeps it: the user, and whether
@@ -115,6 +121,13 @@ fn draws(feature: &Feature) -> bool {
             | Operation::Spreadsheet(_)
             | Operation::Datum(_)
     )
+}
+
+/// Whether the step changes no body, whatever it names.
+pub(super) fn changes_none(feature: &Feature) -> bool {
+    draws(feature)
+        || only_occurrences(&feature.definition.operation)
+        || crate::design_history::builds_no_body(feature)
 }
 
 /// Whether the step only places components.

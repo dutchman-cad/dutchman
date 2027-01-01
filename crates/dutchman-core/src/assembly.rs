@@ -14,6 +14,7 @@ mod freecad;
 mod history_slice;
 mod linked_copy;
 mod missing_parts;
+mod moved_bodies;
 mod part_list;
 pub(crate) mod part_losses;
 mod pattern_frame;
@@ -5780,7 +5781,38 @@ fn slice(
             }
         }
     }
+    // The steps that built a body before it was moved into another component. They go with the
+    // body, in the history beside that part's own.
+    let mut given: BTreeSet<String> = state_index
+        .into_iter()
+        .flat_map(|index| &index.moves.found)
+        .flat_map(|found| &found.steps)
+        .cloned()
+        .collect();
+    // A sketch that such a step owns has no step of its own, so the one that stands for it goes
+    // along.
+    let mut given_sketches: BTreeSet<&str> = BTreeSet::new();
+    for sketch in &model.ir.design.sketches {
+        let owner = sketch.owner.as_str();
+        if given.contains(owner) {
+            given_sketches.insert(sketch.id.as_str());
+        }
+    }
+    for sketch in &model.ir.design.sketches {
+        if given_sketches.contains(sketch.id.as_str()) {
+            given.insert(crate::design_history::synthetic(
+                sketch.owner.as_str(),
+                sketch.id.as_str(),
+            ));
+        }
+    }
+    let gives = |row: &Value| {
+        row.get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| given.contains(id))
+    };
     let owned = |row: &Value| match owner {
+        _ if gives(row) => false,
         HistoryOwner::Definition(_) => {
             let owner = product_definition(row, &root_definitions, &followers);
             owner == definition || (folded_root && owner.is_none())
@@ -5798,6 +5830,16 @@ fn slice(
             .and_then(Value::as_str)
             .and_then(|id| followers.get(id).copied())
             .or_else(|| row.get("product_definition").and_then(Value::as_str))
+            .or_else(|| {
+                row.get("id")
+                    .and_then(Value::as_str)
+                    .and_then(|id| scopes.get(id).copied())
+            })
+            .map(str::to_owned)
+    };
+    let stated_owner = |row: &Value| {
+        row.get("product_definition")
+            .and_then(Value::as_str)
             .or_else(|| {
                 row.get("id")
                     .and_then(Value::as_str)
@@ -5849,6 +5891,9 @@ fn slice(
         let lookup = slices.lookup(&model.ir)?;
         for feature in &model.ir.design.features {
             let id = feature.id.as_str();
+            if given.contains(id) {
+                continue;
+            }
             if !index.feature_bodies.get(id).is_some_and(|changed| {
                 !changed.is_empty() && changed.iter().all(|body| bodies.contains(&body.as_str()))
             }) {
@@ -5917,6 +5962,9 @@ fn slice(
         None => BTreeSet::new(),
     };
     let adopted = |row: &Value| {
+        if gives(row) {
+            return false;
+        }
         if row
             .get("id")
             .and_then(Value::as_str)
@@ -5965,7 +6013,7 @@ fn slice(
         if adopted(row) {
             return false;
         }
-        if unproven(row) {
+        if gives(row) || unproven(row) {
             return true;
         }
         if let Some(owner) = product_definition(row, &root_definitions, &followers) {
@@ -6114,6 +6162,9 @@ fn slice(
     // The datums taken over, as this part states them, the sketches taken over with their
     // dimensions, and why a datum or sketch a step needs is not in the part.
     let mut taken = Taken {
+        solids: state_index
+            .map(|index| index.moves.refused.clone())
+            .unwrap_or_default(),
         in_place: placed.keys().map(|id| (*id).to_owned()).collect(),
         bodies: bodies.iter().map(|id| (*id).to_owned()).collect(),
         ..Taken::default()
@@ -6745,6 +6796,7 @@ fn slice(
                     })
                     .map(|(id, _)| id.as_str()),
             )
+            .filter(|id| !given.contains(*id))
             .collect();
         // Whether the design's root or any component isn't where this part is, so that a plane of
         // unknown origin can be out of place.
@@ -6972,6 +7024,7 @@ fn slice(
             let owned_elsewhere = product_definition(row, &root_definitions, &followers)
                 .is_some_and(|owner| owner != *scope && !bodiless.contains(owner));
             if keep.contains_key(id)
+                || given.contains(id)
                 || owned_elsewhere
                 || matches!(
                     kind,
@@ -7016,6 +7069,8 @@ fn slice(
             carried_features.insert((*id).to_owned());
         }
     }
+    // What only the steps of a moved body drew goes with them.
+    keep.retain(|id, ()| !given_sketches.contains(id) || carried.contains_key(*id));
     // Bindings point to topology, rather than topology pointing to its bindings.
     // Keep that reverse edge and the appearance asset in each definition's slice.
     let bindings: Vec<_> = keep
@@ -7078,6 +7133,8 @@ fn slice(
                 feature_owner: &feature_owner,
                 world: &world,
                 stated: &stated,
+                stated_owner: &stated_owner,
+                datums: &taken.datums,
                 lookup: slices.lookup(&model.ir)?,
             };
             // A step refused in the part's own history may be one of these: it is looked at
@@ -7118,6 +7175,11 @@ fn slice(
                         more.keep.insert(id, ());
                     }
                 }
+                for id in more.datums.keys().chain(more.carried.keys()) {
+                    taken.left_out.remove(id);
+                }
+                taken.datums.append(&mut more.datums);
+                taken.pasted = std::mem::take(&mut more.pasted);
                 match typed_part(
                     model,
                     slices,
@@ -7254,6 +7316,10 @@ struct Taken {
     unplaced: BTreeMap<String, String>,
     /// What the report says of a step whose solved plane has no certain place, by id.
     unsure: BTreeMap<String, String>,
+    /// The moves whose bodies the part builds itself, by id.
+    pasted: BTreeMap<String, crate::design_history::moved_body::Moved>,
+    /// Why a body that was moved into the part stays the solid the source stores, by the move.
+    solids: BTreeMap<String, &'static str>,
 }
 
 /// The component's document: `keep`'s rows of `model`, in their order, with the history edits a
@@ -7303,6 +7369,12 @@ fn typed_part(
     for feature in &mut ir.design.features {
         if let Some(row) = taken.datums.get(feature.id.as_str()) {
             *feature = serde_json::from_value(row.clone()).map_err(|err| err.to_string())?;
+        }
+        let id = feature.id.as_str();
+        if let Some(moved) = taken.pasted.get(id) {
+            crate::design_history::moved_body::hold_nothing(feature, moved)?;
+        } else if let Some(why) = taken.solids.get(id) {
+            crate::design_history::moved_body::keep_solid(feature, why)?;
         }
     }
     for constraint in &source.design.sketch_constraints {
@@ -7753,6 +7825,15 @@ pub fn unclaimed_steps(ir: &crate::ModelIr, steps: &[String]) -> BTreeMap<String
     steps
         .iter()
         .map(|step| {
+            if let Some(reason) = index.as_ref().and_then(|index| index.moved.get(step)) {
+                return (
+                    step.clone(),
+                    UnclaimedStep {
+                        needed: true,
+                        reason: reason.clone(),
+                    },
+                );
+            }
             if spare.contains(step) {
                 let reason = "its body was removed later, and no other step needs it".to_owned();
                 return (
@@ -18430,6 +18511,7 @@ mod tests {
     }
 
     mod inserted_joints;
+    mod moved_bodies;
 
     #[test]
     fn a_joint_moves_its_first_part_to_where_its_frames_meet() {
