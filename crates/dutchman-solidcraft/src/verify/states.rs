@@ -1347,6 +1347,7 @@ mod tests {
             volume: 2000.0,
             area: Some(1200.0),
             centroid: Some([30.0, 5.0, 5.0]),
+            exact: true,
         };
         let stored = [first.clone(), second.clone()];
         let together = |stored: &[MeasuredBody], replayed: &[Replayed]| {
@@ -1410,6 +1411,7 @@ mod tests {
             volume: 2000.0,
             area: Some(1200.0),
             centroid: Some([30.0, 5.0, 5.0]),
+            exact: true,
         };
         let with = |change: fn(&mut MeasuredBody)| {
             let mut second = second.clone();
@@ -1460,6 +1462,7 @@ mod tests {
             volume: 2000.0,
             area: Some(1200.0),
             centroid: Some([30.0, 5.0, 5.0]),
+            exact: true,
         };
         let mut step = StoredStep {
             bodies: vec![first, second],
@@ -1644,6 +1647,7 @@ mod tests {
             volume: 2000.0,
             area: Some(1200.0),
             centroid: Some([30.0, 5.0, 5.0]),
+            exact: true,
         };
         // Far too small a change for the allowances of a volume.
         let mut cut = first.clone();
