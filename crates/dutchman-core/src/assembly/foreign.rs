@@ -400,7 +400,7 @@ impl Lookup {
 
     /// Whether the two components lie to each other now as the source doesn't store it. What holds
     /// both moves them together.
-    fn displaced(&self, tree: &Tree<'_>, [first, second]: [Option<&str>; 2]) -> bool {
+    pub fn displaced(&self, tree: &Tree<'_>, [first, second]: [Option<&str>; 2]) -> bool {
         if self.displaced.is_empty() {
             return false;
         }

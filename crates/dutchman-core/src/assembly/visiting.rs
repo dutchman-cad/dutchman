@@ -40,6 +40,8 @@ pub(super) struct Part<'a> {
     pub stated: &'a BTreeMap<&'a str, &'a cadmpeg_ir::design::feature::Feature>,
     /// What the references of the design's steps are looked up in.
     pub lookup: &'a foreign::Lookup,
+    /// Whether two components lie to each other now as the source doesn't store it.
+    pub displaced: &'a dyn Fn([Option<&str>; 2]) -> bool,
     /// How the part moved the sketches of each of its steps that a stated frame places.
     pub drawn: &'a BTreeMap<String, Placement3x4>,
 }
@@ -224,6 +226,7 @@ fn add<'s>(
         .here
         .zip(there)
         .map(|(here, there)| compose(&inverse(&here), &there));
+    let says_nothing = picked_place::says_nothing(feature);
     let mut unproven = false;
     let mut drawn_by = None;
     if !same_frame {
@@ -260,7 +263,12 @@ fn add<'s>(
             return Ok(Err("its sketch was not read"));
         };
         let resolved = entry.row;
+        let at_pick = picked.as_ref().filter(|(_, named)| named.contains(sketch));
+        // Where the components as they are now put the sketch by the stated place.
+        let now = at_pick.zip(between).map(|((at, _), by)| compose(&by, at));
         let (movement, by_frame) = if sketch_owner.as_deref() == Some(part.frame) {
+            let here = now.is_some_and(|now| super::poses::close(&now, &IDENTITY));
+            unproven |= at_pick.is_some() && !here;
             (Some(IDENTITY), false)
         } else {
             let there = sketch_owner
@@ -281,17 +289,18 @@ fn add<'s>(
             };
             // Where the sketch lay at the pick, when the step states where it lay in its own
             // component and the faces it made show where that one was.
-            let at_pick = picked.as_ref().filter(|(_, named)| named.contains(sketch));
             let drawn = at_pick.and_then(|(at, _)| {
                 let evidence = part.states.evidence.get(id)?;
                 picked_place::proven(evidence, at, between, usual.as_slice())
             });
             // Where the current positions put the sketch at the stated place, nothing is lost.
-            let same = at_pick
-                .zip(between)
+            let same = now
                 .zip(usual.as_ref())
-                .is_some_and(|(((at, _), by), now)| super::poses::close(&compose(&by, at), now));
-            unproven |= at_pick.is_some() && drawn.is_none() && !same;
+                .is_some_and(|(at, now)| super::poses::close(&at, now));
+            let lost = !same || picked_place::doubted(feature);
+            unproven |= at_pick.is_some() && drawn.is_none() && lost;
+            unproven |=
+                says_nothing && (part.displaced)([owner.as_deref(), sketch_owner.as_deref()]);
             (drawn.map(|(_, drawn)| drawn).or(usual), drawn.is_some())
         };
         let Some(movement) = movement else {

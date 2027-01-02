@@ -182,8 +182,8 @@ pub(super) struct Index<'a> {
     pub fixed_sketches: std::sync::Mutex<BTreeSet<(String, String)>>,
     /// What the report says of planes of other components whose place is not certain.
     pub unsure: std::sync::Mutex<std::collections::BTreeSet<String>>,
-    /// The steps that state where the component of their sketch was at the pick, and whose own
-    /// component could not be shown to have been where the part takes them from.
+    /// The steps that use a sketch of another component which could not be shown to be where it was
+    /// at the pick.
     pub unproven_picks: std::sync::Mutex<BTreeSet<String>>,
     /// The components whose history could not be sliced out and which came across as geometry
     /// alone, each with why. Slicing runs on several threads, so the list is shared.
@@ -275,7 +275,7 @@ impl<'a> Index<'a> {
             .map_err(Clone::clone)
     }
 
-    /// Notes that the step's stated pick position is not used.
+    /// Notes that the step's sketch isn't certain to be where it was at the pick.
     pub fn leave_pick(&self, step: &str) {
         if let Ok(mut unproven) = self.unproven_picks.lock() {
             unproven.insert(step.to_owned());

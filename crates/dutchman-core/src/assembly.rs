@@ -5766,29 +5766,6 @@ fn slice(
                         .insert((*id).to_owned(), at);
                 }
             }
-            if let Some(feature) = stated
-                .get(id)
-                .filter(|_| at_pick.is_none() && !idle(row))
-                .filter(|feature| matches!(picked_place::stated(feature), Some(Ok(_))))
-            {
-                let at = picked_place::stated(feature).and_then(Result::ok);
-                let at = feature_owner(row)
-                    .and_then(|owner| across(&owner))
-                    .zip(at)
-                    .map(|(by, at)| compose(&by, &at));
-                // Where the current positions put the sketch at the stated place, nothing is lost.
-                let same = |sketch: &str| {
-                    at.zip(across(&builder(sketch).and_then(feature_owner)?))
-                        .map(|(at, now)| poses::close(&at, &now))
-                };
-                let sketches = lookup.profile_sketches(feature)?;
-                if sketches
-                    .iter()
-                    .any(|sketch| !drawn_here(sketch) && same(sketch) != Some(true))
-                {
-                    slices.leave_pick(id);
-                }
-            }
             if let Some((by, evidence)) = placed
                 .get(id)
                 .filter(|_| !beside(row))
@@ -6417,6 +6394,53 @@ fn slice(
                 }
             }
         }
+        // The steps whose sketch isn't certain to be where it was when they took it. One that
+        // stops says why itself.
+        for id in keep.keys().filter(|id| !apart.contains_key(**id)) {
+            let (Some(entry), Some(feature)) = (rows.get(*id), stated.get(id)) else {
+                continue;
+            };
+            let row = entry.row;
+            if !(owned(row) || adopted(row)) {
+                continue;
+            }
+            let at = match picked_place::stated(feature) {
+                Some(Ok(at)) => Some(at),
+                None if picked_place::says_nothing(feature) => None,
+                _ => continue,
+            };
+            let step_in = feature_owner(row);
+            // Where the step's component is in the part: where it is now, or was by its faces.
+            let by: Vec<Placement3x4> = if in_part(row) {
+                vec![IDENTITY]
+            } else {
+                let now = step_in.as_deref().and_then(across);
+                now.into_iter().chain(placed.get(id).copied()).collect()
+            };
+            let doubted = picked_place::doubted(feature) && !proven_picks.contains_key(id);
+            for sketch in lookup.profile_sketches(feature)? {
+                let builders = binders.get(sketch.as_str());
+                let kept = builders.is_some_and(|ids| ids.iter().any(|id| keep.contains_key(id)));
+                if !kept || taken.left_out.contains_key(&sketch) {
+                    continue;
+                }
+                let held = carried.get(&sketch).copied().unwrap_or(IDENTITY);
+                let unsure = match at {
+                    Some(at) => {
+                        doubted && !drawn_here(&sketch)
+                            || !by.iter().any(|by| poses::close(&compose(by, &at), &held))
+                    }
+                    None => {
+                        let drawn_in = builder(&sketch).and_then(feature_owner);
+                        !drawn_here(&sketch)
+                            && lookup.displaced(tree(), [step_in.as_deref(), drawn_in.as_deref()])
+                    }
+                };
+                if unsure {
+                    slices.leave_pick(id);
+                }
+            }
+        }
         // A step that joins the part later is named when it does.
         if let Ok(mut unsure) = slices.unsure.lock() {
             let named = taken.unsure.iter();
@@ -6582,6 +6606,12 @@ fn slice(
                 .iter()
                 .map(|feature| (feature.id.as_str(), feature))
                 .collect();
+            let lookup = slices.lookup(&model.ir)?;
+            let tree = std::cell::OnceCell::new();
+            let displaced = |components: [Option<&str>; 2]| {
+                let tree = tree.get_or_init(|| foreign::Tree::new(occurrences));
+                lookup.displaced(tree, components)
+            };
             let part = visiting::Part {
                 bodies,
                 definition,
@@ -6595,7 +6625,8 @@ fn slice(
                 feature_owner: &feature_owner,
                 world: &world,
                 stated: &stated,
-                lookup: slices.lookup(&model.ir)?,
+                lookup,
+                displaced: &displaced,
                 drawn: &taken.drawn,
             };
             // A step refused in the part's own history may be one of these: it is looked at
@@ -12065,6 +12096,19 @@ mod tests {
         records_body: bool,
         edit: impl FnOnce(&mut Value),
     ) -> Model {
+        block_noting(first, places, cut, records_body, None, edit).0
+    }
+
+    /// [`block_stating`], and the steps whose sketch isn't certain to be where it was. `stored` is
+    /// where the source places the component `other` along x, when the design shows it elsewhere.
+    fn block_noting(
+        first: First,
+        places: &[f64],
+        cut: bool,
+        records_body: bool,
+        stored: Option<f64>,
+        edit: impl FnOnce(&mut Value),
+    ) -> (Model, BTreeSet<String>) {
         use crate::design_history::tests as design;
         let size = json!({"kind": "literal", "value": 10.0});
         let axis = design::xyz;
@@ -12190,8 +12234,21 @@ mod tests {
                 .unwrap();
             step["outputs"] = json!([body]);
         }
-        let slices = slicing::Index::value(&document).unwrap();
-        slice(
+        let occurrences = document["model"]["occurrences"].as_array().unwrap();
+        let mut elsewhere = occurrences
+            .iter()
+            .find(|row| definition_key(row) == Some(OTHER))
+            .unwrap()
+            .clone();
+        if let Some(x) = stored {
+            elsewhere["transform"][0][3] = json!(x);
+        }
+        let mut slices = slicing::Index::value(&document).unwrap();
+        if stored.is_some() {
+            let id = elsewhere["id"].as_str().unwrap();
+            slices.rows.get_mut(id).unwrap().row = &elsewhere;
+        }
+        let part = slice(
             &model,
             &slices,
             &[body.as_str()],
@@ -12199,7 +12256,9 @@ mod tests {
             "Block".to_owned(),
             true,
         )
-        .unwrap()
+        .unwrap();
+        let noted = slices.unproven_picks.lock().unwrap().clone();
+        (part, noted)
     }
 
     /// The slice of Block, whose steps take a square from the component `other`, placed at x = 30.
@@ -12212,8 +12271,19 @@ mod tests {
         cut: bool,
         edit: impl FnOnce(&mut Value),
     ) -> Model {
+        shared_square_noting(corner, places, cut, None, edit).0
+    }
+
+    /// [`shared_square_part`], with what [`block_noting`] gives.
+    fn shared_square_noting(
+        corner: f64,
+        places: &[f64],
+        cut: bool,
+        stored: Option<f64>,
+        edit: impl FnOnce(&mut Value),
+    ) -> (Model, BTreeSet<String>) {
         use crate::design_history::tests as design;
-        block_stating(First::Extrude(corner), places, cut, false, |wire| {
+        block_noting(First::Extrude(corner), places, cut, false, stored, |wire| {
             for feature in wire["design"]["features"].as_array_mut().unwrap() {
                 let owner = if feature["id"] == design::feature_id(4) {
                     OTHER
@@ -12638,6 +12708,127 @@ mod tests {
         });
         assert!(takes(&part, 1));
         assert_corner(&part, [0.0; 3]);
+    }
+
+    /// The identities of features `steps`.
+    fn steps(steps: &[u32]) -> BTreeSet<String> {
+        let id = |n: &u32| crate::design_history::tests::feature_id(*n);
+        steps.iter().map(id).collect()
+    }
+
+    #[test]
+    fn a_sketch_that_goes_elsewhere_than_the_stated_place_is_noted() {
+        // The stated place is the one the components have now, -3 in Block. The faces don't show
+        // the square there, but where its own coordinates put it, and there it goes.
+        let root_step = |x: f64, corner: f64| {
+            let place = First::Extrude(corner);
+            block_noting(place, &[33.0], false, false, None, |wire| {
+                owner(wire, 4, Some(OTHER));
+                pick_from_root(wire, 1, [x, 0.0, 0.0], 1);
+            })
+        };
+        let (part, noted) = root_step(30.0, 0.0);
+        assert!(takes(&part, 1));
+        assert_corner(&part, [0.0; 3]);
+        assert_eq!(noted, steps(&[1]));
+        // Proven by its faces: drawn at -3 in a component that stood at 36.
+        let (part, noted) = root_step(36.0, -3.0);
+        assert!(takes(&part, 1));
+        assert_corner(&part, [0.0; 3]);
+        assert_eq!(noted, steps(&[]));
+    }
+
+    #[test]
+    fn a_sketch_without_a_stated_place_is_noted_when_its_component_is_shown_elsewhere() {
+        // Both components are stored at 38, and the design shows the one of the square at 30.
+        for (stored, noted) in [(Some(38.0), steps(&[1])), (None, steps(&[]))] {
+            let (part, found) = shared_square_noting(0.0, &[38.0], false, stored, |_| {});
+            assert!(takes(&part, 1));
+            assert_corner(&part, [-8.0, 0.0, 0.0]);
+            assert_eq!(found, noted);
+            // A stated place doesn't depend on where the component is shown.
+            let (part, found) = shared_square_noting(0.0, &[38.0], false, stored, |wire| {
+                pick_at(wire, 1, [3.0, 4.0, 5.0], false);
+            });
+            assert_corner(&part, [3.0, 4.0, 5.0]);
+            assert_eq!(found, steps(&[]));
+        }
+    }
+
+    #[test]
+    fn a_stated_place_in_a_component_the_reader_doubts_is_used_and_noted() {
+        use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
+        let at = [3.0, 4.0, 5.0];
+        for (operand, noted) in [
+            (
+                "the component that holds the profile selection",
+                steps(&[1]),
+            ),
+            ("the component that holds the start face", steps(&[])),
+        ] {
+            let (part, found) = shared_square_noting(0.0, &[38.0], false, None, |wire| {
+                pick_at(wire, 1, at, false);
+                // A design from an archive names no component.
+                let pick = &mut operation(wire, 1)["value"]["profile"]["picks"]["value"][0];
+                pick.as_object_mut().unwrap().remove("context");
+                let loss = LossNote::new(
+                    NamespacedLossKind::new_owned(
+                        "f3d".to_owned(),
+                        "feature.design-operand-omitted".to_owned(),
+                        LossTaxonomy::GeometryNotTransferred,
+                    )
+                    .unwrap(),
+                    format!(
+                        "feature {}: the design operation does not state {operand}.",
+                        crate::design_history::tests::feature_id(1)
+                    ),
+                );
+                let mut ir = crate::ir_wire::from_value(wire.clone()).unwrap();
+                standing_pick::record(&mut ir, &[loss]);
+                *wire = crate::ir_wire::to_value(&ir).unwrap();
+            });
+            assert!(takes(&part, 1));
+            assert_corner(&part, at);
+            assert_eq!(found, noted);
+            let kept = serde_json::to_string(&part.ir.design.features).unwrap();
+            assert!(!kept.contains("profile_place_doubt"));
+        }
+    }
+
+    #[test]
+    fn a_suppressed_step_that_took_the_sketch_elsewhere_is_noted() {
+        use crate::design_history::tests as design;
+        let near = [3.0, 0.0, 0.0];
+        for (at, noted) in [([20.0, 0.0, 0.0], steps(&[2])), (near, steps(&[]))] {
+            let (part, found) = shared_square_noting(0.0, &[38.0], true, None, |wire| {
+                operation(wire, 2)["value"]["profile"] = design::whole_sketch(3);
+                pick_at(wire, 1, near, false);
+                pick_at(wire, 2, at, false);
+                let id = design::feature_id(2);
+                let features = wire["design"]["features"].as_array_mut().unwrap();
+                let step = features.iter_mut().find(|row| row["id"] == id).unwrap();
+                step["suppressed"] = json!({"kind": "literal", "value": true});
+                wire["design"]["evaluations"] = json!([]);
+            });
+            assert!(takes(&part, 1) && takes(&part, 2));
+            assert_corner(&part, near);
+            assert_eq!(found, noted);
+        }
+    }
+
+    #[test]
+    fn a_root_step_that_saw_the_parts_sketch_elsewhere_is_noted() {
+        // Block stands at 8, where the root's step saw its sketch, or saw it at 5.
+        for (at, noted) in [(8.0, steps(&[])), (5.0, steps(&[1]))] {
+            let place = First::Extrude(0.0);
+            let (part, found) = block_noting(place, &[8.0], false, false, None, |wire| {
+                owner(wire, 4, Some(BLOCK));
+                pick_from_root(wire, 1, [at, 0.0, 0.0], 0);
+            });
+            assert!(takes(&part, 1));
+            assert_corner(&part, [0.0; 3]);
+            assert_eq!(found, noted);
+        }
     }
 
     /// Places Block as [`TURNED`] does.

@@ -11,10 +11,12 @@
 //! before another pose can take their place. It says how the two components lay to one another,
 //! not where either was in the design.
 //!
-//! When the reader couldn't settle the component, a loss says so. Then nothing is stated here and
-//! the step stops, as it does where the named occurrences have no usable place.
+//! When the reader couldn't settle the component, a loss says so, and nothing is stated here. A
+//! step that names a component all the same then stops, as it does where the named occurrences
+//! have no usable place. One that names none takes its sketch from where the components are now.
+//! A place the step states itself is used, with the doubt noted ([`picked_place::doubt`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::design::feature::{Feature, FeatureDefinition, FeatureOperation};
 use cadmpeg_ir::report::loss::LossNote;
@@ -22,34 +24,33 @@ use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
 use super::foreign_face::now;
-use super::picked_place::{takes_sketches, OPTION, TOOLS, TOOL_OPTION};
+use super::picked_place::{self, contexts, selections, takes_sketches, OPTION, TOOL_OPTION};
 use crate::placement::{column, Placement3x4};
 
 const CODE: &str = "f3d/feature.design-operand-omitted";
-/// What the reader calls the component of a profile, or of a revolve's profile and axis or the
-/// curves of a split, that it couldn't settle. Starts and ends have names of their own.
-const HOLDERS: [&str; 2] = [
-    "the component that holds the profile selection",
-    "the component that holds a selection of the feature",
-];
+/// What the reader calls the component of an extrude's profile that it couldn't settle.
+const PROFILE_HOLDER: &str = "the component that holds the profile selection";
+/// The same for a revolve's profile and axis, and for the curves of a split. For an extrude this is
+/// about another operand.
+const HOLDER: &str = "the component that holds a selection of the feature";
 
-/// The text of a loss up to its operands, which ends with the feature, when the component that
-/// holds a selection is among them.
-fn about(message: &str) -> Option<&str> {
+/// The step a loss is about, and the components it leaves open.
+fn about(message: &str) -> Option<(&str, impl Iterator<Item = &str>)> {
     let (about, operands) = message.split_once(": the design operation does not state ")?;
-    operands
-        .trim_end_matches('.')
-        .split(", ")
-        .any(|operand| HOLDERS.contains(&operand))
-        .then_some(about)
+    let (_, step) = about.rsplit_once("feature ")?;
+    let operands = operands.trim_end_matches('.').split(", ");
+    let held = operands.filter(|operand| [PROFILE_HOLDER, HOLDER].contains(operand));
+    Some((step, held))
 }
 
-/// States the place of each profile that lies where its component is today.
+/// States the place of each profile that lies where its component is today, and marks the stated
+/// places that `losses` leave in doubt.
 pub(crate) fn record(ir: &mut CadIr, losses: &[LossNote]) {
-    let doubted: Vec<&str> = losses
+    let doubted: BTreeSet<(&str, &str)> = losses
         .iter()
         .filter(|note| note.code.to_string() == CODE)
         .filter_map(|note| about(&note.message))
+        .flat_map(|(step, held)| held.map(move |holder| (step, holder)))
         .collect();
     let occurrences: BTreeMap<&str, _> = ir
         .model
@@ -59,21 +60,18 @@ pub(crate) fn record(ir: &mut CadIr, losses: &[LossNote]) {
         .collect();
     let occurrence = |id: &str| serde_json::to_value(occurrences.get(id)?).ok();
     for feature in &mut ir.design.features {
-        let doubted = doubted.iter().any(|about| {
-            about
-                .strip_suffix(feature.id.as_str())
-                .is_some_and(|before| before.ends_with("feature "))
-        });
-        let takes = matches!(
-            feature.definition.operation,
-            FeatureOperation::Extrude(_)
-                | FeatureOperation::Revolve(_)
-                | FeatureOperation::Split(_)
-        );
-        if takes && !doubted {
-            if let Some(stated) = with_place(feature, &occurrence) {
-                feature.definition = stated;
-            }
+        let holder = match feature.definition.operation {
+            FeatureOperation::Extrude(_) => PROFILE_HOLDER,
+            FeatureOperation::Revolve(_) | FeatureOperation::Split(_) => HOLDER,
+            _ => continue,
+        };
+        let stated = if doubted.contains(&(feature.id.as_str(), holder)) {
+            picked_place::doubt(feature)
+        } else {
+            with_place(feature, &occurrence)
+        };
+        if let Some(stated) = stated {
+            feature.definition = stated;
         }
     }
 }
@@ -86,16 +84,11 @@ fn with_place(
 ) -> Option<FeatureDefinition> {
     let mut definition = serde_json::to_value(&feature.definition).ok()?;
     let operation = definition.pointer_mut("/operation/value")?;
-    let (option, selections) = match &feature.definition.operation {
-        FeatureOperation::Split(_) => (TOOL_OPTION, vec![operation.pointer(TOOLS)?]),
-        _ => {
-            let inputs = operation.pointer("/axis/inputs").and_then(Value::as_array);
-            let axis = inputs.into_iter().flatten();
-            let mut selections = vec![operation.get("profile")?];
-            selections.extend(axis.filter_map(|input| input.pointer("/reference/value")));
-            (OPTION, selections)
-        }
+    let option = match &feature.definition.operation {
+        FeatureOperation::Split(_) => TOOL_OPTION,
+        _ => OPTION,
     };
+    let selections = selections(operation);
     if operation
         .get("native_options")
         .is_some_and(|options| options.get(option).is_some())
@@ -106,13 +99,9 @@ fn with_place(
         return None;
     }
     // One place holds for all of them.
-    let mut contexts = selections
-        .iter()
-        .filter_map(|selection| selection.pointer("/picks/value")?.as_array())
-        .flatten()
-        .map(|pick| pick.get("context").filter(|context| !context.is_null()));
-    let context = contexts.next()??;
-    if !contexts.all(|other| other == Some(context)) {
+    let contexts = contexts(&selections);
+    let context = (*contexts.first()?)?;
+    if contexts.iter().any(|other| *other != Some(context)) {
         return None;
     }
     let frame = frame(&now(context, occurrence).ok()?);
@@ -246,16 +235,11 @@ mod tests {
         // Another operand that stays unstated says nothing of the profile's component.
         let other = omitted("the component that holds the start face, a taper");
         assert!(placed(&options(step(apart()), &[other]), OPTION));
-        for operands in [
-            "the component that holds the profile selection",
-            "a taper, the component that holds a selection of the feature",
-        ] {
-            let doubt = omitted(operands);
-            assert!(
-                !placed(&options(step(apart()), &[doubt]), OPTION),
-                "{operands}"
-            );
-        }
+        // Nor does one of an extrude's other selections.
+        let other = omitted("the component that holds a selection of the feature");
+        assert!(placed(&options(step(apart()), &[other]), OPTION));
+        let doubt = omitted("a taper, the component that holds the profile selection");
+        assert!(!placed(&options(step(apart()), &[doubt]), OPTION));
         // A region that only its native name tells lies in a sketch too.
         let mut native = step(apart());
         native["value"]["profile"]["picks"]["value"][0]["target"] = json!({"kind": "native",
