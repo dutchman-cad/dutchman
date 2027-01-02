@@ -249,6 +249,15 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             fields.insert("targets".into(), json!(targets));
         }
     }
+    // The regions were read from the stored bodies next to the sketch plane, not named by the
+    // source, so the result still has to be compared.
+    if construction
+        .get("profile_from_bodies")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        ctx.profile_unverified = true;
+    }
     Ok(out)
 }
 

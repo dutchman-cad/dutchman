@@ -1896,7 +1896,7 @@ pub(super) const REVOLVE_KEYS: &[&str] = &[
 /// Face profiles retain their input membership proof; sketch profiles retain their carrier.
 // Preserve an explicitly native profile as a refusal operand, rather than losing
 // the entire extrude and the stored-body fallback diagnostics with it.
-fn native_profile(selection: &Value) -> Option<Value> {
+pub(super) fn native_profile(selection: &Value) -> Option<Value> {
     if selection.pointer("/at/kind")?.as_str()? != "input" || selection.get("native").is_some() {
         return None;
     }
@@ -2414,7 +2414,7 @@ fn extrude_draft(
 
 /// Fusion's draft angles, kept as options where the reader has not settled which way they lean:
 /// on a cut, and on an extrude that starts away from its sketch plane.
-const UNSETTLED_DRAFTS: [&str; 2] = ["f3d:TaperAngle", "f3d:Side2TaperAngle"];
+pub(super) const UNSETTLED_DRAFTS: [&str; 2] = ["f3d:TaperAngle", "f3d:Side2TaperAngle"];
 
 /// The draft those options describe, read as on an extrude from its sketch plane: a positive
 /// angle grows the section along the travel. It is only a reading, so the row it goes into must
@@ -2983,7 +2983,7 @@ pub(super) fn revolve(
         operation.get("profile"),
         operation.get("output").unwrap_or(&Value::Null),
     )?;
-    let operation = &with_sole_region(operation, sketches, None)?;
+    let operation = &with_sole_region(operation, sketches, plan.stored_regions.get(feature))?;
     let (selected, mut dependencies) = match operation.get("profile") {
         Some(profile)
             if profile.pointer("/picks/kind").and_then(Value::as_str) != Some("unread") =>
@@ -3011,6 +3011,11 @@ pub(super) fn revolve(
     }
     // A revolve names its profile without the planar wrapper an extrude puts around it.
     construction.insert("profile".to_owned(), selected);
+    // The proof compares the bodies next to the sketch plane only, so the mapper has to ask for
+    // a check of the whole result.
+    if plan.stored_regions.get(feature).is_some_and(Result::is_ok) {
+        construction.insert("profile_from_bodies".to_owned(), json!(true));
+    }
     if let Some(axis) = operation.get("axis") {
         // The design states a construction; only what it resolved to is read.
         let resolved = axis.get("resolved");
@@ -3297,16 +3302,8 @@ fn unsettled_parts(
     let Some((named, parts)) = super::stored_profile::unnamed_parts(selection)? else {
         return Ok(None);
     };
-    // A pick the source records nothing of, by name or by point, is left as it is.
-    let recorded = parts.iter().all(|pick| {
-        ["native", "witness"]
-            .iter()
-            .any(|key| pick.get(*key).is_some_and(|value| !value.is_null()))
-    });
-    // A measurement tells apart the choices of one or two picks and no more.
     if stored.is_some()
-        || !recorded
-        || parts.len() > 2
+        || !super::stored_profile::measurable(&parts)
         || sketches.has_one_region(named)
         || super::stored_profile::settled(named, &parts, sketches)
     {

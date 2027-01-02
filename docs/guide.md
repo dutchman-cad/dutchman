@@ -420,7 +420,8 @@ source. When the design's only geometry-building feature is a blind one-sided ex
 end face survives in the stored model, the area of the region the extrude sweeps must match
 that face's area (within 1 mm² or 3%, which absorbs arcs measured as fine polygons); a mismatch blocks the extrude, and the history stops
 there. An extrude whose region cannot be checked this way stays kept and is marked
-`profile_unverified` in the JSON report (see [json.md](json.md)).
+`profile_unverified` in the JSON report (see [json.md](json.md)). So is a revolve whose region was
+found from the bodies the source stores around it.
 
 For an inferred straight-sided region, a unique match of its complete boundary to its own
 outward end cap can confirm the selection without a SolidCraft replay. This requires a sole

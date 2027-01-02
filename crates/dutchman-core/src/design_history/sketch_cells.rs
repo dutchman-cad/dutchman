@@ -262,6 +262,13 @@ impl Cells {
         })
     }
 
+    /// How many curves the sketch has, and pieces of them that bound the regions, each counted
+    /// once for every region: what telling where one point lies can take.
+    pub(in crate::design_history) fn pieces(&self) -> usize {
+        let bounding: usize = self.cells.iter().map(|cell| cell.pieces().count()).sum();
+        self.curves.len().saturating_add(bounding)
+    }
+
     /// Whether `p` lies on a curve of the sketch.
     pub(in crate::design_history) fn on_a_curve(&self, p: P, tolerance: f64) -> bool {
         self.curves
@@ -401,6 +408,24 @@ fn trace(spans: &[Span], points: &[P]) -> Result<Vec<Cell>, String> {
     Ok(outlines.into_iter().map(|(_, _, cell)| cell).collect())
 }
 
+/// The point of a boundary piece at `t`, and the unit direction there to its region's side.
+fn piece_side(piece: &Piece<'static>, t: f64) -> Option<(P, P)> {
+    let (a, b) = piece.curve.bounds();
+    let along = sub(
+        piece.curve.at(t + (b - a) * 1e-3),
+        piece.curve.at(t - (b - a) * 1e-3),
+    );
+    let norm = along.0.hypot(along.1);
+    if norm.is_nan() || norm <= 0. {
+        return None;
+    }
+    let turn = if piece.back { -1. } else { 1. };
+    Some((
+        piece.curve.at(t),
+        (-along.1 / norm * turn, along.0 / norm * turn),
+    ))
+}
+
 impl Cell {
     fn pieces(&self) -> impl Iterator<Item = &Piece<'static>> {
         self.outer.iter().chain(self.holes.iter().flatten())
@@ -427,6 +452,20 @@ impl Cell {
                 [0.1, 0.5, 0.9].map(|part| piece.curve.at(a + (b - a) * part))
             })
             .collect()
+    }
+
+    /// Points `by` outside the region, three along each piece of its boundary.
+    pub(in crate::design_history) fn beyond(&self, by: f64) -> Vec<P> {
+        let mut out = Vec::new();
+        for piece in self.pieces() {
+            let (a, b) = piece.curve.bounds();
+            for part in [0.21, 0.5, 0.83] {
+                if let Some((p, left)) = piece_side(piece, a + (b - a) * part) {
+                    out.push((p.0 - left.0 * by, p.1 - left.1 * by));
+                }
+            }
+        }
+        out
     }
 
     /// The region as a profile states it: directed pieces of its boundary curves.
@@ -464,18 +503,9 @@ impl Cell {
         for piece in self.pieces().take(64) {
             let (a, b) = piece.curve.bounds();
             for part in [0.5, 0.21, 0.83] {
-                let t = a + (b - a) * part;
-                let along = sub(
-                    piece.curve.at(t + (b - a) * 1e-3),
-                    piece.curve.at(t - (b - a) * 1e-3),
-                );
-                let norm = along.0.hypot(along.1);
-                if norm <= 0. {
+                let Some((p, left)) = piece_side(piece, a + (b - a) * part) else {
                     continue;
-                }
-                let turn = if piece.back { -1. } else { 1. };
-                let left = (-along.1 / norm * turn, along.0 / norm * turn);
-                let p = piece.curve.at(t);
+                };
                 for step in [0.1, 0.03, 0.01, 0.003, 0.001] {
                     let by = step * size;
                     tried.push((p.0 + left.0 * by, p.1 + left.1 * by));

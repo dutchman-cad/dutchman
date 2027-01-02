@@ -1970,6 +1970,35 @@ impl<'a> StateIndex<'a> {
             })
     }
 
+    /// Whether the file itself says which states stand around `feature`, and none of their bodies
+    /// is only assumed. A choice that the states alone make needs this: with a state that the
+    /// reader inferred, the change can be another step's.
+    pub(super) fn proves_change(&self, feature: &str) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        if self.rests_on_assumed(feature) || self.rests_on_unproven(feature, place) {
+            return false;
+        }
+        let rank = |position: &Position| self.outputs.positions.get(position).copied();
+        let input = place
+            .input_after
+            .as_ref()
+            .map(|step| Position::After(Member::Feature(step.clone())));
+        let beside: Vec<usize> = [Some(&place.before), Some(&place.after), input.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter_map(rank)
+            .collect();
+        !self.doubts.filled_steps().any(|step| {
+            self.outputs
+                .places
+                .get(step)
+                .and_then(|other| rank(&other.after))
+                .is_some_and(|at| beside.contains(&at))
+        })
+    }
+
     /// What a step did to the bodies of its input, read from the stored states on each side.
     pub(super) fn touched_bodies(&self, feature: &str) -> Result<Touched, String> {
         let [old, new] = self.bodies_around(feature)?;

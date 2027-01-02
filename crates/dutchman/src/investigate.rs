@@ -651,11 +651,27 @@ fn summary(
         .is_some_and(|reason| reason.contains("profile region doesn't match"));
     if !unverified.is_empty() || mismatch {
         md.fixed("\n## Replays that may be wrong\n\n");
+        // The steps whose regions were found from the bodies stored around them.
+        let from_bodies: BTreeSet<&str> = report
+            .get("losses")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|loss| text(loss, "/code") == Some("design-history/profile-region-from-body"))
+            .filter_map(|loss| text(loss, "/subject"))
+            .collect();
         for feature in unverified {
             md.fixed("- ");
             md.design(scrub, text(feature, "/kind").unwrap_or("feature"));
             position(&mut md, feature);
-            md.fixed(": its profile is the whole of a sketch with several profiles, and the check did not confirm which one it takes\n");
+            // Only such a revolve is marked at all.
+            let found = text(feature, "/kind") == Some("revolve")
+                || text(feature, "/name").is_some_and(|name| from_bodies.contains(name));
+            md.fixed(if found {
+                ": its sketch region was found from the bodies stored around it, and the check did not confirm it\n"
+            } else {
+                ": its profile is the whole of a sketch with several profiles, and the check did not confirm which one it takes\n"
+            });
         }
         if mismatch {
             md.fixed("- A kept feature's profile region does not match the source's\n");
