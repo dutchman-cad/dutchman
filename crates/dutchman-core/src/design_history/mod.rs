@@ -283,6 +283,8 @@ pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
 pub const CODE_UNPLACED_PLANE: &str = "design-history/unplaced-plane-left-out";
 /// The loss code of a step left out because it makes construction geometry only.
 pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
+/// A pattern direction of one instance is left out, and its count is an expression.
+pub const CODE_ONE_INSTANCE: &str = "design-history/one-instance-direction";
 
 /// A sweep or loft whose source states no body form was written as a solid.
 pub const CODE_BODY_FORM: &str = "design-history/body-form-unstated";
@@ -2160,6 +2162,7 @@ impl<'a> Plan<'a> {
         // names survive beside the resolved values.
         let evaluated = binder.evaluated();
         let bound = binder.take();
+        let notes = binder.take_notes();
         if built.as_ref().is_ok_and(|(row, _)| {
             row.pointer("/value/removed_faces/kind")
                 .and_then(Value::as_str)
@@ -2208,6 +2211,9 @@ impl<'a> Plan<'a> {
                 }
             }
             header.bound = bound;
+            for note in notes {
+                report.push_coded(Severity::Info, &header.name, CODE_ONE_INSTANCE, note);
+            }
             if let Some(Ok((_, note))) = self.base_copies.get(id) {
                 report.push(Severity::Info, &header.name, note.clone());
             }
