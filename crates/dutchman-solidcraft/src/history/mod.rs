@@ -201,7 +201,7 @@ pub(crate) struct History {
     pub(crate) not_needed: usize,
     /// Of those, the ones kept that re-apply to a base body already holding their result.
     pub(crate) reapplied: usize,
-    /// Active source features.
+    /// Counted source steps, including intentional omissions that change no shape.
     pub(crate) total: usize,
     /// Features whose input edges or faces wait for SolidCraft's replay before them
     /// ([`prove_blends`]); until then each has no body.
@@ -1414,7 +1414,7 @@ impl History {
             .saturating_sub(self.reapplied)
     }
 
-    /// Source features that need one: all active ones but those that need no feature.
+    /// Counted source steps other than those that need no feature.
     pub(crate) fn needing(&self) -> usize {
         self.total.saturating_sub(self.not_needed)
     }
@@ -3545,26 +3545,7 @@ fn discard_reference_sketches(mapping: &mut Mapping) {
             .feature
             .saturating_sub(removed.partition_point(|&index| index < blend.feature));
     }
-    history.mapped = mapping
-        .features
-        .iter()
-        .filter(|f| matches!(f.status, FeatureStatus::Mapped | FeatureStatus::NotNeeded))
-        .count();
-    history.not_needed = mapping
-        .features
-        .iter()
-        .filter(|f| f.status == FeatureStatus::NotNeeded)
-        .count();
-    history.reapplied = mapping
-        .features
-        .iter()
-        .filter(|f| f.status == FeatureStatus::Mapped && f.reapplied)
-        .count();
-    history.total = mapping
-        .features
-        .iter()
-        .filter(|f| f.status != FeatureStatus::LeftOut)
-        .count();
+    recount(history, &mapping.features);
 }
 
 /// The reason cadmpeg gave when the design's timeline was in the file but its feature history
@@ -4055,7 +4036,7 @@ fn map_into(
             );
             out.push(outcome(
                 FeatureStatus::LeftOut,
-                Some("changes no geometry in the source".to_owned()),
+                Some(crate::history_counts::UNCHANGED_REASON.to_owned()),
             ));
             continue;
         }
@@ -4739,7 +4720,6 @@ fn map_into(
                 ctx.measured = None;
                 ctx.extra.clear();
                 history.features.truncate(before);
-                history.total = history.total.saturating_sub(1);
                 ctx.blends.truncate(blends);
                 ctx.terminal_faces.truncate(terminal_faces);
                 body_groups::restore(&body_groups, formed, &mut ctx);
@@ -4770,7 +4750,13 @@ fn map_into(
                 ctx.blends.truncate(blends);
                 ctx.terminal_faces.truncate(terminal_faces);
                 body_groups::restore(&body_groups, formed, &mut ctx);
-                out.push(outcome(FeatureStatus::LeftOut, Some(reason)));
+                out.push(outcome(
+                    FeatureStatus::LeftOut,
+                    Some(format!(
+                        "{}{reason}",
+                        crate::history_counts::SPLIT_FACE_REASON
+                    )),
+                ));
             }
             // Stored geometry with no face adds no shape. It is left out, and only a later
             // step that uses it stops.
@@ -4940,10 +4926,7 @@ fn map_into(
         }
     }
     history.growth = growth;
-    history.reapplied = out
-        .iter()
-        .filter(|f| f.status == FeatureStatus::Mapped && f.reapplied)
-        .count();
+    recount(&mut history, out);
     // Some decoders supply sketches without timeline rows. Their resolved frames are
     // independent of replayed topology; unresolved attachments are refused by sketch::map.
     for sketch in ctx.arena("sketches") {
@@ -6898,23 +6881,11 @@ fn mark_corners(mapping: &mut Mapping, confirmed: &Confirmed, kind: &str, why: &
 
 /// Counts again what `history` holds, after steps were left out of it.
 fn recount(history: &mut History, features: &[FeatureOutcome]) {
-    history.mapped = features
-        .iter()
-        .filter(|feature| {
-            matches!(
-                feature.status,
-                FeatureStatus::Mapped | FeatureStatus::NotNeeded
-            )
-        })
-        .count();
-    history.not_needed = features
-        .iter()
-        .filter(|feature| feature.status == FeatureStatus::NotNeeded)
-        .count();
-    history.reapplied = features
-        .iter()
-        .filter(|feature| feature.status == FeatureStatus::Mapped && feature.reapplied)
-        .count();
+    let counts = crate::history_counts::HistoryCounts::of(features);
+    history.mapped = counts.mapped;
+    history.total = counts.total;
+    history.not_needed = counts.total.saturating_sub(counts.needing);
+    history.reapplied = counts.reapplied;
 }
 
 /// Leaves the source rows `dropped` out of a history that [`shorten`] cut after them. Their

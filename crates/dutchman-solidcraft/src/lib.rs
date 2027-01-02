@@ -44,6 +44,7 @@ pub use import_store::ConversionImports;
 #[cfg(test)]
 mod historical_profiles;
 mod history;
+pub mod history_counts;
 #[cfg(not(target_family = "wasm"))]
 mod import_store;
 mod kept_steps;

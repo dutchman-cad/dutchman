@@ -83,7 +83,8 @@ pub(crate) fn classify(report: &Value) -> Kind {
                 .pointer("/history/reapplied")
                 .and_then(Value::as_u64)
                 .unwrap_or_default();
-            rebuilt.saturating_add(reapplied) < total
+            rebuilt.saturating_add(reapplied)
+                < total.saturating_sub(dutchman::present::counted_left_out(report))
         });
     let verification = report
         .pointer("/verification/status")
@@ -115,6 +116,17 @@ pub(crate) fn classify(report: &Value) -> Kind {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    #[allow(clippy::indexing_slicing)]
+    fn intentional_omissions_alone_do_not_make_history_a_problem() {
+        let mut report = json!({"ok": true, "mode": "history",
+            "verification": {"status": "verified"},
+            "history": {"rebuilt": 3, "needing": 5, "counted_left_out": 2}});
+        assert_eq!(classify(&report), Kind::Perfect);
+        report["history"]["needing"] = json!(6);
+        assert_eq!(classify(&report), Kind::Problem);
+    }
 
     #[test]
     fn actions_match_each_sections_file_count_in_both_languages() {

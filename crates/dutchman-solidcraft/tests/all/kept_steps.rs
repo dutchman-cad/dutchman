@@ -369,6 +369,7 @@ fn unread_cut(after: impl FnOnce(&mut Value), edit: impl FnOnce(&mut Value)) -> 
 
 #[test]
 fn a_refused_cut_between_two_equal_stored_states_is_left_out_and_later_steps_stay() {
+    let _integration_test = crate::parallel_test();
     let rows = |model: &Model| {
         let mut report = Report::default();
         SolidCraftWriter::new()
@@ -382,6 +383,18 @@ fn a_refused_cut_between_two_equal_stored_states_is_left_out_and_later_steps_sta
                     .as_deref()
                     .is_some_and(|code| code.ends_with("history/unchanged-step-left-out"))
         });
+        let outcome = report.outcome().unwrap();
+        if told {
+            let counts = dutchman_solidcraft::history_counts::HistoryCounts::of(&outcome.features);
+            assert_eq!(counts.counted_left_out, 1);
+            // All source steps remain in the denominator, including this cut.
+            assert_eq!(counts.total, outcome.features.len());
+            let summary = format!("{} of {} features rebuilt", counts.rebuilt, counts.needing);
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.subject == "history" && loss.detail.contains(&summary)));
+        }
         let steps: Vec<_> = report
             .outcome()
             .unwrap()

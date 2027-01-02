@@ -956,33 +956,16 @@ fn plan_parts(
 
 /// What became of `part`'s history, from its features and its check.
 fn part_history(part: &Model, features: &[FeatureOutcome], check: Check) -> PartHistory {
-    let counted = features
-        .iter()
-        .filter(|f| f.status != FeatureStatus::LeftOut);
+    let counts = crate::history_counts::HistoryCounts::of(features);
     PartHistory {
         name: part.name.clone(),
         check,
-        mapped: counted
-            .clone()
-            .filter(|f| matches!(f.status, FeatureStatus::Mapped | FeatureStatus::NotNeeded))
-            .count(),
-        rebuilt: counted
-            .clone()
-            .filter(|f| f.status == FeatureStatus::Mapped && !f.reapplied)
-            .count(),
-        reapplied: counted
-            .clone()
-            .filter(|f| f.status == FeatureStatus::Mapped && f.reapplied)
-            .count(),
-        unchecked: counted
-            .clone()
-            .filter(|f| f.status == FeatureStatus::Mapped && f.body_unchecked && !f.reapplied)
-            .count(),
-        needing: counted
-            .clone()
-            .filter(|f| f.status != FeatureStatus::NotNeeded)
-            .count(),
-        total: counted.count(),
+        mapped: counts.mapped,
+        total: counts.total,
+        rebuilt: counts.rebuilt,
+        needing: counts.needing,
+        reapplied: counts.reapplied,
+        unchecked: counts.unchecked,
     }
 }
 

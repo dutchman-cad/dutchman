@@ -3301,6 +3301,12 @@ fn types(document: &Value) -> Vec<(String, bool)> {
 
 fn transition_geometry_history(property: Option<&str>) -> Model {
     let mut model = cube_with_history(10.0, first_profile(), None);
+    let wire = transition_geometry_wire(&model, property);
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+fn transition_geometry_wire(model: &Model, property: Option<&str>) -> Value {
     let mut wire = unshared_value(&model.ir).unwrap();
     let features = wire["model"]["features"].as_array_mut().unwrap();
     let mut cut = features[1].clone();
@@ -3321,8 +3327,7 @@ fn transition_geometry_history(property: Option<&str>) -> Model {
     later["definition"]["value"]["value"]["op"] = json!("cut");
     later["definition"]["value"]["value"]["extent"]["side"]["termination"]["length"] = json!(1.0);
     features.extend([cut, later]);
-    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    wire
 }
 
 #[test]
@@ -3357,7 +3362,118 @@ fn transition_geometry_unchanged_leaves_out_an_unmappable_cut_and_continues() {
             .count(),
         2
     );
-    assert!(history_line(&report).starts_with("3 of 3 features rebuilt"));
+    assert!(history_line(&report).starts_with("3 of 4 features rebuilt"));
+}
+
+/// Synthetic source rows with an unchanged cut, an unsupported Split Face, or both.
+fn history_with_intentional_omissions(unchanged: bool, split: bool) -> Model {
+    if !split {
+        return transition_geometry_history(unchanged.then_some("unchanged"));
+    }
+    let model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = if unchanged {
+        transition_geometry_wire(&model, Some("unchanged"))
+    } else {
+        unshared_value(&model.ir).unwrap()
+    };
+    let mut step = datum_split_face_wire()["model"]["features"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    step["id"] = json!("test:omission:feature#split");
+    step["name"] = json!("Left-out Split Face");
+    step["dependencies"] = json!([]);
+    step["ordinal"] = json!(wire["model"]["features"].as_array().unwrap().len());
+    step["definition"]["value"]["value"]["tool"] =
+        json!({"kind": "path", "value": {"kind": "native", "value": "synthetic tool"}});
+    wire["model"]["features"].as_array_mut().unwrap().push(step);
+    cube_model(&wire)
+}
+
+#[test]
+fn intentional_omissions_count_in_part_and_assembly_totals() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_solidcraft::history_counts::HistoryCounts;
+
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    for (unchanged, split, rebuilt, total) in
+        [(true, false, 3, 4), (false, true, 2, 3), (true, true, 3, 5)]
+    {
+        let part = history_with_intentional_omissions(unchanged, split);
+        let (_, report) = convert(&part, &writer);
+        let outcome = report.outcome().unwrap();
+        let counts = HistoryCounts::of(&outcome.features);
+        let rows: Vec<_> = outcome
+            .features
+            .iter()
+            .map(|row| (&row.name, row.status, &row.reason))
+            .collect();
+        assert_eq!(
+            (counts.rebuilt, counts.needing),
+            (rebuilt, total),
+            "{rows:?}"
+        );
+        assert_eq!(counts.counted_left_out, total - rebuilt);
+        assert_eq!(outcome.mode, dutchman_core::Mode::History);
+        assert_eq!(
+            outcome.check,
+            dutchman_core::Check::Unverified("verification turned off".to_owned())
+        );
+        let summary = format!("{rebuilt} of {total} features rebuilt");
+        assert!(
+            history_line(&report).starts_with(&summary),
+            "{}",
+            history_line(&report)
+        );
+        // No written feature can stand in for either omitted step.
+        for row in outcome
+            .features
+            .iter()
+            .filter(|row| row.status == dutchman_core::FeatureStatus::LeftOut)
+        {
+            assert!(row.output.ids.is_empty());
+            assert!(row
+                .reason
+                .as_deref()
+                .is_some_and(|reason| !reason.is_empty()));
+        }
+
+        let mut assembly = assembly_of_histories();
+        let parts = &mut assembly.assembly.as_mut().unwrap().parts;
+        let mut first = part;
+        first.name = "First".to_owned();
+        first.source_file = Some("First.ipt".to_owned());
+        parts[0] = first;
+        // The second part is placed twice, but its history counts only once.
+        let (_, report) = convert(&assembly, &writer);
+        let whole = HistoryCounts::of(&report.outcome().unwrap().features);
+        assert_eq!((whole.rebuilt, whole.needing), (rebuilt + 2, total + 2));
+        assert_eq!(report.parts().len(), 2);
+        assert_eq!(report.parts()[0].rebuilt, rebuilt);
+        assert_eq!(report.parts()[0].needing, total);
+        assert_eq!(
+            report.parts().iter().map(|part| part.total).sum::<usize>(),
+            whole.total
+        );
+        assert_eq!(
+            report
+                .parts()
+                .iter()
+                .map(|part| part.rebuilt)
+                .sum::<usize>(),
+            whole.rebuilt
+        );
+        assert_eq!(
+            report
+                .parts()
+                .iter()
+                .map(|part| part.needing)
+                .sum::<usize>(),
+            whole.needing
+        );
+    }
 }
 
 #[test]

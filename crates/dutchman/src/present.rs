@@ -1181,6 +1181,15 @@ fn rest_imported(report: &Value) -> Option<dutchman_core::RestImported> {
     }))
 }
 
+/// Steps included in the displayed total although intentionally omitted. Exclude
+/// them when comparing counts for a completeness decision. Older reports had none.
+pub fn counted_left_out(report: &Value) -> u64 {
+    report
+        .pointer("/history/counted_left_out")
+        .and_then(Value::as_u64)
+        .unwrap_or_default()
+}
+
 fn outcome_without_memory_note(report: &Value) -> String {
     if is_board_report(report) {
         if let Some(text) = board_model_text(report) {
