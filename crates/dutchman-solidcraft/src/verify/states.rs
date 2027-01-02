@@ -258,6 +258,9 @@ pub(crate) fn shows(
         Agreement::Differs(why) | Agreement::Together { apart: why, .. } => {
             Err(format!("{DIFFERS}{why}"))
         }
+        Agreement::Matches { shape: false } if only_near(stored, &replayed) => {
+            Err(ONLY_NEAR.to_owned())
+        }
         Agreement::Unknown | Agreement::Compatible | Agreement::Matches { shape: false } => {
             Err("the bodies are not known closely enough there to compare them".to_owned())
         }
@@ -267,11 +270,22 @@ pub(crate) fn shows(
 /// Whether `why`, an answer of [`shows`], says that the replay was measured and is another shape.
 /// Any other answer leaves open what it is.
 pub(crate) fn measured_difference(why: &str) -> bool {
-    why.starts_with(DIFFERS) || why == ROUGHLY
+    why.starts_with(DIFFERS) || why == ROUGHLY || why == ONLY_NEAR
 }
 
 const DIFFERS: &str = "the replay differs: ";
 const ROUGHLY: &str = "the boxes of the bodies agree only roughly there";
+const ONLY_NEAR: &str = "the volumes or centers of mass of the bodies agree only roughly there";
+
+/// Whether a stored body whose volume and center of mass are known closely has none in the replay
+/// that agrees as closely. The mesh SolidCraft measures leaves more room before it refutes a shape
+/// for certain ([`conflict`]), so this tells a shape only from one that does agree.
+fn only_near(stored: &StoredStep, replayed: &[Replayed]) -> bool {
+    stored.bodies.iter().any(|want| {
+        let apart = |got: &Replayed| known_measures(want, got) && !same_measures(want, got);
+        !replayed.is_empty() && replayed.iter().all(apart)
+    })
+}
 
 /// Whether each stored body has a replayed one of its own with the same shape in the same box,
 /// both boxes of the stored one within the allowance for a position.
@@ -418,25 +432,41 @@ fn same_shape(want: &MeasuredBody, got: &Replayed) -> bool {
         (Some((joined, stored)), Some(faces)) => (joined..=stored).contains(&faces),
         _ => true,
     };
-    // The mesh's own allowance is right to refute with. On a thin part it is larger than a hole,
-    // so only measures that agree as closely as those of a whole replay confirm. The shape is
-    // compared as it is stored: what the file leaves open about it only has to stay small, so
-    // that a badly closed body confirms nothing.
-    let volume = want.volume.is_some_and(|(volume, error)| {
-        let most = VOLUME_TOLERANCE * volume.abs().max(got.volume.abs());
-        within(want.volume_computing, most)
-            && within(error, OPEN_VOLUME * volume.abs())
-            && within((volume - got.volume).abs(), most)
-    });
-    // A stored center that is known only loosely can refute, not confirm.
-    let center = match (want.centroid, got.centroid) {
-        (Some((at, error)), Some(to)) => {
-            let allowed = position_allowance(diagonal(got.bounds));
-            within(error, allowed) && within(super::center_distance(&at, &to), allowed)
-        }
-        _ => false,
+    faces && known_measures(want, got) && same_measures(want, got)
+}
+
+/// How far the volume and the center of mass of `got` may be off those of a stored body it
+/// confirms. The mesh's own allowance is right to refute with. On a thin part it is larger than a
+/// hole, so only measures that agree as closely as those of a whole replay confirm.
+fn measures_allowed(volume: f64, got: &Replayed) -> (f64, f64) {
+    let most = VOLUME_TOLERANCE * volume.abs().max(got.volume.abs());
+    (most, position_allowance(diagonal(got.bounds)))
+}
+
+/// Whether the volume and the center of mass are known on both sides, closely enough to confirm.
+/// The shape is compared as it is stored: what the file leaves open about its volume only has to
+/// stay small, so that a badly closed body confirms nothing. A stored center that is known only
+/// loosely can refute, not confirm.
+fn known_measures(want: &MeasuredBody, got: &Replayed) -> bool {
+    let (Some((volume, open)), Some((_, error)), Some(_)) =
+        (want.volume, want.centroid, got.centroid)
+    else {
+        return false;
     };
-    faces && volume && center
+    let (most, allowed) = measures_allowed(volume, got);
+    within(want.volume_computing, most)
+        && within(open, OPEN_VOLUME * volume.abs())
+        && within(error, allowed)
+}
+
+/// Whether the volume and the center of mass agree as closely as those of a whole replay.
+fn same_measures(want: &MeasuredBody, got: &Replayed) -> bool {
+    let (Some((volume, _)), Some((at, _)), Some(to)) = (want.volume, want.centroid, got.centroid)
+    else {
+        return false;
+    };
+    let (most, allowed) = measures_allowed(volume, got);
+    within((volume - got.volume).abs(), most) && within(super::center_distance(&at, &to), allowed)
 }
 
 fn diagonal((low, high): Corners) -> f64 {
@@ -914,6 +944,21 @@ mod tests {
             |step| half(step, 500.0),
             "only roughly",
         );
+        // The same volume in the same box, with the cut at the other end: nearer than the mesh
+        // could tell apart for certain, and still another shape where both are known closely.
+        refused(
+            &bar(500.0, 250.5),
+            |step| half(step, 500.0),
+            "centers of mass",
+        );
+        let loose = |step: &mut StoredStep| {
+            half(step, 500.0);
+            step.bodies[0].centroid = Some(([250.0, 25.0, 25.0], 1.0));
+        };
+        refused(&bar(500.0, 250.5), loose, "closely enough");
+        for why in [ONLY_NEAR, ROUGHLY] {
+            assert!(measured_difference(why));
+        }
         // The source's own box is not known that closely.
         refused(&bar(500.0, 250.0), |step| half(step, 498.0), "only roughly");
         // With a face that is not read, the number of faces says nothing of a small hole.
