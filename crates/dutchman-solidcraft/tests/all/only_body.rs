@@ -252,8 +252,8 @@ impl SolidCraftEvaluator for Pieces {
     }
 }
 
-/// The status of the last of two cuts whose target bodies are unread, and why it stopped.
-fn second_cut(writer: &SolidCraftWriter) -> (FeatureStatus, Option<String>) {
+/// The status of two cuts whose target bodies are unread, in order, and why each stopped.
+fn two_cuts(writer: &SolidCraftWriter) -> [(FeatureStatus, Option<String>); 2] {
     let unread = cut(&json!({"kind": "unread"}));
     let steps = [
         (18.0, json!({"kind": "new_body"})),
@@ -265,16 +265,21 @@ fn second_cut(writer: &SolidCraftWriter) -> (FeatureStatus, Option<String>) {
         .write(&part(false, &steps), &mut Vec::new(), &mut report)
         .unwrap();
     let features = &report.outcome().unwrap().features;
-    let last = features.iter().rfind(|feature| feature.kind == "extrude");
-    let last = last.unwrap();
-    (last.status, last.reason.clone())
+    let extrudes: Vec<_> = features
+        .iter()
+        .filter(|feature| feature.kind == "extrude")
+        .map(|feature| (feature.status, feature.reason.clone()))
+        .collect();
+    let [_, first, second] = <[_; 3]>::try_from(extrudes).unwrap();
+    [first, second]
 }
 
 #[test]
 fn a_cut_with_an_unread_target_stays_where_the_steps_before_it_leave_one_body() {
     let _integration_test = crate::parallel_test();
     let writer = SolidCraftWriter::new().evaluator(Arc::new(Pieces { parts: Some(1) }));
-    assert_eq!(second_cut(&writer), (FeatureStatus::Mapped, None));
+    let kept = (FeatureStatus::Mapped, None);
+    assert_eq!(two_cuts(&writer), [kept.clone(), kept]);
 }
 
 /// The finished shape is the original's in both cases, so only the count tells.
@@ -286,7 +291,8 @@ fn a_cut_with_an_unread_target_stops_the_history_after_a_cut_that_parted_the_bod
         (None, "SolidCraft could not count the bodies before it"),
     ] {
         let writer = SolidCraftWriter::new().evaluator(Arc::new(Pieces { parts }));
-        let (status, reason) = second_cut(&writer);
+        let [first, (status, reason)] = two_cuts(&writer);
+        assert_eq!(first, (FeatureStatus::Mapped, None), "{parts:?}");
         assert_eq!(status, FeatureStatus::Blocked, "{parts:?}");
         assert!(
             reason.as_ref().is_some_and(|r| r.contains(why)),
@@ -299,7 +305,7 @@ fn a_cut_with_an_unread_target_stops_the_history_after_a_cut_that_parted_the_bod
 fn a_cut_with_an_unread_target_stops_the_history_without_a_check() {
     let _integration_test = crate::parallel_test();
     let writer = SolidCraftWriter::new().verification(dutchman_solidcraft::Verification::Off);
-    let (status, reason) = second_cut(&writer);
+    let [(status, reason), _] = two_cuts(&writer);
     assert_eq!(status, FeatureStatus::Blocked);
     assert!(reason.unwrap().contains("could not count the bodies"));
 }
