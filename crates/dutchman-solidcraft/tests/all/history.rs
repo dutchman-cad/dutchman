@@ -2936,6 +2936,51 @@ fn convert_absent_profile(model: &Model, writer: &SolidCraftWriter) -> (Value, R
     convert_reporting(model, writer, report)
 }
 
+/// The reader's report on `model`, then the writer's after it, as a conversion makes them.
+fn read_and_written(model: &Model, writer: &SolidCraftWriter) -> Report {
+    let mut report = Report::default();
+    model.ir.take_history().tell(&mut report);
+    convert_reporting(model, writer, report).1
+}
+
+#[test]
+fn a_decal_is_reported_once_and_stops_nothing() {
+    use dutchman_core::design_history::CODE_DECAL;
+    let _integration_test = crate::parallel_test();
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let rebuilt = history_line(&read_and_written(&model, &writer));
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let design = &mut wire["design"];
+    let id = "f3d:design:feature#90";
+    let members = design["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap();
+    // Before the last step, so that it stands in the way of it.
+    members.insert(members.len() - 1, json!({"kind": "feature", "value": id}));
+    design["features"].as_array_mut().unwrap().push(json!({
+        "id": id, "name": "Label", "suppressed": {"kind": "literal", "value": false},
+        "definition": {"operation": {"kind": "unresolved", "value": {"family": "decal",
+            "native_options": {}, "source_settings": {}}}}}));
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let report = read_and_written(&model, &writer);
+    let told: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(CODE_DECAL))
+        .map(|loss| loss.subject.as_str())
+        .collect();
+    assert_eq!(told, ["Label"], "{report:?}");
+    let features = &report.outcome().unwrap().features;
+    assert!(
+        !features
+            .iter()
+            .any(|row| row.status == dutchman_core::FeatureStatus::Blocked),
+        "{rebuilt} / {}",
+        history_line(&report)
+    );
+}
+
 fn convert_reporting(
     model: &Model,
     writer: &SolidCraftWriter,

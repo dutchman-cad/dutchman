@@ -17,7 +17,7 @@ use cadmpeg_core::decode::{DecodeArena, DecodeContext, ResourceLimits};
 use cadmpeg_ir::design::container::Container;
 use cadmpeg_ir::design::edit::state_view::{EvaluationResolver, ResolvedState};
 use cadmpeg_ir::design::evaluation::{Evaluation, EvaluationStatus, StateBase, StateDelta};
-use cadmpeg_ir::design::feature::FeatureOperation;
+use cadmpeg_ir::design::feature::{FeatureOperation, OperationFamily, TimelineMarker};
 use cadmpeg_ir::design::ids::{ContainerId, FeatureId};
 use cadmpeg_ir::design::names::{GenerationRole, NameKind, TopoName};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
@@ -296,6 +296,28 @@ fn walk(
     }
 }
 
+/// `ops::shapes_no_body` for a typed operation.
+fn shapes_no_body(operation: &FeatureOperation) -> bool {
+    match operation {
+        FeatureOperation::Sketch(_)
+        | FeatureOperation::SpatialSketch(_)
+        | FeatureOperation::Spreadsheet(_)
+        | FeatureOperation::Datum(_)
+        | FeatureOperation::Decal(_) => true,
+        FeatureOperation::Unresolved { family, .. } => {
+            matches!(family, OperationFamily::Datum | OperationFamily::Decal)
+        }
+        FeatureOperation::Native { kind, marker, .. } => match marker {
+            Some(marker) => matches!(
+                marker,
+                TimelineMarker::ReferenceImage | TimelineMarker::Grounding
+            ),
+            None => kind.as_str() == "f3d:Canvas",
+        },
+        _ => false,
+    }
+}
+
 /// Timeline positions shared by all output lookups in one projection.
 pub(super) struct OutputIndex<'a> {
     places: BTreeMap<String, Place<'a>>,
@@ -341,25 +363,19 @@ impl<'a> OutputIndex<'a> {
                     .push(body.as_str().to_owned());
             }
         }
-        // Features that only state a sketch, a datum or a spreadsheet: the model after one is the
-        // model before it.
+        // Features that shape no body: the model after one is the model before it.
         let bodyless: BTreeSet<&str> = ir
             .design
             .features
             .iter()
             .filter(|feature| {
                 !producers.contains(feature.id.as_str())
-                    && (matches!(
-                        feature.definition.operation,
-                        FeatureOperation::Sketch(_)
-                            | FeatureOperation::SpatialSketch(_)
-                            | FeatureOperation::Spreadsheet(_)
-                            | FeatureOperation::Datum(_)
-                    ) || matches!(
-                        feature.definition.operation,
-                        FeatureOperation::Native { .. } | FeatureOperation::Mesh(_)
-                    ) && serde_json::to_value(&feature.definition.operation)
-                        .is_ok_and(|operation| crate::only_meshes(&operation)))
+                    && (shapes_no_body(&feature.definition.operation)
+                        || matches!(
+                            feature.definition.operation,
+                            FeatureOperation::Native { .. } | FeatureOperation::Mesh(_)
+                        ) && serde_json::to_value(&feature.definition.operation)
+                            .is_ok_and(|operation| crate::only_meshes(&operation)))
             })
             .map(|feature| feature.id.as_str())
             .collect();

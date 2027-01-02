@@ -1285,6 +1285,16 @@ impl Report {
         });
     }
 
+    /// Takes back every loss recorded under one of `codes`.
+    pub(crate) fn drop_coded(&mut self, codes: &[&str]) {
+        self.losses.retain(|loss| {
+            !loss
+                .code
+                .as_deref()
+                .is_some_and(|code| codes.contains(&code))
+        });
+    }
+
     /// What to tell the person about a result that is neither a failure nor a loss.
     pub fn result_note(&self) -> Option<&str> {
         self.result_note.as_deref()

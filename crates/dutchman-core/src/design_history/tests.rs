@@ -1260,6 +1260,54 @@ fn datums_project_to_rows_and_do_not_decline() {
     assert_eq!(frame["u_axis"]["x"], 1.0);
 }
 
+#[test]
+fn a_history_goes_on_past_a_work_axis_with_construction_records() {
+    let option = |kind: &str, value: Value| json!({"kind": kind, "value": lit(value)});
+    let line = json!({"origin": xyz([0.0; 3]), "direction": xyz([0.0, 1.0, 0.0])});
+    let mut axis = datum(1, "Axis", "axis", construction(line));
+    axis["definition"]["operation"]["value"]["native_options"] = json!({
+        "f3d:bounding_box_index": option("integer", json!(8)),
+        "f3d:reference_type": option("integer", json!(19)),
+        "f3d:point_parameter_0": option("real", json!(3.3)),
+        "f3d:point_parameter_1": option("real", json!(0.1)),
+        "f3d:tangent_0": option("length", json!(2.5)),
+    });
+    // The revolve picks the axis and states the line itself.
+    let mut turn = revolve(1, blind(std::f64::consts::TAU));
+    turn["value"]["axis"]["inputs"] = json!([{
+        "role": {"subject": "whole", "relation": {"kind": "coincident"}},
+        "reference": {"kind": "picks", "value": {"at": {"kind": "input"},
+            "picks": {"kind": "named", "value": [
+                {"target": {"kind": "datum", "value": {"feature": feature_id(1)}}}]}}}}]);
+    let mut ir = design_only(
+        vec![
+            axis,
+            feature(2, "Ring", turn),
+            feature(3, "Block", extrude(2, Some(blind(5.0)), new_body())),
+        ],
+        vec![square_sketch(1, 2), square_sketch(2, 3)],
+        None,
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0, "{report:?}");
+    let rows = rows(&ir);
+    let kinds: Vec<&str> = rows
+        .iter()
+        .map(|row| operation(row)["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["datum_axis", "sketch", "revolve", "sketch", "extrude"]
+    );
+    let construction = &operation(&rows[2])["value"]["construction"];
+    assert_eq!(construction["kind"], "resolved");
+    assert_eq!(
+        construction["value"]["axis"]["direction"],
+        xyz([0.0, 1.0, 0.0])
+    );
+}
+
 fn creo_datum() -> Value {
     let mut row = datum(
         1,
@@ -6137,6 +6185,106 @@ fn design_history_body_free_items_keep_the_timeline() {
                 }
             );
         }
+    }
+}
+
+/// A decal on faces the reader did not read.
+pub(crate) fn decal() -> Value {
+    json!({"kind": "decal", "value": {"image": "test:model:asset#1",
+        "faces": {"at": {"kind": "input"}, "picks": {"kind": "unread"}},
+        "native_options": {}, "source_settings": {}}})
+}
+
+/// The step that fixes an occurrence in place, as the source marks it.
+pub(crate) fn ground() -> Value {
+    let mut operation = native("f3d:Ground");
+    operation["value"]["marker"] = json!("grounding");
+    operation
+}
+
+#[test]
+fn design_history_decals_keep_the_timeline() {
+    let unread = json!({"kind": "unresolved", "value": {"family": "decal",
+        "native_options": {}, "source_settings": {}}});
+    for operation in [decal(), unread] {
+        for suppressed in [false, true] {
+            for position in 0..=2 {
+                let mut step = feature(3, "Step", operation.clone());
+                step["suppressed"] = lit(json!(suppressed));
+                let mut features = vec![
+                    feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+                    feature(2, "Block", extrude(1, Some(blind(10.0)), new_body())),
+                ];
+                features.insert(position, step);
+                let ir = design_only(features, vec![square_sketch(1, 1)], None);
+                let mut report = Report::default();
+                let (rows, summary) = super::project(&ir, &mut report).unwrap();
+                assert_eq!(summary.unprojected, 0, "{report:?}");
+                let step = rows["features"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["id"] == feature_id(3))
+                    .unwrap();
+                assert_eq!(step["definition"]["value"]["kind"], "reference_image");
+                // One note for what the user misses, none where nothing is missing.
+                let notes: Vec<_> = report
+                    .losses()
+                    .iter()
+                    .filter(|loss| loss.subject == "Step")
+                    .collect();
+                assert_eq!(notes.len(), usize::from(!suppressed), "{notes:?}");
+                assert!(notes
+                    .iter()
+                    .all(|loss| loss.code.as_deref() == Some(super::CODE_DECAL)));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_face_pinned_to_the_state_after_a_decal_needs_nothing_of_the_decal() {
+    let boss = |target: Value| {
+        let plane = json!({"kind":"plane","origin":xyz([0.0, 0.0, 7.0]),
+            "normal":xyz([0.0, 0.0, 1.0]),"u_axis":xyz([1.0, 0.0, 0.0])});
+        let mut boss = extrude(2, Some(blind(5.0)), new_body());
+        boss["value"]["span"] = json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"to_geometry","value":{"target":{
+                "at":{"kind":"pinned","value":{"kind":"after",
+                    "value":{"kind":"feature","value":feature_id(2)}}},
+                "picks":{"kind":"named","value":[{"target":target,
+                    "witness":{"curves":[],"surface":plane}}]}}}}});
+        let mut ir = with_final_cube(design_only(
+            vec![
+                feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
+                feature(2, "Label", decal()),
+                feature(3, "Boss", boss),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 3)],
+            None,
+        ));
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        (operation(rows(&ir).last().unwrap()).clone(), report)
+    };
+    let (row, report) = boss(json!({"kind":"native"}));
+    assert_eq!(row["kind"], "extrude", "{report:?}");
+    // A pick of the decal itself asks for geometry that it doesn't have.
+    let (row, report) = boss(json!({"kind":"feature_result","value":feature_id(2)}));
+    assert_eq!(row["kind"], "native");
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("its geometry is not resolved")),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_native_step_without_a_marker_is_not_taken_as_body_free() {
+    for kind in ["f3d:Ground", "f3d:MotionLink"] {
+        assert_eq!(super::ops::body_free_marker(&native(kind)), None);
     }
 }
 

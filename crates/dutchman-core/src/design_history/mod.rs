@@ -281,6 +281,8 @@ pub const CODE_ROLLED_BACK: &str = "design-history/rolled-back";
 pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
 /// A datum plane nothing refers to was left out because its position was not read.
 pub const CODE_UNPLACED_PLANE: &str = "design-history/unplaced-plane-left-out";
+/// The loss code of a decal, whose image is not written.
+pub const CODE_DECAL: &str = "design-history/decal-left-out";
 /// The loss code of a step left out because it makes construction geometry only.
 pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
 
@@ -300,6 +302,10 @@ pub const CODE_CUT_ACROSS_BEND: &str = "design-history/sheet-cut-across-bend";
 pub const CODE_CUT_NORMAL: &str = "design-history/sheet-cut-normal";
 /// The loss code of sketch texts that are kept as the curves of their outline.
 pub const CODE_TEXT_OUTLINE: &str = "design-history/text-as-outline";
+
+/// Notes that the reader's report holds for every step of the file, which a writer that projects
+/// the same history doesn't repeat.
+pub(crate) const TOLD_ONCE: [&str; 1] = [CODE_DECAL];
 
 /// What the projection wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2123,7 +2129,10 @@ impl<'a> Plan<'a> {
         let built = built
             .and_then(|(definition, mut dependencies)| {
                 let mut picks = Vec::new();
-                native_pick_producers(&normalized, &mut picks);
+                // A step that shapes no body needs nothing of what its picks name.
+                if ops::body_free_marker(operation).is_none() {
+                    native_pick_producers(&normalized, &mut picks);
+                }
                 for producer in picks {
                     if self.order.refusals.contains_key(producer)
                         || self
@@ -2612,9 +2621,7 @@ fn after_possible_body(
             copies.add(holders, id, id, component);
             continue;
         }
-        if !constructions.contains(id)
-            && !matches!(operation.and_then(kind), Some("sketch" | "datum"))
-        {
+        if !constructions.contains(id) && !operation.is_some_and(ops::shapes_no_body) {
             producing.insert(owner);
         }
     }
@@ -2888,7 +2895,17 @@ impl Rows {
                 return;
             }
         }
-        if built.is_ok() && ops::body_free_marker(operation).is_some() {
+        if built.is_ok() && ops::is_decal(operation) {
+            // A suppressed or rolled back decal isn't on the design, so nothing is missing.
+            if header.suppressed != Some(true) && !header.rolled_back {
+                report.push_coded(
+                    Severity::Dropped,
+                    &header.name,
+                    CODE_DECAL,
+                    "left out: decals are not supported yet, so its image is missing. It changes no shape, and the steps after it go on.",
+                );
+            }
+        } else if built.is_ok() && ops::body_free_marker(operation).is_some() {
             report.push_coded(
                 Severity::Info,
                 &header.name,
@@ -3577,7 +3594,8 @@ fn unresolved_topology(
 }
 
 /// Resolved carriers already state the geometry their provenance refers to. An omitted
-/// helper must otherwise be refused by its consumer, rather than cutting at the helper.
+/// helper must otherwise be refused by its consumer, rather than cutting at the helper. The state
+/// a selection is pinned to is no such reference: a step that shapes no body leaves it as it was.
 fn unresolved_body_free_reference(
     value: &Value,
     features: &BTreeMap<String, &Value>,
@@ -3601,7 +3619,11 @@ fn unresolved_body_free_reference(
             }
             fields
                 .iter()
-                .filter(|(key, _)| !matches!(key.as_str(), "native_options" | "source_settings"))
+                .filter(|(key, v)| match key.as_str() {
+                    "native_options" | "source_settings" => false,
+                    "at" => kind(v) != Some("pinned"),
+                    _ => true,
+                })
                 .find_map(|(_, v)| unresolved_body_free_reference(v, features))
         }
         _ => None,

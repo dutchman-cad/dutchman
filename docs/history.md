@@ -94,6 +94,11 @@ provably reaches farther. When the shapes don't settle which shell is the outer 
 stored order is kept. A sheet body in the same Base Feature stays a surface, and is not
 expected to have a volume.
 
+Some steps shape no body: sketches, 3D sketches, spreadsheets, and planes, axes, points, and frames,
+also those whose position wasn't read. In every format, Dutchman looks past them when it works out
+which earlier step made the body a later step changes. A step that needs the position of such an
+item still has to find it resolved. Fusion's decals, canvases, and Ground steps count the same way.
+
 - When every feature in a design's history maps onto SolidCraft, the SolidCraft design keeps
   that history, editable, with the original geometry kept beside it. If `solidcraft-cli` is
   installed, Dutchman replays the history in it and compares each body's position, box, area,

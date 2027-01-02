@@ -271,6 +271,12 @@ pub fn is_native_occurrence_item(kind: &str) -> bool {
     design_history::states::measures::OCCURRENCE_ITEMS.contains(&kind)
 }
 
+/// Whether a source-native CADIR operation only fixes a component occurrence in place. Unlike the
+/// other [occurrence items](is_native_occurrence_item), it can't bring a body into the design.
+pub fn is_native_grounding(kind: &str) -> bool {
+    kind == "f3d:Ground"
+}
+
 /// The native kinds of a Fusion step that makes or changes mesh bodies only.
 const MESH_ITEMS: [&str; 6] = [
     "f3d:Mesh",

@@ -1462,10 +1462,9 @@ pub(super) fn body_creation_producer(body: &str, plan: &Plan, states: &[Value]) 
             .filter(|id| {
                 plan.features.get(*id).is_some_and(|feature| {
                     !super::timeline::independent_group_feature(feature)
-                        && feature
-                            .pointer("/definition/operation/kind")
-                            .and_then(Value::as_str)
-                            != Some("datum")
+                        && !feature
+                            .pointer("/definition/operation")
+                            .is_some_and(super::ops::shapes_no_body)
                 })
             })
             .collect();

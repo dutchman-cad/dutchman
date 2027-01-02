@@ -3310,7 +3310,7 @@ fn map_into(
     }
     // One projection answers both whether the design layer projects a history and what it is.
     let projection = model.ir.take_history();
-    projection.tell(report);
+    projection.tell_writer(report);
     let stated = projection.stated().clone();
     check.start_history();
     if crate::design_only_history(model) {
@@ -7791,6 +7791,15 @@ fn is_occurrence_item(feature: &Value) -> bool {
             .get("kind")
             .and_then(Value::as_str)
             .is_some_and(dutchman_core::is_native_occurrence_item)
+}
+
+/// A native timeline item that only fixes a component occurrence in place.
+fn is_grounding(feature: &Value) -> bool {
+    operation_kind(feature) == Some("native")
+        && operation(feature)
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(dutchman_core::is_native_grounding)
 }
 
 /// The tagged operation enum, looking through the definition wrapper.

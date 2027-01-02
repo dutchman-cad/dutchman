@@ -20,15 +20,16 @@ pub(super) fn is_imported_solid(stored: &Value) -> bool {
     )
 }
 
-/// Only source-stated markers, proven native kinds, and reference geometry the reader could not
-/// place may bypass body history. A plane, axis, point, or frame shapes no body; a step that
-/// needs its position is refused by `unresolved_body_free_reference`.
+/// Only source-stated markers, proven native kinds, decals, and reference geometry the reader
+/// could not place may bypass body history. A plane, axis, point, or frame shapes no body; a step
+/// that needs its position is refused by `unresolved_body_free_reference`.
 pub(super) fn body_free_marker(operation: &Value) -> Option<&'static str> {
     match kind(operation) {
         Some("native") => {}
         Some("unresolved") if text(payload(operation), "family") == Some("datum") => {
             return Some("tree_node");
         }
+        _ if is_decal(operation) => return Some("reference_image"),
         _ => return None,
     }
     match text(payload(operation), "marker") {
@@ -49,6 +50,30 @@ pub(crate) const PASTE_CHANGES_BODIES: &str =
 /// Whether this is Fusion's Copy/Paste of a component.
 pub(super) fn pastes_a_component(operation: &Value) -> bool {
     kind(operation) == Some("native") && text(payload(operation), "kind") == Some("f3d:CopyPaste")
+}
+
+/// Whether a step lays an image on faces, read whole or only by its family. It shapes no body.
+pub(super) fn is_decal(operation: &Value) -> bool {
+    kind(operation) == Some("decal")
+        || kind(operation) == Some("unresolved")
+            && text(payload(operation), "family") == Some("decal")
+}
+
+/// Whether a step certainly leaves every body as it was, so that a later step may look past it
+/// whatever else it states. Only kinds whose every operation does: a joint or a copied occurrence
+/// isn't here, and a native step counts by the source's own marker. `states::shapes_no_body` says
+/// the same of a typed operation.
+pub(super) fn shapes_no_body(operation: &Value) -> bool {
+    let value = payload(operation);
+    match kind(operation) {
+        Some("sketch" | "spatial_sketch" | "spreadsheet" | "datum" | "decal") => true,
+        Some("unresolved") => matches!(text(value, "family"), Some("datum" | "decal")),
+        Some("native") => match text(value, "marker") {
+            Some(marker) => matches!(marker, "reference_image" | "grounding"),
+            None => text(value, "kind") == Some("f3d:Canvas"),
+        },
+        _ => false,
+    }
 }
 
 pub(super) fn project(
@@ -1152,7 +1177,7 @@ fn one_body_before(feature: &str, plan: &Plan) -> bool {
         let Some(operation) = row.pointer("/definition/operation") else {
             return false;
         };
-        if matches!(kind(operation), Some("sketch" | "datum")) || plan.constructions.contains(id) {
+        if shapes_no_body(operation) || plan.constructions.contains(id) {
             continue;
         }
         match super::suppressed(row) {
@@ -1229,13 +1254,11 @@ fn other_components_may_build(feature: &str, plan: &Plan) -> bool {
         || plan.owners.iter().any(|(id, owner)| {
             Some(owner) != plan.owners.get(feature)
                 && !plan.constructions.contains(id)
-                && !matches!(
-                    plan.features
-                        .get(id)
-                        .and_then(|row| row.pointer("/definition/operation"))
-                        .and_then(kind),
-                    Some("sketch" | "datum")
-                )
+                && !plan
+                    .features
+                    .get(id)
+                    .and_then(|row| row.pointer("/definition/operation"))
+                    .is_some_and(shapes_no_body)
         })
 }
 
@@ -1285,7 +1308,7 @@ fn sole_earlier_extrude<'p>(feature: &str, plan: &'p Plan) -> Option<(&'p str, V
         let row = plan.features.get(id)?;
         let operation = row.pointer("/definition/operation")?;
         let kind = kind(operation)?;
-        if matches!(kind, "sketch" | "datum") || super::suppressed(row).ok()? == Some(true) {
+        if shapes_no_body(operation) || super::suppressed(row).ok()? == Some(true) {
             continue;
         }
         if matches!(kind, "fillet" | "chamfer") {
@@ -1393,8 +1416,8 @@ fn blend_trim(blends: &[&Value], binder: &Binder<'_>) -> Option<(f64, bool)> {
 pub(super) const OTHER_COMPONENTS: &str =
     "its target body isn't stated in the file, and a body of another component could be the target";
 
-/// Whether all steps that can build a body belong to one component. A sketch or datum
-/// of another component builds none, so it does not hide whose the saved bodies are.
+/// Whether all steps that can build a body belong to one component. A sketch, datum, or Ground
+/// step of another component builds none, so it does not hide whose the saved bodies are.
 pub(super) fn one_component_builds(plan: &Plan) -> bool {
     // A mirrored copy has bodies in a component of its own, whichever component lists the step.
     if plan
@@ -1405,11 +1428,7 @@ pub(super) fn one_component_builds(plan: &Plan) -> bool {
         return false;
     }
     let mut builders = plan.owners.iter().filter(|(id, _)| {
-        !plan.constructions.contains(*id)
-            && !matches!(
-                step_operation(id, plan).and_then(kind),
-                Some("sketch" | "datum")
-            )
+        !plan.constructions.contains(*id) && !step_operation(id, plan).is_some_and(shapes_no_body)
     });
     let first = builders.next().map(|(_, owner)| owner);
     builders.all(|(_, owner)| Some(owner) == first)
@@ -1542,7 +1561,8 @@ fn later_steps_keep_pieces(position: usize, holes_only: bool, plan: &Plan) -> bo
                 return false;
             };
             match kind(operation) {
-                Some("sketch" | "datum" | "fillet" | "chamfer") => true,
+                _ if shapes_no_body(operation) => true,
+                Some("fillet" | "chamfer") => true,
                 Some("hole") => {
                     holes_only
                         || plan
@@ -1587,8 +1607,8 @@ fn stated_bodies(plan: &Plan, end: Option<usize>) -> Option<StatedBodies> {
     };
     for (id, _) in steps {
         let operation = step_operation(id, plan)?;
-        // Sketches and datums cannot add a body, suppressed or not.
-        if matches!(kind(operation), Some("sketch" | "datum")) || plan.constructions.contains(id) {
+        // These cannot add a body, suppressed or not.
+        if shapes_no_body(operation) || plan.constructions.contains(id) {
             continue;
         }
         if super::suppressed(plan.features.get(id)?).ok()?? {
@@ -3187,9 +3207,9 @@ pub(super) fn input_axis_producer(feature: &str, plan: &Plan, states: &[Value]) 
                 .filter(|id| {
                     plan.features.get(*id).is_some_and(|f| {
                         !super::timeline::independent_group_feature(f)
-                            && f.pointer("/definition/operation/kind")
-                                .and_then(Value::as_str)
-                                != Some("datum")
+                            && !f
+                                .pointer("/definition/operation")
+                                .is_some_and(shapes_no_body)
                     })
                 })
                 .collect();
@@ -8007,8 +8027,8 @@ pub(super) fn single_body_proof(feature: &str, plan: &Plan) -> Result<bool, Stri
         else {
             return Ok(false);
         };
-        // Sketches and datums cannot add a body, regardless of suppression.
-        if matches!(kind(operation), Some("sketch" | "datum")) {
+        // These cannot add a body, regardless of suppression.
+        if shapes_no_body(operation) {
             continue;
         }
         match super::suppressed(row)? {
@@ -8019,7 +8039,6 @@ pub(super) fn single_body_proof(feature: &str, plan: &Plan) -> Result<bool, Stri
             }
         }
         match kind(operation) {
-            Some("sketch" | "datum") => continue,
             Some("extrude" | "revolve") => {
                 match operation.pointer("/value/output/boolean").and_then(kind) {
                     Some("new_body") if operation.pointer("/value/profile").is_some() => {
@@ -9085,6 +9104,49 @@ mod timeline_body_tests {
         assert!(!behind("step0", "creo:model:feature#107"));
         assert!(!behind("missing", "creo:model:feature#107"));
         assert!(!behind("step1", "f3d:model:feature#107"));
+    }
+
+    #[test]
+    fn a_step_that_shapes_no_body_proves_nothing_against_a_later_step() {
+        use crate::design_history::tests::{decal, ground, native};
+        // Each reader of the timeline, on a block, `between` it and the hole, and `between` again
+        // after the hole, in the design's own component.
+        let readings = |between: Value| {
+            let mut design = plan(vec![block(), step(between.clone())]);
+            design.positions.insert("last".into(), 3);
+            design
+                .features
+                .insert("last".into(), Box::leak(Box::new(step(between))));
+            for id in ["step1", "last"] {
+                design.owners.insert(id.into(), Some("design".into()));
+            }
+            let members = ["step1", "hole"].map(str::to_owned);
+            let after = super::super::after_possible_body(
+                &members,
+                &std::collections::BTreeMap::new(),
+                &design.features,
+                &std::collections::BTreeSet::new(),
+                &std::collections::BTreeMap::new(),
+            );
+            let mut own = plan(vec![block(), step(json!({"kind":"datum","value":{}}))]);
+            own.features
+                .insert("step1".into(), design.features["step1"]);
+            [
+                one_component_builds(&design),
+                !other_components_may_build("hole", &design),
+                later_steps_keep_pieces(2, true, &design),
+                sole_earlier_extrude("hole", &design).is_some(),
+                after.is_empty(),
+                one_body_before("hole", &own),
+                sole_body_without_state("hole", &own),
+                single_body_proof("hole", &own) == Ok(true),
+            ]
+        };
+        for inert in [decal(), ground(), native("f3d:Canvas")] {
+            assert_eq!(readings(inert.clone()), [true; 8], "{inert}");
+        }
+        // Without the source's own marker, nothing says what the step does.
+        assert!(!readings(native("f3d:Ground")).contains(&true));
     }
 
     #[test]
