@@ -1209,6 +1209,18 @@ pub(super) fn only_body(output: &Value, feature: &str, plan: &Plan) -> Option<On
     .then_some(OnlyBody::First)
 }
 
+/// Whether a join whose target the reader could not read has only one body to join: every step
+/// before it is read, they leave its part one body, and the finished part is one solid. The step
+/// itself states that it joins, so no choice is left to confirm.
+fn joins_the_only_body(output: &Value, feature: &str, plan: &Plan) -> bool {
+    reads_join_proof(output)
+        && plan.final_solids == 1
+        && !plan.stored_inputs.contains(feature)
+        && !has_input_state(feature, plan)
+        && !other_components_may_build(feature, plan)
+        && one_body_before(feature, plan)
+}
+
 /// The extrude whose faces a feature may name, and how far the fillets and chamfers between
 /// them can have trimmed those faces.
 fn shell_producer<'p>(feature: &str, plan: &'p Plan) -> Option<super::dress_up::Producer<'p>> {
@@ -1727,6 +1739,9 @@ fn target_op<'a, I: Iterator<Item = &'a Value>>(
         return required_op(output);
     }
     if reads_join_proof(output) && plan.proven_joins.contains_key(feature) {
+        return Ok("join");
+    }
+    if joins_the_only_body(output, feature, plan) {
         return Ok("join");
     }
     let refusal = "unread join targets are not supported yet when an earlier body may exist";
@@ -9305,6 +9320,40 @@ mod only_body_tests {
             assert!(run(&plan).is_err());
             plan.final_solids = 1;
         }
+    }
+
+    #[test]
+    fn an_unread_join_takes_the_one_body_before_it() {
+        let join = output("join", json!({"kind":"unread"}));
+        assert_eq!(extrude_op(&join, "consumer", &part()), Ok("join"));
+        // Nothing else can be meant, so the step waits for no confirmation.
+        assert_eq!(only_body(&join, "consumer", &part()), None);
+
+        let refused = |plan: &Plan| extrude_op(&join, "consumer", plan).unwrap_err();
+        let why = "unread join targets are not supported yet when an earlier body may exist";
+        // A second solid in the finished part.
+        let mut plan = part();
+        plan.final_solids = 2;
+        assert_eq!(refused(&plan), why);
+        // A second body before the step, or a step that could have made one.
+        for between in [
+            solid(json!({"kind":"new_body"})),
+            step(json!({"kind":"native","value":{}})),
+        ] {
+            let mut plan = part();
+            plan.features
+                .insert("between".into(), Box::leak(Box::new(between)));
+            plan.after_possible_body.insert("consumer".into());
+            assert_eq!(refused(&plan), why);
+        }
+        // A body of another component, and a stored state that lists the bodies.
+        let mut plan = part();
+        plan.owners.insert("seed".into(), Some("b".into()));
+        plan.after_possible_body.insert("consumer".into());
+        assert_eq!(refused(&plan), why);
+        let mut plan = part();
+        plan.input_topologies = vec![json!({"input_of":"consumer","bodies":["first","second"]})];
+        assert_eq!(refused(&plan), why);
     }
 
     #[test]

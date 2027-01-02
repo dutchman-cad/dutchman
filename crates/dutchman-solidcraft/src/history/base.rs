@@ -634,6 +634,38 @@ fn named_loss(feature: &Value, losses: &[dutchman_core::Loss], suffix: &str) -> 
     })
 }
 
+/// The notes with which cadmpeg says that a SolidWorks extrude's whole sketch is not the profile
+/// stored with the step, or that it could not compare the two, or that the step names contours.
+const OTHER_PROFILES: [&str; 5] = [
+    "/design.extrude-profile-differs",
+    "/design.extrude-profile-unchecked",
+    "/design.extrude-sketch-empty",
+    "/design.profile-contour-unmatched",
+    "/design.profile-contour-passed-over",
+];
+
+/// Whether cadmpeg compared the whole sketch of a SolidWorks extrude with the profile stored with
+/// the step and found the same regions. It does that for each such extrude and notes every one
+/// where they differ or where it could not. A note lists only its first features by name, so one
+/// that ends with "and 3 more" can mean this feature as well.
+pub(super) fn whole_sketch_is_stored(feature: &Value, losses: &[dutchman_core::Loss]) -> bool {
+    let sldprt = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("sldprt:"));
+    sldprt
+        && super::operation_kind(feature) == Some("extrude")
+        && !OTHER_PROFILES.iter().any(|suffix| {
+            named_loss(feature, losses, suffix)
+                || losses.iter().any(|loss| {
+                    loss.code
+                        .as_deref()
+                        .is_some_and(|code| code.ends_with(suffix))
+                        && loss.detail.trim_end_matches('.').ends_with(" more")
+                })
+        })
+}
+
 /// Whether CADIR or a loss attributed to this feature proves a required input absent.
 /// Native selections and unresolved carriers alone do not prove an external design.
 pub(super) fn missing_input(
