@@ -12,6 +12,7 @@ mod flexible;
 mod foreign;
 mod freecad;
 mod history_slice;
+mod hole_frame;
 mod linked_copy;
 mod missing_parts;
 mod part_list;
@@ -6316,6 +6317,7 @@ fn slice(
                             owner: Some(owner.clone()),
                             by: IDENTITY,
                             in_place: !shown.contains_key(sketch),
+                            by_holes: false,
                         });
                     }
                 }
@@ -6386,10 +6388,15 @@ fn slice(
                 .filter_map(|id| state_index?.borrowed.get(*id))
                 .filter(|result| result.sketch == sketch)
                 .collect();
+            let mut by_holes = false;
             if let (None, Some(here), Some(there)) = (proven, here, there) {
                 let now = compose(&inverse(&here), &there);
                 match sketch_instance::shown(results.iter().copied(), &now) {
                     sketch_instance::Shown::At(by) => proven = Some(by),
+                    sketch_instance::Shown::Drilled(by) => {
+                        proven = Some(by);
+                        by_holes = true;
+                    }
                     sketch_instance::Shown::Apart => {
                         taken.left_out.insert(sketch.to_owned(), why(apart));
                         continue;
@@ -6448,6 +6455,7 @@ fn slice(
                     owner,
                     by: movement,
                     in_place: false,
+                    by_holes,
                 });
             }
             // Dimensions that need nothing else of the sketch's component come along.
@@ -6607,22 +6615,29 @@ fn slice(
                 })
                 .collect();
             let at_now = held.now.is_some_and(|now| poses::close(&now, &held.by));
-            // The steps whose own result shows the sketch where the part holds it.
-            let shown: BTreeSet<&str> = users
-                .iter()
-                .copied()
-                .filter(|step| {
-                    let results = state_index
-                        .into_iter()
-                        .flat_map(|index| [index.borrowed.get(*step), index.evidence.get(*step)]);
-                    drawn.get(step).is_some_and(|by| poses::close(by, &held.by))
-                        || results.flatten().any(|result| {
-                            result.sketch == held.sketch
-                                && result.fits(&held.by)
-                                && (at_now || held.now.is_none_or(|now| !result.fits(&now)))
-                        })
-                })
-                .collect();
+            let results = |step: &str| -> Vec<&profile_frame::Evidence> {
+                state_index
+                    .into_iter()
+                    .flat_map(|index| [index.borrowed.get(step), index.evidence.get(step)])
+                    .flatten()
+                    .filter(|result| result.sketch == held.sketch)
+                    .collect()
+            };
+            // The steps whose own result shows the sketch where the part holds it, and those of them
+            // that show it for other steps too.
+            let mut shown: BTreeSet<&str> = BTreeSet::new();
+            let mut vouching: BTreeSet<&str> = BTreeSet::new();
+            for step in users.iter().copied() {
+                let known = drawn.get(step).is_some_and(|by| poses::close(by, &held.by));
+                let mut settling = results(step);
+                settling.retain(|result| result.settles(&held.by, held.now.as_ref()));
+                if known || !settling.is_empty() {
+                    shown.insert(step);
+                }
+                if known || settling.iter().any(|result| result.vouches()) {
+                    vouching.insert(step);
+                }
+            }
             for step in users.iter().copied().filter(|step| !shown.contains(step)) {
                 let used = (step, *builder);
                 let components = [here, held.owner.as_deref()];
@@ -6632,10 +6647,21 @@ fn slice(
                     continue;
                 }
                 // Another step shows the place for this one too when nothing moved between them.
-                if lookup.still_with(&histories, tree(), used, components, &shown) {
+                if lookup.still_with(&histories, tree(), used, components, &vouching) {
                     continue;
                 }
+                let along = || {
+                    results(step).iter().any(|result| {
+                        result.is_hole() && result.fits(&held.by) && !result.proves(&held.by)
+                    })
+                };
                 let place = match (at_now, held.in_place, held.now.is_some()) {
+                    (false, ..) if held.by_holes && along() => {
+                        "where the walls of this hole fit it; the stored result doesn't show how far along the hole the sketch lay, so"
+                    }
+                    (false, ..) if held.by_holes => {
+                        "where the walls of a hole fit it; they don't show for certain where the sketch lay for this step, so"
+                    }
                     (true, ..) => {
                         "at the place it has now; a later step can have moved the components, so"
                     }
@@ -7229,6 +7255,8 @@ struct BorrowedSketch<'a> {
     now: Option<Placement3x4>,
     /// Whether the part holds it unmoved without anything that places it.
     in_place: bool,
+    /// Whether only the walls of holes place it.
+    by_holes: bool,
 }
 
 /// What a part takes over from other components beside the planes of their sketches.
@@ -11382,24 +11410,34 @@ mod tests {
         );
         let mut place = IDENTITY;
         place[0][3] = now;
-        let mut model = placed_at(model, &[json!(IDENTITY), json!(place)]);
+        let model = placed_at(model, &[json!(IDENTITY), json!(place)]);
         if stored {
-            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-            let mut records = wire["geometry"].clone();
-            records["bodies"]
-                .as_array_mut()
-                .unwrap()
-                .retain(|row| row["id"] != "synthetic:copy:body#copy");
-            wire["design"]["evaluations"] = json!([{"id": "test:design:evaluation#after-1",
-                "scope": wire["design"]["scopes"][0]["definition"], "status": "current",
-                "of": {"kind": "state", "value": {"kind": "after",
-                    "value": {"kind": "feature", "value": design::feature_id(1)}}},
-                "content": {"base": {"kind": "empty"}, "delta": {"records": records,
-                    "removed": [], "names": [], "owners": {}, "members": {},
-                    "instance_bodies": [], "poses": []}}}]);
-            model.ir = crate::ir_wire::from_str(&wire.to_string()).unwrap().into();
+            stored_after_the_first(model)
+        } else {
+            model
         }
-        model
+    }
+
+    /// `model` with its cube stored as the state right after the first step.
+    fn stored_after_the_first(model: Model) -> Model {
+        use crate::design_history::tests as design;
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let mut records = wire["geometry"].clone();
+        records["bodies"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|row| row["id"] != "synthetic:copy:body#copy");
+        wire["design"]["evaluations"] = json!([{"id": "test:design:evaluation#after-1",
+            "scope": wire["design"]["scopes"][0]["definition"], "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after",
+                "value": {"kind": "feature", "value": design::feature_id(1)}}},
+            "content": {"base": {"kind": "empty"}, "delta": {"records": records,
+                "removed": [], "names": [], "owners": {}, "members": {},
+                "instance_bodies": [], "poses": []}}}]);
+        Model {
+            ir: crate::ir_wire::from_str(&wire.to_string()).unwrap().into(),
+            ..model
+        }
     }
 
     /// A captured position, which can have moved every component.
@@ -11422,6 +11460,212 @@ mod tests {
             .map(|loss| loss.detail.clone())
             .collect();
         (x, notes)
+    }
+
+    /// A wall of a bore: a point of its axis, its direction, and the heights it starts and ends at.
+    type Wall = ([f64; 3], [f64; 3], Option<[f64; 2]>);
+
+    /// `model` with its first step a hole of 4 mm, drilled 4 mm down at the `points` of sketch 2. The
+    /// state after it has the `walls`, at most two.
+    fn drilled(model: Model, points: &[[f64; 2]], walls: &[Wall]) -> Model {
+        use crate::design_history::tests as design;
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let mut picks = Vec::new();
+        for (k, [u, v]) in points.iter().enumerate() {
+            let id = format!("test:design:sketch-entity#center{k}");
+            picks.push(json!({"target": {"kind": "sketch_entity", "value": id}}));
+            let entities = wire["design"]["sketch_entities"].as_array_mut().unwrap();
+            entities.push(json!({"id": id, "sketch": design::sketch_id(2),
+                "definition": {"kind": "free",
+                    "value": {"kind": "point", "value": {"u": u, "v": v}}},
+                "roles": [], "native_options": {}, "source_settings": {}}));
+        }
+        let step = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == json!(design::feature_id(1)))
+            .unwrap();
+        step["definition"]["operation"] = json!({"kind": "hole", "value": {
+            "positions": {"kind": "points", "value": {"points": {"at": {"kind": "input"},
+                "picks": {"kind": "named", "value": picks}}}},
+            "direction": {"inputs": [], "after": [], "resolved_in": {},
+                "resolved": design::xyz([0.0, 0.0, -1.0])},
+            "shape": {"kind": "bore", "diameter": {"kind": "literal", "value": 4.0},
+                "head": {"kind": "plain"}},
+            "extent": {"kind": "amount", "value": {"kind": "literal", "value": 4.0}},
+            "series": [], "native_options": {}, "source_settings": {}}});
+        // Two faces of the cube that lie opposite each other, so that they share no edge.
+        for ((at, axis, heights), face) in walls.iter().zip([0, 2]) {
+            hole_frame::tests::bore(&mut wire["geometry"], face, (*at, *axis), *heights);
+            let state = &mut wire["design"]["evaluations"][0]["content"]["delta"]["records"];
+            hole_frame::tests::bore(state, face, (*at, *axis), *heights);
+        }
+        Model {
+            ir: crate::ir_wire::from_value(wire).unwrap().into(),
+            ..model
+        }
+    }
+
+    /// An upright wall about (`x`, 4).
+    fn upright(x: f64, heights: Option<[f64; 2]>) -> Wall {
+        ([x, 4.0, 9.0], [0.0, 0.0, 1.0], heights)
+    }
+
+    #[test]
+    fn the_wall_of_a_hole_shows_where_another_components_sketch_was() {
+        const LEVEL: Option<[f64; 2]> = Some([0.0, -4.0]);
+        const NOW: Option<&str> = Some("at the place it has now");
+        const ALONG: Option<&str> = Some("how far along the hole");
+        let one = [[3.0, 4.0]];
+        let two = [[3.0, 4.0], [7.0, 4.0]];
+        let lying = ([0.0, 4.0, 0.0], [1.0, 0.0, 0.0], None);
+        for (points, walls, x, note) in [
+            // Drilled before Layout moved, and where Layout stands now.
+            (&one[..], vec![upright(3.0, LEVEL)], 0.0, None),
+            (&one[..], vec![upright(33.0, LEVEL)], 30.0, None),
+            // Layout stood 10 mm higher when the hole was made: the line is right, the height isn't.
+            (&one[..], vec![upright(3.0, Some([10.0, 6.0]))], 0.0, ALONG),
+            // Nothing shows where the wall starts or ends.
+            (&one[..], vec![upright(3.0, None)], 0.0, ALONG),
+            (&one[..], vec![upright(33.0, None)], 30.0, NOW),
+            // No wall about the point at either place, or no wall at all.
+            (&one[..], vec![upright(8.0, LEVEL)], 30.0, NOW),
+            (&one[..], vec![], 30.0, NOW),
+            // A wall about one of two points, and about both.
+            (&two[..], vec![upright(3.0, LEVEL)], 30.0, NOW),
+            (
+                &two[..],
+                vec![upright(3.0, LEVEL), upright(7.0, LEVEL)],
+                0.0,
+                None,
+            ),
+            // A wall that lies in the sketch's plane is none of this hole.
+            (&two[..], vec![lying], 30.0, NOW),
+        ] {
+            let model = on_a_layout_sketch(0.0, 30.0, vec![captured()], true);
+            let (corner, notes) = corner_and_notes(&drilled(model, points, &walls));
+            assert!((corner - x).abs() < 1e-9, "{points:?} {walls:?}: {corner}");
+            match (note, notes.as_slice()) {
+                (None, []) => {}
+                (Some(text), [found]) if found.contains(text) => {}
+                _ => panic!("{points:?} {walls:?}: {notes:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_hole_is_named_when_the_components_met_later_unless_it_shows_its_whole_place() {
+        // Both components stand at the origin now. Layout was 10 mm higher, or wasn't.
+        for (heights, named) in [
+            (Some([10.0, 6.0]), true),
+            (None, true),
+            (Some([0.0, -4.0]), false),
+        ] {
+            let model = on_a_layout_sketch(0.0, 0.0, vec![captured()], true);
+            let model = drilled(model, &[[3.0, 4.0]], &[upright(3.0, heights)]);
+            let (x, notes) = corner_and_notes(&model);
+            assert!(x.abs() < 1e-9, "{heights:?}: {x}");
+            assert_eq!(notes.len(), usize::from(named), "{heights:?}: {notes:?}");
+        }
+    }
+
+    #[test]
+    fn a_hole_at_a_sketch_of_a_repeated_component_is_named_unless_it_shows_its_whole_place() {
+        use crate::design_history::tests as design;
+        // Layout has no body of its own and stands at x = 30 and at x = 60, so it has no one place
+        // now. Its own extrude of the sketch changed Block's body, and the state after that step
+        // shows the sketch at the origin. Block's hole at that sketch was made before a position
+        // was captured, so the extrude doesn't speak for it.
+        let model = on_a_layout_sketch(0.0, 30.0, vec![captured()], true);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let rows = wire["model"]["occurrences"].as_array_mut().unwrap();
+        let mut second = rows
+            .iter()
+            .find(|row| row["id"] == "f3d:model:occurrence#1")
+            .unwrap()
+            .clone();
+        second["id"] = json!("f3d:model:occurrence#8");
+        second["transform"][0][3] = json!(60.0);
+        rows.push(second);
+        for definition in wire["model"]["product_definitions"].as_array_mut().unwrap() {
+            if let Some(children) = definition["occurrences"].as_array_mut() {
+                if children.contains(&json!("f3d:model:occurrence#1")) {
+                    children.push(json!("f3d:model:occurrence#8"));
+                }
+            }
+        }
+        let mut state = wire["design"]["evaluations"][0].clone();
+        state["id"] = json!("test:design:evaluation#after-2");
+        state["scope"] = wire["design"]["scopes"][1]["definition"].clone();
+        state["of"]["value"]["value"]["value"] = json!(design::feature_id(2));
+        wire["design"]["evaluations"]
+            .as_array_mut()
+            .unwrap()
+            .push(state);
+        let stored = wire.to_string();
+        for (heights, named) in [
+            (None, true),
+            (Some([10.0, 6.0]), true),
+            (Some([0.0, -4.0]), false),
+        ] {
+            let model = Model {
+                ir: crate::ir_wire::from_str(&stored).unwrap().into(),
+                ..on_a_layout_sketch(0.0, 30.0, vec![captured()], true)
+            };
+            let model = drilled(model, &[[3.0, 4.0]], &[upright(3.0, heights)]);
+            let (x, notes) = corner_and_notes(&model);
+            assert!(x.abs() < 1e-9, "{heights:?}: {x}");
+            assert_eq!(notes.len(), usize::from(named), "{heights:?}: {notes:?}");
+            // Only the hole is named, and by the branch for a component without one place.
+            assert!(
+                notes
+                    .iter()
+                    .all(|note| note.starts_with("Block: Drawn elsewhere uses")
+                        && note.contains("where a stored result shows it")),
+                "{notes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_two_blind_bores_show_the_place_for_another_step() {
+        use crate::design_history::tests as design;
+        const LEVEL: Option<[f64; 2]> = Some([0.0, -4.0]);
+        for (points, through, named) in [
+            (&[[3.0, 4.0]][..], false, true),
+            (&[[3.0, 4.0], [7.0, 4.0]][..], false, false),
+            // Their walls start where the body does, also under a sketch that lay higher up.
+            (&[[3.0, 4.0], [7.0, 4.0]][..], true, true),
+        ] {
+            let again = design::feature(
+                4,
+                "Used again",
+                design::extrude(2, Some(design::blind(2.0)), design::new_body()),
+            );
+            // Nothing can have moved Layout between the two steps.
+            let model = on_a_layout_sketch(0.0, 30.0, vec![again, captured()], true);
+            let mut model = drilled(model, points, &[upright(3.0, LEVEL), upright(7.0, LEVEL)]);
+            if through {
+                let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+                let steps = wire["design"]["features"].as_array_mut().unwrap();
+                let id = json!(design::feature_id(1));
+                let step = steps.iter_mut().find(|row| row["id"] == id).unwrap();
+                step["definition"]["operation"]["value"]["extent"] = json!({"kind": "through_all"});
+                model.ir = crate::ir_wire::from_value(wire).unwrap().into();
+            }
+            let (x, notes) = corner_and_notes(&model);
+            assert!(x.abs() < 1e-9, "{points:?}: {x}");
+            let count = usize::from(named);
+            assert_eq!(notes.len(), count, "{points:?} {through}: {notes:?}");
+            assert!(
+                notes
+                    .iter()
+                    .all(|note| note.starts_with("Block: Used again uses")
+                        && note.contains("walls of a hole")),
+                "{notes:?}"
+            );
+        }
     }
 
     #[test]

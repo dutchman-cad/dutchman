@@ -1392,6 +1392,16 @@ impl<'a> StateIndex<'a> {
         )
     }
 
+    /// The records the model holds right before `feature`, or `None` when no stored state says.
+    pub fn records_before(&self, feature: &str) -> Option<Rc<Topology>> {
+        let place = self.outputs.places.get(feature)?;
+        let Some(position) = self.input_position(place)? else {
+            return Some(Rc::new(Topology::default()));
+        };
+        let (evaluation, _, _) = bodies(self, place.scope, &position)?;
+        self.records(&evaluation)
+    }
+
     /// Where the state right before the step at `place` stands: `Some(None)` when the model holds
     /// nothing there, and `None` when no stored state says.
     fn input_position(&self, place: &Place<'_>) -> Option<Option<Position>> {

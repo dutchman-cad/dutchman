@@ -6,17 +6,22 @@
 //! step took. A placement
 //! of the sketch that puts it on those faces is the one the step was made at. Nothing else about
 //! the step is taken as evidence.
+//!
+//! A hole drilled at points of a sketch shows less of its place, by the walls it left: see
+//! [`super::hole_frame`].
 
 use std::collections::BTreeSet;
 
-use cadmpeg_ir::design::feature::Feature;
+use cadmpeg_ir::design::feature::{Feature, FeatureOperation};
+use cadmpeg_ir::design::ops::sketch::{Planar, Sketch, SketchEntity};
 use cadmpeg_ir::document::{Design, Topology};
 use serde_json::Value;
 
+use super::hole_frame::Bores;
 use super::primitive_frame::{
     cross, dot, field, length, minus, parallel, surfaces, unit, vector, Vector, NEAR,
 };
-use crate::placement::Placement3x4;
+use crate::placement::{Placement3x4, IDENTITY};
 
 /// The most faces a body can have for its step to be placed by them.
 const MAX_FACES: usize = 20_000;
@@ -68,6 +73,8 @@ pub(super) struct Evidence {
     fixed: bool,
     /// The ends of a symmetric extrude.
     ends: Option<Ends>,
+    /// The bores and walls of a hole. It has no `curves` and `faces`.
+    bores: Option<Bores>,
     curves: Vec<Curve>,
     faces: Vec<Face>,
 }
@@ -85,6 +92,7 @@ impl Evidence {
             full_turn: false,
             fixed: false,
             ends: Some(Ends { half, cut: false }),
+            bores: None,
             curves: corners
                 .iter()
                 .zip(next)
@@ -140,18 +148,7 @@ impl Evidence {
             .sketches
             .iter()
             .find(|row| sketches.contains(row.id.as_str()))?;
-        let plane = serde_json::to_value(&sketch.plane).ok()?;
-        if plane
-            .get("resolved_in")
-            .and_then(Value::as_object)
-            .is_some_and(|configurations| !configurations.is_empty())
-        {
-            return None;
-        }
-        let frame = plane.get("resolved")?;
-        let origin = field(frame, "origin")?;
-        let x = unit(field(frame, "x_axis")?)?;
-        let y = unit(field(frame, "y_axis")?)?;
+        let (origin, x, y) = drawn_frame(sketch)?;
         let curves = design
             .sketch_entities
             .iter()
@@ -166,18 +163,106 @@ impl Evidence {
             full_turn: turns_fully(operation, design),
             fixed: states_a_vector(operation),
             ends: symmetric_ends(operation, design),
+            bores: None,
             curves,
             faces: faces(body, records)?,
         })
+    }
+
+    /// What `feature`, a hole at the points `at` of one sketch, and `body` say of where the sketch
+    /// lies. `before` and `records` hold the bodies right before and right after the step. `None`
+    /// where a point or the size of the bore isn't known.
+    pub fn of_hole(
+        feature: &Feature,
+        design: &Design,
+        at: &[&SketchEntity<Planar>],
+        body: &str,
+        (before, records): (&Topology, &Topology),
+    ) -> Option<Self> {
+        let FeatureOperation::Hole(hole) = &feature.definition.operation else {
+            return None;
+        };
+        let id = at.first()?.sketch.as_str();
+        if at.len() > MAX_CURVES || at.iter().any(|entity| entity.sketch.as_str() != id) {
+            return None;
+        }
+        let sketch = design.sketches.iter().find(|row| row.id.as_str() == id)?;
+        let (origin, x, y) = drawn_frame(sketch)?;
+        let normal = unit(cross(x, y))?;
+        let points = at
+            .iter()
+            .map(|entity| {
+                center(
+                    &serde_json::to_value(&entity.definition).ok()?,
+                    origin,
+                    x,
+                    y,
+                )
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let hole = serde_json::to_value(hole).ok()?;
+        let bores = Bores::of(&hole, design, (id, normal, points), body, (before, records))?;
+        Some(Self::drilled(id, origin, normal, bores))
+    }
+
+    /// A hole with `bores` at points of `sketch`, on the plane through `origin`.
+    pub fn drilled(sketch: &str, origin: Vector, normal: Vector, bores: Bores) -> Self {
+        Self {
+            sketch: sketch.to_owned(),
+            origin,
+            normal,
+            axis: None,
+            full_turn: false,
+            fixed: false,
+            ends: None,
+            bores: Some(bores),
+            curves: Vec::new(),
+            faces: Vec::new(),
+        }
+    }
+
+    /// Whether the step is a hole.
+    pub fn is_hole(&self) -> bool {
+        self.bores.is_some()
+    }
+
+    /// Whether the sketch, moved by `by`, [`Self::fits`], and a hole also starts or ends where it
+    /// then has to.
+    pub fn proves(&self, by: &Placement3x4) -> bool {
+        match &self.bores {
+            Some(bores) => bores.prove(by),
+            None => self.fits(by),
+        }
+    }
+
+    /// Whether the step was certainly made with the sketch where `by` puts it: it shows that place,
+    /// and not also the one it has `now`. A hole must not show the place as drawn as well.
+    pub fn settles(&self, by: &Placement3x4, now: Option<&Placement3x4>) -> bool {
+        let drawn = self.is_hole().then_some(&IDENTITY);
+        self.proves(by)
+            && [drawn, now]
+                .into_iter()
+                .flatten()
+                .all(|other| super::poses::close(by, other) || !self.proves(other))
+    }
+
+    /// Whether a step that settles where its sketch lies does so for other steps on that sketch
+    /// too. Most holes don't, see [`Bores::hold_the_sketch`].
+    pub fn vouches(&self) -> bool {
+        self.bores.as_ref().is_none_or(Bores::hold_the_sketch)
     }
 
     /// Whether the sketch, moved by `by`, lies on the body: a face on its plane, or the two end
     /// faces of a symmetric extrude as far from it as the extrude goes, and faces square to it along
     /// two of the lines it took that aren't parallel, or, where it took no two such lines, along
     /// every circle and arc and every line. A revolve needs a cylinder and a flat face about its axis
-    /// where its lines are.
+    /// where its lines are. A hole needs a wall it made about each of its points, which
+    /// leaves open how far along its axis the sketch lies.
     pub fn fits(&self, by: &Placement3x4) -> bool {
-        if self.fixed && !super::poses::close(by, &crate::placement::IDENTITY) {
+        if let Some(bores) = &self.bores {
+            return bores.fit(by);
+        }
+        if self.fixed && !super::poses::close(by, &IDENTITY) {
             return false;
         }
         if let Some((origin, direction)) = self.axis {
@@ -347,6 +432,28 @@ impl Evidence {
     }
 }
 
+/// The sketch entities the hole `feature` is drilled at, by their ids. `None` for another step, and
+/// where a position is anything else than one of a sketch.
+pub(super) fn drilled_at(feature: &Feature) -> Option<Vec<String>> {
+    let FeatureOperation::Hole(hole) = &feature.definition.operation else {
+        return None;
+    };
+    let positions = serde_json::to_value(&hole.positions).ok()?;
+    if positions.get("kind")?.as_str()? != "points" {
+        return None;
+    }
+    positions
+        .pointer("/value/points/picks/value")?
+        .as_array()?
+        .iter()
+        .map(|pick| {
+            let target = pick.get("target")?;
+            let named = target.get("kind")?.as_str()? == "sketch_entity";
+            named.then(|| Some(target.get("value")?.as_str()?.to_owned()))?
+        })
+        .collect()
+}
+
 /// Whether two unit vectors are square to each other.
 fn square(a: Vector, b: Vector) -> bool {
     dot(a, b).abs() <= super::primitive_frame::PARALLEL
@@ -367,19 +474,7 @@ fn symmetric_ends(operation: &Value, design: &Design) -> Option<Ends> {
         return None;
     }
     let amount = span.get("amount")?;
-    let length = match amount.get("kind")?.as_str()? {
-        "literal" => amount.get("value")?.as_f64()?,
-        "parameter" => {
-            let id = amount.get("value")?.as_str()?;
-            let row = design.parameters.iter().find(|row| row.id.as_str() == id)?;
-            serde_json::to_value(&row.value)
-                .ok()?
-                .get("value")?
-                .as_f64()?
-        }
-        _ => return None,
-    }
-    .abs();
+    let length = self::amount(amount, design)?.abs();
     let half = match text("measure")? {
         "total" => length / 2.0,
         "per_side" => length,
@@ -396,6 +491,40 @@ fn symmetric_ends(operation: &Value, design: &Design) -> Option<Ends> {
         _ => return None,
     };
     (half.is_finite() && half > NEAR).then_some(Ends { half, cut })
+}
+
+/// The value of a length that a step states itself or by a parameter.
+pub(super) fn amount(stated: &Value, design: &Design) -> Option<f64> {
+    match stated.get("kind")?.as_str()? {
+        "literal" => stated.get("value")?.as_f64(),
+        "parameter" => {
+            let id = stated.get("value")?.as_str()?;
+            let row = design.parameters.iter().find(|row| row.id.as_str() == id)?;
+            serde_json::to_value(&row.value)
+                .ok()?
+                .get("value")?
+                .as_f64()
+        }
+        _ => None,
+    }
+}
+
+/// The origin and the two axes of a sketch's plane, where it is the same in every configuration.
+fn drawn_frame(sketch: &Sketch) -> Option<(Vector, Vector, Vector)> {
+    let plane = serde_json::to_value(&sketch.plane).ok()?;
+    if plane
+        .get("resolved_in")
+        .and_then(Value::as_object)
+        .is_some_and(|configurations| !configurations.is_empty())
+    {
+        return None;
+    }
+    let frame = plane.get("resolved")?;
+    Some((
+        field(frame, "origin")?,
+        unit(field(frame, "x_axis")?)?,
+        unit(field(frame, "y_axis")?)?,
+    ))
 }
 
 /// Whether a revolve turns by a full circle from its sketch.
@@ -457,25 +586,43 @@ pub(super) fn named(value: &Value, out: &mut BTreeSet<String>) {
     }
 }
 
+/// The drawn or solved geometry of a sketch entity.
+fn geometry(definition: &Value) -> Option<&Value> {
+    let stated = definition.get("value")?;
+    match definition.get("kind")?.as_str()? {
+        "free" => Some(stated),
+        _ => stated.get("solved"),
+    }
+}
+
+/// The point of a sketch with the coordinates `point`.
+fn placed(point: &Value, origin: Vector, x: Vector, y: Vector) -> Option<Vector> {
+    let (u, v) = (point.get("u")?.as_f64()?, point.get("v")?.as_f64()?);
+    let [ox, oy, oz] = origin;
+    let ([xx, xy, xz], [yx, yy, yz]) = (x, y);
+    Some([
+        ox + u * xx + v * yx,
+        oy + u * xy + v * yy,
+        oz + u * xz + v * yz,
+    ])
+}
+
+/// Where a hole at a sketch entity is drilled: at a point, or the center of a circle or an arc.
+fn center(definition: &Value, origin: Vector, x: Vector, y: Vector) -> Option<Vector> {
+    let geometry = geometry(definition)?;
+    let value = geometry.get("value")?;
+    match geometry.get("kind")?.as_str()? {
+        "point" => placed(value, origin, x, y),
+        "circle" | "arc" => placed(value.get("center")?, origin, x, y),
+        _ => None,
+    }
+}
+
 /// The drawn or solved form of a sketch curve, when it is a line, a circle or an arc.
 fn curve(definition: &Value, origin: Vector, x: Vector, y: Vector) -> Option<Curve> {
-    let stated = definition.get("value")?;
-    let geometry = match definition.get("kind")?.as_str()? {
-        "free" => stated,
-        _ => stated.get("solved")?,
-    };
+    let geometry = geometry(definition)?;
     let value = geometry.get("value")?;
-    let at = |key: &str| {
-        let point = value.get(key)?;
-        let (u, v) = (point.get("u")?.as_f64()?, point.get("v")?.as_f64()?);
-        let [ox, oy, oz] = origin;
-        let ([xx, xy, xz], [yx, yy, yz]) = (x, y);
-        Some([
-            ox + u * xx + v * yx,
-            oy + u * xy + v * yy,
-            oz + u * xz + v * yz,
-        ])
-    };
+    let at = |key: &str| placed(value.get(key)?, origin, x, y);
     match geometry.get("kind")?.as_str()? {
         "line" => Some(Curve::Line(at("start")?, at("end")?)),
         "circle" | "arc" => Some(Curve::Round(at("center")?, value.get("radius")?.as_f64()?)),
@@ -511,7 +658,6 @@ pub(super) fn faces(body: &str, records: &Topology) -> Option<Vec<Face>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::placement::IDENTITY;
 
     const UP: Vector = [0.0, 0.0, 1.0];
 
@@ -536,6 +682,7 @@ mod tests {
             full_turn: false,
             fixed: false,
             ends: None,
+            bores: None,
             curves: vec![
                 Curve::Line(a, b),
                 Curve::Line(b, c),
@@ -750,6 +897,7 @@ mod tests {
             full_turn: true,
             fixed: true,
             ends: None,
+            bores: None,
             curves: vec![
                 Curve::Line(a, b),
                 Curve::Line(b, c),
@@ -805,6 +953,7 @@ mod tests {
             full_turn: false,
             fixed: false,
             ends: None,
+            bores: None,
             curves: vec![Curve::Round([3.0, 4.0, 0.0], 1.5)],
             faces: vec![
                 plane([0.0; 3], [0.0, 0.0, -1.0]),
@@ -835,6 +984,7 @@ mod tests {
             full_turn: false,
             fixed: false,
             ends: None,
+            bores: None,
             curves: vec![
                 Curve::Line([0.0, 1.0, 0.0], [5.0, 1.0, 0.0]),
                 Curve::Round([5.0, 0.0, 0.0], 1.0),

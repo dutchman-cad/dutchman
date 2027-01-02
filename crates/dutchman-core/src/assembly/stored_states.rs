@@ -7,6 +7,7 @@
 //! with. Selecting the same records from every state keeps each difference exact: a record is
 //! stated, removed or inherited in the slice where it is in the source.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use cadmpeg_ir::design::container::Container;
@@ -15,6 +16,7 @@ use cadmpeg_ir::design::evaluation::{
     Evaluation, EvaluationStatus, StateBase, StateContent, StateDelta,
 };
 use cadmpeg_ir::design::ids::ContainerId;
+use cadmpeg_ir::design::ops::sketch::{Planar, SketchEntity};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position, RecordRef};
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::{Design, Topology};
@@ -40,7 +42,8 @@ pub(super) struct Index {
     /// another component than the one that holds the body.
     pub evidence: BTreeMap<String, super::profile_frame::Evidence>,
     /// The same for a step of the component that holds the body, whose sketch another component
-    /// builds: that component can have been elsewhere when the step was made.
+    /// builds: that component can have been elsewhere when the step was made. Also for a hole at
+    /// points of such a sketch, by the walls it left.
     pub borrowed: BTreeMap<String, super::profile_frame::Evidence>,
     /// The circular patterns of steps that `evidence` is about, with what their body says of where
     /// they turn.
@@ -900,6 +903,8 @@ impl Index {
             }
         }
         let mut evidence = BTreeMap::new();
+        // The sketch entities by their ids, for holes.
+        let entities: OnceCell<HashMap<&str, &SketchEntity<Planar>>> = OnceCell::new();
         for feature in features {
             let id = feature.id.as_str();
             if !matches!(
@@ -907,9 +912,14 @@ impl Index {
                 cadmpeg_ir::design::feature::FeatureOperation::Extrude(_)
                     | cadmpeg_ir::design::feature::FeatureOperation::Revolve(_)
                     | cadmpeg_ir::design::feature::FeatureOperation::Pattern(_)
+                    | cadmpeg_ir::design::feature::FeatureOperation::Hole(_)
             ) {
                 continue;
             }
+            let is_hole = matches!(
+                feature.definition.operation,
+                cadmpeg_ir::design::feature::FeatureOperation::Hole(_)
+            );
             let Some(changed) = self
                 .feature_bodies
                 .get(id)
@@ -924,7 +934,42 @@ impl Index {
                 })
             };
             let at_home = changed.iter().any(home);
-            if at_home {
+            // The points of another component's sketch that a hole of the part's own component is
+            // drilled at, and the bodies there were before it.
+            let drilled = if is_hole {
+                let entities = entities.get_or_init(|| {
+                    let rows = ir.design.sketch_entities.iter();
+                    rows.map(|row| (row.id.as_str(), row)).collect()
+                });
+                let points: Option<Vec<_>> = super::profile_frame::drilled_at(feature)
+                    .filter(|_| at_home)
+                    .and_then(|ids| {
+                        ids.iter()
+                            .map(|id| entities.get(id.as_str()).copied())
+                            .collect()
+                    });
+                let borrows = |sketch: &str| {
+                    let owners = builders.get(sketch);
+                    owners.is_some_and(|owners| !owners.contains(&owner))
+                };
+                let Some(points) = points.filter(|points| {
+                    let first = points.first();
+                    first.is_some_and(|point| borrows(point.sketch.as_str()))
+                }) else {
+                    continue;
+                };
+                // Bodies the reader only assumed around the step don't show which faces it made.
+                if stored.rests_on_assumed(id) {
+                    continue;
+                }
+                let Some(before) = stored.records_before(id) else {
+                    continue;
+                };
+                Some((points, before))
+            } else {
+                None
+            };
+            if at_home && !is_hole {
                 let Ok(row) = serde_json::to_value(&feature.definition) else {
                     continue;
                 };
@@ -966,9 +1011,22 @@ impl Index {
             let (Some(body), None) = (held.next(), held.next()) else {
                 continue;
             };
-            if let Some(found) =
-                super::profile_frame::Evidence::of(feature, &ir.design, body.id.as_str(), records)
-            {
+            let found = match &drilled {
+                Some((points, before)) => super::profile_frame::Evidence::of_hole(
+                    feature,
+                    &ir.design,
+                    points,
+                    body.id.as_str(),
+                    (before.as_ref(), records),
+                ),
+                None => super::profile_frame::Evidence::of(
+                    feature,
+                    &ir.design,
+                    body.id.as_str(),
+                    records,
+                ),
+            };
+            if let Some(found) = found {
                 if at_home {
                     self.borrowed.insert(id.to_owned(), found);
                 } else {
