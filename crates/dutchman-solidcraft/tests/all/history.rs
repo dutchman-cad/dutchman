@@ -13,9 +13,11 @@ use crate::common;
 
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use dutchman_core::{Check, Mode, Model, Report, Severity, Writer};
-use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
+use dutchman_solidcraft::{SolidCraftEvaluator, SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
 use zip::ZipArchive;
 
@@ -28995,7 +28997,19 @@ fn an_assumed_face_on_an_imported_base_is_not_written_without_solidcraft() {
         .any(|feature| feature["name"] == "Face extrude"));
 }
 
-/// `convert` for an extrude whose face the source names in its own way, and whose decode
+/// The first pick in `operation` that leads to a face.
+fn face_pick(operation: &mut Value) -> Option<&mut Value> {
+    if operation.pointer("/resolved/0/kind") == Some(&json!("face")) {
+        return Some(operation);
+    }
+    match operation {
+        Value::Object(fields) => fields.values_mut().find_map(face_pick),
+        Value::Array(rows) => rows.iter_mut().find_map(face_pick),
+        _ => None,
+    }
+}
+
+/// `convert` for a step whose face the source names in its own way, and whose decode
 /// assumed which face that is.
 fn convert_assumed_face(model: &mut Model, writer: &SolidCraftWriter) -> (Value, Report) {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
@@ -29005,8 +29019,7 @@ fn convert_assumed_face(model: &mut Model, writer: &SolidCraftWriter) -> (Value,
         .iter_mut()
         .find(|feature| feature["name"] == "Face extrude")
         .unwrap();
-    let pick = &mut extrude["definition"]["operation"]["value"]["profile"]["picks"]["value"][0];
-    assert_eq!(pick["resolved"][0]["kind"], "face", "{pick}");
+    let pick = face_pick(&mut extrude["definition"]["operation"]["value"]).unwrap();
     pick["target"] = json!({"kind": "native", "value": {}});
     pick["native"] = json!({"codec": "f3d", "value": {"kind": "integers", "value": [7]}});
     *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
@@ -29036,6 +29049,88 @@ fn an_assumed_face_is_refused_where_no_result_check_applies() {
         .unwrap()
         .iter()
         .any(|feature| feature["name"] == "Face extrude"));
+}
+
+/// Gives every replay the 10 mm cube when `shelled` is false, and otherwise the cube with 1 mm
+/// walls once the shell is in it.
+#[derive(Debug)]
+struct ShelledCube {
+    shelled: bool,
+}
+
+impl SolidCraftEvaluator for ShelledCube {
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let shell = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature["type"] == "shell" && feature["suppressed"] != true);
+        let body = if self.shelled && shell {
+            json!({"name": "Cube", "volume_mm3": 424.0, "area_mm2": 888.0, "faces": 11,
+                "face_types": {"plane": 11}, "closed": true,
+                "center_of_mass": [5.0, 5.0, 4.321],
+                "bbox": {"min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, 10.0]}})
+        } else {
+            json!({"name": "Cube", "volume_mm3": 1000.0, "area_mm2": 600.0, "faces": 6,
+                "face_types": {"plane": 6}, "closed": true,
+                "center_of_mass": [5.0, 5.0, 5.0],
+                "bbox": {"min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, 10.0]}})
+        };
+        let faces = body["faces"].clone();
+        Ok(json!({"bodies": [body], "timeline": [], "total": {"faces": faces}}))
+    }
+
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("scripted host without commands".to_owned())
+    }
+}
+
+#[test]
+fn a_shell_of_an_assumed_face_needs_a_result_that_matches_the_stored_body() {
+    let _integration_test = crate::parallel_test();
+    // The file ends with the whole cube, so only a replay that leaves it whole agrees.
+    for (writer, kept) in [
+        (
+            SolidCraftWriter::new().evaluator(Arc::new(ShelledCube { shelled: false })),
+            true,
+        ),
+        (
+            SolidCraftWriter::new().evaluator(Arc::new(ShelledCube { shelled: true })),
+            false,
+        ),
+        (
+            SolidCraftWriter::new().verification(Verification::Off),
+            false,
+        ),
+    ] {
+        let mut model = historical_shell(false);
+        let (document, report) = convert_assumed_face(&mut model, &writer);
+        let shell = (report.outcome().unwrap().features.iter())
+            .find(|feature| feature.kind == "shell")
+            .unwrap();
+        let written = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature["type"] == "shell" && feature["suppressed"] != true);
+        assert_eq!(written, kept, "{shell:?}");
+        if kept {
+            assert_eq!(
+                shell.status,
+                dutchman_core::FeatureStatus::Mapped,
+                "{shell:?}"
+            );
+        } else {
+            let why = shell.reason.as_deref().unwrap();
+            assert!(
+                why.contains("doesn't say for certain which face it picks"),
+                "{why}"
+            );
+        }
+    }
 }
 
 /// The example cube (10 mm, built by the base extrude) with one more extrude that takes its
