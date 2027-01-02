@@ -29092,18 +29092,18 @@ impl SolidCraftEvaluator for ShelledCube {
 fn a_shell_of_an_assumed_face_needs_a_result_that_matches_the_stored_body() {
     let _integration_test = crate::parallel_test();
     // The file ends with the whole cube, so only a replay that leaves it whole agrees.
-    for (writer, kept) in [
+    for (writer, refusal) in [
         (
             SolidCraftWriter::new().evaluator(Arc::new(ShelledCube { shelled: false })),
-            true,
+            None,
         ),
         (
             SolidCraftWriter::new().evaluator(Arc::new(ShelledCube { shelled: true })),
-            false,
+            Some("424.000000 mm³, the original's 1000.000000 mm³"),
         ),
         (
             SolidCraftWriter::new().verification(Verification::Off),
-            false,
+            Some("doesn't say for certain which face it picks"),
         ),
     ] {
         let mut model = historical_shell(false);
@@ -29116,18 +29116,16 @@ fn a_shell_of_an_assumed_face_needs_a_result_that_matches_the_stored_body() {
             .unwrap()
             .iter()
             .any(|feature| feature["type"] == "shell" && feature["suppressed"] != true);
-        assert_eq!(written, kept, "{shell:?}");
-        if kept {
+        assert_eq!(written, refusal.is_none(), "{shell:?}");
+        if let Some(refusal) = refusal {
+            assert_eq!(shell.status, dutchman_core::FeatureStatus::Blocked);
+            let why = shell.reason.as_deref().unwrap();
+            assert!(why.contains(refusal), "{why}");
+        } else {
             assert_eq!(
                 shell.status,
                 dutchman_core::FeatureStatus::Mapped,
                 "{shell:?}"
-            );
-        } else {
-            let why = shell.reason.as_deref().unwrap();
-            assert!(
-                why.contains("doesn't say for certain which face it picks"),
-                "{why}"
             );
         }
     }
