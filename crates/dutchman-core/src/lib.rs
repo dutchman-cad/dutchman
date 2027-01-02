@@ -728,14 +728,24 @@ fn local_components_with(
             assembly::Components::Assembly(components) => {
                 model.assembly = Some(*components);
             }
-            assembly::Components::Unplaceable(reason) => report.push(
-                Severity::Degraded,
-                "components",
-                format!(
-                    "the design places components, but {reason}; it converts as stored, so \
-                     placements beyond the stored geometry are not shown"
-                ),
-            ),
+            assembly::Components::Unplaceable(reason) => {
+                report.push(
+                    Severity::Degraded,
+                    "components",
+                    format!(
+                        "the design places components, but {reason}; it converts as stored, so \
+                         placements beyond the stored geometry are not shown"
+                    ),
+                );
+                if let Some(note) = assembly::picked_place::note_unsplit(&model.ir) {
+                    report.push_coded(
+                        Severity::Degraded,
+                        "components",
+                        "history/profile-position-unusable",
+                        note,
+                    );
+                }
+            }
         }
     }
     if let Some(assembly) = &model.assembly {

@@ -794,6 +794,8 @@
   "result.note_34": "Dutchman read on which side of its sketch a flat sheet lies from the faces of the saved body, because the file doesn't state it; check it if the shape looks wrong.",
   "result.note_35": "The source file has nothing reliable to compare the volume of the converted shape with, so it was not compared.",
   "result.note_36": "Dutchman worked out which faces a flange's height is measured from, because the file doesn't state it, and the result matched the source; check it if the shape looks wrong.",
+  "result.note_37": "A feature uses a plane of another component, and the file doesn't show for certain where that plane was; check that the feature starts, ends, or mirrors at the right place.",
+  "result.note_38": "A feature uses a sketch of another component, and Dutchman couldn't confirm that the sketch is where it was when the feature was made; check that the feature is in the right place.",
   "result.reportfile": "Report this file…",
   "result.jointitle": "Join our Discord",
   "result.joinbutton": "Open invite",

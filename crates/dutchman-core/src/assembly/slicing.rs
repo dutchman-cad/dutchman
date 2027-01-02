@@ -180,6 +180,11 @@ pub(super) struct Index<'a> {
     /// The sketches taken over from another component without their dimensions, by the
     /// definition that takes them.
     pub fixed_sketches: std::sync::Mutex<BTreeSet<(String, String)>>,
+    /// What the report says of planes of other components whose place is not certain.
+    pub unsure: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// The steps that use a sketch of another component which could not be shown to be where it was
+    /// at the pick.
+    pub unproven_picks: std::sync::Mutex<BTreeSet<String>>,
     /// The components whose history could not be sliced out and which came across as geometry
     /// alone, each with why. Slicing runs on several threads, so the list is shared.
     pub refused: std::sync::Mutex<Vec<Refused>>,
@@ -225,6 +230,8 @@ impl<'a> Index<'a> {
             doubts: std::sync::Arc::default(),
             lookup: std::sync::OnceLock::new(),
             fixed_sketches: std::sync::Mutex::new(BTreeSet::new()),
+            unsure: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+            unproven_picks: std::sync::Mutex::new(BTreeSet::new()),
             refused: std::sync::Mutex::new(Vec::new()),
             declined: std::sync::Mutex::new(BTreeSet::new()),
         }
@@ -243,12 +250,36 @@ impl<'a> Index<'a> {
         self.states.get()?.as_ref().ok()
     }
 
+    /// The occurrences the document has at another place than the source stores: where the
+    /// design was last shown, for example.
+    fn displaced(&self) -> BTreeSet<String> {
+        let rows = self.document.pointer("/model/occurrences");
+        rows.and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                let id = row.get("id")?.as_str()?;
+                let stored = self.rows.get(id).filter(|at| at.arena == "occurrences")?;
+                let now = super::transform(row).ok()?;
+                let stored = super::transform(stored.row).ok()?;
+                (!super::poses::close(&now, &stored)).then(|| id.to_owned())
+            })
+            .collect()
+    }
+
     /// The references of `ir`, the document this index was made from.
     pub fn lookup(&self, ir: &cadmpeg_ir::CadIr) -> Result<&super::foreign::Lookup, String> {
         self.lookup
-            .get_or_init(|| super::foreign::Lookup::new(ir))
+            .get_or_init(|| super::foreign::Lookup::new(ir, self.displaced()))
             .as_ref()
             .map_err(Clone::clone)
+    }
+
+    /// Notes that the step's sketch isn't certain to be where it was at the pick.
+    pub fn leave_pick(&self, step: &str) {
+        if let Ok(mut unproven) = self.unproven_picks.lock() {
+            unproven.insert(step.to_owned());
+        }
     }
 
     pub fn decline(&self, definition: &str, step: &str, why: &'static str) {

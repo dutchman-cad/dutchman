@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::{sketch_instance, slicing, stored_states, strings};
+use super::{foreign, picked_place, sketch_instance, slicing, stored_states, strings};
 use super::{HistoryOwner, NOT_GEOMETRY};
 use crate::design_history::ScopeHistory;
 use crate::placement::{compose, inverse, Placement3x4, IDENTITY};
@@ -38,6 +38,12 @@ pub(super) struct Part<'a> {
     pub world: &'a dyn Fn(&str) -> Option<Placement3x4>,
     /// The design's own definition of each feature.
     pub stated: &'a BTreeMap<&'a str, &'a cadmpeg_ir::design::feature::Feature>,
+    /// What the references of the design's steps are looked up in.
+    pub lookup: &'a foreign::Lookup,
+    /// Whether two components lie to each other now as the source doesn't store it.
+    pub displaced: &'a dyn Fn([Option<&str>; 2]) -> bool,
+    /// How the part moved the sketches of each of its steps that a stated frame places.
+    pub drawn: &'a BTreeMap<String, Placement3x4>,
 }
 
 /// The slice with the visiting steps: its rows, the sketches it moves, and the features it takes.
@@ -45,6 +51,8 @@ pub(super) struct Extended<'s> {
     pub keep: BTreeMap<&'s str, ()>,
     pub carried: BTreeMap<String, Placement3x4>,
     pub carried_features: BTreeSet<String>,
+    /// [`Part::drawn`], with the visiting steps.
+    pub drawn: BTreeMap<String, Placement3x4>,
 }
 
 /// Adds the visiting steps of `part` to the slice of `keep`, in the order of the history, up to
@@ -101,6 +109,7 @@ pub(super) fn extend<'s>(
         keep: keep.clone(),
         carried: carried.clone(),
         carried_features: carried_features.clone(),
+        drawn: part.drawn.clone(),
     };
     let mut taken_from = None;
     let mut taken = 0usize;
@@ -164,13 +173,18 @@ fn add<'s>(
     let whole = slices.whole(entry.row);
     let row = whole.as_ref();
     // The design's own statement of the step: the part's history is read from it.
-    let Some(design) = part
-        .stated
-        .get(id.as_str())
-        .and_then(|feature| serde_json::to_value(&feature.definition).ok())
-    else {
+    let Some((feature, mut design)) = part.stated.get(id.as_str()).and_then(|feature| {
+        let design = serde_json::to_value(&feature.definition).ok()?;
+        Some((*feature, design))
+    }) else {
         return Ok(Err("the design does not state the step"));
     };
+    // The frame holds for these sketches.
+    let picked = match picked_place::stated(feature) {
+        Some(Ok(at)) => Some((at, part.lookup.profile_sketches(feature)?)),
+        _ => None,
+    };
+    picked_place::forget(&mut design);
     let kind = design
         .pointer("/operation/kind")
         .and_then(Value::as_str)
@@ -208,6 +222,13 @@ fn add<'s>(
         .here
         .zip(there)
         .is_some_and(|(here, there)| super::poses::close(&here, &there));
+    let between = part
+        .here
+        .zip(there)
+        .map(|(here, there)| compose(&inverse(&here), &there));
+    let says_nothing = picked_place::says_nothing(feature);
+    let mut unproven = false;
+    let mut drawn_by = None;
     if !same_frame {
         if !matches!(kind, "extrude" | "fillet" | "chamfer") {
             return Ok(Err(
@@ -242,13 +263,19 @@ fn add<'s>(
             return Ok(Err("its sketch was not read"));
         };
         let resolved = entry.row;
-        let movement = if sketch_owner.as_deref() == Some(part.frame) {
-            Some(IDENTITY)
+        let at_pick = picked.as_ref().filter(|(_, named)| named.contains(sketch));
+        // Where the components as they are now put the sketch by the stated place.
+        let now = at_pick.zip(between).map(|((at, _), by)| compose(&by, at));
+        let (movement, by_frame) = if sketch_owner.as_deref() == Some(part.frame) {
+            // The step can have seen it in another copy of the part.
+            let here = now.is_some_and(|now| super::poses::close(&now, &IDENTITY));
+            unproven |= at_pick.is_some() && !here && part.here.is_none();
+            (Some(IDENTITY), false)
         } else {
             let there = sketch_owner
                 .as_deref()
                 .map_or(Some(IDENTITY), |owner| (part.world)(owner));
-            match (part.here, there) {
+            let usual = match (part.here, there) {
                 (Some(here), Some(there)) => Some(compose(&inverse(&here), &there)),
                 (None, Some(there)) => sketch_instance::choose(
                     slices,
@@ -260,7 +287,22 @@ fn add<'s>(
                     std::iter::once(row),
                 )?,
                 _ => None,
-            }
+            };
+            // Where the sketch lay at the pick, when the step states where it lay in its own
+            // component and the faces it made show where that one was.
+            let drawn = at_pick.and_then(|(at, _)| {
+                let evidence = part.states.evidence.get(id)?;
+                picked_place::proven(evidence, at, between, usual.as_slice())
+            });
+            // Where the current positions put the sketch at the stated place, nothing is lost.
+            let same = now
+                .zip(usual.as_ref())
+                .is_some_and(|(at, now)| super::poses::close(&at, now));
+            let lost = !same || picked_place::doubted(feature);
+            unproven |= at_pick.is_some() && drawn.is_none() && lost;
+            unproven |=
+                says_nothing && (part.displaced)([owner.as_deref(), sketch_owner.as_deref()]);
+            (drawn.map(|(_, drawn)| drawn).or(usual), drawn.is_some())
         };
         let Some(movement) = movement else {
             return Ok(Err(if part.here.is_none() {
@@ -275,6 +317,10 @@ fn add<'s>(
             if !super::poses::close(&held, &movement) {
                 return Ok(Err("its sketch is already in this part at another place"));
             }
+            // The axis of a revolve goes exactly where the part holds the sketch.
+            if by_frame {
+                drawn_by = Some(held);
+            }
             continue;
         }
         if !unmoved {
@@ -285,6 +331,9 @@ fn add<'s>(
                 return Ok(Err("its sketch's plane is not placed"));
             }
             carried.insert(sketch.clone(), movement);
+        }
+        if by_frame {
+            drawn_by = Some(if unmoved { IDENTITY } else { movement });
         }
         for builder in builders {
             if let Some((builder, _)) = slices.rows.get_key_value(*builder) {
@@ -343,5 +392,11 @@ fn add<'s>(
     out.keep = keep;
     out.carried = carried;
     out.carried_features = carried_features;
+    if let Some(by) = drawn_by {
+        out.drawn.insert(id.clone(), by);
+    }
+    if unproven {
+        slices.leave_pick(id);
+    }
     Ok(Ok(()))
 }

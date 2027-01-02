@@ -590,6 +590,11 @@ pub(super) fn faces(
     plan: &super::Plan,
 ) -> Result<Value, String> {
     let value = selection.ok_or("its extent face selection is missing")?;
+    // A face of another component that the part's slice has put into the part.
+    if let Some(surface) = super::foreign_limits::placed(value) {
+        let plane = StatedPlane::read(surface)?;
+        return Ok(json!({"kind": PINNED_PLANE, "plane": plane.row}));
+    }
     // A pin to the state right before the feature is an input pick, read below as before.
     if let Some(after) = pinned_after(value) {
         if plan.input_after(feature) != Some(after) {
@@ -2307,6 +2312,24 @@ mod face_operand_tests {
         selection["at"] = json!({"kind":"current"});
         selection["picks"]["value"][0]["context"] = json!({"unsupported":true});
         assert!(faces(Some(&selection), "consumer", &plan).is_err());
+    }
+
+    #[test]
+    fn a_resolved_face_of_another_component_is_not_looked_up_among_the_input_faces() {
+        let surface = json!({"kind":"plane","origin":{"x":0.0,"y":0.0,"z":4.0},
+            "normal":{"x":0.0,"y":0.0,"z":1.0},"u_axis":{"x":1.0,"y":0.0,"z":0.0}});
+        let state = json!({"id":"input","input_of":"consumer","faces":["face"],
+            "face_geometry":[{"face":"face","surface":surface}]});
+        let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},
+            "resolved":[{"kind":"face","value":"face"}],
+            "witness":{"surface":surface}}]}});
+        let read =
+            |selection: &Value| input_faces(selection, "consumer", std::slice::from_ref(&state));
+        assert!(read(&selection).is_ok());
+        selection["picks"]["value"][0]["context"] = json!({"kind":"in_context","value":{}});
+        let why = read(&selection).unwrap_err();
+        assert!(why.contains("context"), "{why}");
     }
 
     #[test]

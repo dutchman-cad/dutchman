@@ -943,10 +943,91 @@ from its component's coordinates into the part's by where both components are pl
 - **A sketch** keeps its dimensions when they use nothing but its own curves. Otherwise its curves
   come in fixed, and the report says so.
 
-When the position isn't certain, the history stops at the step and the report says why. For a
-plane, axis, or point that is when either component is placed more than once, isn't placed, or is
-scaled or mirrored, or when a later joint or captured position can have moved the components
-since. For a sketch, see [the rules for each component's history](#components).
+A step that states the solved position of such a plane itself, as a mirror and the start or end of
+an extrude do, gets that position moved the same way. Only planes picked as construction planes are
+moved: for a face or an origin plane of another component, the file doesn't say whose it is, and
+the plane stays where the step states it.
+
+A plane whose component the design doesn't state also stays, without a note in the report.
+
+A later joint or captured position can have moved the components since. Joints count only when they
+connect to one of the two components, directly or through other joints and rigid groups, or when a
+side of one of them can't be read. Which joints a motion link (`f3d:MotionLink`) ties isn't read, so
+in a design with one, every later joint counts. When the position isn't certain:
+
+- **For a plane, axis, or point that is brought in,** the history stops at the step and the report
+  says why. That is when either component is placed more than once, isn't placed, is scaled or
+  mirrored, or can have moved since.
+- **For a plane whose solved position the step states,** the faces of the stored result decide,
+  where they show it: a cap the step made on its end plane, or a mirror image of every flat and
+  round face the mirror made. Otherwise the step keeps the stated position, and the report says
+  that it isn't certain (`history/foreign-plane-unsure`). So it does when an extrude from its
+  sketch left a cap at neither place. When the step also uses a sketch of the
+  same component, the plane goes with that sketch instead, with the same note. The history stops
+  only when the part or the other component is placed more than once and none of the places fits.
+- **When the two components are at one place now but can have been apart,** the position is used,
+  and the report says that it isn't certain. The same goes where the design shows one of them
+  elsewhere than it stores it, for example after a drag whose position wasn't captured.
+- **For a sketch,** see [the rules for each component's history](#components).
+
+An extrude or revolve can take its profile, and a split its cutting lines, from a sketch of another
+component. Where that sketch was when it was picked comes from one of two sources:
+
+- The file stores where the two components were, and cadmpeg states it when they lie differently to
+  each other now (`f3d:ProfilePlacement`, or `f3d:ToolPlacement` for a split).
+- Otherwise the pick names the component of the sketch and that of the step. They still lie to
+  each other as then, so Dutchman computes the position from where the file stores them.
+
+The sketch goes into the part at that position, and where the design shows the components doesn't
+count. The axis of a revolve is a line of a sketch in the same component, and moves with the sketch.
+
+- The position is one in the component that the step belongs to. When that isn't the part's own, it
+  counts only if the step made a face along every line and arc of the profile there (for a revolve,
+  a cylinder or flat face about its axis for every line, and the first and last face of a part
+  turn), and no other place that the rules for a step without such a position try fits. A split of
+  another component has no such faces to show. A sketch of the part's own component stays where the
+  part draws it.
+- A position that isn't a plain move and turn isn't used. The sketch then goes where it would
+  without one.
+- A part holds each sketch once. When its steps need one sketch at different places, the first step
+  whose place is known decides, and the history stops at the first other step that needs it
+  elsewhere. Suppressed and rolled-back steps don't count. A step without such a position needs the
+  sketch where the components are now.
+- When a pick names a component but there is no usable position, the history stops at the step.
+
+The report names a step when its sketch isn't certain to be where it was
+(`history/profile-position-unusable`), and the step is kept. That is when:
+
+- the position isn't a plain move and turn;
+- the part holds the sketch elsewhere than the position puts it, also for a suppressed or
+  rolled-back step. A step of another component that took the part's own sketch counts only when
+  the part is placed more than once;
+- the file doesn't show that the position is one in the step's own component, and no faces prove it;
+- there is no position and the pick names no component, but the design shows the two components
+  elsewhere to each other than it stores them;
+- the design isn't split into its components, and there is a position.
+
+An extrude can also start or end at a face of another component. cadmpeg names the occurrence that
+holds the face and states its surface in that component's own coordinates. A flat face then moves
+into the part as a plane, so the step no longer follows the other component:
+
+- Where the file states how the two components lay when the face was picked, that position counts
+  (`f3d:StartFacePlacement`, `f3d:Side1TargetPlacement`, `f3d:Side2TargetPlacement`, only stated
+  where it differs from the current one).
+- Otherwise the stored positions count, of the very occurrence the pick names, even where the
+  design shows it elsewhere. When cadmpeg couldn't confirm them, knows the face by its name alone,
+  or couldn't show that the stated position is relative to the step's component, the report names
+  the step (`history/foreign-plane-unsure`), unless the step left a cap there.
+- The history stops at the step when neither gives a position, when the face isn't flat, or when two
+  ends state positions and nothing says which is which. An offset from such a start face isn't
+  supported yet.
+- A step of another component than the part's stops as well, unless the file states the position
+  for the one face it ends at, and the stored faces show that the step's own sketch lies in the
+  part's coordinates.
+
+cadmpeg can also state such a position, or say that it couldn't confirm one, for a face without
+naming its component: it then lies in another copy of the step's own component. The history stops
+at such a step.
 
 ## Sketch text
 

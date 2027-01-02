@@ -125,6 +125,16 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "history/foreign-plane-unsure",
+        "A feature uses a plane of another component, and the file doesn't show for certain where that plane was; check that the feature starts, ends, or mirrors at the right place.",
+        Shown::Yes,
+    ),
+    coded(
+        "history/profile-position-unusable",
+        "A feature uses a sketch of another component, and Dutchman couldn't confirm that the sketch is where it was when the feature was made; check that the feature is in the right place.",
+        Shown::Yes,
+    ),
+    coded(
         "history/modeled-thread-retained",
         "A modeled thread was kept in the shape but is not an editable thread feature yet.",
         Shown::Yes,
