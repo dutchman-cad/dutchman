@@ -79,6 +79,11 @@ impl SolidCraftEvaluator for Host {
         timeout: Duration,
         label: &str,
     ) -> Result<Vec<Value>, String> {
+        // Proofs ask every host for the bodies and edges at a step, without measures. This one
+        // has no answer. Measured rollbacks are only for a host that says it can.
+        if label == "bodies" {
+            return Err("Synthetic host without bodies".into());
+        }
         assert!(self.batch);
         assert_eq!(label, "checkpoints");
         assert!(!timeout.is_zero());
@@ -1462,7 +1467,7 @@ fn an_assumed_step_needs_the_volume_and_not_only_the_box() {
         .target_version(Some(SolidCraftVersion::default()))
         // The time that the steps below get is all of it, as in a conversion.
         .timeout(time);
-    let steps = |volume: f64, budget: Duration| {
+    let run = |volume: f64, budget: Duration, ends: Option<Duration>| {
         let (model, step, mut history) = fixture();
         for id in [3, 4] {
             let stored = verify::StoredBody {
@@ -1475,16 +1480,27 @@ fn an_assumed_step_needs_the_volume_and_not_only_the_box() {
             history.stored_bodies.insert(id, vec![stored]);
         }
         let mut mapping = history::assumed_step(history, 3, "in which direction it runs");
+        // An extended end face that waits for its proof has time of its own.
+        if ends.is_some() {
+            history::waiting_end(&mut mapping, 2);
+        }
+        let ends = history::extended_end::Comparisons::new(ends.unwrap_or_default());
         let left = ReadingTime::new(budget);
         let stored = DesignStates::new(&model, &[], true);
         writer
-            .prove_blends(&model, &mut mapping, &step, None, (&left, &stored))
+            .prove_blends(&model, &mut mapping, &step, None, (&left, &ends, &stored))
             .unwrap();
         assert!(left.get() <= budget);
         let history = mapping.result.unwrap();
         (history.features.len(), history.stop)
     };
+    let steps = |volume: f64, budget: Duration| run(volume, budget, None);
     assert_eq!(steps(1000.0, time), (4, None));
+    // Neither allowance uses up the other.
+    assert_eq!(run(1000.0, time, Some(Duration::ZERO)), (4, None));
+    let (kept, stop) = run(1000.0, Duration::ZERO, Some(time));
+    assert_eq!(kept, 2);
+    assert!(stop.unwrap().contains("ran out"));
     let (kept, stop) = steps(900.0, time);
     assert_eq!(kept, 2);
     assert!(stop.unwrap().contains("in which direction it runs"));
@@ -1596,6 +1612,7 @@ fn a_flange_search_evaluates_the_original_once() {
         step: &step,
         progress: None,
         stored: &stored,
+        ends: Default::default(),
         search: None,
         rejected: None,
         choices: Default::default(),

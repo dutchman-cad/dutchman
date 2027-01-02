@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
+use super::extended_end::EXTENDED_END;
 use super::profile::{profile, profile_beside_text};
 use super::sketch::{dot, number, unit, v3, V3};
 use super::{name, Context};
@@ -821,6 +822,7 @@ fn map_ends(
             &start,
         )?,
     };
+    let extended = extent.remove(EXTENDED_END).is_some();
     // The rays that chose the last face start on the outline alone, so the result decides.
     let curved_offset = extent.remove(CURVED_OFFSET).or_else(|| {
         let volume = start.volume(faces_apart);
@@ -1458,6 +1460,13 @@ fn map_ends(
         if let Some(fields) = out.as_object_mut() {
             fields.insert(SHAPE_RESULT.to_owned(), Value::Bool(true));
             fields.insert(CURVED_OFFSET_RESULT.to_owned(), kind);
+        }
+    }
+    if let Some(mark) =
+        super::extended_end::mark(out.get("extent"), ctx.target_version).filter(|_| extended)
+    {
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert(EXTENDED_END.to_owned(), mark);
         }
     }
     if reduced {
@@ -2326,6 +2335,9 @@ fn extent(
         Some(other) => return Err(format!("its extent is {other}")),
         None => return Err("its extent is malformed".to_owned()),
     }
+    if out.contains_key("to") && extends_its_face(feature, extent, ctx, normal) {
+        out.insert(EXTENDED_END.to_owned(), json!(true));
+    }
     let draft = |key: &str| {
         extent
             .get(key)
@@ -2685,6 +2697,7 @@ fn side(
             let selection = termination.get(if shape { "target" } else { "face" });
             if termination.get("extend") == Some(&Value::Bool(true)) {
                 let offset = number(termination.get("offset")).unwrap_or(0.0);
+                // Any other end is written at the face as it is, and marked ([`extends_its_face`]).
                 if let Ok(side) = extended_side(ctx, feature, selection, normal, offset) {
                     return Ok(side);
                 }
@@ -2923,6 +2936,26 @@ fn states_far(extent: Option<&Value>) -> bool {
             .and_then(|extent| extent.get(side)?.get("termination"))
             .is_some_and(|termination| termination.get("far").is_some())
     })
+}
+
+/// Whether a side of `extent` ends at a face that the source extends past its edges and that
+/// SolidCraft's To Object ends at as it is. A flat face along the sketch is met at one height
+/// either way. With an offset, SolidCraft ends at the whole moved surface already.
+fn extends_its_face(feature: &Value, extent: &Value, ctx: &Context, normal: [f64; 3]) -> bool {
+    ["side", "first", "second"]
+        .iter()
+        .filter_map(|side| extent.get(side)?.get("termination"))
+        .any(|end| {
+            let face = match end.get("kind").and_then(Value::as_str) {
+                Some("to_face") => "face",
+                Some("to_shape") => "target",
+                _ => return false,
+            };
+            end.get("extend") == Some(&Value::Bool(true))
+                && number(end.get("offset")).is_none_or(|offset| offset == 0.0)
+                && super::faces::target_plane(ctx, feature, end.get(face))
+                    .map_or(true, |(_, face)| dot(face, normal).abs() < ALONG_NORMAL)
+        })
 }
 
 /// An end that runs on to the whole surface of its target. A plane along the sketch is met at
@@ -4169,6 +4202,42 @@ mod tests {
         };
         assert!(refused(plane([0.0, 1.0, 1.0])).contains("not parallel to its sketch"));
         assert!(refused(json!({"kind": "cylinder"})).contains("curved (cylinder) surface"));
+    }
+
+    #[test]
+    fn an_extended_end_that_to_object_bounds_by_its_face_is_marked() {
+        let feature = json!({"id": "feature"});
+        let marked = |surface: Value, kind: &str, change: &dyn Fn(&mut Value)| {
+            let model = json!({"feature_input_topologies": [{
+                "id": "input", "input_of": "feature", "faces": ["face"],
+                "face_geometry": [{"face": "face", "surface": surface}]
+            }]});
+            let face =
+                json!({"kind": "historical", "value": {"state": "input", "faces": ["face"]}});
+            let mut end = json!({"kind": kind, "extend": true});
+            end[if kind == "to_face" { "face" } else { "target" }] = face;
+            change(&mut end);
+            let extent = json!({"kind": "two_sided",
+                "first": {"termination": {"kind": "blind", "length": 1.0}},
+                "second": {"termination": end}});
+            super::extends_its_face(&feature, &extent, &Context::testing(&model), Z)
+        };
+        let plane = |y: f64, z: f64| {
+            json!({"kind": "plane", "origin": {"x": 0.0, "y": 0.0, "z": 7.0},
+                "normal": {"x": 0.0, "y": y, "z": z}})
+        };
+        let as_is = |_: &mut Value| {};
+        for kind in ["to_face", "to_shape"] {
+            assert!(marked(plane(0.6, 0.8), kind, &as_is));
+            assert!(marked(json!({"kind": "cylinder"}), kind, &as_is));
+            // A plane along the sketch is one height, inside its face's edges and past them.
+            assert!(!marked(plane(0.0, -1.0), kind, &as_is));
+        }
+        let slanted = |change: &dyn Fn(&mut Value)| marked(plane(0.6, 0.8), "to_face", change);
+        assert!(slanted(&|end| end["offset"] = json!(0.0)));
+        // SolidCraft moves the whole surface by an offset, not the face alone.
+        assert!(!slanted(&|end| end["offset"] = json!(2.0)));
+        assert!(!slanted(&|end| end["extend"] = json!(false)));
     }
 
     #[test]

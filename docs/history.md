@@ -1451,7 +1451,13 @@ blind distance from the start to the plane, plus the source's offset along the e
 is the distance to the plane wherever the profile lies, so the face's trim does not matter; a
 later edit that moves the face does not move the end. Any other target
 (a curved face, a plane at a slant to the sketch) is read as a `to_face` end at the bounded face,
-with the same replay checks, and keeps a named stop where that end is not supported. An Onshape target that cadmpeg states only as a native pick, without a resolved
+with the same replay checks, and keeps a named stop where that end is not supported. A Fusion file can
+store the bodies right after the step. Where they don't confirm that end, Dutchman tries SolidCraft's
+"extend the To face" and keeps it only when it matches them. This needs SolidCraft 0.68 or newer and no
+taper. A Fusion end that nothing confirms stays at the bounded face, and the Info code
+`history/extended-end-not-kept` says why. Other formats store no such bodies: their end stays at the
+bounded face without that note, and only the comparison of the finished shape checks it. An end
+with an offset needs none of this: SolidCraft moves the whole surface. An Onshape target that cadmpeg states only as a native pick, without a resolved
 face or its surface, also still stops.
 
 Stepped targets whose profile rays end on multiple faces keep a named stop: SolidCraft has no extent for this yet (tangency-labs/solidcraft#24404).

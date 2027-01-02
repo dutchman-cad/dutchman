@@ -117,7 +117,9 @@ blind extrudes. Variables become SolidCraft parameters that keep sketch dimensio
 extrude depths and revolve angles driven. Up-to-next extents map when exact intersections with stored input faces prove coverage
 and the first termination over the complete closed profile. Face/cap sketch attachments
 need a stored complete frame; unresolved cases report `onshape/history.not-supported`.
-Up-to-face extrudes retain their selected planar input face. A face
+Up-to-face extrudes retain their selected planar input face. Where Fusion extends a slanted or
+curved face past its edges, the extrude ends there too if the bodies the file stores after the step
+confirm it, and the target is SolidCraft 0.68 or newer. A face
 at a slant to the sketch needs SolidCraft 0.44 or newer as the target. Older targets
 retain a named loss and the final geometry. Unresolved selections and unsupported
 expressions retain named losses.

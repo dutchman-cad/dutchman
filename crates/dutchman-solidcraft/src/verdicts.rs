@@ -273,7 +273,8 @@ impl SolidCraftWriter {
             .map(|(row, _)| (row, TOGETHER))
             .collect();
         if let Ok(history) = &mapping.result {
-            for pending in &history.blends {
+            let for_itself = |pending: &&_| !history.settles_an_end_only(pending, 0);
+            for pending in history.blends.iter().filter(for_itself) {
                 checks.insert(pending.outcome, BLEND);
             }
             for id in &history.unconfirmed {
