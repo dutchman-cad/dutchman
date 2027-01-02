@@ -496,6 +496,7 @@ fn unmapped() -> Value {
 }
 
 /// A design of the named `steps`, the first of which take the outlines `drawn` as their sketches.
+/// An empty outline is for a step without one.
 /// It ends with the bodies `ids`, whose records are `ends`, from the step `last` on. `first` has
 /// the bodies after the steps before that. Only the ones after the steps `states` are stored.
 fn design_of_plates(
@@ -530,7 +531,7 @@ fn design_of_plates(
     let xyz = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
     let mut sketches = Vec::new();
     let mut entities = Vec::new();
-    for (n, outline) in (1..).zip(drawn) {
+    for (n, outline) in (1..).zip(drawn).filter(|(_, outline)| !outline.is_empty()) {
         let id = format!("test:design:sketch#{n}");
         sketches.push(
             json!({"id": id, "owner": feature_id(n), "name": format!("Sketch {n}"),
@@ -987,6 +988,407 @@ impl SolidCraftEvaluator for Cuts {
     fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
         Err("scripted host without commands".to_owned())
     }
+}
+
+/// [`BAR`], and what a 5 mm cut into its side at x = 40 leaves.
+const SHORTER: &[[f64; 2]] = &[[0.0, 0.0], [35.0, 0.0], [35.0, 10.0], [0.0, 10.0]];
+
+/// Answers as SolidCraft does for a [`BAR`] cut to [`SHORTER`] from its side: with the bodies, and
+/// with the edges and faces of the bar, which is the body before the cut.
+#[derive(Debug)]
+struct SideCut;
+
+impl SolidCraftEvaluator for SideCut {
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        Cuts(vec![SHORTER, BAR, SHORTER]).evaluate(design, timeout, label)
+    }
+
+    fn run(
+        &self,
+        _: &[u8],
+        commands: &[Value],
+        _: Duration,
+        _: &str,
+    ) -> Result<Vec<Value>, String> {
+        plate_replayed(BAR, commands)
+    }
+}
+
+/// What SolidCraft answers to `commands` about the edges and faces of the plate over `outline`.
+fn plate_replayed(outline: Outline, commands: &[Value]) -> Result<Vec<Value>, String> {
+    let sides = outline.len();
+    let area = measured(outline)["volume_mm3"].as_f64().unwrap() / 10.0;
+    let edge = |name: String, a: [f64; 3], b: [f64; 3]| {
+        let mid = [0, 1, 2].map(|k| (a[k] + b[k]) / 2.0);
+        let length = [0, 1, 2].map(|k| (b[k] - a[k]).abs()).iter().sum::<f64>();
+        json!({"name": name, "start": a, "end": b, "mid": mid, "length": length})
+    };
+    let (mut edges, mut faces) = (Vec::new(), Vec::new());
+    for (n, [x, y]) in outline.iter().copied().enumerate() {
+        let [to_x, to_y] = outline[(n + 1) % sides];
+        let (low, high) = ([x, y, 0.0], [x, y, 10.0]);
+        edges.push(edge(format!("side{n}|bottom"), low, [to_x, to_y, 0.0]));
+        edges.push(edge(format!("side{n}|top"), high, [to_x, to_y, 10.0]));
+        edges.push(edge(
+            format!("side{n}|side{}", (n + sides - 1) % sides),
+            low,
+            high,
+        ));
+        let length = (to_x - x).hypot(to_y - y);
+        faces.push(json!({"name": format!("side{n}"), "area": length * 10.0,
+                "plane_normal": [(to_y - y) / length, (x - to_x) / length, 0.0],
+                "point": [(x + to_x) / 2.0, (y + to_y) / 2.0, 5.0]}));
+    }
+    for (name, side, z) in [("bottom", -1.0, 0.0), ("top", 1.0, 10.0)] {
+        faces.push(
+            json!({"name": name, "area": area, "plane_normal": [0.0, 0.0, side],
+                "point": [20.0, 5.0, z]}),
+        );
+    }
+    commands
+        .iter()
+        .map(|command| match command["command"].as_str().unwrap() {
+            "timeline.roll_to" => Ok(json!({})),
+            "document.inspect" => Ok(json!({"bodies": [{"name": "Plate"}], "timeline": []})),
+            "model.edges" => Ok(json!({"body": "Plate", "edges": edges})),
+            "model.faces" => Ok(json!({"faces": faces})),
+            other => Err(format!("scripted host without {other}")),
+        })
+        .collect()
+}
+
+/// A 5 mm cut from side `face` of a [`BAR`], in a design that stores the bar cut at x = 40. The
+/// decoder says that it assumed the face.
+fn cut_from_an_assumed_side(face: usize) -> dutchman_core::FeatureOutcome {
+    const BODY: &str = "synthetic:plate:body#0";
+    let mut cut = extrude(2);
+    let fields = &mut cut["value"];
+    fields["profile"]["picks"]["value"] = json!([{
+        "target": {"kind": "native", "value": {}},
+        "native": {"codec": "f3d", "value": {"kind": "integers", "value": [7]}},
+        "resolved": [{"kind": "face", "value": format!("synthetic:whole:face#{face}")}]}]);
+    fields["direction"]["reversed"] = json!({"kind": "literal", "value": true});
+    fields["span"]["end"]["value"]["value"] = json!(5.0);
+    fields["output"]["boolean"] =
+        json!({"kind": "apply", "op": {"kind": "cut"}, "targets": {"kind": "all"}});
+    let model = design_of_plates(
+        &[("Plate", extrude(1)), ("Cut", cut)],
+        &[BAR],
+        (&[BODY], plate("end", BODY, "Plate", SHORTER)),
+        &[(1, plate("whole", BODY, "Plate", BAR))],
+        (2, &[1, 2]),
+    );
+    let mut report = Report::default();
+    report.push_coded(
+        dutchman_core::Severity::Degraded,
+        "source",
+        "f3d/feature.face-recipe-prior-feature-assumed",
+        format!(
+            "Face operand synthetic:operand#7 selects preceding face {face} by a complete \
+             counted boundary whose references name one earlier feature."
+        ),
+    );
+    SolidCraftWriter::new()
+        .evaluator(Arc::new(SideCut))
+        .write(&model, &mut Vec::new(), &mut report)
+        .unwrap();
+    let features = &report.outcome().unwrap().features;
+    let mut cuts = features
+        .iter()
+        .filter(|feature| feature.name.as_deref() == Some("Cut"));
+    cuts.next().unwrap().clone()
+}
+
+#[test]
+fn an_extrude_of_an_assumed_face_is_kept_when_the_stored_bodies_confirm_the_face() {
+    let _integration_test = crate::parallel_test();
+    let cut = cut_from_an_assumed_side(1);
+    assert_eq!(cut.status, FeatureStatus::Mapped, "{:?}", cut.reason);
+    // The side across from it gives a body of the same size in another place.
+    let cut = cut_from_an_assumed_side(3);
+    assert_eq!(cut.status, FeatureStatus::Blocked);
+    let why = cut.reason.unwrap();
+    assert!(
+        why.contains("assumed which face or body") && why.contains("point to another face"),
+        "{why}"
+    );
+}
+
+/// A [`BAR`] with a small bevel beside its side at x = 40. Moving that side 5 mm in leaves
+/// [`SHORTER`], without the bevel.
+const BEVELED: &[[f64; 2]] = &[
+    [0.0, 0.0],
+    [40.0, 0.0],
+    [40.0, 9.0],
+    [39.0, 10.0],
+    [0.0, 10.0],
+];
+
+/// Answers as SolidCraft does for [`BEVELED`], and for what moving its side leaves of it.
+#[derive(Debug)]
+struct SideMoved(Outline);
+
+impl SolidCraftEvaluator for SideMoved {
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let live = |kind: &str| {
+            let features = document["features"].as_array().unwrap();
+            let mut live = features.iter().filter(|row| row["suppressed"] != true);
+            live.any(|row| row["type"] == kind)
+        };
+        let body = measured(match (live("extrude"), live("offset_face")) {
+            (true, true) => self.0,
+            (true, false) => BEVELED,
+            (false, _) => SHORTER,
+        });
+        let faces = body["faces"].clone();
+        Ok(json!({"bodies": [body], "timeline": [], "total": {"faces": faces}}))
+    }
+
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("scripted host without commands".to_owned())
+    }
+}
+
+#[test]
+fn a_moved_face_beside_one_that_vanishes_is_kept_when_the_result_confirms_it() {
+    const BODY: &str = "synthetic:plate:body#0";
+    let _integration_test = crate::parallel_test();
+    let converted = |face: usize, writer: SolidCraftWriter| {
+        let moved = json!({"kind": "offset", "value": {
+            "sets": [{"faces": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+                "target": {"kind": "native", "value": {}},
+                "native": {"codec": "f3d", "value": {"kind": "integers", "value": [7]}},
+                "resolved": [{"kind": "face",
+                    "value": format!("synthetic:whole:face#{face}")}]}]}},
+                "distance": {"kind": "literal", "value": -5.0}}],
+            "result": {"kind": "move"}, "native_options": {}, "source_settings": {}}});
+        let model = design_of_plates(
+            &[("Plate", extrude(1)), ("Move", moved)],
+            &[BEVELED],
+            (&[BODY], plate("end", BODY, "Plate", SHORTER)),
+            &[(1, plate("whole", BODY, "Plate", BEVELED))],
+            (2, &[1, 2]),
+        );
+        let mut report = Report::default();
+        report.push_coded(
+            dutchman_core::Severity::Degraded,
+            "source",
+            "f3d/feature.face-recipe-prior-feature-assumed",
+            format!(
+                "Face operand synthetic:operand#7 selects preceding face {face} by a complete \
+                 counted boundary whose references name one earlier feature."
+            ),
+        );
+        writer.write(&model, &mut Vec::new(), &mut report).unwrap();
+        let features = &report.outcome().unwrap().features;
+        let mut moves = features
+            .iter()
+            .filter(|feature| feature.name.as_deref() == Some("Move"));
+        moves.next().unwrap().clone()
+    };
+    let replay = |left| SolidCraftWriter::new().evaluator(Arc::new(SideMoved(left)));
+    let kept = converted(1, replay(SHORTER));
+    assert_eq!(kept.status, FeatureStatus::Mapped, "{:?}", kept.reason);
+    // The stored shapes alone leave open whether the side or the bevel is the picked face.
+    for writer in [
+        replay(NOTCHED),
+        SolidCraftWriter::new().verification(Verification::Off),
+    ] {
+        let stopped = converted(1, writer);
+        assert_eq!(stopped.status, FeatureStatus::Blocked);
+        let reason = stopped.reason.unwrap();
+        assert!(reason.contains("which face it picks"), "{reason}");
+    }
+    // The bottom stays where it is, so no replay is asked.
+    let stopped = converted(0, replay(SHORTER));
+    assert_eq!(stopped.status, FeatureStatus::Blocked);
+    let reason = stopped.reason.unwrap();
+    assert!(reason.contains("point to another face"), "{reason}");
+}
+
+/// Answers as SolidCraft does for [`NOTCHED`], whose notch goes only when all its faces are
+/// deleted. Holds what that leaves.
+#[derive(Debug)]
+struct NotchDeleted(Outline);
+
+impl SolidCraftEvaluator for NotchDeleted {
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let features = document["features"].as_array().unwrap();
+        let live = |kind: &str| {
+            let mut live = features.iter().filter(|row| row["suppressed"] != true);
+            live.find(|row| row["type"] == kind)
+        };
+        let deleted = live("delete_face").map(|row| row["faces"].as_array().unwrap().len());
+        let body = measured(match (live("extrude"), deleted) {
+            (Some(_), None) => NOTCHED,
+            (Some(_), Some(3)) => self.0,
+            (None, _) => BAR,
+            _ => return Err("face 1 would lose its boundary".to_owned()),
+        });
+        let faces = body["faces"].clone();
+        Ok(json!({"bodies": [body], "timeline": [], "total": {"faces": faces}}))
+    }
+
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("scripted host without commands".to_owned())
+    }
+}
+
+#[test]
+fn a_deleted_face_takes_the_faces_that_vanish_with_it() {
+    const BODY: &str = "synthetic:plate:body#0";
+    let _integration_test = crate::parallel_test();
+    let converted = |face: usize, left: Outline| {
+        let deleted = json!({"kind": "delete_faces", "value": {
+            "faces": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+                "target": {"kind": "native", "value": {}},
+                "native": {"codec": "f3d", "value": {"kind": "integers", "value": [7]}},
+                "resolved": [{"kind": "face",
+                    "value": format!("synthetic:whole:face#{face}")}]}]}},
+            "heal": {"kind": "extend"}, "native_options": {}, "source_settings": {}}});
+        let model = design_of_plates(
+            &[("Plate", extrude(1)), ("Delete", deleted)],
+            &[NOTCHED],
+            (&[BODY], plate("end", BODY, "Plate", BAR)),
+            &[(1, plate("whole", BODY, "Plate", NOTCHED))],
+            (2, &[1, 2]),
+        );
+        let mut report = Report::default();
+        report.push_coded(
+            dutchman_core::Severity::Degraded,
+            "source",
+            "f3d/feature.face-recipe-prior-feature-assumed",
+            format!(
+                "Face operand synthetic:operand#7 selects preceding face {face} by a complete \
+                 counted boundary whose references name one earlier feature."
+            ),
+        );
+        SolidCraftWriter::new()
+            .evaluator(Arc::new(NotchDeleted(left)))
+            .write(&model, &mut Vec::new(), &mut report)
+            .unwrap();
+        let features = &report.outcome().unwrap().features;
+        let mut steps = features
+            .iter()
+            .filter(|feature| feature.name.as_deref() == Some("Delete"));
+        let note = report
+            .losses()
+            .iter()
+            .find(|loss| loss.code.as_deref() == Some("history/delete-face-more-faces"))
+            .map(|loss| loss.detail.clone());
+        (steps.next().unwrap().clone(), note)
+    };
+    // The bottom of the notch. Its two walls go with it.
+    let (kept, note) = converted(2, BAR);
+    assert_eq!(kept.status, FeatureStatus::Mapped, "{:?}", kept.reason);
+    let note = note.unwrap();
+    assert!(
+        note.contains("3 deleted faces where the file picks 1"),
+        "{note}"
+    );
+    // Deleting all three leaves something else than the file stores.
+    let (stopped, note) = converted(2, SHORTER);
+    assert_eq!(stopped.status, FeatureStatus::Blocked);
+    let reason = stopped.reason.unwrap();
+    assert!(reason.contains("which face it picks"), "{reason}");
+    assert_eq!(note, None);
+    // A side that stays where it is.
+    let (stopped, _) = converted(5, BAR);
+    assert_eq!(stopped.status, FeatureStatus::Blocked);
+    let reason = stopped.reason.unwrap();
+    assert!(reason.contains("point to another face"), "{reason}");
+}
+
+/// Answers as SolidCraft does for [`NOTCHED`] and a loft between the walls of its notch. Holds
+/// what the loft leaves.
+#[derive(Debug)]
+struct NotchLofted(Outline);
+
+impl SolidCraftEvaluator for NotchLofted {
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let features = document["features"].as_array().unwrap();
+        let live = |kind: &str| {
+            let mut live = features.iter().filter(|row| row["suppressed"] != true);
+            live.any(|row| row["type"] == kind)
+        };
+        let body = measured(match (live("extrude"), live("loft")) {
+            (true, true) => self.0,
+            (true, false) => NOTCHED,
+            (false, _) => BAR,
+        });
+        let faces = body["faces"].clone();
+        Ok(json!({"bodies": [body], "timeline": [], "total": {"faces": faces}}))
+    }
+
+    fn run(
+        &self,
+        _: &[u8],
+        commands: &[Value],
+        _: Duration,
+        _: &str,
+    ) -> Result<Vec<Value>, String> {
+        plate_replayed(NOTCHED, commands)
+    }
+}
+
+#[test]
+fn a_loft_of_an_assumed_face_is_kept_when_the_body_stored_after_it_confirms_it() {
+    const BODY: &str = "synthetic:plate:body#0";
+    let _integration_test = crate::parallel_test();
+    let converted = |left: Outline| {
+        let section = |face: usize| {
+            json!({"form": {"kind": "profile", "at": {"kind": "input"},
+                "picks": {"kind": "named", "value": [{
+                    "target": {"kind": "native", "value": {}},
+                    "native": {"codec": "f3d", "value": {"kind": "integers", "value": [face]}},
+                    "resolved": [{"kind": "face",
+                        "value": format!("synthetic:whole:face#{face}")}]}]}}})
+        };
+        let loft = json!({"kind": "loft", "value": {"sections": [section(1), section(3)],
+            "cross": [], "guides": [], "shape": {},
+            "output": {"body": {"kind": "solid"}, "boolean": {"kind": "apply",
+                "op": {"kind": "join"}, "targets": {"kind": "all"}}},
+            "native_options": {}, "source_settings": {}}});
+        let model = design_of_plates(
+            &[("Plate", extrude(1)), ("Loft", loft)],
+            &[NOTCHED],
+            (&[BODY], plate("end", BODY, "Plate", BAR)),
+            &[(1, plate("whole", BODY, "Plate", NOTCHED))],
+            (2, &[1, 2]),
+        );
+        let mut report = Report::default();
+        report.push_coded(
+            dutchman_core::Severity::Degraded,
+            "source",
+            "f3d/feature.face-recipe-prior-feature-assumed",
+            "Face operand synthetic:operand#7 selects preceding face 1 by a complete counted \
+             boundary whose references name one earlier feature.",
+        );
+        SolidCraftWriter::new()
+            .evaluator(Arc::new(NotchLofted(left)))
+            .write(&model, &mut Vec::new(), &mut report)
+            .unwrap();
+        let features = &report.outcome().unwrap().features;
+        let mut lofts = features
+            .iter()
+            .filter(|feature| feature.name.as_deref() == Some("Loft"));
+        lofts.next().unwrap().clone()
+    };
+    let kept = converted(BAR);
+    assert_eq!(kept.status, FeatureStatus::Mapped, "{:?}", kept.reason);
+    let stopped = converted(SHORTER);
+    assert_eq!(stopped.status, FeatureStatus::Blocked);
+    let reason = stopped.reason.unwrap();
+    assert!(reason.contains("which face it picks"), "{reason}");
 }
 
 fn assert_an_assumed_cut_is_judged_by_its_own_state(

@@ -42,6 +42,8 @@ use serde_json::Value;
 
 use super::base;
 
+/// For a pick that the shapes stored around its step leave open ([`super::face_profile::settled`]).
+pub(super) const PICKED: &str = "which face it picks";
 const REGION: &str = "which region of its sketch it uses";
 const DIRECTION: &str = "in which direction it runs";
 const END: &str = "where it ends";

@@ -177,6 +177,32 @@ fn a_step_without_stored_shapes_keeps_its_refusal() {
         "kind": "extrude", "value": {"op": "join", "extent": blind(5.0), "profile": {
             "kind": "historical_faces", "value": {"state": "s", "faces": ["a:top"]}}}}}});
     let model = json!({});
-    let why = check(&feature, &Context::testing(&model)).unwrap_err();
-    assert!(why.contains("stores no shapes"), "{why}");
+    let found = check(&feature, &Context::testing(&model)).unwrap_err();
+    assert!(
+        matches!(&found, Doubt::Refused(why) if why.contains("stores no shapes")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn only_a_pick_that_the_shapes_leave_open_waits_for_the_result() {
+    for kind in ["delete_face", "move_face"] {
+        for why in [SEVERAL, NOT_SHOWN, TOO_MANY] {
+            assert_eq!(doubt(kind, why.to_owned()), Doubt::Open(why.to_owned()));
+        }
+        for why in [CONTRADICTED, UNREAD] {
+            assert_eq!(doubt(kind, why.to_owned()), Doubt::Refused(why.to_owned()));
+        }
+    }
+    // An extrude has its own check of the face it starts from.
+    let several = doubt("extrude", SEVERAL.to_owned());
+    assert_eq!(several, Doubt::Refused(SEVERAL.to_owned()));
+    // The result of a plane on a face is no body, and a loft leaves nothing else to compare.
+    let model = json!({});
+    for (kind, open) in [("loft", true), ("plane", false)] {
+        let feature = json!({"id": "f", "definition": {"kind": "operation",
+            "value": {"kind": kind, "value": {}}}});
+        let found = check(&feature, &Context::testing(&model)).unwrap_err();
+        assert_eq!(matches!(found, Doubt::Open(_)), open, "{kind}");
+    }
 }

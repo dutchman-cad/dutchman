@@ -339,6 +339,37 @@ fn each_assumed_step_is_compared_with_the_state_after_it_first() {
 }
 
 #[test]
+fn only_the_state_right_after_it_proves_an_assumed_face_pick() {
+    let own = (2, false, ResultCheck::OwnState);
+    let picked = |comparable: &[u64]| {
+        let mut mapping = assumed(&[3], &[]);
+        let history = mapping.result.as_mut().unwrap();
+        let late = Late::assumed("feature 2", super::assumed::PICKED);
+        history.late_joins = [(2, late.noting(Some("two more faces".to_owned())))].into();
+        history.comparable = comparable.iter().copied().collect();
+        mapping
+    };
+    let mut kept = picked(&[2]);
+    assert_eq!(proven_by_states(&mut kept, &[], &[]), [own]);
+    assert_eq!(names(&kept).len(), 5);
+    let note = &kept.notes.losses()[0];
+    assert_eq!(note.detail, "two more faces");
+    // The state after a later step and the finished body would agree, and aren't asked.
+    for (comparable, why) in [
+        (&[3][..], "stores nothing right after the step"),
+        (&[2, 3], "could not be compared closely enough"),
+    ] {
+        let mut silent = picked(comparable);
+        assert_eq!(proven_by_states(&mut silent, &[], &[2]), [own]);
+        assert_eq!(names(&silent), ["Base"]);
+        let reason = silent.features[1].reason.as_deref().unwrap();
+        assert!(reason.contains("which face it picks"), "{reason}");
+        assert!(reason.contains(why), "{reason}");
+        assert!(silent.notes.losses().is_empty());
+    }
+}
+
+#[test]
 fn a_state_after_a_later_step_speaks_before_the_finished_body() {
     let own = |id| (id, false, ResultCheck::OwnState);
     let later = (4, false, ResultCheck::Reading);

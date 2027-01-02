@@ -4,14 +4,15 @@
 //! it. The first later step with stored bodies, or else the finished body, compares the join
 //! together with every step up to there. An extrude whose end only the source's bodies can prove
 //! waits in the same way. So does a step the decoder read on an assumption ([`super::assumed`]),
-//! which the bodies stored right after it can prove as well.
+//! which the bodies stored right after it can prove as well. Only those prove an assumed face
+//! pick: a face on the other side can leave a whole body that measures almost the same.
 
 use std::collections::BTreeMap;
 
-use dutchman_core::FeatureStatus;
+use dutchman_core::{FeatureStatus, Severity};
 use serde_json::Value;
 
-use super::{extrude, infer::Fit, next_end, shorten, History, Mapping, ResultCheck};
+use super::{assumed, extrude, infer::Fit, next_end, shorten, History, Mapping, ResultCheck};
 
 /// The most comparisons first made for the steps read on an assumption. With more such steps
 /// than this, neighbors share the comparison of the last of them, and are told apart only
@@ -25,6 +26,12 @@ const UNPROVEN: &str =
 const NOTHING_STORED: &str =
     "the history stops at a later step, and the bodies the file stores around this one are missing or not known closely enough to compare";
 
+/// Why nothing speaks for an assumed face pick.
+const NOT_STORED: &str =
+    "the file stores nothing right after the step that is known closely enough to compare";
+const NOT_SETTLED: &str =
+    "the bodies the file stores right after the step could not be compared closely enough";
+
 /// A step that a later comparison has to prove.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Late {
@@ -37,6 +44,8 @@ pub(crate) struct Late {
     reading: Option<&'static str>,
     /// Whether the step waits for its reading alone.
     only_read: bool,
+    /// What the report says of the step once it is proven.
+    note: Option<String>,
 }
 
 impl Late {
@@ -46,6 +55,7 @@ impl Late {
             place,
             reading: None,
             only_read: false,
+            note: None,
         }
     }
 
@@ -66,8 +76,23 @@ impl Late {
         }
     }
 
+    /// The same step, with what the report says of it once it is proven.
+    pub(super) fn noting(self, note: Option<String>) -> Self {
+        Self { note, ..self }
+    }
+
+    /// Whether only the state stored right after the step can prove it.
+    fn is_pick(&self) -> bool {
+        self.reading == Some(assumed::PICKED)
+    }
+
     pub(super) fn is_assumed(&self) -> bool {
         self.reading.is_some()
+    }
+
+    /// The reason against a step that has no proof because of `why`.
+    fn without(&self, why: &str) -> String {
+        Unproven::Because(why.to_owned()).reason(&self.unproven())
     }
 
     fn unproven(&self) -> String {
@@ -291,6 +316,16 @@ pub(super) fn prove(
         };
         match comparisons.own_state(history, *id) {
             Own::Confirms => {}
+            Own::Silent | Own::Refutes(Unproven::Exhausted(_))
+                if late.is_pick() && !history.comparable.contains(id) =>
+            {
+                refuted = Some((*id, late.clone(), late.without(NOT_STORED)));
+                break;
+            }
+            Own::Silent if late.is_pick() => {
+                refuted = Some((*id, late.clone(), late.without(NOT_SETTLED)));
+                break;
+            }
             Own::Silent if late.only_read => silent.push((*id, late.clone())),
             // The proof it needs anyway decides below.
             Own::Silent => {}
@@ -341,11 +376,27 @@ pub(super) fn prove(
         .find_map(|group| comparisons.first_unconfirmed(history, group));
     // The history stops at the first of them.
     let at = |stop: &(u64, Late, String)| ids.iter().position(|id| *id == stop.0);
-    let Some((id, late, why)) = [refuted, stop, unconfirmed]
+    let stop = [refuted, stop, unconfirmed]
         .into_iter()
         .flatten()
-        .min_by_key(at)
-    else {
+        .min_by_key(at);
+    for id in ids
+        .iter()
+        .take(stop.as_ref().and_then(at).unwrap_or(ids.len()))
+    {
+        if let Some((late, note)) = joins
+            .get(id)
+            .and_then(|late| Some((late, late.note.as_ref()?)))
+        {
+            mapping.notes.push_coded(
+                Severity::Info,
+                late.subject.clone(),
+                "history/delete-face-more-faces",
+                note.clone(),
+            );
+        }
+    }
+    let Some((id, late, why)) = stop else {
         return;
     };
     let source = history.sources.get(&id).copied();

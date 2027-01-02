@@ -860,6 +860,14 @@ impl SolidCraftWriter {
     fn plan_blends(&self, mapping: &mut history::Mapping) {
         if self.evaluator.is_none() || matches!(self.replay, Verification::Off) {
             if let Err(why) = verify::find_cli(&self.replay) {
+                // The stored states are not read here, so none may be called missing.
+                if let Ok(history) = &mut mapping.result {
+                    let ids = history
+                        .features
+                        .iter()
+                        .filter_map(|f| f.get("id")?.as_u64());
+                    history.comparable = ids.collect();
+                }
                 history::prove_blends(
                     mapping,
                     |_, _, _| Err(why.clone()),

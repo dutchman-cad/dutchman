@@ -400,10 +400,11 @@ pub(super) fn map(
     ctx: &mut Context,
     section: Option<usize>,
 ) -> Result<(String, Value), String> {
-    let mut faces = boundaries(feature, value, ctx)?;
+    let sharing = section.is_none() && sweeps_faces_as_one(feature);
+    let (mut faces, names) = named_boundaries(feature, value, ctx, sharing)?;
     // Faces of two bodies name their common edges apart, so a hole they surround together
     // shows in neither face's loops.
-    if meet_along_an_edge(&faces) {
+    if meet_along_an_edge(&faces, &names) {
         return Err(
             "its selected faces meet along an edge that each of them lists on its own, so \
              which loops they surround together isn't known; this is not supported yet"
@@ -446,6 +447,9 @@ pub(super) fn map(
     let y = unit(cross(normal, x)).ok_or("its face has no plane")?;
     for face in &mut faces {
         face.area = area(face, origin, x, y)?;
+    }
+    if share_an_edge(&faces) && leave_a_hole(&faces, origin, x, y)? {
+        return Err(LEAVES_A_HOLE.to_owned());
     }
     let id = ctx.id();
     let name = format!("Face Sketch{id}");
@@ -510,7 +514,8 @@ impl Proof {
         };
         let normal = unit(cross(self.x, y)).ok_or("its face has no plane")?;
         let mut entities = Vec::new();
-        for (k, edge) in self.faces.iter().flat_map(|face| &face.edges).enumerate() {
+        // An edge between two of the faces is inside what they cover together.
+        for (k, edge) in rim(&self.faces) {
             let at = |p: V3| {
                 let d = sub(p, self.origin);
                 json!({"u": dot(d, self.x), "v": dot(d, y)})
@@ -2610,8 +2615,31 @@ fn input_state<'a>(
     Ok(ctx.whole(state))
 }
 
+/// Whether the step `feature` gives the same shape from several connected faces as from the one
+/// area they cover: an extrude does, unless a draft leans the side of each face on its own.
+fn sweeps_faces_as_one(feature: &Value) -> bool {
+    let definition = super::operation(feature);
+    super::operation_kind(feature) == Some("extrude")
+        && ["side", "first", "second"].iter().all(|side| {
+            definition
+                .pointer(&format!("/extent/{side}/draft"))
+                .is_none_or(|draft| draft.is_null() || number(Some(draft)) == Some(0.0))
+        })
+}
+
 /// Reads the boundary of every selected face from the feature's input topology.
 fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Boundary>, String> {
+    named_boundaries(feature, value, ctx, false).map(|(faces, _)| faces)
+}
+
+/// [`boundaries`], with the source's name of every edge of each face. With `sharing`, two of the
+/// faces may have an edge in common.
+fn named_boundaries(
+    feature: &Value,
+    value: &Value,
+    ctx: &Context,
+    sharing: bool,
+) -> Result<(Vec<Boundary>, Vec<Vec<String>>), String> {
     let state = input_state(feature, value, ctx)?;
     let state: &Value = &state;
     let ids = value
@@ -2628,8 +2656,10 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
         .and_then(Value::as_array)
         .filter(|rows| rows.len() <= 10_000)
         .ok_or(NO_EDGE_GEOMETRY)?;
-    let mut used: Vec<&str> = Vec::new();
+    // How many of the faces have each edge.
+    let mut used: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
     let mut faces = Vec::new();
+    let mut names = Vec::new();
     let mut total = 0usize;
     for id in ids {
         if !id.is_string() || members.iter().filter(|member| *member == id).count() != 1 {
@@ -2637,17 +2667,24 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
                 "its selected face is not a unique member of its input topology".to_owned(),
             );
         }
+        // A face picked twice would take its own edges for shared ones.
+        if ids.iter().filter(|other| *other == id).count() > 1 {
+            return Err(SHARED.to_owned());
+        }
         let mut edges = Vec::new();
+        let mut own: Vec<String> = Vec::new();
         for row in geometry.iter().filter(|row| {
             row.get("faces")
                 .and_then(Value::as_array)
                 .is_some_and(|faces| faces.contains(id))
         }) {
             let name = row.get("edge").and_then(Value::as_str).ok_or(BAD)?;
-            if used.contains(&name) {
+            let others = used.entry(name).or_default();
+            if *others > usize::from(sharing) || own.iter().any(|used| used == name) {
                 return Err(SHARED.to_owned());
             }
-            used.push(name);
+            *others = others.saturating_add(1);
+            own.push(name.to_owned());
             edges.push(edge(row)?);
         }
         if edges.is_empty() {
@@ -2665,8 +2702,9 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
             edges,
             area: 0.0,
         });
+        names.push(own);
     }
-    Ok(faces)
+    Ok((faces, names))
 }
 
 /// The name of the body that the stored `state` says `face` is on. `None` unless it says one, and
@@ -2691,13 +2729,21 @@ fn face_body(face: &str, state: &Value, ctx: &Context) -> Option<String> {
     names.all(|other| other == name).then(|| name.clone())
 }
 
-/// Whether edges of two different faces run along each other, whatever the source calls them.
-fn meet_along_an_edge(faces: &[Boundary]) -> bool {
-    faces.iter().enumerate().any(|(i, face)| {
-        faces.iter().skip(i + 1).any(|other| {
-            face.edges
-                .iter()
-                .any(|a| other.edges.iter().any(|b| coincide(a, b)))
+/// Whether edges of two different faces run along each other without being one edge of the
+/// source, which `names` has for every edge of each face.
+fn meet_along_an_edge(faces: &[Boundary], names: &[Vec<String>]) -> bool {
+    let named: Vec<Vec<(&Edge, &String)>> = faces
+        .iter()
+        .zip(names)
+        .map(|(face, names)| face.edges.iter().zip(names).collect())
+        .collect();
+    named.iter().enumerate().any(|(i, face)| {
+        named.iter().skip(i.saturating_add(1)).any(|other| {
+            face.iter().any(|(a, name)| {
+                other
+                    .iter()
+                    .any(|(b, theirs)| name != theirs && coincide(a, b))
+            })
         })
     })
 }
@@ -3104,30 +3150,60 @@ fn selection(
         return super::profile::whole_faces(profiles, mapped);
     }
     if leave_a_hole(faces, origin, x, y)? {
-        return Err(
-            "its profile is several faces that share an edge and leave a hole, which is not \
-             supported yet"
-                .to_owned(),
-        );
+        return Err(LEAVES_A_HOLE.to_owned());
     }
     Ok(json!({"type": "all"}))
 }
 
-/// Whether `faces` together leave a hole: the edges only one of them has bound what they cover
-/// together, and a loop of those inside another is a hole no face fills.
-fn leave_a_hole(faces: &[Boundary], origin: V3, x: V3, y: V3) -> Result<bool, String> {
-    let edges = faces
+/// The refusal of connected faces with an opening between them.
+const LEAVES_A_HOLE: &str =
+    "its profile is several faces that share an edge and leave a hole, which is not supported yet";
+
+/// The edges that only one of `faces` has, which bound what the faces cover together. Each
+/// comes with its place among the edges of all the faces.
+fn rim(faces: &[Boundary]) -> impl Iterator<Item = (usize, &Edge)> {
+    faces
         .iter()
         .enumerate()
-        .flat_map(|(i, face)| {
-            face.edges.iter().filter(move |edge| {
-                !faces.iter().enumerate().any(|(j, other)| {
-                    j != i && other.edges.iter().any(|theirs| same_edge(edge, theirs))
-                })
+        .flat_map(|(i, face)| face.edges.iter().map(move |edge| (i, edge)))
+        .enumerate()
+        .filter(move |(_, (i, edge))| {
+            !faces.iter().enumerate().any(|(j, other)| {
+                j != *i && other.edges.iter().any(|theirs| same_edge(edge, theirs))
             })
         })
-        .cloned()
+        .map(|(k, (_, edge))| (k, edge))
+}
+
+/// The refusal of connected faces whose outline can't be told apart into loops.
+const PINCHED: &str = "its profile is several faces that share an edge, and their common outline \
+                       meets itself at a point, which is not supported yet";
+
+/// Whether more than two ends of `edges` are at one point. Then the order of the edges decides
+/// which loops they make. A circle counts with the point it starts at, as both its ends.
+fn meet_at_a_point(edges: &[Edge]) -> bool {
+    let ends: Vec<V3> = edges
+        .iter()
+        .flat_map(|edge| {
+            let (start, end) = edge.ends();
+            [start, end]
+        })
         .collect();
+    ends.iter()
+        .any(|at| ends.iter().filter(|other| close(*at, **other)).count() > 2)
+}
+
+/// Whether `faces` together leave a hole: a loop of their [`rim`] inside another is a hole
+/// no face fills. An outline that meets itself is refused, as an opening can touch it there.
+fn leave_a_hole(faces: &[Boundary], origin: V3, x: V3, y: V3) -> Result<bool, String> {
+    let edges: Vec<Edge> = rim(faces).map(|(_, edge)| edge.clone()).collect();
+    // Two faces over each other have every edge in common.
+    if edges.is_empty() {
+        return Err(SHARED.to_owned());
+    }
+    if meet_at_a_point(&edges) {
+        return Err(PINCHED.to_owned());
+    }
     let outline = Boundary {
         source_id: None,
         edges,
@@ -5393,6 +5469,259 @@ mod tests {
         assert!(
             alone.is_none_or(|why| !why.starts_with("its selected faces meet")),
             "one half ring was refused for meeting another"
+        );
+    }
+
+    /// Flat faces at height 0, each a polygon given by the numbers of its corners in `at`. Two
+    /// faces with a side in common share the edge of it, as the faces of one body do.
+    fn polygons(at: &[(f64, f64)], faces: &[(&str, &[usize])]) -> Value {
+        let mut edges: std::collections::BTreeMap<(usize, usize), Vec<&str>> = Default::default();
+        for (face, corners) in faces {
+            for (k, a) in corners.iter().enumerate() {
+                let b = corners[(k + 1) % corners.len()];
+                edges
+                    .entry(((*a).min(b), (*a).max(b)))
+                    .or_default()
+                    .push(face);
+            }
+        }
+        let rows: Vec<Value> = edges
+            .iter()
+            .map(|((a, b), faces)| {
+                let (p, q) = (at[*a], at[*b]);
+                let long = (q.0 - p.0).hypot(q.1 - p.1);
+                json!({"edge": format!("edge{a}-{b}"), "faces": faces,
+                    "start": point(p.0, p.1), "end": point(q.0, q.1),
+                    "interior": point((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0),
+                    "tangent": point((q.0 - p.0) / long, (q.1 - p.1) / long)})
+            })
+            .collect();
+        let names: Vec<&str> = faces.iter().map(|(face, _)| *face).collect();
+        json!({"feature_input_topologies": [{"id": "state", "input_of": "feature",
+            "faces": names, "edge_geometry": rows}]})
+    }
+
+    /// The curves of the sketch [`map`] makes of every face of `model`, and its profiles.
+    fn swept_as_one(model: &Value, kind: &str, draft: f64) -> Result<(usize, Value), String> {
+        let feature = json!({"id": "feature", "definition": {"kind": "operation", "value": {
+            "kind": kind, "value": {"extent": {"kind": "one_sided", "side": {"draft": draft,
+                "termination": {"kind": "blind", "length": 5.0}}}}}}});
+        let mut ctx = Context::testing(model);
+        let state = &model["feature_input_topologies"][0];
+        let value = json!({"state": "state", "faces": state["faces"]});
+        let (key, profiles) = map(&feature, &value, &mut ctx, None)?;
+        // The replay still has to find every picked face, with all of its own edges.
+        let proof = ctx.blends.last().unwrap().face.as_ref().unwrap();
+        assert_eq!(proof.faces.len(), value["faces"].as_array().unwrap().len());
+        let rows = state["edge_geometry"].as_array().unwrap().iter();
+        let uses: usize = rows.map(|row| row["faces"].as_array().unwrap().len()).sum();
+        assert_eq!(
+            proof
+                .faces
+                .iter()
+                .map(|face| face.edges.len())
+                .sum::<usize>(),
+            uses
+        );
+        // Written on the other side, the sketch has the same curves in the same places.
+        let corners = |sketch: &super::super::sketch::Mapped| {
+            let mut corners: Vec<[i64; 3]> = sketch
+                .points
+                .iter()
+                .map(|(_, [u, v])| {
+                    let at = add(scale(sketch.x_dir, *u), scale(sketch.y_dir, *v));
+                    add(sketch.origin, at).map(|value| (value * 1e6).round() as i64)
+                })
+                .collect();
+            corners.sort_unstable();
+            corners
+        };
+        let written = &ctx.sketches[&key];
+        let (_, mirrored) = proof.sketch(true).unwrap();
+        assert!(dot(written.normal, mirrored.normal) < 0.0);
+        assert_eq!(mirrored.shapes.len(), written.shapes.len());
+        assert_eq!(corners(&mirrored), corners(written));
+        Ok((written.shapes.len(), profiles))
+    }
+
+    /// `model` with its edges in every order that a turn of the list gives, each also with the
+    /// ends of every edge exchanged.
+    fn edge_orders(model: &Value) -> Vec<Value> {
+        let rows = model["feature_input_topologies"][0]["edge_geometry"]
+            .as_array()
+            .unwrap();
+        let mut orders = Vec::new();
+        for first in 0..rows.len() {
+            for turned in [false, true] {
+                let mut rows = rows.clone();
+                rows.rotate_left(first);
+                if turned {
+                    for row in &mut rows {
+                        let start = row["start"].take();
+                        row["start"] = row["end"].take();
+                        row["end"] = start;
+                    }
+                }
+                let mut model = model.clone();
+                model["feature_input_topologies"][0]["edge_geometry"] = json!(rows);
+                orders.push(model);
+            }
+        }
+        orders
+    }
+
+    #[test]
+    fn an_extrude_of_connected_faces_takes_the_outline_of_what_they_cover() {
+        // A strip of four triangles, as a converted mesh has them on a flat side.
+        let corners = [
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (0.0, 10.0),
+            (10.0, 10.0),
+            (0.0, 20.0),
+            (10.0, 20.0),
+        ];
+        let strip = polygons(
+            &corners,
+            &[
+                ("a", &[0, 1, 2]),
+                ("b", &[1, 3, 2]),
+                ("c", &[2, 3, 4]),
+                ("d", &[3, 5, 4]),
+            ],
+        );
+        // Two sides of 10 mm on the left and on the right, one below and one above.
+        for strip in edge_orders(&strip) {
+            assert_eq!(
+                swept_as_one(&strip, "extrude", 0.0),
+                Ok((6, json!({"type": "all"})))
+            );
+        }
+        // A face picked twice has no edge in common with itself.
+        let mut ctx = Context::testing(&strip);
+        let feature = json!({"id": "feature", "definition": {"kind": "operation", "value": {
+            "kind": "extrude", "value": {}}}});
+        let value = json!({"state": "state", "faces": ["a", "b", "a"]});
+        assert_eq!(
+            map(&feature, &value, &mut ctx, None).unwrap_err(),
+            SHARED.to_owned()
+        );
+        // A draft leans every side, and a revolve is not read this way.
+        for (kind, draft) in [("extrude", 0.1), ("revolve", 0.0)] {
+            assert_eq!(
+                swept_as_one(&strip, kind, draft),
+                Err(SHARED.to_owned()),
+                "{kind}"
+            );
+        }
+        // The third triangle touches the other two only at a corner.
+        let bow = polygons(
+            &[
+                (0.0, 0.0),
+                (10.0, 0.0),
+                (5.0, 5.0),
+                (0.0, 10.0),
+                (10.0, 10.0),
+                (20.0, 5.0),
+            ],
+            &[("a", &[0, 1, 2]), ("b", &[2, 4, 3]), ("c", &[1, 5, 2])],
+        );
+        for bow in edge_orders(&bow) {
+            assert_eq!(swept_as_one(&bow, "extrude", 0.0), Err(PINCHED.to_owned()));
+        }
+    }
+
+    #[test]
+    fn an_opening_that_touches_the_outline_at_a_corner_is_never_filled() {
+        // A triangular opening in a square, with one corner on a corner of the square.
+        let corners = [
+            (0.0, 0.0),
+            (30.0, 0.0),
+            (30.0, 30.0),
+            (0.0, 30.0),
+            (20.0, 10.0),
+            (10.0, 20.0),
+        ];
+        let faces: [(&str, &[usize]); 3] = [
+            ("right", &[0, 1, 2, 4]),
+            ("middle", &[0, 4, 5]),
+            ("left", &[0, 5, 2, 3]),
+        ];
+        for model in edge_orders(&polygons(&corners, &faces)) {
+            assert_eq!(
+                swept_as_one(&model, "extrude", 0.0),
+                Err(PINCHED.to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn connected_faces_with_round_edges_keep_only_their_common_outline() {
+        let named = |name: &str, faces: &[&str], mut row: Value| {
+            row["edge"] = json!(name);
+            row["faces"] = json!(faces);
+            row
+        };
+        let side = |name: &str, faces: &[&str], a: (f64, f64), b: (f64, f64)| {
+            let middle = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+            let along = ((b.0 - a.0) / 10.0, (b.1 - a.1) / 10.0);
+            named(name, faces, row(a, middle, b, along))
+        };
+        let model = |faces: &[&str], edges: Vec<Value>| {
+            json!({"feature_input_topologies": [{"id": "state", "input_of": "feature",
+                "faces": faces, "edge_geometry": edges}]})
+        };
+        let all = json!({"type": "all"});
+        let square = |right: &[&str]| {
+            vec![
+                side("below", &["square"], (0.0, 0.0), (10.0, 0.0)),
+                side("right", right, (10.0, 0.0), (10.0, 10.0)),
+                side("above", &["square"], (10.0, 10.0), (0.0, 10.0)),
+                side("left", &["square"], (0.0, 10.0), (0.0, 0.0)),
+            ]
+        };
+        // A half disc on the right side of the square: three lines and the arc are left.
+        let mut edges = square(&["square", "cap"]);
+        let arc = row((10.0, 0.0), (15.0, 5.0), (10.0, 10.0), (0.0, 1.0));
+        edges.push(named("arc", &["cap"], arc));
+        let capped = model(&["square", "cap"], edges);
+        assert_eq!(swept_as_one(&capped, "extrude", 0.0), Ok((4, all.clone())));
+        // A disc that fills the round hole of the square: the square is left.
+        let round = row((7.0, 5.0), (3.0, 5.0), (7.0, 5.0), (0.0, -1.0));
+        let mut edges = square(&["square"]);
+        edges.push(named("circle", &["square", "disc"], round));
+        let filled = model(&["square", "disc"], edges);
+        assert_eq!(swept_as_one(&filled, "extrude", 0.0), Ok((4, all)));
+    }
+
+    #[test]
+    fn connected_faces_around_an_opening_are_not_extruded_across_it() {
+        // A square frame of four pieces.
+        let corners = [
+            (0.0, 0.0),
+            (30.0, 0.0),
+            (30.0, 30.0),
+            (0.0, 30.0),
+            (10.0, 10.0),
+            (20.0, 10.0),
+            (20.0, 20.0),
+            (10.0, 20.0),
+        ];
+        let pieces: [(&str, &[usize]); 5] = [
+            ("below", &[0, 1, 5, 4]),
+            ("right", &[1, 2, 6, 5]),
+            ("above", &[2, 3, 7, 6]),
+            ("left", &[3, 0, 4, 7]),
+            ("middle", &[4, 5, 6, 7]),
+        ];
+        assert_eq!(
+            swept_as_one(&polygons(&corners, &pieces[..4]), "extrude", 0.0),
+            Err(LEAVES_A_HOLE.to_owned())
+        );
+        // With the middle picked too, only the outer square is left.
+        assert_eq!(
+            swept_as_one(&polygons(&corners, &pieces), "extrude", 0.0),
+            Ok((4, json!({"type": "all"})))
         );
     }
 
