@@ -1488,6 +1488,96 @@ impl<'a> StateIndex<'a> {
             .is_some_and(|(before, after)| before == after)
     }
 
+    /// The state the file stores right after `feature`, where the reader left nothing open about
+    /// it or the one before. What it says of single bodies is left to the caller.
+    fn proven_after(&self, feature: &str) -> Option<(&Place<'a>, Rc<ResolvedState>)> {
+        let place = self.outputs.places.get(feature)?;
+        if !self.usable(feature)
+            || self.evaluations.any_stale(place.scope)
+            || self.doubts.step_unread(feature)
+            || self.doubts.step_held(feature)
+            || self.rests_on_unproven(feature, place)
+        {
+            return None;
+        }
+        let (output, at) = self.step_state_from(place, true).ok()?;
+        // A state stored only after a later step is not this step's own.
+        (at.as_ref() == Some(&place.after)).then_some((place, output))
+    }
+
+    /// The bodies with the same records right before and right after `feature`, where the file
+    /// stores both states and the reader left nothing open about them: no body it only assumed,
+    /// and none of those it says the states leave out. Empty when a state is no such proof.
+    pub(crate) fn untouched_bodies(&self, feature: &str) -> BTreeSet<String> {
+        let Some((place, output)) = self.proven_after(feature) else {
+            return BTreeSet::new();
+        };
+        let Ok([before, after]) = self.bodies_around(feature) else {
+            return BTreeSet::new();
+        };
+        let left_out = self.doubts.left_out(place.scope.definition.as_str());
+        before
+            .into_iter()
+            .filter(|(body, records)| {
+                after.get(body) == Some(records)
+                    && !left_out.may_be(body)
+                    && !self.doubts.body_assumed(body)
+                    && !self.doubts.unborn(feature, body)
+                    // A state can name a body and give it no geometry.
+                    && !faces(output.records(), body).is_empty()
+            })
+            .map(|(body, _)| body)
+            .collect()
+    }
+
+    /// Whether the states around `feature` show every body it made, changed or deleted that the
+    /// design doesn't end with, so that none of those the states leave out is one. The reader
+    /// counted them in the history the step is stored in. The bodies that the states show new or
+    /// with another shape are some of them, so with the same number they are all of them. A body
+    /// that is gone after the step doesn't count: the states can drop it for another reason.
+    pub(crate) fn shows_every_output(&self, feature: &str) -> bool {
+        let Some(counted) = self.doubts.unbound_outputs(feature) else {
+            return false;
+        };
+        let Some((place, output)) = self.proven_after(feature) else {
+            return false;
+        };
+        let before = match self.step_state(place, false) {
+            Ok(input) => body_records(input.records()),
+            // The first step of a timeline that stores no state at its start.
+            Err(_) if self.opens_history(place) => self
+                .held_before(place)
+                .filter(BTreeSet::is_empty)
+                .map(|_| BodyRecords::new()),
+            Err(_) => None,
+        };
+        let Some((before, after)) = before.zip(body_records(output.records())) else {
+            return false;
+        };
+        let mut shown = 0_usize;
+        let mut history: Option<&str> = None;
+        for (body, records) in &after {
+            let same = before
+                .get(body)
+                .is_some_and(|before| same_shape(before, records));
+            if same || self.doubts.ends_with(body) || faces(output.records(), body).is_empty() {
+                continue;
+            }
+            let Some(own) = qualified::history_of(body) else {
+                return false;
+            };
+            if history.is_some_and(|history| history != own)
+                || self.doubts.body_assumed(body)
+                || self.doubts.unborn(feature, body)
+            {
+                return false;
+            }
+            history = Some(own);
+            shown = shown.saturating_add(1);
+        }
+        shown == counted
+    }
+
     /// The bodies `ids` as they stood right after `feature`, when a later step moved them or
     /// faces of them: the state holds the faces of the final geometry, some on another surface,
     /// or a body at another place. Such a step keeps the identities of the faces, so the

@@ -93,6 +93,8 @@ pub(crate) struct StepBodies {
     pub feature_bodies: BTreeMap<String, BTreeSet<String>>,
     /// The steps whose whole change is known.
     pub settled: BTreeSet<String>,
+    /// The settled steps that may have made or changed a body the states leave out.
+    pub may_hide: BTreeSet<String>,
     pub consumed: Consumed,
 }
 
@@ -188,6 +190,48 @@ fn reads_open(row: &Value, meshes: bool) -> bool {
         }
     }
     false
+}
+
+/// Takes the faces out of `holder`, and says whether it lists them pick by pick.
+fn take_named_faces(holder: &mut Value) -> bool {
+    holder
+        .as_object_mut()
+        .and_then(|fields| fields.remove("faces"))
+        .is_some_and(|faces| faces.pointer("/picks/kind").and_then(Value::as_str) == Some("named"))
+}
+
+/// Whether all the step leaves open is which faces it deletes, moves or offsets in place. Such a
+/// step reads and changes only the bodies those faces are on. `complete` says that the source
+/// has no operand the step doesn't state.
+fn opens_only_its_own_faces(row: &Value, complete: bool) -> bool {
+    // A motion the reader didn't read can follow any body.
+    let steps = row
+        .pointer("/operation/value/transformation/steps")
+        .and_then(Value::as_array);
+    let native = |step: &Value| step.get("kind").and_then(Value::as_str) == Some("native");
+    if !complete || steps.is_some_and(|steps| steps.iter().any(native)) {
+        return false;
+    }
+    let text = |path: &str| row.pointer(path).and_then(Value::as_str);
+    let in_sets = match text("/operation/kind") {
+        Some("delete_faces" | "move_faces") => false,
+        Some("offset") if text("/operation/value/result/kind") == Some("move") => true,
+        _ => return false,
+    };
+    let mut rest = row.clone();
+    let Some(value) = rest.pointer_mut("/operation/value") else {
+        return false;
+    };
+    let named = if in_sets {
+        value
+            .get_mut("sets")
+            .and_then(Value::as_array_mut)
+            .is_some_and(|sets| sets.iter_mut().all(take_named_faces))
+    } else {
+        take_named_faces(value)
+    };
+    // What is left, such as the direction of a move, can come from any body.
+    named && !leaves_open(&rest)
 }
 
 /// Whether the step can make a solid of a mesh, or take one as an operand.
@@ -305,6 +349,45 @@ fn removes(row: &Value) -> Vec<&str> {
         .collect()
 }
 
+/// Whether the step moves or removes the bodies it names and does nothing else, so that it makes
+/// none, and none of them is one `left_out` accepts.
+pub(super) fn only_moves_or_removes(row: &Value, left_out: &dyn Fn(&str) -> bool) -> bool {
+    let text = |path: &str| row.pointer(path).and_then(Value::as_str);
+    let keeps_to_them = match text("/operation/kind") {
+        Some("delete_bodies") => text("/operation/value/retain") == Some("delete_selected"),
+        Some("transform_bodies") => text("/operation/value/mode/kind") == Some("move"),
+        _ => false,
+    };
+    let options = row
+        .pointer("/operation/value/native_options")
+        .and_then(Value::as_object);
+    if !keeps_to_them || options.is_some_and(|options| !options.is_empty()) || leaves_open(row) {
+        return false;
+    }
+    if text("/operation/value/bodies/picks/kind") != Some("named") {
+        return false;
+    }
+    let picks = row
+        .pointer("/operation/value/bodies/picks/value")
+        .and_then(Value::as_array);
+    picks.is_some_and(|picks| {
+        !picks.is_empty()
+            && picks.iter().all(|pick| {
+                let found = pick.get("resolved").and_then(Value::as_array);
+                found.is_some_and(|found| {
+                    !found.is_empty()
+                        && found.iter().all(|entity| {
+                            entity.get("kind").and_then(Value::as_str) == Some("body")
+                                && entity
+                                    .get("value")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|body| !left_out(body))
+                        })
+                })
+            })
+    })
+}
+
 /// The number of members of `history` up to and with `position`.
 fn rank(history: &ScopeHistory, position: &Position) -> Option<usize> {
     match position {
@@ -320,7 +403,8 @@ fn rank(history: &ScopeHistory, position: &Position) -> Option<usize> {
 
 /// The bodies of `lives` that are proven to be gone, with the steps that use them. `reached`
 /// gives the bodies, in any state, that a record belongs to; `omits` whether the source says
-/// that the states of a timeline leave bodies out.
+/// that the states of a timeline leave bodies out; `untouched` whether the stored states prove
+/// that a step left a body as it was.
 pub(super) fn find(
     ir: &CadIr,
     histories: &[ScopeHistory],
@@ -328,6 +412,7 @@ pub(super) fn find(
     changed: &BTreeMap<String, BTreeSet<String>>,
     reached: &dyn Fn(&str) -> Vec<String>,
     omits: &dyn Fn(&str) -> bool,
+    untouched: &dyn Fn(&str, &str) -> bool,
 ) -> Consumed {
     let mut consumed = Consumed::default();
     if lives.bodies.is_empty() {
@@ -481,7 +566,10 @@ pub(super) fn find(
                     |at| {
                         at > start
                             && at <= until
-                            && (at > life.last && removal.is_none() || leaves_open(row))
+                            && (at > life.last && removal.is_none()
+                                || leaves_open(row)
+                                    && !(opens_only_its_own_faces(row, feature.unstated.is_none())
+                                        && untouched(step, body)))
                     },
                 );
             if reads && (stated || open) {
@@ -649,7 +737,7 @@ impl Consumed {
 mod tests {
     use serde_json::json;
 
-    use super::{leaves_open, places};
+    use super::{leaves_open, opens_only_its_own_faces, places};
 
     #[test]
     fn an_unresolved_face_or_edge_pick_leaves_its_body_open() {
@@ -661,6 +749,47 @@ mod tests {
             json!({"kind":"unresolved","reason":"not_found"})
         )));
         assert!(!leaves_open(&row(json!({"kind":"alias"}))));
+    }
+
+    #[test]
+    fn only_the_faces_a_step_changes_in_place_can_be_shown_not_to_be_of_a_body() {
+        let open = json!({"picks":{"kind":"named","value":[
+            {"target":{"kind":"native","value":{}},
+             "resolution":{"kind":"unresolved","reason":"not_found"}}]}});
+        let row = |kind: &str, value: serde_json::Value| {
+            let row = json!({"operation":{"kind":kind,"value":value}});
+            assert!(leaves_open(&row), "{row}");
+            // A row that states less than the source never does.
+            assert!(!opens_only_its_own_faces(&row, false), "{row}");
+            opens_only_its_own_faces(&row, true)
+        };
+        let set = json!([{"faces":open}]);
+        assert!(row("delete_faces", json!({"faces":open})));
+        assert!(row(
+            "move_faces",
+            json!({"faces":open,"transformation":{"steps":[]}})
+        ));
+        assert!(row("offset", json!({"sets":set,"result":{"kind":"move"}})));
+        // A copy of the faces is a body of its own, and another step reads what it picks.
+        assert!(!row("offset", json!({"sets":set,"result":{"kind":"copy"}})));
+        assert!(!row("draft", json!({"sets":set})));
+        assert!(!row("extrude", json!({"extent":{"face":open}})));
+        assert!(!row("combine", json!({"target":open,"tools":open})));
+        // The move can follow an edge of any body, and not every pick is known.
+        assert!(!row(
+            "move_faces",
+            json!({"faces":open,"transformation":{"steps":[{"direction":{"reference":open}}]}})
+        ));
+        // The shape cadmpeg gives a Move Face whose motion it doesn't read.
+        assert!(!row(
+            "move_faces",
+            json!({"faces":open,"transformation":{"steps":[
+                {"kind":"native","value":"f3d:move-face"}]}})
+        ));
+        assert!(!row(
+            "delete_faces",
+            json!({"faces":{"picks":{"kind":"unread"}}})
+        ));
     }
 
     #[test]

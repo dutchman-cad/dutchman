@@ -81,6 +81,12 @@ const FAMILIES: [&str; 4] = [
 /// another history's. The loss names the step by its source record and no design scope.
 const DERIVED_BASE: &str = "f3d/history.derived-base-history-assumed";
 
+/// A step made or changed bodies that the design doesn't end with. It is no doubt about a state.
+const UNBOUND: &str = "f3d/feature.output-body-unbound";
+
+/// Bodies exist that no state of a scope holds.
+const OMITTED: &str = "f3d/history.state-body-omitted";
+
 /// Every code of those families that cadmpeg 0.7.11 has (`cadmpeg-codec-f3d`, `loss.rs`; the
 /// texts are in `design_v11/states.rs`, `design_v11/mod.rs` and `f3z.rs`).
 fn reading(code: &str) -> Option<Reading> {
@@ -180,7 +186,7 @@ fn reading(code: &str) -> Option<Reading> {
                 )]
             },
         ),
-        "f3d/history.state-body-omitted" => Reading::Named(
+        OMITTED => Reading::Named(
             const {
                 &[
                     form(
@@ -274,6 +280,8 @@ pub(crate) struct Doubts {
     owners: BTreeSet<String>,
     /// The steps whose own state is not known.
     unread_steps: BTreeSet<String>,
+    /// The steps that store no state of their own and were given the one before them.
+    held: BTreeSet<String>,
     /// The steps whose state of a history was inferred, and may hold a change of another step.
     filled: BTreeSet<At>,
     /// The steps before which a history already holds a body, though no step made it.
@@ -285,9 +293,89 @@ pub(crate) struct Doubts {
     /// Where a timeline's rollback marker stands is not known, nor then which of its last steps
     /// the current state holds. The state stored after a step is that step's all the same.
     marker_unread: bool,
+    /// The bodies the states leave out, one entry for each loss that says so.
+    omitted: Vec<Omission>,
+    /// Beside an omission, how many of the bodies each step made, changed or deleted the design
+    /// doesn't end with, as the reader counted them. `None` for a step it counted twice.
+    unbound: BTreeMap<String, Option<usize>>,
+    /// Beside an omission, the bodies the design ends with, as the reader gave them: a removed
+    /// one that Dutchman leaves out is still among them.
+    ends: BTreeSet<String>,
     /// What else is not certain of the design itself, and of the designs merged into it.
     own: Unproven,
     merged: Unproven,
+}
+
+/// What one loss says that the states of a scope leave out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Omission {
+    /// The scope; `None` when the design has none of that name, so that any can be meant.
+    scope: Option<String>,
+    /// The bodies; `None` when the loss doesn't name them all.
+    bodies: Option<BTreeSet<String>>,
+}
+
+impl Omission {
+    fn read(text: &str, ir: &CadIr) -> Self {
+        let (scope, text) = text
+            .strip_prefix("scope ")
+            .and_then(|text| text.split_once(": "))
+            .unwrap_or_default();
+        let bodies = text
+            .strip_prefix("the states after its timeline items omit the bodies ")
+            .and_then(|text| text.split_once(" of the head of "))
+            .map(|(ids, _)| ids.split(", ").map(str::to_owned).collect::<BTreeSet<_>>())
+            // No id has a space. A list with anything else in it may not name them all.
+            .filter(|ids| {
+                ids.iter()
+                    .all(|id| !id.is_empty() && !id.contains(char::is_whitespace))
+            });
+        let known = ir
+            .design
+            .scopes
+            .iter()
+            .any(|known| known.definition.as_str() == scope);
+        Self {
+            scope: known.then(|| scope.to_owned()),
+            bodies,
+        }
+    }
+}
+
+/// The step an [`UNBOUND`] loss with this text is about, and its number of bodies. Another text
+/// counts other bodies: newer cadmpeg versions leave out those the state after the step holds.
+fn unbound(text: &str) -> Option<(&str, usize)> {
+    let (step, rest) = text.split_once(" has ")?;
+    let (count, rest) = rest.split_once(" affected body slot")?;
+    let rest = rest.trim_start_matches("(s)").trim_start_matches('s');
+    let count = count.parse::<usize>().ok().filter(|count| *count > 0)?;
+    (rest == " without a unique active body in its BREP namespace.").then_some((step, count))
+}
+
+/// The bodies that exist while no state of a scope holds them. A step can have made or changed
+/// one without a trace in the states around it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LeftOut<'a> {
+    /// The reader reported none.
+    Nothing,
+    Bodies(BTreeSet<&'a str>),
+    /// Some, and it doesn't say which.
+    Unknown,
+}
+
+impl LeftOut<'_> {
+    pub(crate) fn is_nothing(&self) -> bool {
+        matches!(self, Self::Nothing)
+    }
+
+    /// Whether `body` can be one of them.
+    pub(crate) fn may_be(&self, body: &str) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::Bodies(bodies) => bodies.contains(body),
+            Self::Unknown => true,
+        }
+    }
 }
 
 /// What the reader says of the states of a design as a whole. The steps are told apart by their
@@ -410,6 +498,20 @@ impl Doubts {
                 &mut read.own
             };
             unproven.take(code, text);
+            if code == OMITTED {
+                read.omitted.push(Omission::read(text, ir));
+                continue;
+            }
+            if code == UNBOUND {
+                // A merged design's steps have other ids here.
+                if let Some((step, count)) = unbound(text).filter(|_| from.is_none()) {
+                    read.unbound
+                        .entry(step.to_owned())
+                        .and_modify(|count| *count = None)
+                        .or_insert(Some(count));
+                }
+                continue;
+            }
             if code == DERIVED_BASE {
                 let merged = from.is_some();
                 match derived_base_step(text, ir, |step| of_merged_design(step) == merged) {
@@ -433,6 +535,7 @@ impl Doubts {
                     &mut read.inherited
                 }
                 "f3d/history.state-body-consumer-unresolved" => &mut read.lingering,
+                "f3d/history.state-held" => &mut read.held,
                 _ => continue,
             };
             let ids = match (reading(code), scoped(text)) {
@@ -444,8 +547,19 @@ impl Doubts {
             match ids {
                 Some((_, ids)) => bodies.extend(ids.into_iter().map(str::to_owned)),
                 None if of_owners => unproven.owners_unsure = true,
+                // `take_steps` made its scope unusable.
+                None if code == "f3d/history.state-held" => {}
                 None => read.unread = true,
             }
+        }
+        if read.omitted.is_empty() {
+            read.unbound.clear();
+        } else {
+            let geometry = ir.geometry.bodies.iter().map(|body| &body.id);
+            let current = ir.design.scopes.iter().flat_map(|scope| &scope.current);
+            let current = current.flat_map(|current| current.bodies.iter());
+            let ends = geometry.chain(current).map(|id| id.as_str().to_owned());
+            read.ends = ends.collect();
         }
         read
     }
@@ -458,11 +572,60 @@ impl Doubts {
         self.own.add(other.own);
         self.merged.add(other.merged);
         self.unread_steps.extend(other.unread_steps);
+        self.held.extend(other.held);
         self.filled.extend(other.filled);
         self.unborn.extend(other.unborn);
         self.unusable.extend(other.unusable);
         self.nothing_usable |= other.nothing_usable;
         self.marker_unread |= other.marker_unread;
+        self.omitted.extend(other.omitted);
+        for (step, count) in other.unbound {
+            self.unbound
+                .entry(step)
+                .and_modify(|known| *known = known.filter(|known| Some(*known) == count))
+                .or_insert(count);
+        }
+        self.ends.extend(other.ends);
+    }
+
+    /// How many bodies that the design doesn't end with `step` made, changed or deleted, where
+    /// the reader counted them beside an omission. Each of them is told from the bodies of the
+    /// end by its id, so those have to name the history they are from.
+    pub(super) fn unbound_outputs(&self, step: &str) -> Option<usize> {
+        let named = |body: &String| !body.starts_with("f3d:brep:");
+        self.unbound
+            .get(step)
+            .copied()
+            .flatten()
+            .filter(|_| self.ends.iter().all(named))
+    }
+
+    /// Whether the design ends with `body`, as far as [`Self::unbound_outputs`] counted.
+    pub(super) fn ends_with(&self, body: &str) -> bool {
+        self.ends.contains(body)
+    }
+
+    /// The bodies the reader says the states of `scope` leave out.
+    pub(crate) fn left_out(&self, scope: &str) -> LeftOut<'_> {
+        let mut found = LeftOut::Nothing;
+        for omission in &self.omitted {
+            if omission
+                .scope
+                .as_deref()
+                .is_some_and(|named| named != scope)
+            {
+                continue;
+            }
+            let Some(bodies) = &omission.bodies else {
+                return LeftOut::Unknown;
+            };
+            let bodies = bodies.iter().map(String::as_str);
+            match &mut found {
+                LeftOut::Bodies(held) => held.extend(bodies),
+                _ => found = LeftOut::Bodies(bodies.collect()),
+            }
+        }
+        found
     }
 
     /// What is not certain of the states around `feature`, for a use that needs them proven.
@@ -542,6 +705,16 @@ impl Doubts {
             || self.marker_unread
             || !self.unusable.is_empty()
             || self.unread_steps.contains(step)
+    }
+
+    /// Whether the state after `step` is only the one before it, as the file stores none for it.
+    pub(super) fn step_held(&self, step: &str) -> bool {
+        self.held.contains(step)
+    }
+
+    /// Whether `body` is held on an assumption, whatever its shape.
+    pub(super) fn body_assumed(&self, body: &str) -> bool {
+        self.inherits(body) || self.lingering.contains(body)
     }
 
     /// Whether no body is held on an assumption that a comparison of two states can't rest on.
