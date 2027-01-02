@@ -87,7 +87,7 @@ const ALWAYS: IsNew = |_| true;
 
 /// Losses that name the step they are about, by its id or by the id of its source record, what
 /// the decoder assumed, and when that reading is a new one.
-const NAMED: [(&str, &str, IsNew); 41] = [
+const NAMED: [(&str, &str, IsNew); 42] = [
     // Picks in one sketch were read as their union before, picks in several sketches were not.
     (
         "/feature.extrude-profile-group-union-assumed",
@@ -245,6 +245,8 @@ const NAMED: [(&str, &str, IsNew); 41] = [
     ("/feature.profile-line-direction-assumed", REGION, ALWAYS),
     // The settings of such an extrude were not read before.
     ("/feature.extrude-prefix-byte-assumed", END, ALWAYS),
+    // The face it ends at is lost, and was not read before.
+    ("/feature.extrude-end-from-stored-face-assumed", END, ALWAYS),
     ("/feature.revolve-axis-transition-assumed", AXIS, ALWAYS),
     ("/feature.revolve-axis-stored-line-assumed", AXIS, ALWAYS),
     // A pick with such a slot stayed unread before.
