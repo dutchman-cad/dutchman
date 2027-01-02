@@ -390,7 +390,7 @@ pub(super) fn note(ir: &CadIr, unproven: &BTreeSet<String>) -> Option<String> {
         .join(", ");
     let more = steps.len().saturating_sub(NAMED);
     if more > 0 {
-        names.push_str(&format!(" and {more} more"));
+        names.push_str(&format!(", and {more} more"));
     }
     Some(format!(
         "{names}: uses a sketch of another component for its profile, axis, or cutting lines, and Dutchman couldn't confirm that the sketch is where it was when the step was made; check that the step is in the right place"
@@ -478,7 +478,7 @@ mod tests {
             ir.design.features.extend(vec![step; 4]);
             let five = note(&ir, &none).unwrap();
             assert!(
-                five.starts_with("Extrude, Extrude, Extrude and 2 more: "),
+                five.starts_with("Extrude, Extrude, Extrude, and 2 more: "),
                 "{five}"
             );
         }
