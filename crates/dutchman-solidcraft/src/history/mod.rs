@@ -2534,7 +2534,7 @@ impl Mapping {
 /// attached contour flange. A later pattern repeats them all.
 fn other_parts<'a>(mapped: &Value, written: impl Iterator<Item = &'a Value>) -> Vec<String> {
     let family = mapped.get("type").and_then(Value::as_str);
-    if !matches!(family, Some("extrude" | "hole" | "sheet_flange")) {
+    if !matches!(family, Some("extrude" | "hole" | "sheet_flange" | "shell")) {
         return Vec::new();
     }
     written

@@ -30927,6 +30927,98 @@ fn shells_map_historical_input_faces_and_signed_direction() {
     }
 }
 
+/// Two cubes in the same place, opened at the top by one shell. Only the written body tells the
+/// two picks apart, so a shell on the wrong body would leave a whole cube.
+#[test]
+fn a_shell_of_two_bodies_hollows_each_of_them() {
+    let _integration_test = crate::parallel_test();
+    let base = scoped_extrude("join");
+    let mut wire = unshared_value(&base.ir).unwrap();
+    let state = "test:shell:feature-input#1";
+    let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    let point = |[x, y]: [f64; 2]| json!({"x": x, "y": y, "z": 10.0});
+    let (mut samples, mut edges) = (Vec::new(), Vec::new());
+    let faces = [1, 2].map(|body| format!("test:shell:historical-face#{body}"));
+    let bodies = [1, 2].map(|body| format!("test:shell:historical-body:{body}"));
+    for face in &faces {
+        for k in 0..4 {
+            let (a, b) = (corners[k], corners[(k + 1) % 4]);
+            let edge = format!("{face}:edge{k}");
+            samples.push(json!({"edge": edge, "faces": [face], "supports": [],
+                "start": point(a), "end": point(b),
+                "interior": point([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]),
+                "tangent": {"x": (b[0] - a[0]) / 10.0, "y": (b[1] - a[1]) / 10.0, "z": 0.0}}));
+            edges.push(edge);
+        }
+    }
+    let owners: Vec<Value> = faces
+        .iter()
+        .zip(&bodies)
+        .map(|(face, body)| json!({"face": face, "body": body}))
+        .collect();
+    let model = &mut wire["model"];
+    let features = model["features"].as_array_mut().unwrap();
+    features.pop();
+    for (feature, slot) in features.iter_mut().skip(1).zip(["1", "2"]) {
+        feature["source_properties"] = json!({"affected_bodies": slot});
+    }
+    features.push(
+        json!({"id": "test:shell:feature#1", "ordinal": 3, "name": "Shell",
+        "suppressed": false, "dependencies": [], "source_properties": {}, "source_content": [],
+        "outputs": [], "definition": {"kind": "operation", "value": {"kind": "shell", "value": {
+            "removed_faces": {"kind": "historical", "value": {"state": state, "faces": faces,
+                "native": "synthetic selection"}}, "thickness": 1.0, "outward": false}}}}),
+    );
+    model["feature_input_topologies"] = json!([{"id": state, "input_of": "test:shell:feature#1",
+        "edges": edges, "faces": faces, "edge_geometry": samples, "bodies": bodies,
+        "face_owners": owners, "face_geometry": [], "body_writers": [], "vertices": []}]);
+    let model = Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+        ..base
+    };
+    let (bytes, report) = written_with(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.69.0".parse().unwrap())),
+    );
+    // Without a check of the rebuilt bodies the originals stay visible.
+    assert!(
+        history_line(&report).contains("kept hidden beside the original"),
+        "{}",
+        history_line(&report)
+    );
+    // Build the hidden history instead of the originals.
+    let shown = with_document(&bytes, |document| {
+        for feature in document["features"].as_array_mut().unwrap() {
+            feature["suppressed"] = json!(feature["type"] == "import");
+        }
+    });
+    let mut archive = ZipArchive::new(Cursor::new(&shown)).unwrap();
+    let document: Value =
+        serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+    let shells: Vec<&Value> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["type"] == "shell")
+        .collect();
+    assert_eq!(shells.len(), 2, "{}", history_line(&report));
+    assert_eq!(shells[0]["name"], "Shell (body 1)");
+    assert_eq!(shells[1]["name"], "Shell");
+    assert_ne!(shells[0]["body"], shells[1]["body"]);
+    let Some(cli) = scoped_bodies_cli() else {
+        return;
+    };
+    let found = volumes(&cli, &shown);
+    let expected = 1000.0 - 8.0 * 8.0 * 9.0;
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        found.iter().all(|volume| (volume - expected).abs() < 1e-3),
+        "{found:?}, expected {expected} each"
+    );
+}
+
 /// Synthetic CADIR only: stretch the historical cube into a 30 x 20 x 10
 /// box and remove its top face. No native CAD bytes are involved.
 fn shell_box(outward: Option<bool>, mode: Option<&str>) -> Model {

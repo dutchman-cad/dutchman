@@ -3,8 +3,18 @@
 use serde_json::{json, Value};
 
 use super::live::Slot;
-use super::sketch::number;
+use super::sketch::{number, V3};
 use super::{face_profile, name, Context};
+
+/// What [`target`] answers where the removed faces are on several bodies.
+const SEVERAL: &str = "shelling several bodies at once is not supported yet";
+
+/// Why a shell of several bodies is refused where nothing says which body each face is on.
+const UNPLACED: &str = "shelling several bodies at once is not supported yet where the file does \
+not say which earlier named body holds each removed face";
+
+/// A body to shell, where the step names one, and the points on its removed faces.
+type Opened = (Option<String>, Vec<V3>);
 
 pub(super) fn map(
     feature: &Value,
@@ -65,32 +75,117 @@ pub(super) fn map(
     {
         return Err("this shell corner continuation is not supported yet".to_owned());
     }
-    let body = if carried {
+    let shells: Vec<Opened> = if carried {
         // The rebuilt body its faces are found on, written once they are.
-        None
-    } else if let Some(selection) = definition.get("bodies").filter(|v| !v.is_null()) {
-        let names = super::modify::body_names(feature, selection, ctx)?;
+        vec![(None, points)]
+    } else if let Some(stated) = definition.get("bodies").filter(|v| !v.is_null()) {
+        let names = super::modify::body_names(feature, stated, ctx)?;
         match names.as_slice() {
-            [name] => Some(name.clone()),
-            _ => return Err("shelling several bodies at once is not supported yet".to_owned()),
+            [name] => vec![(Some(name.clone()), points)],
+            _ => each_body(feature, selection, points, Some(&names), ctx)?,
         }
     } else {
-        target(feature, selection, ctx, preceding)?
+        match target(feature, selection, ctx, preceding) {
+            Err(why) if why == SEVERAL => each_body(feature, selection, points, None, ctx)?,
+            body => vec![(body?, points)],
+        }
     };
     let offered = super::live::expression(ctx, feature, Slot::ShellThickness, thickness);
-    let id = ctx.id();
-    let mut out = json!({"id": id,
-        "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Shell{id}")),
-        "type": "shell", "suppressed": false, "faces": points,
-        "thickness": format!("{thickness} mm"),
-        "direction": direction, "tangent_chain": false});
-    if let (Some(body), Some(fields)) = (body, out.as_object_mut()) {
-        fields.insert("body".to_owned(), json!(body));
+    let count = shells.len();
+    if count > 1 {
+        // Every shell has to give the body that the source has.
+        ctx.topological_replay_required = true;
     }
-    if let (Some(name), Some(fields)) = (offered, out.as_object_mut()) {
-        super::live::offer(fields, "thickness", name);
+    let mut last = None;
+    for (n, (body, points)) in shells.into_iter().enumerate() {
+        let id = ctx.id();
+        let mut label = name(feature)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("Shell{id}"));
+        if n + 1 < count {
+            label = format!("{label} (body {})", n + 1);
+        }
+        let mut out = json!({"id": id, "name": label,
+            "type": "shell", "suppressed": false, "faces": points,
+            "thickness": format!("{thickness} mm"),
+            "direction": direction, "tangent_chain": false});
+        if let (Some(body), Some(fields)) = (body, out.as_object_mut()) {
+            fields.insert("body".to_owned(), json!(body));
+        }
+        if let (Some(name), Some(fields)) = (offered.clone(), out.as_object_mut()) {
+            super::live::offer(fields, "thickness", name);
+        }
+        ctx.extra.extend(last.replace(out));
     }
-    Ok(out)
+    last.ok_or_else(|| SEVERAL.to_owned())
+}
+
+/// The bodies that a shell of several works on, in the order of their first picked face, each
+/// with the points on its own removed faces: a SolidCraft Shell works on one body. Only where the
+/// state before the shell says which body holds each face. `stated` are the bodies that the source
+/// names; one without a removed face is hollowed without an opening, which is not written here.
+fn each_body(
+    feature: &Value,
+    selection: &Value,
+    points: Vec<V3>,
+    stated: Option<&[String]>,
+    ctx: &Context,
+) -> Result<Vec<Opened>, String> {
+    /// The most bodies one step may shell.
+    const MOST: usize = 64;
+    let refused = || UNPLACED.to_owned();
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return Err(format!(
+            "shelling several bodies at once needs SolidCraft 0.69 or newer (target {})",
+            ctx.target_version.minor()
+        ));
+    }
+    let value = selection
+        .get("value")
+        .filter(|_| selection.get("kind").and_then(Value::as_str) == Some("historical"))
+        .ok_or_else(refused)?;
+    let faces = value
+        .get("faces")
+        .and_then(Value::as_array)
+        .filter(|faces| faces.len() == points.len())
+        .ok_or_else(refused)?;
+    let mut shells: Vec<Opened> = Vec::new();
+    for (face, point) in faces.iter().zip(points) {
+        let one = json!({"kind": "historical",
+            "value": {"state": value.get("state"), "faces": [face]}});
+        let names = super::draft::face_bodies(feature, &one, ctx, UNPLACED)?;
+        let [name] = names.as_slice() else {
+            return Err(refused());
+        };
+        // SolidCraft would take the first body of a name that two have.
+        if ctx
+            .named_bodies
+            .iter()
+            .any(|(id, known)| known == name && ctx.body_name_shared(id, name))
+        {
+            return Err("its body name is not unique".to_owned());
+        }
+        let known = shells
+            .iter()
+            .position(|(body, _)| body.as_ref() == Some(name));
+        if let Some((_, points)) = known.and_then(|at| shells.get_mut(at)) {
+            points.push(point);
+        } else if shells.len() < MOST {
+            shells.push((Some(name.clone()), vec![point]));
+        } else {
+            return Err(format!(
+                "shelling more than {MOST} bodies at once is not supported yet"
+            ));
+        }
+    }
+    let has = |name: &String| shells.iter().any(|(body, _)| body.as_ref() == Some(name));
+    if stated.is_some_and(|names| names.len() != shells.len() || !names.iter().all(has)) {
+        return Err(
+            "shelling several bodies at once is not supported yet where one of them has no removed face"
+                .to_owned(),
+        );
+    }
+    Ok(shells)
 }
 
 /// The body a shell works on when the source states only the faces it removes. `None` where
@@ -127,7 +222,7 @@ fn target(
                     Err(UNKNOWN.to_owned())
                 }
                 [name] => Ok(Some(name.clone())),
-                _ => Err("shelling several bodies at once is not supported yet".to_owned()),
+                _ => Err(SEVERAL.to_owned()),
             }
         }
         _ => Err(UNKNOWN.to_owned()),
@@ -220,6 +315,94 @@ mod tests {
             let refused = found(step, kind, &[face]).unwrap_err();
             assert!(refused.contains("not a unique earlier named body"));
         }
+    }
+
+    #[test]
+    fn a_shell_of_several_bodies_is_one_shell_for_each() {
+        // Flat unit squares side by side: two on the lid, one on the box between them.
+        let square = |face: &str, x: f64| {
+            let at = |u: f64, v: f64| json!({"x": x + u, "y": v, "z": 4.0});
+            let ring = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)];
+            ring.windows(2)
+                .enumerate()
+                .map(|(k, side)| {
+                    let (a, b) = (side[0], side[1]);
+                    json!({"edge": format!("{face}{k}"), "faces": [face],
+                        "start": at(a.0, a.1), "end": at(b.0, b.1),
+                        "interior": at((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0),
+                        "tangent": {"x": b.0 - a.0, "y": b.1 - a.1, "z": 0.0}})
+                })
+                .collect::<Vec<_>>()
+        };
+        let edges = [square("f", 0.0), square("g", 2.0), square("h", 4.0)].concat();
+        let model = json!({"feature_input_topologies": [
+            {"id": "s", "input_of": "shell", "bodies": ["a", "b", "c"], "faces": ["f", "g", "h"],
+                "edge_geometry": edges, "face_owners": [{"face": "f", "body": "a"},
+                    {"face": "g", "body": "b"}, {"face": "h", "body": "a"}]}]});
+        let run = |names: [&str; 3], bodies: Value, version: crate::SolidCraftVersion| {
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = version;
+            for (id, name) in ["a", "b", "c"].into_iter().zip(names) {
+                ctx.named_bodies.push((id.to_owned(), name.to_owned()));
+            }
+            let definition = json!({"bodies": bodies, "thickness": 1.0, "outward": false,
+                "removed_faces": {"kind": "historical",
+                    "value": {"state": "s", "faces": ["f", "g", "h"]}}});
+            let last = map(
+                &json!({"id": "shell", "name": "Shell"}),
+                &definition,
+                &mut ctx,
+                &[],
+            )?;
+            assert!(ctx.topological_replay_required);
+            let mut all = std::mem::take(&mut ctx.extra);
+            all.push(last);
+            Ok::<_, String>(all)
+        };
+        let newest = crate::SolidCraftVersion::V0_69_0;
+        let names = ["Lid", "Box", "Pin"];
+        let picked = |ids: &[&str]| json!({"kind": "bodies", "value": ids});
+        for bodies in [Value::Null, picked(&["b", "a"])] {
+            let all = run(names, bodies, newest).unwrap();
+            assert_eq!(all.len(), 2);
+            assert_eq!(all[0]["name"], "Shell (body 1)");
+            assert_eq!(all[1]["name"], "Shell");
+            assert_ne!(all[0]["id"], all[1]["id"]);
+            assert_eq!(all[0]["body"], "Lid");
+            assert_eq!(all[1]["body"], "Box");
+            let opened = |shell: &Value| -> Vec<i64> {
+                let faces = shell["faces"].as_array().unwrap().iter();
+                faces
+                    .map(|at| at[0].as_f64().unwrap().floor() as i64)
+                    .collect()
+            };
+            assert_eq!(opened(&all[0]), [0, 4]);
+            assert_eq!(opened(&all[1]), [2]);
+            assert!(all.iter().all(|shell| shell["thickness"] == "1 mm"));
+        }
+        // A body without an opening, a name two bodies have, and an older target.
+        let why = run(names, picked(&["a", "b", "c"]), newest).unwrap_err();
+        assert!(why.contains("no removed face"), "{why}");
+        assert!(run(["Lid", "Box", "Box"], Value::Null, newest).is_err());
+        let older = crate::SolidCraftVersion::V0_68_0;
+        let why = run(names, Value::Null, older).unwrap_err();
+        assert!(why.contains("needs SolidCraft 0.69"), "{why}");
+        // Stated bodies, and a face whose owner the state leaves out.
+        let mut unowned = model.clone();
+        unowned["feature_input_topologies"][0]["face_owners"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        let mut ctx = Context::testing(&unowned);
+        ctx.target_version = newest;
+        for (id, name) in ["a", "b", "c"].into_iter().zip(names) {
+            ctx.named_bodies.push((id.to_owned(), name.to_owned()));
+        }
+        let definition = json!({"bodies": picked(&["a", "b"]), "thickness": 1.0,
+            "outward": false, "removed_faces": {"kind": "historical",
+                "value": {"state": "s", "faces": ["f", "g", "h"]}}});
+        let why = map(&json!({"id": "shell"}), &definition, &mut ctx, &[]).unwrap_err();
+        assert!(why.contains("which earlier named body holds"), "{why}");
     }
 
     #[test]

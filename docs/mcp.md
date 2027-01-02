@@ -781,7 +781,8 @@ refused. The original geometry is kept.
 Older targets keep the previous point-only representation.
 
 Shells require removed faces from their own historical input topology, a resolved
-thickness and inward or outward direction, and one earlier named body. A shell input-face
+thickness and inward or outward direction, and one earlier named body. On SolidCraft 0.69 and
+newer, removed faces on several bodies give one shell for each body. A shell input-face
 blocker means the source selection or historical boundary is not supported yet; final-body
 faces cannot establish which face existed before shelling.
 
