@@ -447,8 +447,9 @@ impl Mapper<'_, '_> {
     /// line across each end holds the centers of both arcs instead: the end arc's center is then
     /// halfway between the sides, and square to both.
     fn arc_slot(&mut self, slot: &Value) -> Option<Vec<Value>> {
-        // The edges, each with its center, its ends counterclockwise, and its radius.
-        let mut arcs = Vec::new();
+        // An edge with its center, its ends counterclockwise, and its radius.
+        type Edge = (usize, usize, [usize; 2], f64);
+        let mut arcs: Vec<Edge> = Vec::new();
         for id in slot.get("edges")?.as_array()? {
             let (index, center, radius) = self.round(id)?;
             let row = self.builder_curve(index)?;
@@ -460,7 +461,7 @@ impl Mapper<'_, '_> {
             return None;
         };
         let apart = |other: &[usize; 2]| !other.iter().any(|p| first.2.contains(p));
-        let (across, beside): (Vec<_>, Vec<_>) = rest.iter().partition(|arc| apart(&arc.2));
+        let (across, beside): (Vec<&Edge>, Vec<&Edge>) = rest.iter().partition(|arc| apart(&arc.2));
         let ([across], [one, other]) = (across.as_slice(), beside.as_slice()) else {
             return None;
         };
