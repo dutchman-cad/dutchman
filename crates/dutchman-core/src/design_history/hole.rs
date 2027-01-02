@@ -389,6 +389,17 @@ pub(super) fn project(
                 Some(to_tip) => {
                     bottom.insert("depth_to_tip".to_owned(), json!(to_tip));
                 }
+                // Inventor measures a hole's depth to the end of its full diameter. The file
+                // does not say so for this hole, so the writer has to confirm the result.
+                None if feature.starts_with("inventor:")
+                    && !matches!(
+                        row.get("extent").and_then(kind),
+                        Some("through_all") | None
+                    ) =>
+                {
+                    bottom.insert("depth_to_tip".to_owned(), json!(false));
+                    row.insert(DEPTH_ASSUMED.to_owned(), json!(true));
+                }
                 None if !matches!(
                     row.get("extent").and_then(kind),
                     Some("through_all") | None
@@ -899,6 +910,10 @@ fn centers(centers: Option<&Value>) -> Result<Option<&'static str>, String> {
         (false, false, false) => None,
     })
 }
+
+/// Marks a hole whose file does not say that its depth ends with the full diameter. The
+/// SolidCraft writer reads the same key.
+const DEPTH_ASSUMED: &str = "depth_assumed";
 
 /// The key of a projected hole row that holds the datum plane the hole starts on. Its `face`
 /// holds only a face. The SolidCraft writer reads the same key.
