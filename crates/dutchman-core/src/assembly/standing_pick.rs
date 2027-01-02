@@ -189,7 +189,8 @@ mod tests {
         .into_iter()
         .map(|(n, rows)| {
             serde_json::from_value(json!({"id": format!("test:model:occurrence#{n}"),
-                "prototype": format!("test:model:product#{n}"), "transform": rows}))
+                "prototype": format!("test:model:product#{n}"), "transform": rows,
+                "overrides": []}))
             .unwrap()
         })
         .collect();
