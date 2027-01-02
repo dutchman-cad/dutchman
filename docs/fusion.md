@@ -668,8 +668,37 @@ intersections cannot preserve the union of the two sweeps.
 Planar historical face selections also search intervals between trim-loop crossings when
 corner-triangle picks all land in holes. Each new point must lie in the material region,
 clear of every loop and the error from sampling circular boundaries. This retains offsets
-on perforated frames without selecting a hole. SolidCraft 0.43 supports normal offsets,
-but has no face-translation or face-rotation feature; affine MoveFace motions stay refused.
+on perforated frames without selecting a hole.
+
+One Press Pull can offset several faces of one body by one distance. Besides flat faces, it can
+take whole cylinders and bands of a cylinder or a cone, on SolidCraft 0.69 or newer. A band runs
+between two circular edges; this path currently requires straight sides or a whole band.
+Other boundary curves are not supported yet. A positive distance moves a face
+out of the material, so a post gets larger and a hole gets smaller. When a face is round,
+SolidCraft has to replay the step, and the body must then match the one the design has after it.
+Without that match the step stops with the reason. A band also needs every edge around it in the
+file. When the file names no surface for a wall between two equal circles or arcs, the replay has to
+have a cylinder of that size there. A free-form face with a flat boundary may bulge, so its step
+needs the same match; one with any other boundary, and part of a sphere or a torus, can't be
+offset yet.
+
+For a flat face, only the part of a translation normal to its plane changes the body. The
+part along the plane is ignored, so an oblique move extends the neighboring walls instead of
+shearing them.
+
+One Move can shift several faces of one body, on SolidCraft 0.69 or newer. Dutchman writes one
+Transform Face step for each face, one after the other. This gives the same shape only when the
+faces are apart, so no two of them may share an edge, meet at a corner, or border the same face.
+Otherwise the step stops and the reason names two picked faces that touch, by their place in the
+selection. Each face must be flat, a whole cylinder, or a whole cone between two circles. A flat
+face or a cylinder must be found on the body as the shifts before it leave it, and the final body
+must match the design's. A cone moved alone follows the same rules, and the file must list every
+edge around it. The step stops when the file does not say which face is beside an edge of a picked
+one. The two ends of a plate, for example, both border its top, so shifting them together is not
+supported yet; offsetting them is.
+
+A shift or a turn of one flat face or one whole cylinder needs SolidCraft 0.52 or newer. Turning
+several faces, and moving faces of several bodies in one step, are not supported yet.
 
 An extrude whose profile is a face of the model as it was earlier in the timeline
 (`historical_faces`, "extrude this face") is rebuilt from that face's boundary. CADIR carries
@@ -768,6 +797,39 @@ body or a sketch, a trim, or a split whose kept pieces the source doesn't state 
 yet. Curved or noncoplanar tools, incomplete input selections, and
 final-body face selections receive specific refusal reasons; conversion keeps the original
 geometry.
+A Split Body with several tools in one step stays editable too, when every tool is a construction
+plane, an origin plane, or a separate straight sketch line; one sketch line alone works the same
+way. With "Extend Splitting Tool" off, each separate line must be drawn past the body at both ends,
+and the saved box must hold every stored piece. Otherwise, the Split stops with a named reason. SolidCraft's Split takes one plane, so the step becomes one Split after
+another in the source's order, each on the pieces its plane runs through. The bodies stored right
+after the step have to show those pieces: each lies on one side of every plane, and no two lie
+between the same planes. The piece that is the split body in the source keeps the name. Lines of
+several sketches, planes together with faces, bodies, or bent sketch curves, and a tool that alone
+leaves more than two pieces before a later one cuts them stop the Split with a named reason. This
+needs SolidCraft 0.69 or newer; older targets keep the original geometry with a named version reason.
+
+A Split Body by lines, arcs, and splines of one sketch that join end to end becomes one SolidCraft
+Split by the same sketch curves, so it follows the sketch. One circle or ellipse, or curves that
+close, such as a slot, cut out a core. The bodies stored right after the step have to be the two
+sides of the curves, and the piece that is the split body in the source keeps the name.
+
+- With "Extend Splitting Tool" on, SolidCraft continues an open end straight on, while Fusion
+  extends an arc or a spline in its own way. That makes no difference where the curve is drawn past
+  the body. Where it ends inside the body, the stored pieces have to show that Fusion went straight
+  on too, and SolidCraft's result has to match the stored bodies.
+- With it off, the curves have to run through the whole body as they are drawn. An arc that turns
+  back on itself cuts too, as long as the straight line between its two ends stays outside of the
+  body.
+- A closed curve, and a cut that leaves a piece with every corner on the curves, are written only
+  where SolidCraft's result matches the stored bodies.
+- When every corner of the piece that keeps the name lies on the cut, only a plain core that a
+  closed curve cuts out is supported.
+- Curves that form separate chains, branch, or cross or touch each other, curves whose extended
+  ends would meet, construction curves, partial ellipses, other conics, and a cut that leaves
+  more than two pieces stop the Split with a named reason, and the final shape is kept.
+
+This needs SolidCraft 0.69 or newer too.
+
 A body kept only earlier in the timeline is imported from the source's history body before
 the Split. When a Base Feature already imported that same body, or the history already names the
 body that earlier state belongs to, the Split reuses it. The body check after a Split compares the
@@ -1003,10 +1065,39 @@ arcs, ellipses, and other splines of the sketch, and numbers the pieces of a spl
 parameter. Fusion can state the same crossing up to about 0.00001 mm apart for the two curves
 that meet there; when exactly one computed point lies within 0.0001 mm of a stated end, the
 piece ends at that point. A curve that ends on another one meets it there, also when it runs
-in smoothly. A spline that only touches another curve between their ends, or runs along it, has
-no decided meeting point: pieces without stated ends are then refused with "the point where
-they meet is not decided". Splines with zero or negative weights, and profiles with several
-separate loops of which one has a spline, are not supported yet. A sketch curve that can't be
+in smoothly. A spline that touches another curve between their ends is cut there once. Two
+crossings with no more than 0.0000001 mm between the curves count as one touch only when the
+source counts them as one. A spline that runs along another curve has no decided meeting point:
+pieces without stated ends are then refused with "the point where they meet is not decided".
+The same spline drawn twice, in either direction, counts once.
+
+Two curve ends that miss each other by rounding close a profile when they lie within 0.00001 mm,
+or within the linear tolerance that the file states where that is wider (never more than 0.0001 mm
+here), and no third end lies that close. With a third end, the profile is refused, because it is
+not decided which ends meet. This also holds for a corner of one loop among several, and where
+picked sides run together. One curve whose own two ends are that close is not closed this way.
+Points stated for the ends of a piece may lie as far beside their curve, splines included. A curve
+that ends that close to another one divides it, when the number of pieces the file states says so.
+
+One boundary can hold several closed loops. Dutchman reads which loop lies in which from their
+exact curves, splines included, to any depth: an island in a hole is a region of its own. Two
+loops may touch in one point, also in a corner. Loops that touch in two places, or in a closed
+chain, divide the region between them, and loops that cross are not regions of one boundary;
+both are refused by name. Where loops touch, the file for an older SolidCraft version may keep
+the final shape instead, with the reason in the report.
+
+A sketch line of zero length bounds nothing. It is left out of the profile and of the count of
+pieces, and the report names it. A line with some length, however short, stays a side. The sketch
+itself is still refused when a constraint, a dimension, or a feature names such a line, or when a
+side of a profile is no longer than 0.0001 mm, as described above.
+
+Lines, arcs, circles, and ellipses are cut where they cross, where they touch, and where one of
+them ends on another one. Where a line runs into an arc without a corner, rounding can put the
+computed crossing a little beside the shared end; the end is then the meeting point. Ellipses
+are also cut by circles and by ellipses of another size or direction. Curves on one line, circle,
+or ellipse that run together over part of their length are divided at each other's ends, and the
+stretch they share counts once. Only curves whose bounding boxes share something are compared. One
+outline of a trimmed region may have up to 512 curves. Splines with zero or negative weights are not supported yet. A sketch curve that can't be
 read stops a profile only when the profile uses it or has a piece without stated ends.
 
 A through-all hole can use the proven cap of an earlier extrusion whose explicit profile
@@ -1842,8 +1933,9 @@ whether the history can be retained; a mismatch keeps the imported final shape.
 Sketch-region fragment picks that resolve to equivalent bounded carriers share one
 selection when their resolved spans agree. Duplicate lines may run in either direction;
 round curves must state the same geometry and parameter bounds. Duplicate carriers do
-not create intersection cuts. Collinear carriers with different extents, inconsistent
-fragment counts, and boundaries that do not close uniquely remain named refusals.
+not create intersection cuts. Picks on one line, circle, or ellipse that run together over part
+of their length are divided at each other's ends, and each stretch is used once. Inconsistent
+fragment counts and boundaries that do not close uniquely remain named refusals.
 
 For design-layer picks, the implicit input is the nearest evaluated state before
 the feature in the design's global timeline order, including evaluations stored
@@ -2086,3 +2178,9 @@ shape Fusion stored right after the extrude. If its only new end plane lies at t
 the face, on either side, the extrude ends there, as a distance. This takes a one-sided,
 untapered extrude of a sketch and an end plane parallel to it. In every other case the history
 stops and the reason says that the side of the offset is not proven.
+
+
+
+A free-form face can have a flat outline and still bulge inside it. An offset of such a face
+requires a comparison with the source body; if no comparison is available, the step is refused,
+and its original geometry is kept. This protection also applies with `--no-verify`.

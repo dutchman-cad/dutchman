@@ -720,6 +720,39 @@ body or a sketch, a trim, or a split whose kept pieces the source doesn't state 
 yet. Curved or noncoplanar tools, incomplete input selections, and
 final-body face selections receive specific refusal reasons; conversion keeps the original
 geometry.
+A Split Body with several tools in one step stays editable too, when every tool is a construction
+plane, an origin plane, or a separate straight sketch line; one sketch line alone works the same
+way. With "Extend Splitting Tool" off, each separate line must be drawn past the body at both ends,
+and the saved box must hold every stored piece. Otherwise, the Split stops with a named reason. SolidCraft's Split takes one plane, so the step becomes one Split after
+another in the source's order, each on the pieces its plane runs through. The bodies stored right
+after the step have to show those pieces: each lies on one side of every plane, and no two lie
+between the same planes. The piece that is the split body in the source keeps the name. Lines of
+several sketches, planes together with faces, bodies, or bent sketch curves, and a tool that alone
+leaves more than two pieces before a later one cuts them stop the Split with a named reason. This
+needs SolidCraft 0.69 or newer; older targets keep the original geometry with a named version reason.
+
+A Split Body by lines, arcs, and splines of one sketch that join end to end becomes one SolidCraft
+Split by the same sketch curves, so it follows the sketch. One circle or ellipse, or curves that
+close, such as a slot, cut out a core. The bodies stored right after the step have to be the two
+sides of the curves, and the piece that is the split body in the source keeps the name.
+
+- With "Extend Splitting Tool" on, SolidCraft continues an open end straight on, while Fusion
+  extends an arc or a spline in its own way. That makes no difference where the curve is drawn past
+  the body. Where it ends inside the body, the stored pieces have to show that Fusion went straight
+  on too, and SolidCraft's result has to match the stored bodies.
+- With it off, the curves have to run through the whole body as they are drawn. An arc that turns
+  back on itself cuts too, as long as the straight line between its two ends stays outside of the
+  body.
+- A closed curve, and a cut that leaves a piece with every corner on the curves, are written only
+  where SolidCraft's result matches the stored bodies.
+- When every corner of the piece that keeps the name lies on the cut, only a plain core that a
+  closed curve cuts out is supported.
+- Curves that form separate chains, branch, or cross or touch each other, curves whose extended
+  ends would meet, construction curves, partial ellipses, other conics, and a cut that leaves
+  more than two pieces stop the Split with a named reason, and the final shape is kept.
+
+This needs SolidCraft 0.69 or newer too.
+
 A body kept only earlier in the timeline is imported from the source's history body before
 the Split. When a Base Feature already imported that same body, the Split reuses it.
 A body split whose file holds options Dutchman does not read stays editable only when
@@ -1282,6 +1315,12 @@ An offset face on an imported body that no step has changed is kept only when ea
 points lies on a flat face of that body; a face whose edges cannot be read is judged by its
 plane alone. Otherwise the body is not stored as the step took it, the history stops at the
 step, and the original geometry is kept.
+
+On SolidCraft 0.69 or newer, an offset can include whole cylinders and bands of a cylinder or a
+cone, and a shift can move a whole cone or several faces that are apart from each other.
+SolidCraft must replay such a step, and its result must match the source's body. Otherwise the
+reason names the picked face, or the two picked faces that touch. A refused step and the steps
+following it remain as original geometry.
 
 Shells require removed faces from their own historical input topology, a resolved
 thickness and inward or outward direction, and one earlier named body. A shell input-face

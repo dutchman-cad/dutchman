@@ -4603,6 +4603,38 @@ fn the_pieces_of_a_body_are_what_the_next_state_adds() {
 }
 
 #[test]
+fn the_box_of_a_split_body_is_the_one_its_step_finds() {
+    let bar = "synthetic:bar:body#0";
+    let boxed = |ir: &CadIr, body: &str| super::StateIndex::new(ir).input_box(&feature_id(2), body);
+    let before = together(&[
+        block("bar", [0., 0., 0.], [40., 20., 10.]),
+        block("other", [100., 0., 0.], [130., 5., 5.]),
+    ]);
+    let after = block("bar", [0., 0., 0.], [15., 20., 10.]);
+    let ir = history(|_, _| vec![state(1, 1, &before), state(2, 2, &after)]);
+    // The box holds the whole body, as closely as the measure states it, and not the other one.
+    let (low, high) = boxed(&ir, bar).unwrap();
+    for (at, want) in low.iter().chain(&high).zip([0., 0., 0., 40., 20., 10.]) {
+        assert!((at - want).abs() < 1e-3, "{low:?} {high:?}");
+    }
+    assert!(boxed(&ir, "synthetic:absent:body#0").is_none());
+
+    // The body's own transform places its box.
+    let ir = history(|earlier, nothing| {
+        vec![
+            state(1, 1, &placed_copy(earlier, "moved", 100.0)),
+            state(2, 2, nothing),
+        ]
+    });
+    let (low, high) = boxed(&ir, "synthetic:moved:body#0").unwrap();
+    assert!(low[0] > 50.0 && high[0] > low[0], "{low:?} {high:?}");
+
+    // Without a state before the step there is no box.
+    let ir = history(|_, _| vec![state(2, 2, &after)]);
+    assert!(boxed(&ir, bar).is_none());
+}
+
+#[test]
 fn a_move_with_an_unresolved_end_point_names_it() {
     let open = json!({"inputs":[],"after":[],"resolved_in":{}});
     let (row, messages) = moved_after(vec![], &native_cube(), &open, |records| {
@@ -4930,4 +4962,27 @@ fn a_body_a_state_only_assumes_proves_nothing_about_a_step() {
             assert_eq!(touched.changed, [BODY]);
         }
     }
+}
+
+#[test]
+fn the_edges_around_an_input_face_need_the_whole_state_before_the_step() {
+    let around = |before_stored: bool| {
+        let mut face = String::new();
+        let ir = history(|earlier, _| {
+            face = earlier["faces"][0]["id"].as_str().unwrap().to_owned();
+            let mut states = vec![state(2, 2, earlier)];
+            if before_stored {
+                states.insert(0, state(1, 1, earlier));
+            }
+            states
+        });
+        let index = super::StateIndex::new(&ir);
+        assert_eq!(index.input_face_edges(&feature_id(2), "no such face"), None);
+        index
+            .input_face_edges(&feature_id(2), &face)
+            .map(|edges| edges.len())
+    };
+    // A square face of the cube.
+    assert_eq!(around(true), Some(4));
+    assert_eq!(around(false), None);
 }

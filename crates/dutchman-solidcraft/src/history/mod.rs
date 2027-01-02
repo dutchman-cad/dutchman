@@ -70,6 +70,8 @@ mod shell;
 mod sketch;
 mod spatial;
 pub(crate) mod spline_loft;
+mod split_curves;
+mod split_several;
 pub(crate) mod stored_states;
 mod sweep;
 pub(crate) use sketch::written_frame;
@@ -4892,10 +4894,11 @@ fn map_into(
                         stored_body_faces(feature, &ctx, &mut centers);
                         history.stored_bodies.insert(id, centers);
                     }
-                    // An outside cut and a face proof compare a result before the whole history
-                    // is known. Every other step is compared later.
+                    // An outside cut, a face move, and a face proof compare a result before the
+                    // whole history is known. Every other step is compared later.
                     let early = emitted.get(extrude::OUTSIDE_RESULT).is_some()
                         || emitted.get(extrude::CURVED_OFFSET_RESULT).is_some()
+                        || move_face::compares_result(emitted)
                         || ctx
                             .blends
                             .iter()
@@ -6376,7 +6379,9 @@ fn prove_blend_inputs(
                 history.late_joins.insert(id, pending.subject.clone());
             }
         }
-        if admitted && !waits {
+        let moves_faces = history.features.get(at).is_some_and(move_face::moves_faces);
+        // A face that was not found already refuses its step, with the better reason.
+        if admitted && !waits && (!moves_faces || first.is_none()) {
             if let Some(final_state) = shape_result.or(hole_result) {
                 let id = history
                     .features
@@ -6438,6 +6443,8 @@ fn prove_blend_inputs(
                         }
                         Ok(infer::Fit::Unknown) | Err(_) => Some(refusal.to_owned()),
                     }
+                } else if moves_faces {
+                    move_face::unconfirmed(fit)
                 } else {
                     match fit {
                     Ok(infer::Fit::Matches(_)) => None,
@@ -8239,7 +8246,10 @@ fn map_feature(
         Some("emboss") => emboss::map(feature, definition, ctx).map(Mapped::Feature),
         Some("combine") => modify::combine(feature, definition, ctx).map(Mapped::Feature),
         Some("split_face") => modify::split_face(feature, definition, ctx, preceding).map(Mapped::Feature),
-        Some("split_body") => modify::split(feature, definition, ctx).map(Mapped::Feature),
+        Some("split_body") => {
+            split_several::check_drawn(definition, ctx, preceding)?;
+            modify::split(feature, definition, ctx).map(Mapped::Feature)
+        }
         Some("delete_body") => modify::remove(feature, definition, ctx).map(Mapped::Feature),
         Some("mirror_shape") => Err(
             "replacing a source shape with its mirror is not supported yet; SolidCraft mirrors keep the original body".to_owned(),

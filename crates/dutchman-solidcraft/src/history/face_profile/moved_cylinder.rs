@@ -18,6 +18,11 @@ const CLOSES_HOLE: &str = "its distance would close the hole, which is not suppo
 const USES_UP_BOSS: &str = "its distance would use up the round boss, which is not supported yet";
 const SIDE_UNKNOWN: &str = "its input does not say whether a cylindrical face is a hole or a boss, so its distance cannot be checked; this is not supported yet";
 
+/// Whether `why` refuses the distance itself, which no other way of writing the step can mend.
+pub(in crate::history) fn leaves_no_radius(why: &str) -> bool {
+    [CLOSES_HOLE, USES_UP_BOSS, SIDE_UNKNOWN].contains(&why)
+}
+
 /// A point on each selected face, and the proof to queue when they are cylinders.
 pub(in crate::history) type Moved = (Vec<V3>, Option<super::super::blend::Pending>);
 
@@ -113,7 +118,8 @@ pub(in crate::history) fn offset_points(
 /// Whether the input state says the cylinder `face` faces its own axis, as a hole's wall does.
 fn is_hole(value: &Value, face: Option<&str>, ctx: &Context) -> Option<bool> {
     let state = value.get("state").and_then(Value::as_str)?;
-    ctx.row("feature_input_topologies", state)?
+    let state = ctx.whole(ctx.row("feature_input_topologies", state)?);
+    state
         .get("face_geometry")?
         .as_array()?
         .iter()

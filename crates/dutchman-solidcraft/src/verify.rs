@@ -732,6 +732,11 @@ pub enum VersionGate {
     SketchCircleDistance,
     /// Planar face translation and rotation with a replay proof.
     TransformFace,
+    /// Offsets of whole cylinders and bands of a cylinder or a cone, checked free-form offsets,
+    /// and shifts of a whole cone or several separate faces in one step.
+    /// SolidCraft has had both features longer; the gate starts at the default target, which is
+    /// inside the support window. Older targets keep the original geometry.
+    SeveralFaceMoves,
     /// Offset Face of whole cylinders, proven on the replay before it.
     OffsetCylinders,
     /// Linked Insert Design with cached bodies and a source file.
@@ -957,6 +962,7 @@ impl VersionGate {
             | Self::SlantedPlaneExtent
             | Self::DatumPointedHoleEnd
             | Self::FlangeMaterialOutside
+            | Self::SeveralFaceMoves
             | Self::PatternSkip
             | Self::ApproximateSplineWitness
             | Self::MeasuredDimension
@@ -8397,6 +8403,7 @@ mod version_tests {
             VersionGate::SlantedPlaneExtent,
             VersionGate::FlangeMaterialOutside,
             VersionGate::DatumPointedHoleEnd,
+            VersionGate::SeveralFaceMoves,
             VersionGate::FilletOverflow,
         ] {
             assert!(!gate.supported(older));

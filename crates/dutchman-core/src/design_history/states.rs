@@ -2500,6 +2500,77 @@ impl<'a> StateIndex<'a> {
         Some(self.state_body(evaluation, body))
     }
 
+    /// Every edge that bounds `face` in the state `feature` works on. `None` when that state isn't
+    /// stored whole, or doesn't state every loop of the face.
+    pub fn input_face_edges(&self, feature: &str, face: &str) -> Option<BTreeSet<String>> {
+        let before = self.input_state(feature)?;
+        let records = before.records();
+        // Resolve the complete topology, not its edge sample: an omitted hole is still a boundary.
+        if record_count(records) > KEPT_RECORDS {
+            return None;
+        }
+        let mut found = records.faces.iter().filter(|row| row.id.as_str() == face);
+        let row = found.next()?;
+        if found.next().is_some() {
+            return None;
+        }
+        let row = serde_json::to_value(row).ok()?;
+        let set = row.get("loops")?;
+        let ids: Vec<&Value> = if set.get("kind")?.as_str()? == "classified" {
+            std::iter::once(set.get("outer")?)
+                .chain(set.get("inner")?.as_array()?)
+                .collect()
+        } else {
+            set.get("loops")?.as_array()?.iter().collect()
+        };
+        if ids.is_empty() || ids.len() > SAMPLED_EDGES {
+            return None;
+        }
+        let loops: BTreeMap<_, _> = records
+            .loops
+            .iter()
+            .map(|row| (row.id.as_str(), row))
+            .collect();
+        let coedges: BTreeMap<_, _> = records
+            .coedges
+            .iter()
+            .map(|row| (row.id.as_str(), row))
+            .collect();
+        if loops.len() != records.loops.len() || coedges.len() != records.coedges.len() {
+            return None;
+        }
+        let mut edges = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut visits = 0usize;
+        for id in ids {
+            let id = id.as_str()?;
+            if !seen.insert(id) {
+                return None;
+            }
+            let ring = loops.get(id)?;
+            if ring.face.as_str() != face {
+                return None;
+            }
+            let row = serde_json::to_value(ring).ok()?;
+            let listed = row.pointer("/boundary/coedges")?.as_array()?;
+            visits = visits.checked_add(listed.len())?;
+            if listed.is_empty() || visits > SAMPLED_EDGES {
+                return None;
+            }
+            for coedge in listed {
+                let coedge = coedges.get(coedge.as_str()?)?;
+                if coedge.owner_loop.as_str() != id {
+                    return None;
+                }
+                edges.insert(coedge.edge.as_str().to_owned());
+                if edges.len() > SAMPLED_EDGES {
+                    return None;
+                }
+            }
+        }
+        Some(edges)
+    }
+
     /// The only state stored right after the feature at `place`, when it is current.
     fn state_after(
         &self,
@@ -2704,6 +2775,15 @@ impl<'a> StateIndex<'a> {
             return Err("the state after it holds no piece of the body".into());
         }
         Ok(pieces)
+    }
+
+    /// A box that holds `body` as `feature` finds it, as its lowest and its highest corner.
+    /// `None` when the state before the step is not stored, or when the size of the body is not
+    /// certain.
+    pub fn input_box(&self, feature: &str, body: &str) -> Option<measures::Corners> {
+        let place = self.outputs.places.get(feature)?;
+        let state = self.step_state(place, false).ok()?;
+        measures::box_of(self.ir, state.records(), body).map(|found| found.outer)
     }
 
     /// Counts of the stored model bodies immediately before and after a feature.

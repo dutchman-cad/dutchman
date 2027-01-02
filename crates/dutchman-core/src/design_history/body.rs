@@ -228,10 +228,19 @@ pub(super) fn project(
                                     .into(),
                             );
                         }
+                        let places = plan.positions.get(id).zip(plan.positions.get(feature));
+                        if all && places.is_some_and(|(plane, split)| plane >= split) {
+                            return Err("its splitting plane does not come before it".into());
+                        }
                         if all {
                             dependencies.push(id.to_owned());
                         }
                         tool.clone()
+                    }
+                    Some("several") => {
+                        let (tools, used) = several_tools(payload(tool), feature, plan, sketches)?;
+                        dependencies.extend(used);
+                        json!({"kind":"several","value":tools})
                     }
                     Some("body") => {
                         json!({"kind":"body","value":{"kind":"bodies","value":selection(Some(payload(tool)))?}})
@@ -1846,7 +1855,10 @@ fn normalize_unread(operation: &Value) -> Result<Value, String> {
     }
     let mut row = normalize(&stated).map_err(|_| refusal())?;
     if kind(&row) != Some("split_body")
-        || row.pointer("/value/tool/kind").and_then(Value::as_str) == Some("sketch")
+        || matches!(
+            row.pointer("/value/tool/kind").and_then(Value::as_str),
+            Some("sketch" | "several")
+        )
     {
         return Err(refusal());
     }
@@ -1872,6 +1884,75 @@ fn states_no_options(value: &Value) -> bool {
 /// The first pick of a selection.
 fn first_pick(selection: Option<&Value>) -> Option<&Value> {
     selection?.pointer("/picks/value")?.as_array()?.first()
+}
+
+/// Refuses a splitting plane that is not a datum, or with `own` one of another component.
+fn splitting_datum(id: &str, feature: &str, plan: &Plan, own: bool) -> Result<(), String> {
+    let datum = plan
+        .features
+        .get(id)
+        .ok_or("its splitting datum is missing")?;
+    if datum
+        .pointer("/definition/operation/kind")
+        .and_then(Value::as_str)
+        != Some("datum")
+    {
+        return Err("its splitting feature is not a datum plane".into());
+    }
+    // A datum's frame is in its own component's coordinates. One that the part took over from
+    // another component is the part's own by now, with its frame moved.
+    if own && plan.component(id) != plan.component(feature) {
+        return Err("splitting by a plane of another component is not supported yet".into());
+    }
+    Ok(())
+}
+
+/// The planes and sketch curves of one split, each proven to come before it in its own
+/// component, with the features they depend on.
+fn several_tools(
+    tools: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+) -> Result<(Vec<Value>, Vec<String>), String> {
+    let mut rows = Vec::new();
+    let mut used = Vec::new();
+    for tool in tools.as_array().into_iter().flatten() {
+        if kind(tool) == Some("sketch_curve") {
+            let curve = tool
+                .pointer("/value/curve")
+                .and_then(Value::as_str)
+                .ok_or("its splitting sketch curve is not resolved")?;
+            let sketch = sketches
+                .sketch_of(curve)
+                .ok_or("its splitting sketch curve is not in a sketch of the design")?;
+            let carrier = super::ops::carrier(sketch, feature, plan, sketches)?;
+            if plan.component(carrier) != plan.component(feature) {
+                return Err(
+                    "splitting by a sketch of another component is not supported yet".into(),
+                );
+            }
+            used.push(carrier.to_owned());
+            rows.push(json!({"kind":"sketch_curve","value":{"sketch":sketch,"curve":curve}}));
+            continue;
+        }
+        // An origin plane is no feature: its frame is all there is to it.
+        if tool.pointer("/value/frame").is_none() {
+            let id = tool
+                .pointer("/value/plane")
+                .and_then(Value::as_str)
+                .ok_or("its splitting datum identity is missing")?;
+            splitting_datum(id, feature, plan, true)?;
+            if !comes_earlier(id, feature, plan) {
+                return Err("its splitting plane does not come before it".into());
+            }
+            used.push(id.to_owned());
+        }
+        rows.push(tool.clone());
+    }
+    used.sort();
+    used.dedup();
+    Ok((rows, used))
 }
 
 /// A selection of input entities without its source record names, which are provenance.
@@ -2341,6 +2422,20 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         .pointer("/picks/value")
         .and_then(Value::as_array)
         .ok_or("its splitting tools are not named")?;
+    if label == "split_body" && pieces.is_some() {
+        if let Some(tool) = flat_tools(mode, tools, tool_picks)? {
+            let mut mapped = json!({"targets":targets,"tool":tool,"pieces":"all"});
+            // A plane has no end. Sketch curves have, and are extended unless this says not.
+            if tools.get("extend").and_then(kind) == Some("off")
+                && tool_picks.iter().any(picks_a_curve)
+            {
+                if let Some(fields) = mapped.as_object_mut() {
+                    fields.insert("extend".into(), json!(false));
+                }
+            }
+            return Ok(json!({"kind":label,"value":mapped}));
+        }
+    }
     let tool_kind = tool_picks
         .first()
         .and_then(selection_kind)
@@ -2372,7 +2467,7 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         }
         _ if label == "split_face" => json!({"kind":"unsupported"}),
         "sketch_entity" => {
-            return Err("splitting a body by sketch curves is not supported yet, only by planes and flat faces; the final shape is kept".into())
+            return Err("splitting a body by sketch curves is supported only when the source says that every piece stays; the final shape is kept".into())
         }
         _ => return Err("its splitting tool is not supported yet".into()),
     };
@@ -2427,6 +2522,91 @@ fn normalize(operation: &Value) -> Result<Value, String> {
     Ok(json!({"kind":label,"value":mapped}))
 }
 
+/// The most planes and sketch curves that may split a body in one step.
+const MAX_FLAT_TOOLS: usize = 64;
+
+/// The tool of a body split that picks construction planes, origin planes or sketch curves, one
+/// or several. One plane is written as any other plane tool; everything else is `several`, and
+/// the writer proves the pieces from the stored result. `None` when the first pick is of another
+/// kind.
+fn flat_tools(mode: &Value, tools: &Value, picks: &[Value]) -> Result<Option<Value>, String> {
+    fn target(pick: &Value) -> &Value {
+        pick.get("target").unwrap_or(&Value::Null)
+    }
+    fn flat(pick: &Value) -> bool {
+        pick.get("resolved").is_none()
+            && matches!(
+                kind(target(pick)),
+                Some("datum" | "principal" | "sketch_entity")
+            )
+    }
+    if !picks.first().is_some_and(flat) {
+        return Ok(None);
+    }
+    if !picks.iter().all(flat) {
+        return Err("splitting a body by planes or sketch curves together with other tools is not supported yet; the final shape is kept".into());
+    }
+    if picks.len() > MAX_FLAT_TOOLS {
+        return Err(format!(
+            "splitting a body by more than {MAX_FLAT_TOOLS} tools in one step is not supported yet; the final shape is kept"
+        ));
+    }
+    let selection = tools
+        .get("tools")
+        .ok_or("its splitting selection is missing")?;
+    super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
+    if selection.get("at").and_then(kind) != Some("input")
+        || selection.get("picks").and_then(kind) != Some("named")
+    {
+        return Err("its splitting tools are not picked in the shape before it".into());
+    }
+    let curves = picks.iter().any(picks_a_curve);
+    // A curve cuts as the surface it sweeps along its sketch's normal, which the source states
+    // as the method. Planes alone state none, or that they cross the body.
+    let method = mode.get("method");
+    let swept = method == Some(&json!({"kind":"project","value":{"kind":"sketch_normal"}}));
+    let crossing = method.is_none() || method == Some(&json!({"kind":"intersect"}));
+    let known = if curves { swept } else { crossing };
+    if !known {
+        return Err("its split method is not supported yet".into());
+    }
+    match tools.get("extend") {
+        Some(v) if v == &json!({"kind":"extended"}) => {}
+        // A plane has no end, so extending it changes nothing. A curve has: the writer is told,
+        // and cuts with the curves as they are drawn.
+        Some(v) if v == &json!({"kind":"off"}) => {}
+        _ => {
+            return Err(
+                "its \"Extend Splitting Tool\" setting is not supported yet: it is not read as on or off"
+                    .into(),
+            )
+        }
+    }
+    let mut found = Vec::new();
+    for pick in picks {
+        // Fusion states the record it read beside the target, which alone names the tool.
+        super::ops::refuse_stated(pick, &["target", "native"], &[])?;
+        let picked = target(pick);
+        found.push(if kind(picked) == Some("sketch_entity") {
+            let curve = payload(picked)
+                .as_str()
+                .ok_or("its splitting sketch curve is not resolved")?;
+            json!({"kind":"sketch_curve","value":{"curve":curve}})
+        } else {
+            plane_target(picked)?
+        });
+    }
+    Ok(Some(match found.as_slice() {
+        [plane] if kind(plane) == Some("plane") => plane.clone(),
+        _ => json!({"kind":"several","value":found}),
+    }))
+}
+
+/// Whether a pick of a splitting tool names a sketch curve.
+fn picks_a_curve(pick: &Value) -> bool {
+    pick.get("target").and_then(kind) == Some("sketch_entity")
+}
+
 /// Why a body split by `tool` with "Extend Splitting Tool" on stops.
 fn extension_refused(tool: &str) -> String {
     format!("splitting a body by {tool} with \"Extend Splitting Tool\" on is not supported yet, only by planes and flat faces; the final shape is kept")
@@ -2472,6 +2652,11 @@ fn split_plane(tools: &Value) -> Result<Value, String> {
         }
     }
     let target = super::datum::coincident_target(&plane).ok_or(PLANE)?;
+    plane_target(target)
+}
+
+fn plane_target(target: &Value) -> Result<Value, String> {
+    const PLANE: &str = "its splitting tool is not one whole datum or origin plane";
     let value = payload(target);
     let stated = |key: &str| value.get(key).is_some_and(|v| !v.is_null());
     match kind(target) {

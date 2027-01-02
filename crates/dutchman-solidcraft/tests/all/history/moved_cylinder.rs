@@ -255,6 +255,24 @@ fn an_offset_cylinder_stays_blocked_without_a_replay() {
 }
 
 #[test]
+fn a_distance_that_closes_a_hole_is_refused_before_any_other_way_to_offset_it() {
+    let _integration_test = crate::parallel_test();
+    // The bore has a radius of 3 mm.
+    let (document, report) = convert(
+        &offset_tube(&[BORE], 3.0, (5.0, 3.0)),
+        &SolidCraftWriter::new()
+            .target_version(Some("0.69.0".parse().unwrap()))
+            .verification(Verification::Off)
+            .replay(Verification::Off),
+    );
+    assert!(!kept(&document), "{document}");
+    assert!(
+        history_line(&report).contains("its distance would close the hole"),
+        "{report:?}"
+    );
+}
+
+#[test]
 fn a_positive_offset_shrinks_a_hole_and_grows_a_boss() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft_069() else { return };

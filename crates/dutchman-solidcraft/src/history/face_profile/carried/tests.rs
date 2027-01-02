@@ -552,6 +552,8 @@ fn unnamed_owner(low: [f64; 2], high: [f64; 2], z: f64) -> Value {
         .collect();
     json!({"feature_input_topologies": [{"id": "before", "input_of": "step",
         "bodies": ["body:4", "body:6"], "faces": ["top"], "edge_geometry": edges,
+        "face_geometry": [{"face": "top", "surface": {"kind": "plane",
+            "origin": xyz([0.0, 0.0, z]), "normal": xyz([0.0, 0.0, 1.0])}}],
         "face_owners": [{"face": "top", "body": "body:6"}]}]})
 }
 
