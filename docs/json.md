@@ -366,9 +366,9 @@ the file states for the face.
 over from another component with fixed curves, because the sketch's dimensions depend on other
 geometry of that component.
 `history/foreign-plane-unsure` (Degraded, subject `components`) names a part and a step that uses a
-plane, axis, or point of another component where the step states it or where the components are
-now, and says why that isn't certain to be its place. The step doesn't stop for this, but it can
-for another reason: a revolve that ends at a plane isn't supported yet.
+plane, axis, point, or flat face of another component where the step states it or where the
+components are now, and says why that isn't certain to be its place. The step doesn't stop for
+this, but it can for another reason: a revolve that ends at a plane isn't supported yet.
 `history/profile-position-unusable` (Degraded, subject `components`) names up to three steps, and
 counts the others, that use a sketch of another component for a profile, an axis, or cutting lines,
 when Dutchman couldn't confirm that the sketch is where it was when the step was made. The step
