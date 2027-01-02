@@ -34,6 +34,62 @@ enum Place {
     Unknown,
 }
 
+/// Restate a cut through the whole part that begins ahead of its profile plane.
+///
+/// Its other end is a negative amount, so both ends lie on one side of the profile plane.
+/// The same sweep starts at that distance and runs one way through all. `None` leaves the
+/// operation as it is: a taper is measured from the profile plane, and a start that is
+/// already somewhere else is not combined with this one. A join is left out too: SolidCraft
+/// runs it on past the body it joins.
+pub(in crate::design_history) fn through_all_from_an_offset(
+    operation: &Value,
+    binder: &Binder<'_>,
+) -> Option<Value> {
+    let span = operation.get("span")?;
+    if kind(span) != Some("between")
+        || operation.get("draft").is_some()
+        || operation
+            .pointer("/output/boolean/op/kind")
+            .and_then(Value::as_str)
+            != Some("cut")
+        || operation.get("origin") != Some(&json!({"kind":"profile_plane"}))
+    {
+        return None;
+    }
+    let (start, end) = (span.get("start")?, span.get("end")?);
+    let all = |limit: &Value| kind(limit) == Some("through_all");
+    let ahead = |limit: &Value| {
+        kind(limit) == Some("amount") && binder.number(payload(limit)).is_ok_and(|a| a < 0.0)
+    };
+    // An origin is measured along the direction, as the end of a span is and its start is not.
+    let (offset, side) = if ahead(start) && all(end) {
+        (negated(payload(start))?, "start")
+    } else if all(start) && ahead(end) {
+        (payload(end).clone(), "end")
+    } else {
+        return None;
+    };
+    let mut restated = operation.clone();
+    let fields = restated.as_object_mut()?;
+    fields.insert("origin".into(), json!({"kind":"offset","value":offset}));
+    fields
+        .get_mut("span")?
+        .as_object_mut()?
+        .insert(side.into(), json!({"kind":"at_origin"}));
+    Some(restated)
+}
+
+/// A length with its sign turned, still bound to the parameter that sets it.
+fn negated(length: &Value) -> Option<Value> {
+    let value = length.get("value")?;
+    match kind(length)? {
+        "literal" => Some(json!({"kind":"literal","value":-value.as_f64()?})),
+        "parameter" => Some(json!({"kind":"negated","value":value})),
+        "negated" => Some(json!({"kind":"parameter","value":value})),
+        _ => None,
+    }
+}
+
 /// Replace the ends of an extrusion that a stored plane or vertex fixes.
 ///
 /// `frame` is the origin and normal of the profile plane, and `reversed` says whether the

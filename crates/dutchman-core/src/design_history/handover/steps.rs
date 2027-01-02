@@ -522,6 +522,18 @@ fn extrude(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Va
 }
 
 /// Where an extrusion starts.
+/// What the design states for the distance between the profile plane and the start: its origin,
+/// or for a cut through all from ahead of that plane, the amount at the other end of its span.
+fn stated_start(raw: &Value) -> Option<&Value> {
+    raw.pointer("/origin/value").or_else(|| {
+        ["/span/start", "/span/end"]
+            .iter()
+            .filter_map(|end| raw.pointer(end))
+            .find(|end| kind(end) == Some("amount"))
+            .map(payload)
+    })
+}
+
 fn start(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value, String> {
     let from = row.get("start").unwrap_or(&Value::Null);
     match kind(from) {
@@ -529,7 +541,7 @@ fn start(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Valu
         Some("offset_profile_plane") => {
             let offset = number(from, "offset").ok_or("its start offset is not a number")?;
             Ok(json!({"kind": "offset", "distance":
-                source.dimension(offset, "mm", raw.pointer("/origin/value"))}))
+                source.dimension(offset, "mm", stated_start(raw))}))
         }
         Some("from_face") => {
             let faces = picks::of_row(source, id, from.get("face").unwrap_or(&Value::Null), "face");
@@ -1320,6 +1332,30 @@ mod tests {
             stop["offset"] = json!(offset);
         }
         stop
+    }
+
+    #[test]
+    fn a_start_keeps_what_the_design_states_for_it() {
+        let by = |id: &str| json!({"kind":"parameter","value":id});
+        let all = json!({"kind":"through_all"});
+        let ahead = json!({"kind":"amount","value":by("gap")});
+        for (raw, id) in [
+            (
+                json!({"origin":{"kind":"offset","value":by("lift")},
+                "span":{"start":ahead,"end":all}}),
+                "lift",
+            ),
+            (
+                json!({"origin":{"kind":"profile_plane"},"span":{"start":ahead,"end":all}}),
+                "gap",
+            ),
+            (
+                json!({"origin":{"kind":"profile_plane"},"span":{"start":all,"end":ahead}}),
+                "gap",
+            ),
+        ] {
+            assert_eq!(stated_start(&raw), Some(&by(id)));
+        }
     }
 
     #[test]

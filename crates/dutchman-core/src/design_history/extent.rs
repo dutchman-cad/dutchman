@@ -18,7 +18,7 @@ mod extended;
 mod fixed;
 mod placed;
 pub(super) use extended::stored_plane as extended_plane;
-pub(super) use fixed::fix_ends;
+pub(super) use fixed::{fix_ends, through_all_from_an_offset};
 pub(super) use placed::{place_planes, starts_at_a_constructed_plane, Profile};
 
 /// One end of a span.
