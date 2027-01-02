@@ -970,6 +970,42 @@ in a design with one, every later joint counts. When the position isn't certain:
   elsewhere than it stores it, for example after a drag whose position wasn't captured.
 - **For a sketch,** see [the rules for each component's history](#components).
 
+An extrude or revolve can take its profile, and a split its cutting lines, from a sketch of another
+component. Where that sketch was when it was picked comes from one of two sources:
+
+- The file stores where the two components were, and cadmpeg states it when they lie differently to
+  each other now (`f3d:ProfilePlacement`, or `f3d:ToolPlacement` for a split).
+- Otherwise the pick names the component of the sketch and that of the step. They still lie to
+  each other as then, so Dutchman computes the position from where the file stores them.
+
+The sketch goes into the part at that position, and where the design shows the components doesn't
+count. The axis of a revolve is a line of a sketch in the same component, and moves with the sketch.
+
+- The position is one in the component that the step belongs to. When that isn't the part's own, it
+  counts only if the step made a face along every line and arc of the profile there (for a revolve,
+  a cylinder or flat face about its axis for every line, and the first and last face of a part
+  turn), and no other place that the rules for a step without such a position try fits. A split of
+  another component has no such faces to show. A sketch of the part's own component stays where the
+  part draws it.
+- A position that isn't a plain move and turn isn't used. The sketch then goes where it would
+  without one.
+- A part holds each sketch once. When its steps need one sketch at different places, the first step
+  whose place is known decides, and the history stops at the first other step that needs it
+  elsewhere. Suppressed and rolled-back steps don't count. A step without such a position needs the
+  sketch where the components are now.
+- When a pick names a component but there is no usable position, the history stops at the step.
+
+The report names a step when its sketch isn't certain to be where it was
+(`history/profile-position-unusable`), and the step is kept. That is when:
+
+- the position isn't a plain move and turn;
+- the part holds the sketch elsewhere than the position puts it, also for a suppressed or
+  rolled-back step;
+- the file doesn't show that the position is one in the step's own component, and no faces prove it;
+- there is no position and the pick names no component, but the design shows the two components
+  elsewhere to each other than it stores them;
+- the design isn't split into its components, and there is a position.
+
 ## Sketch text
 
 Fusion sketch text maps to SolidCraft sketch text, and SolidCraft sets the letters. The words,
