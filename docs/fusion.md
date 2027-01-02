@@ -1947,6 +1947,9 @@ changes there, when the next step stores it as the state before itself. cadmpeg 
 timeline item joins the states between the two steps around it. That proves the step idle only when
 all of this holds:
 
+- The step is a kind that can only shape bodies, such as an extrude, a hole, or a fillet. A Move
+  that stores no state moves a component, and the two states can be equal all the same. A Move, a
+  pattern, or the removal of a body never counts this way.
 - The loss names this step alone, and the two steps it names around it are the ones directly before
   and after it in the same timeline, with nothing in between, not even a sketch.
 - Neither of those two is suppressed or rolled back. Such a step can hold a state from before a
@@ -1955,7 +1958,10 @@ all of this holds:
   nothing of a change in another history.
 - No other loss puts one of the three steps, the timeline, or the owner of an unnamed body in doubt.
 
-In any other wording, the history stops at the step as before.
+A loss in any other wording proves nothing. Dutchman then still rebuilds the step when it can, and
+the history stops there when it can't. cadmpeg versions before #6669 use the same wording where the
+next step stores no state before itself and cadmpeg took the nearest one. Dutchman can't tell the
+two apart there.
 
 A step that was rebuilt and then fails a check against SolidCraft is left out the same way. The
 history is then built and checked again from the start, and the first result stands if that gets no

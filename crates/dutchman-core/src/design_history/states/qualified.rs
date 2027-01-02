@@ -239,8 +239,9 @@ fn inferred_history(text: &str) -> Option<String> {
     })
 }
 
-/// The one step between two others of a stored history. cadmpeg only infers its state, but the step
-/// after it stores that state as the one before itself.
+/// The one step between two others of a stored history. cadmpeg only infers its state, but says
+/// that the step after it stores that state as the one before itself. cadmpeg before #6669 says so
+/// also where the step after it stores none and cadmpeg took the nearest one.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Bridge {
     pub(super) scope: String,
@@ -283,11 +284,12 @@ impl Bridge {
     }
 
     /// Whether `bodies`, those of the states around the step, are all of the history the loss is
-    /// about. It says nothing of a change in another one. A design that stores only one history
-    /// doesn't name it in the ids of its bodies.
+    /// about. It says nothing of a change in another one. cadmpeg names the history in the ids of
+    /// either all bodies of a design or none, and in none only where it reads a single history. A
+    /// history of consumed bodies alone counts as one too.
     pub(super) fn covers<'b>(&self, bodies: impl IntoIterator<Item = &'b str>) -> bool {
         let design = merged_place(&self.step);
-        let mut histories = BTreeSet::new();
+        let mut any = false;
         for body in bodies {
             if merged_place(body) != design {
                 return false;
@@ -298,12 +300,13 @@ impl Bridge {
                     .and_then(|rest| rest.strip_prefix(place)?.strip_prefix("@brep/")),
                 None => body.strip_prefix("f3d:brep/"),
             };
-            histories.insert(own.and_then(|rest| Some(rest.split_once('/')?.0)));
+            let history = own.and_then(|rest| Some(rest.split_once('/')?.0));
+            if history.is_some_and(|history| history != self.history) {
+                return false;
+            }
+            any = true;
         }
-        histories.len() == 1
-            && histories
-                .iter()
-                .all(|history| history.is_none_or(|history| history == self.history))
+        any
     }
 }
 
@@ -639,12 +642,12 @@ impl Doubts {
 
     /// What the reader says of `step` when it inferred its state only across the gap of one
     /// history, and nothing else it says puts the steps on both sides or the timeline in doubt.
-    /// Where those steps stand is for the caller to check.
+    /// Where those steps stand is for the caller to check, and whether the reader says more of
+    /// `step` itself.
     pub(super) fn bridge(&self, step: &str) -> Option<&Bridge> {
         let unproven = self.unproven(step);
-        let mut found = unproven.bridged.iter().filter(|other| other.step == step);
-        let bridge = found.next()?;
-        if found.next().is_some() || unproven.items_unsure || unproven.owners_unsure {
+        let bridge = unproven.bridged.iter().find(|other| other.step == step)?;
+        if unproven.items_unsure || unproven.owners_unsure {
             return None;
         }
         let doubted = |beside: &String| {

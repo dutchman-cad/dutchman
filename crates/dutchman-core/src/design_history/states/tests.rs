@@ -1486,7 +1486,7 @@ fn a_different_or_doubtful_state_does_not_prove_a_step_idle() {
         ]);
         after
     };
-    let cases: [(&str, States<'_>); 11] = [
+    let cases: [(&str, States<'_>); 12] = [
         ("a moved body", &|cube, _| {
             vec![state(1, 1, cube), state(2, 2, &moved(cube))]
         }),
@@ -1514,6 +1514,9 @@ fn a_different_or_doubtful_state_does_not_prove_a_step_idle() {
         }),
         ("two states after", &|cube, _| {
             vec![state(1, 1, cube), state(2, 2, cube), state(3, 2, cube)]
+        }),
+        ("two states before", &|cube, _| {
+            vec![state(1, 1, cube), state(3, 1, cube), state(2, 2, cube)]
         }),
         ("no state anywhere", &|_, _| Vec::new()),
     ];
@@ -1741,7 +1744,8 @@ fn renamed(ir: &CadIr, texts: &[(&str, &str)]) -> CadIr {
     crate::ir_wire::from_str(&wire).unwrap()
 }
 
-/// Whether the second step is idle with these losses. Without any it is.
+/// Whether `step`, the one without a state of its own, is idle with these losses. Without any it
+/// is.
 fn second_is_idle(ir: &CadIr, step: &str, losses: &[(&str, String)]) -> bool {
     let mut index = super::StateIndex::new(ir);
     assert!(index.idle(step).is_some());
@@ -1914,6 +1918,147 @@ fn only_the_step_directly_between_the_two_stored_states_is_idle() {
     }
 }
 
+fn edited(ir: &CadIr, edit: impl FnOnce(&mut Value)) -> CadIr {
+    let mut wire = crate::ir_wire::to_value(ir).unwrap();
+    edit(&mut wire);
+    crate::ir_wire::from_str(&wire.to_string()).unwrap()
+}
+
+/// A Move that stores no state moves a component, and every state can hold where it ends up.
+#[test]
+fn a_gap_proves_no_step_idle_that_can_move_a_component() {
+    let plain = unstored_second(vec![cut_step(3)], None);
+    let unresolved = |family: &str| {
+        json!({"kind": "unresolved", "value": {"family": family, "native_options": {},
+            "source_settings": {}}})
+    };
+    let pick = json!({"target": {"kind": "native", "value": {}},
+        "native": {"codec": "f3d", "value": {"kind": "integers", "value": [3]}},
+        "resolved": [{"kind": "body", "value": "synthetic:earlier:body#0"}]});
+    let shift = json!({"kind": "transform_bodies", "value": {
+        "bodies": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [pick]}},
+        "mode": {"kind": "move"},
+        "transformation": {"steps": [{"kind": "point_to_point", "value": {
+            "from": construction(xyz([0.0; 3])),
+            "to": construction(xyz([3.0, 0.0, 0.0]))}}]},
+        "native_options": {}, "source_settings": {}}});
+    for (operation, idle) in [
+        (extrude(2, Some(blind(2.0)), cut()), true),
+        (unresolved("hole"), true),
+        (shift, false),
+        (unresolved("transform_bodies"), false),
+        (unresolved("pattern"), false),
+        (unresolved("place"), false),
+    ] {
+        let kind = operation.to_string();
+        let ir = edited(&plain, |wire| {
+            wire["design"]["features"][1]["definition"]["operation"] = operation;
+        });
+        let losses = [(HELD, held(2)), (INFERRED, gap(&[2], 1, 3))];
+        for losses in [&losses[..], &losses[1..]] {
+            assert_eq!(second_is_idle(&ir, &feature_id(2), losses), idle, "{kind}");
+        }
+    }
+}
+
+#[test]
+fn a_gap_proves_no_step_idle_where_the_steps_around_it_are_not_as_it_says() {
+    const OTHER: &str = "test:design:product-definition#2";
+    let plain = unstored_second(vec![cut_step(3), cut_step(4)], None);
+    // Moves the members from `first` on into a timeline of its own, in this scope or another.
+    let split = |wire: &mut Value, first: usize, scope: Option<&str>| {
+        let design = &mut wire["design"];
+        let members = design["containers"][0]["value"]["members"].as_array_mut();
+        let moved = members.unwrap().split_off(first);
+        let timeline = json!("test:design:container#2");
+        let mut container = design["containers"][0].clone();
+        container["value"]["id"] = timeline.clone();
+        container["value"]["members"] = json!(moved);
+        design["containers"].as_array_mut().unwrap().push(container);
+        let Some(scope) = scope else {
+            let roots = design["scopes"][0]["roots"].as_array_mut();
+            roots.unwrap().push(timeline);
+            return;
+        };
+        let mut other = design["scopes"][0].clone();
+        other["definition"] = json!(scope);
+        other["roots"] = json!([timeline]);
+        design["scopes"].as_array_mut().unwrap().push(other);
+    };
+    type Edit<'a> = &'a dyn Fn(&mut Value);
+    let cases: [(&str, Edit<'_>, &str, bool); 5] = [
+        ("as it says", &|_| {}, SCOPE, true),
+        (
+            "a suppressed step before",
+            &|wire| {
+                wire["design"]["features"][0]["suppressed"] =
+                    json!({"kind": "literal", "value": true});
+            },
+            SCOPE,
+            false,
+        ),
+        (
+            "the next step in another timeline",
+            &|wire| split(wire, 2, None),
+            SCOPE,
+            false,
+        ),
+        (
+            "another scope, which the text is not about",
+            &|wire| split(wire, 3, Some(OTHER)),
+            SCOPE,
+            true,
+        ),
+        (
+            "another scope, which the text is about",
+            &|wire| split(wire, 3, Some(OTHER)),
+            OTHER,
+            false,
+        ),
+    ];
+    for (case, edit, scope, idle) in cases {
+        let ir = edited(&plain, edit);
+        let text = gap(&[2], 1, 3).replace(SCOPE, scope);
+        let losses = [(HELD, held(2)), (INFERRED, text)];
+        assert_eq!(second_is_idle(&ir, &feature_id(2), &losses), idle, "{case}");
+    }
+}
+
+/// A step on meshes changes no body, so the state before it stands in for its own. The text says
+/// that the file stores its own.
+#[test]
+fn a_gap_proves_no_step_idle_where_the_state_before_it_is_missing() {
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Mesh", native("f3d:MeshReduce")),
+            feature(3, "Hole", extrude(3, Some(blind(2.0)), cut())),
+            cut_step(4),
+        ],
+        vec![
+            square_sketch(1, 1),
+            square_sketch(3, 3),
+            square_sketch(4, 4),
+        ],
+        None,
+    );
+    let cube = elsewhere(&ir);
+    for (stored, idle) in [(vec![1, 2, 3], true), (vec![1, 3], false)] {
+        let ir = edited(&ir, |wire| {
+            wire["design"]["evaluations"] = stored
+                .iter()
+                .map(|step| state(*step, *step, &cube))
+                .collect();
+        });
+        let losses = [(HELD, held(3)), (INFERRED, gap(&[3], 2, 4))];
+        assert_eq!(
+            second_is_idle(&ir, &feature_id(3), &losses),
+            idle,
+            "{stored:?}"
+        );
+    }
+}
+
 #[test]
 fn states_that_differ_across_a_gap_prove_no_step_idle() {
     let ir = unstored_second(vec![cut_step(3)], None);
@@ -1952,6 +2097,14 @@ fn a_gap_of_one_history_proves_nothing_where_a_body_is_of_another() {
     }
     let mut wire = crate::ir_wire::to_value(&plain).unwrap();
     wire["design"]["evaluations"] = json!([state(1, 1, &both), state(2, 2, &both)]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    assert!(!second_is_idle(&ir, &feature_id(2), &losses));
+    // No body at all: nothing says which history the states are of.
+    let mut nothing = elsewhere(&plain);
+    for arena in nothing.as_object_mut().unwrap().values_mut() {
+        *arena = json!([]);
+    }
+    wire["design"]["evaluations"] = json!([state(1, 1, &nothing), state(2, 2, &nothing)]);
     let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
     assert!(!second_is_idle(&ir, &feature_id(2), &losses));
 }

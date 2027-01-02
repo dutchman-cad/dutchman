@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::design::edit::state_view::ResolvedState;
+use cadmpeg_ir::design::feature::{FeatureOperation, OperationFamily};
 use cadmpeg_ir::design::names::NameEntry;
 use cadmpeg_ir::design::refs::EntityRef;
 use cadmpeg_ir::design::selection::OccurrencePath;
@@ -103,27 +104,21 @@ impl<'a> StateIndex<'a> {
             && !self.rests_on_assumed(feature)
     }
 
-    /// What the reader says of `feature` when it only inferred the state after it, but the file
-    /// stores both states around it: the step directly before it stores the one after itself, and
-    /// the step directly after it the one before itself. Nothing else can then have made the
-    /// change between the two. Any other member of the timeline in between could have, and a step
-    /// that is suppressed or rolled back can store a state from before a later edit.
+    /// What the reader says of `feature` when it only inferred the state after it, but says that
+    /// the file stores both states around it: the step directly before it stores the one after
+    /// itself, and the step directly after it the one before itself. Nothing else can then have
+    /// made the change between the two. Any other member of the timeline in between could have,
+    /// and a step that is suppressed or rolled back can store a state from before a later edit.
     fn shown_by_next(&self, feature: &str, place: &Place<'a>) -> Option<&Bridge> {
         let bridge = self.doubts.bridge(feature)?;
         let scope = place.scope;
         let base = self.outputs.places.get(&bridge.base)?;
         let next = self.outputs.places.get(&bridge.next)?;
-        let same_timeline = [base, next].into_iter().all(|other| {
-            other.scope.definition == scope.definition && other.timeline == place.timeline
-        });
-        let stored = [&place.before, &place.after]
-            .into_iter()
-            .all(|at| self.evaluations.only(scope, at).is_some());
+        // Without a state of its own at the step before, the comparison would take an older one.
         if scope.definition.as_str() != bridge.scope
-            || !same_timeline
             || base.after != place.before
             || next.before != place.after
-            || !stored
+            || self.evaluations.at(scope, &place.before).is_none()
         {
             return None;
         }
@@ -131,16 +126,20 @@ impl<'a> StateIndex<'a> {
         let history = histories
             .iter()
             .find(|history| history.definition == bridge.scope)?;
-        let built = |step: &String| {
+        let find = |step: &str| {
             let mut features = self.ir.design.features.iter();
-            let found = features.find(|feature| feature.id.as_str() == step);
+            features.find(|feature| feature.id.as_str() == step)
+        };
+        let built = |step: &String| {
             !history.rolled_back.contains(step)
-                && found.is_some_and(|found| {
+                && find(step).is_some_and(|found| {
                     let configuration = scope.active_configuration.as_ref();
                     matches!(self.ir.is_stateless(&found.id, configuration), Ok(false))
                 })
         };
-        (built(&bridge.base) && built(&bridge.next)).then_some(bridge)
+        let shapes =
+            find(feature).is_some_and(|step| only_shapes_bodies(&step.definition.operation));
+        (shapes && built(&bridge.base) && built(&bridge.next)).then_some(bridge)
     }
 
     /// Whether the states around `feature` can be equal although it changed a body, for what the
@@ -151,6 +150,70 @@ impl<'a> StateIndex<'a> {
                 .doubts
                 .may_hide_change(feature, place.scope.definition.as_str())
             || self.rests_on_unproven_but(feature, place, shown)
+    }
+}
+
+/// Whether all that `operation` can do is shape bodies, also when it stores no state. A Move that
+/// stores none moves a component instead, which equal states don't show: they can all hold the
+/// current placements.
+fn only_shapes_bodies(operation: &FeatureOperation) -> bool {
+    match operation {
+        FeatureOperation::Extrude(_)
+        | FeatureOperation::Revolve(_)
+        | FeatureOperation::Sweep(_)
+        | FeatureOperation::HelicalSweep(_)
+        | FeatureOperation::Rib(_)
+        | FeatureOperation::Primitive(_)
+        | FeatureOperation::Loft(_)
+        | FeatureOperation::Fillet(_)
+        | FeatureOperation::Chamfer(_)
+        | FeatureOperation::Shell(_)
+        | FeatureOperation::Draft(_)
+        | FeatureOperation::Thicken(_)
+        | FeatureOperation::Offset(_)
+        | FeatureOperation::Hole(_)
+        | FeatureOperation::Emboss(_)
+        | FeatureOperation::Combine(_)
+        | FeatureOperation::Split(_)
+        | FeatureOperation::MoveFaces(_)
+        | FeatureOperation::DeleteFaces(_)
+        | FeatureOperation::ReplaceFaces(_)
+        | FeatureOperation::Patch(_)
+        | FeatureOperation::Knit(_)
+        | FeatureOperation::Unsew(_)
+        | FeatureOperation::Extend(_)
+        | FeatureOperation::BoundaryFill(_)
+        | FeatureOperation::SheetMetal(_) => true,
+        FeatureOperation::Unresolved { family, .. } => matches!(
+            family,
+            OperationFamily::Extrude
+                | OperationFamily::Revolve
+                | OperationFamily::Sweep
+                | OperationFamily::HelicalSweep
+                | OperationFamily::Rib
+                | OperationFamily::Primitive
+                | OperationFamily::Loft
+                | OperationFamily::Fillet
+                | OperationFamily::Chamfer
+                | OperationFamily::Shell
+                | OperationFamily::Draft
+                | OperationFamily::Thicken
+                | OperationFamily::Offset
+                | OperationFamily::Hole
+                | OperationFamily::Emboss
+                | OperationFamily::Combine
+                | OperationFamily::Split
+                | OperationFamily::MoveFaces
+                | OperationFamily::DeleteFaces
+                | OperationFamily::ReplaceFaces
+                | OperationFamily::Patch
+                | OperationFamily::Knit
+                | OperationFamily::Unsew
+                | OperationFamily::Extend
+                | OperationFamily::BoundaryFill
+                | OperationFamily::SheetMetal
+        ),
+        _ => false,
     }
 }
 
