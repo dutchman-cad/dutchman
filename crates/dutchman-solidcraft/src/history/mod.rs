@@ -3731,9 +3731,7 @@ fn map_into(
             let refused = match assumed {
                 // The step is kept only if its result is the source's, so a wrong pick
                 // can't pass.
-                Some(reason) => {
-                    Some(reason).filter(|_| !mapped.as_ref().is_ok_and(judged_by_result))
-                }
+                Some(reason) => (!mapped.as_ref().is_ok_and(judged_by_result)).then_some(reason),
                 None => open_pick.clone().filter(|_| mapped.is_err()),
             };
             match refused {
