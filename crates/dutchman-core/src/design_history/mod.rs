@@ -1214,7 +1214,8 @@ impl<'a> Plan<'a> {
 
     /// Whether the Fusion feature `id` works on bodies and on nothing else, so that it does
     /// nothing at all where every body stays as it was. One that was not read counts by its
-    /// family. A thread is none: it can state a thread on a face that stays the same.
+    /// family. A thread is none: it can state a thread on a face that stays the same. A Move is
+    /// none either: it can move a component, which equal states don't show.
     fn only_works_on_bodies(&self, id: &str) -> bool {
         let operation = self
             .features
@@ -1247,7 +1248,6 @@ impl<'a> Plan<'a> {
                     | "combine"
                     | "split"
                     | "delete_bodies"
-                    | "transform_bodies"
                     | "move_faces"
                     | "delete_faces"
                     | "replace_faces"
