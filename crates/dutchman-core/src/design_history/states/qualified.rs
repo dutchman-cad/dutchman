@@ -386,6 +386,15 @@ fn of_merged_design(id: &str) -> bool {
         .is_some_and(|scope| scope.contains('@'))
 }
 
+/// Whether the scope or the timeline that the loss `text` is about came from a merged design. Such
+/// a loss names it by the id it has here, and is not always addressed to that design.
+fn about_merged_design(text: &str) -> bool {
+    text.strip_prefix("scope ")
+        .or_else(|| text.strip_prefix("timeline "))
+        .and_then(|text| text.split_once(": "))
+        .is_some_and(|(id, _)| id.starts_with("f3d:xref:") || of_merged_design(id))
+}
+
 impl Doubts {
     /// Reads `losses`, which the reader of the document `ir` reported.
     pub(crate) fn read(losses: &[Loss], ir: &CadIr) -> Self {
@@ -404,14 +413,14 @@ impl Doubts {
                 continue;
             };
             let (from, text) = addressed(&loss.detail);
-            let unproven = if from.is_some() {
+            let merged = from.is_some() || about_merged_design(text);
+            let unproven = if merged {
                 &mut read.merged
             } else {
                 &mut read.own
             };
             unproven.take(code, text);
             if code == DERIVED_BASE {
-                let merged = from.is_some();
                 match derived_base_step(text, ir, |step| of_merged_design(step) == merged) {
                     Some(step) => {
                         unproven.inferred.insert(step.to_owned());
