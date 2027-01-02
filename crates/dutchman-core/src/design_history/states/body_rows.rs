@@ -102,6 +102,32 @@ impl<'a> Rows<'a> {
         self.places.contains_key(id)
     }
 
+    /// Every record that belongs to `body` or that one of them names, itself included. `None`
+    /// when the geometry does not hold it or references do not read.
+    pub(super) fn reached(&self, body: &str) -> Option<HashSet<String>> {
+        let arena = DecodeArena::new();
+        let policy = crate::decode::policy();
+        let ctx = DecodeContext::for_loaded_input(&arena, &policy, 0).ok()?;
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut queue = vec![body.to_owned()];
+        while let Some(id) = queue.pop() {
+            if seen.contains(&id) {
+                continue;
+            }
+            let place = *self.places.get(id.as_str())?;
+            let inside = self.children.get(id.as_str()).into_iter().flatten();
+            queue.extend(inside.map(|child| (*child).to_owned()));
+            references(&ctx, self.topology, place, &mut |target| {
+                // A record outside the geometry has no row here.
+                if self.holds(target) {
+                    queue.push(target.to_owned());
+                }
+            })?;
+            seen.insert(id);
+        }
+        Some(seen)
+    }
+
     /// Whether `other` holds `body` in the same shape: every record that belongs to it or that
     /// one of them names is equal. `None` when references do not read.
     pub(super) fn same_body(&self, other: &Rows<'_>, body: &str) -> Option<bool> {
@@ -195,5 +221,31 @@ mod tests {
         let mut gone = one.clone();
         gone.bodies.clear();
         assert_eq!(same(&gone), Some(false));
+    }
+
+    #[test]
+    fn a_body_reaches_its_own_records_and_none_of_another_body() {
+        let one = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+        let text = serde_json::to_string(&one).unwrap();
+        let other: Topology =
+            serde_json::from_str(&text.replace("synthetic:cube:", "synthetic:other:")).unwrap();
+        let mut both = one.clone();
+        crate::ir_retain::overlay(&mut both, other.clone());
+        let rows = Rows::new(&both);
+        for (body, alone) in [(&one.bodies[0], &one), (&other.bodies[0], &other)] {
+            let found: std::collections::BTreeSet<String> = rows
+                .reached(body.id.as_str())
+                .unwrap()
+                .into_iter()
+                .collect();
+            let all: std::collections::BTreeSet<String> = crate::ir_retain::identities(alone)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            assert_eq!(found, all);
+            let stated = super::super::body_records(&both).unwrap();
+            assert!(found.iter().eq(stated[body.id.as_str()].keys()));
+        }
+        assert!(rows.reached("synthetic:cube:body#missing").is_none());
     }
 }
