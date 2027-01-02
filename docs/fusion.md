@@ -1928,6 +1928,17 @@ such a part.
 
 A cut or an intersection that names all its target bodies changes only those. A body that stands
 in the stored state next to it, but in no finished part, doesn't make it a step of several parts.
+A step can name a target body of another component and leave it as it was. When both stored states
+around the step are complete and show that, the part's step keeps only its own targets, and the
+report says so (`history/untouched-target-left-out`). When the step changed that body too, or
+nothing shows that it did not, the history stops there. This holds for the part's own steps only: a
+step of another component that changes this part alone, but names a body of a third part as a
+target, is still left out of this part.
+
+A step of another component that changes bodies of several components stays with its own
+component, and the histories of the other parts go on without it. The report says so for a part
+that has a history (`history/visiting-step-left-out`), when complete stored states around the step
+show everything it changed. It names up to three such steps for each part and counts the others.
 
 When a step of that timeline changes a part's body but can't be given to the part, the part's
 history stops at that step and the report names it with the reason. The steps before it stay.
@@ -1958,8 +1969,15 @@ changes. cadmpeg gives each as a wire body of its own that holds nothing else. N
 them, so this check leaves them out. It leaves out none where the stored shape shows that a part of
 a body could not be read, because a face may be missing there. And when it leaves some out, one of
 the edges it still compares has to be of a body that the extrusion made or changed, where the
-source stores the shapes before and after it. All other edges are compared, except those whose
-curve or ends can't be read; those were never part of this check.
+source stores the shapes before and after it. Edges whose curve or ends can't be read were never
+part of this check.
+The checkpoint can also hold bodies of other components, which the part never rebuilds. Edges of
+bodies that certainly belong to another component are left out too, unless a step of this part is
+known to have made the body. That needs whole shapes stored before and after the extrusion, and
+among the edges that are left one that the shape before doesn't have; otherwise these edges are
+compared as well. The shape before is the one after the part's previous step, so a step of another
+component that the part leaves out can lie between it and the extrusion. All other edges are
+compared.
 
 A cut with a draft, and a drafted extrusion that starts away from its sketch plane, state
 an angle whose direction is not settled by the file alone. The angle is read as on an

@@ -365,6 +365,13 @@ the file states for the face.
 `history/foreign-sketch-fixed` (Info, subject `components`) names a part and a sketch it takes
 over from another component with fixed curves, because the sketch's dimensions depend on other
 geometry of that component.
+`history/visiting-step-left-out` (Degraded, subject `components`) names a part and a step of
+another component that changes the part but isn't in its history, with the reason: its place in
+the part isn't proven, or it changes bodies of several components. Steps of the second kind share
+one row for each part that has a history, which names up to three and counts the others.
+`history/untouched-target-left-out` (Info, subject the step's name) says the step also names a
+body of another component as a target, although the stored shapes show that it left that body as
+it was. The step was mapped with the targets of its own part only.
 `design-history/text-left-out` (Degraded, subject the sketch's name) says a sketch was converted
 without the letters of one of its texts, and names what the source doesn't state. Its other curves
 are kept, and a step that takes those letters is not converted.
@@ -3714,6 +3721,7 @@ A loss may have a null code when only a human-readable explanation is available.
 | `history/adjust-pattern-imported` | A pattern that recomputes each copy (Fusion's Adjust) is kept as its stored result, because equal copies aren't proven. So is a pattern or mirror of a step SolidCraft can't repeat, because that step is such a pattern or one replaced its bodies. Later features build on those bodies. |
 | `history/blend-listed-edges` | SolidCraft couldn't continue a fillet or chamfer along the tangent edges next to its picks, so it runs on the listed edges only. |
 | `history/sheet-side-from-body` | The side of its sketch on which a flat sheet lies comes from the saved body, because the file doesn't state it. |
+| `history/untouched-target-left-out` | A step also names a body of another component as a target but left it as it was, so it was mapped with the targets of its own part only. |
 | `history/visiting-step-left-out` | A step of another component changes this part and is left out of its editable history. |
 | `history/visiting-step-unmatched` | Steps of other components that change this part are left out, because the history with them couldn't be shown to match the original bodies. |
 | `onshape/history.parameter-not-projected` | A setting of an Onshape feature isn't read; the feature isn't rebuilt from it. |

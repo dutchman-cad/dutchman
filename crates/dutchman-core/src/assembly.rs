@@ -10,9 +10,10 @@ pub(crate) mod consumed;
 mod export;
 mod foreign;
 mod freecad;
-mod history_slice;
+pub(crate) mod history_slice;
 mod linked_copy;
 pub(crate) mod own_patterns;
+pub(crate) mod own_targets;
 mod part_list;
 mod pastes;
 mod poses;
@@ -26,7 +27,7 @@ mod sketch_instance;
 mod slicing;
 mod solidworks;
 mod stored_states;
-mod visiting;
+pub(crate) mod visiting;
 
 pub use part_list::Parts;
 
@@ -5963,6 +5964,11 @@ fn slice(
             }
         }
     }
+    // Whether the finished design does without the step.
+    let idle = |row: &Value| {
+        row.get("suppressed").and_then(Value::as_bool) == Some(true)
+            || row.pointer("/source_properties/rolled_back").is_some()
+    };
     // A step of the timeline this part's steps come from that changes its body but isn't among
     // them: without it, every later step would work on another shape. It stays as a refused
     // step, so that the history stops there and the report names it.
@@ -5999,8 +6005,7 @@ fn slice(
                     kind,
                     Some("insert_component" | "component_transfer" | "assembly_joint")
                 )
-                || row.get("suppressed").and_then(Value::as_bool) == Some(true)
-                || row.pointer("/source_properties/rolled_back").is_some()
+                || idle(row)
                 || !changed
                     .iter()
                     .any(|body| held.contains(&(*scope, body.as_str())))
@@ -6094,7 +6099,7 @@ fn slice(
             keep.insert(id, ());
         }
     }
-    let ir = typed_part(
+    let mut ir = typed_part(
         model,
         slices,
         &keep,
@@ -6132,6 +6137,10 @@ fn slice(
                 world: &world,
                 stated: &stated,
             };
+            let shared = visiting::shared_steps(slices, &part, &keep, &idle);
+            if !shared.is_empty() {
+                history_slice::note(&mut ir, visiting::SHARED, &shared);
+            }
             // A step refused in the part's own history may be one of these: it is looked at
             // again, and stays refused when it cannot be proven.
             let mut own_keep = keep.clone();
@@ -6180,7 +6189,10 @@ fn slice(
                     &taken,
                     Some(definition),
                 ) {
-                    Ok(with) => {
+                    Ok(mut with) => {
+                        if !shared.is_empty() {
+                            history_slice::note(&mut with, visiting::SHARED, &shared);
+                        }
                         configuration_geometry.insert(
                             crate::WITH_VISITING_STEPS.to_owned(),
                             std::sync::Arc::new(with),
@@ -6294,6 +6306,18 @@ fn typed_part(
     history_slice::refuse(&mut ir.design, &taken.refused)?;
     history_slice::keep_as_stored(&mut ir.design, &taken.pasted, refused)?;
     history_slice::note_pastes(&mut ir.design, &taken.paste_notes)?;
+    if let Some(own) = definition.filter(|_| own_targets::reads(source)) {
+        let index = slices.states(source)?;
+        let mut untouched = BTreeSet::new();
+        for feature in &mut ir.design.features {
+            if own_targets::settle(feature, source, index, own)? {
+                untouched.insert(feature.id.as_str().to_owned());
+            }
+        }
+        if !untouched.is_empty() {
+            history_slice::note(&mut ir, own_targets::NOTE, &untouched);
+        }
+    }
     for feature in &mut ir.design.features {
         if let Some(row) = taken.datums.get(feature.id.as_str()) {
             *feature = serde_json::from_value(row.clone()).map_err(|err| err.to_string())?;
@@ -10057,6 +10081,16 @@ mod tests {
     /// The slice of `Block`, beside a component `Other` whose step 2 built `outputs`. `Other`
     /// is placed at `x` along Block's x axis and holds a body of its own when `with_body`.
     fn block_beside_other(outputs: &[&str], x: f64, with_body: bool) -> Model {
+        block_beside_changed(outputs, x, with_body, |_| {})
+    }
+
+    /// [`block_beside_other`], with `change` applied to the row of step 2.
+    fn block_beside_changed(
+        outputs: &[&str],
+        x: f64,
+        with_body: bool,
+        change: impl FnOnce(&mut Value),
+    ) -> Model {
         use crate::design_history::tests as design;
         let mut model = component_histories(
             design::two_scopes(
@@ -10112,7 +10146,20 @@ mod tests {
             "status":"current", "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":design::feature_id(2)}}},
             "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
         }]);
+        // What a slice notes for the report goes with its source.
+        if typed["source"].is_null() {
+            typed["source"] =
+                json!({"identity":{"kind":"unclassified","format":"test"},"attributes":{}});
+        }
         *model.ir = crate::test_products::read(&typed);
+        change(
+            document["model"]["features"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row["id"] == design::feature_id(2))
+                .unwrap(),
+        );
         let slices = slicing::Index::value(&document).unwrap();
         slice(
             &model,
@@ -10123,6 +10170,33 @@ mod tests {
             true,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_step_that_changes_bodies_of_two_components_is_named_in_the_part_it_is_not_in() {
+        use crate::design_history::tests as design;
+        const COPY: &str = "synthetic:copy:body#copy";
+        let id = design::feature_id(2);
+        let shared = |outputs: &[&str], change: fn(&mut Value)| {
+            let part = block_beside_changed(outputs, 0.0, true, change);
+            // The part's history doesn't hold the step or stop at it.
+            assert!(!feature_ids(&part).contains(&id));
+            assert_eq!(refusal(&part, &id), None);
+            crate::shared_steps(&part)
+        };
+        assert_eq!(shared(&["own", COPY], |_| {}), ["Other"]);
+        // A step of the other component that changes only one of the two.
+        assert!(shared(&["own"], |_| {}).is_empty());
+        assert!(shared(&[COPY], |_| {}).is_empty());
+        // One the finished design does without, and one that places components.
+        let without: [fn(&mut Value); 3] = [
+            |row| row["suppressed"] = json!(true),
+            |row| row["source_properties"] = json!({"rolled_back": "true"}),
+            |row| row["definition"]["value"]["kind"] = json!("insert_component"),
+        ];
+        for change in without {
+            assert!(shared(&["own", COPY], change).is_empty());
+        }
     }
 
     #[test]
@@ -10529,6 +10603,94 @@ mod tests {
         ] {
             assert_eq!(changed(op, named, beside).1, [beside], "{op} {named}");
         }
+    }
+
+    #[test]
+    fn a_target_of_another_part_goes_only_where_the_step_left_it_as_it_was() {
+        use crate::design_history::tests as design;
+        let copy = "synthetic:copy:body#copy";
+        let own = "f3d:model:component#block";
+        let id = design::feature_id(2);
+        let last = json!({"kind":"after","value":{"kind":"feature","value":id}});
+        // The last step cuts Block's body and names a body of another part too. The one stored
+        // state, before it, holds that body as the design ends with it, unless the step changed
+        // the body `beside`. Returns the part, how many targets the step keeps in it, and the
+        // steps the part names.
+        let settled = |beside: Option<&str>, format: &str| {
+            let mut whole = Value::Null;
+            let part = root_timeline_part_stating(false, false, true, false, None, |wire| {
+                wire["source"] =
+                    json!({"identity":{"kind":"unclassified","format":format},"attributes":{}});
+                let mut records =
+                    wire["design"]["evaluations"][1]["content"]["delta"]["records"].take();
+                let mut row = records["bodies"][0].take();
+                let body = row["id"].clone();
+                let evaluations = wire["design"]["evaluations"].as_array_mut().unwrap();
+                evaluations.truncate(1);
+                let content = &mut evaluations[0]["content"];
+                content["base"] = json!({"kind":"current","value":last});
+                content["delta"]["removed"] = json!([{"kind":"body","value":body}]);
+                if let Some(beside) = beside {
+                    row["id"] = json!(beside);
+                    content["delta"]["records"]["bodies"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(row);
+                }
+                wire["design"]["scopes"][0]["current"] =
+                    json!([{"at":last,"bodies":[body, copy],"poses":[],"status":"current"}]);
+                let pick = |n: u32, id: &Value| {
+                    json!({"target":{"kind":"native","value":{}},
+                        "native":{"codec":"f3d","value":{"kind":"integers","value":[n]}},
+                        "resolved":[{"kind":"body","value":id}]})
+                };
+                let step = wire["design"]["features"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|row| row["id"] == id.as_str())
+                    .unwrap();
+                // A join: a cut that names its bodies is known to change no other.
+                step["definition"]["operation"]["value"]["output"]["boolean"] = json!({
+                    "kind":"apply","op":{"kind":"join"},
+                    "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named",
+                        "value":[pick(7, &body), pick(8, &json!(copy))]}}});
+                whole = wire.clone();
+            });
+            let whole = crate::test_products::read(&whole);
+            let index = stored_states::Index::new(&whole).unwrap();
+            assert!(index.settled.contains(&id), "{beside:?}");
+            let mut step = whole
+                .design
+                .features
+                .iter()
+                .find(|feature| feature.id.as_str() == id)
+                .unwrap()
+                .clone();
+            let left = own_targets::reads(&whole)
+                && own_targets::settle(&mut step, &whole, &index, own).unwrap();
+            let step = serde_json::to_value(&step.definition).unwrap();
+            let targets = step
+                .pointer("/operation/value/output/boolean/targets/picks/value")
+                .and_then(Value::as_array)
+                .unwrap()
+                .len();
+            (left, targets, crate::untouched_targets(&part))
+        };
+        assert_eq!(
+            settled(None, "f3d"),
+            (true, 1, BTreeSet::from([id.clone()]))
+        );
+        // It changed that body as well, or one that leads to no finished body.
+        for beside in [copy, "synthetic:fixture:body#passing"] {
+            assert_eq!(
+                settled(Some(beside), "f3d"),
+                (false, 2, BTreeSet::new()),
+                "{beside}"
+            );
+        }
+        // Only Fusion's targets are read this way.
+        assert_eq!(settled(None, "sldprt"), (false, 2, BTreeSet::new()));
     }
 
     #[test]

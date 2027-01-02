@@ -4236,6 +4236,19 @@ impl history::infer::Host for Measuring<'_, '_> {
         history::stored_states::exact(&self.stored.after(self.model, feature)?)
     }
 
+    fn elsewhere(&mut self, feature: &str) -> std::collections::BTreeSet<String> {
+        // Reading them measures the whole design, which is wasted where nothing can be replayed.
+        if self.writer.memory_refusal().is_some()
+            || self
+                .writer
+                .selected_evaluator(&self.writer.verification)
+                .is_err()
+        {
+            return Default::default();
+        }
+        self.stored.elsewhere(self.model, feature)
+    }
+
     fn start_search(&mut self, budget: Duration) -> bool {
         self.search = None;
         if self.writer.memory_refusal().is_some() {
@@ -4431,6 +4444,50 @@ impl history::infer::Host for Measuring<'_, '_> {
         self.writer
             .sketch_regions(self.model, prefix, self.step, sketch, budget)
     }
+}
+
+/// Says what a part's history was made without: a step's target in another component, and the
+/// steps that other parts share. Nothing for a part that has no history.
+fn report_components(part: &Model, mapping: &history::Mapping, report: &mut Report) {
+    const NAMED: usize = 3;
+    if mapping.result.is_err() {
+        return;
+    }
+    let steps = dutchman_core::untouched_targets(part);
+    for step in mapping.features.iter().filter(|step| {
+        step.status == FeatureStatus::Mapped
+            && step.source_id.as_ref().is_some_and(|id| steps.contains(id))
+    }) {
+        report.push_coded(
+            Severity::Info,
+            format!("feature \"{}\"", step.name.as_deref().unwrap_or(&step.kind)),
+            "history/untouched-target-left-out",
+            "it also names a body of another component as a target, but the stored shapes show that it left that body as it was, so it was mapped with the targets of its own part only",
+        );
+    }
+    let shared = dutchman_core::shared_steps(part);
+    if shared.is_empty() {
+        return;
+    }
+    let mut names = shared
+        .iter()
+        .take(NAMED)
+        .map(|name| format!("{name:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = shared.len().saturating_sub(NAMED);
+    if more > 0 {
+        names.push_str(&format!(" and {more} more"));
+    }
+    report.push_coded(
+        Severity::Degraded,
+        "components",
+        "history/visiting-step-left-out",
+        format!(
+            "{}: steps of another component change it but are left out: {names}; they change bodies of other components too, and a step shared by several parts is not supported yet",
+            part.name
+        ),
+    );
 }
 
 fn report_sketches(features: &[FeatureOutcome], report: &mut Report) {
@@ -5880,6 +5937,7 @@ impl SolidCraftWriter {
 
             report.append(std::mem::take(&mut mapping.notes));
             report_sketches(&mapping.features, report);
+            report_components(model, &mapping, report);
             let flat = |reason: String| Outcome {
                 mode: Mode::Import,
                 check: Check::Flattened(reason),

@@ -118,6 +118,13 @@ pub(crate) trait Host {
         None
     }
 
+    /// The bodies a Fusion design stores right after the source feature with this id that
+    /// certainly belong to another component, without those that a step of this history is known
+    /// to have built. Empty when no SolidCraft can replay the history: nothing is compared then.
+    fn elsewhere(&mut self, _feature: &str) -> std::collections::BTreeSet<String> {
+        std::collections::BTreeSet::new()
+    }
+
     /// What to do with the extrude of this source feature id, when the check rejected its
     /// whole sketch in an earlier pass over the same design.
     fn retry(&mut self, _feature: &str) -> Option<whole_sketch::Retry> {

@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cadmpeg_core::text::NonBlankString;
 use cadmpeg_ir::design::container::Container;
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Design;
@@ -134,6 +135,27 @@ pub(super) fn note_pastes(
         feature.definition = serde_json::from_value(definition).map_err(|err| err.to_string())?;
     }
     Ok(())
+}
+
+/// Keeps `found` on a part under `key`, for the report of the history written from it.
+pub(super) fn note<T: serde::Serialize>(ir: &mut CadIr, key: &str, found: &T) {
+    let (Some(source), Some(key), Ok(value)) = (
+        ir.source.as_mut(),
+        NonBlankString::new(key),
+        serde_json::to_string(found),
+    ) else {
+        return;
+    };
+    source.attributes.insert(key, value);
+}
+
+/// What [`note`] kept on `ir` under `key`.
+pub(crate) fn noted<T: serde::de::DeserializeOwned + Default>(ir: &CadIr, key: &str) -> T {
+    ir.source
+        .as_ref()
+        .and_then(|source| source.attributes.get(&NonBlankString::new(key)?))
+        .and_then(|value| serde_json::from_str(value).ok())
+        .unwrap_or_default()
 }
 
 /// The identity of the timeline a slice writes.

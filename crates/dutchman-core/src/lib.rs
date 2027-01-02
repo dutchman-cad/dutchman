@@ -271,6 +271,20 @@ pub fn is_native_occurrence_item(kind: &str) -> bool {
     design_history::states::measures::OCCURRENCE_ITEMS.contains(&kind)
 }
 
+/// The steps of a part, by id, that also name a body of another component as a target and left
+/// it as it was. The part states them without that target.
+pub fn untouched_targets(part: &Model) -> std::collections::BTreeSet<String> {
+    assembly::history_slice::noted(&part.ir, assembly::own_targets::NOTE)
+}
+
+/// The names of the steps of other components that change a body of this part and one of another
+/// component, and that the part's history doesn't hold.
+pub fn shared_steps(part: &Model) -> Vec<String> {
+    let steps: std::collections::BTreeMap<String, String> =
+        assembly::history_slice::noted(&part.ir, assembly::visiting::SHARED);
+    steps.into_values().collect()
+}
+
 /// The native kinds of a Fusion step that makes or changes mesh bodies only.
 const MESH_ITEMS: [&str; 6] = [
     "f3d:Mesh",

@@ -128,6 +128,8 @@ struct Step {
     as_current: bool,
     /// Which component a body belonged to here may not be its owner now.
     owners_unsure: bool,
+    /// The same for [`DesignStates::elsewhere`], which knows that a mesh item gives no solid away.
+    elsewhere_unsure: bool,
     may_be_short: bool,
     bodies: Vec<Held>,
 }
@@ -216,6 +218,41 @@ impl<'a> DesignStates<'a> {
             complete,
             may_be_short: step.may_be_short,
         })
+    }
+
+    /// The bodies the source stores after `feature` that certainly belong to another component
+    /// than `part`, without those that a step of `part` is known to have built. A body counts as
+    /// not built by `part` also where the step that built it is not known, because a step before it
+    /// has no state: its owner is certain all the same. None where the owners there are not
+    /// certain: the step that a body first shows after need not be the one that built it, so it
+    /// can't tell whose a body was.
+    pub fn elsewhere(&self, part: &Model, feature: &str) -> BTreeSet<String> {
+        // Nothing is measured for a part that is the whole design.
+        let owner = match self.owner(part) {
+            None | Some(Owner::Whole) => return BTreeSet::new(),
+            Some(owner) => owner,
+        };
+        let Some(step) = self
+            .measured()
+            .steps
+            .get(feature)
+            .filter(|step| !step.elsewhere_unsure)
+        else {
+            return BTreeSet::new();
+        };
+        let own = match &owner {
+            Owner::Definition(id) => id.as_str(),
+            _ => step.scope.as_str(),
+        };
+        let built = |born: &str| {
+            let mut features = part.ir.design.features.iter();
+            features.any(|feature| feature.id.as_str() == born)
+        };
+        step.bodies
+            .iter()
+            .filter(|held| held.owner != own && !held.born.as_deref().is_some_and(built))
+            .map(|held| held.body.id.clone())
+            .collect()
     }
 
     fn measured(&self) -> &Measured {
@@ -376,6 +413,7 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
                                 && content.delta == StateDelta::default()
                         }),
                         owners_unsure: qualifiers.owners_unsure,
+                        elsewhere_unsure: qualifiers.owners_unsure,
                         may_be_short: false,
                         bodies,
                     },
@@ -415,6 +453,8 @@ struct Timeline {
     first_gap: Option<usize>,
     /// Where the last feature stands that may move a body to another component.
     last_giver: Option<usize>,
+    /// The same without the items that work on mesh bodies only.
+    last_solid_giver: Option<usize>,
     /// The features at which a body that a stored-geometry feature brought in is still missing.
     late: BTreeSet<String>,
     /// The features that can store several states and name an earlier one ([`stores_several`]).
@@ -480,6 +520,9 @@ impl Timeline {
                 }
                 if gives_bodies(operation) {
                     timeline.last_giver = Some(rank);
+                    if !is_mesh_item(operation) {
+                        timeline.last_solid_giver = Some(rank);
+                    }
                 }
                 if stores_several(operation) {
                     timeline.several.insert(id.to_owned());
@@ -553,6 +596,7 @@ impl Timeline {
             && after_short.is_empty();
         step.may_be_short = self.several.contains(feature);
         step.owners_unsure |= self.last_giver.is_some_and(|giver| step.rank < giver);
+        step.elsewhere_unsure |= self.last_solid_giver.is_some_and(|giver| step.rank < giver);
         step.bodies.retain_mut(|held| {
             let id = held.body.id.as_str();
             held.born = self.born.get(id).cloned().flatten();
@@ -675,6 +719,13 @@ pub(super) fn gives_bodies(operation: &FeatureOperation) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether an operation is a native item that makes or changes mesh bodies only, which no state
+/// holds.
+fn is_mesh_item(operation: &FeatureOperation) -> bool {
+    matches!(operation, FeatureOperation::Native { kind, .. }
+        if crate::MESH_ITEMS.contains(&kind.as_str()))
 }
 
 /// Whether an operation can store a state for each thing it makes and name an earlier one as its

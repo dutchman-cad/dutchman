@@ -1828,6 +1828,10 @@ fn of_fusion(feature: &Value) -> bool {
         .is_some_and(|id| id.starts_with("f3d:"))
 }
 
+/// The shapes stored before and after a step, with the step's id. No shapes when the source does
+/// not store both whole.
+type LastShapes = Option<(String, Option<std::rc::Rc<(Value, Value)>>)>;
+
 /// The model and what has been mapped so far.
 #[derive(Clone)]
 pub(crate) struct Context<'a> {
@@ -1844,6 +1848,8 @@ pub(crate) struct Context<'a> {
     /// What the state stored right after the last unequal chamfer shows, with the chamfer's id:
     /// all its edge groups read the same.
     chamfer_result: std::rc::Rc<std::cell::RefCell<Option<blend::OwnResult>>>,
+    /// The shapes stored around the last step that asked for them, with the step's id.
+    shapes_around: std::rc::Rc<std::cell::RefCell<LastShapes>>,
     /// The CADIR `model` object.
     model: &'a Value,
     /// Current topology, separate from the model records on CADIR v11.
@@ -2024,6 +2030,7 @@ impl<'a> Context<'a> {
         self.blend_order = Default::default();
         self.blend_states = Default::default();
         self.chamfer_result = Default::default();
+        self.shapes_around = Default::default();
         self.states = Some(std::rc::Rc::new(
             dutchman_core::design_history::states::StateIndex::of_model(&source.ir),
         ));
@@ -2046,6 +2053,19 @@ impl<'a> Context<'a> {
         self.states.as_deref()
     }
 
+    /// The whole shapes stored before and after `feature`, when the source stores both. Reading
+    /// them copies two states of the model, so those of the last step asked for are kept.
+    fn shapes_around(&self, feature: &Value) -> Option<std::rc::Rc<(Value, Value)>> {
+        let id = feature.get("id").and_then(Value::as_str)?;
+        let states = self.states()?;
+        let mut last = self.shapes_around.borrow_mut();
+        if last.as_ref().is_none_or(|(step, _)| step != id) {
+            let shapes = states.shapes_around(id).ok().map(std::rc::Rc::new);
+            *last = Some((id.to_owned(), shapes));
+        }
+        last.as_ref().and_then(|(_, shapes)| shapes.clone())
+    }
+
     #[cfg(test)]
     fn testing(model: &'a Value) -> Self {
         Self::new(model).with_geometry(model)
@@ -2059,6 +2079,7 @@ impl<'a> Context<'a> {
             blend_order: Default::default(),
             blend_states: Default::default(),
             chamfer_result: Default::default(),
+            shapes_around: Default::default(),
             model,
             geometry: &Value::Null,
             design: &Value::Null,
@@ -4350,6 +4371,18 @@ fn map_into(
             .skip(before)
             .rev()
             .find_map(|emitted| emitted.get("id").and_then(Value::as_u64));
+        for emitted in history.features.iter_mut().skip(before) {
+            if emitted.get(extrude::RESULT_SAMPLES).is_some() {
+                let elsewhere = feature
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(|id| check.elsewhere(id))
+                    .unwrap_or_default();
+                extrude::keep_own_samples(emitted, feature, &ctx, &elsewhere);
+            }
+        }
+        // No later step asks for these.
+        *ctx.shapes_around.borrow_mut() = None;
         for emitted in history.features.iter().skip(before) {
             if let Some(id) = emitted.get("id").and_then(Value::as_u64) {
                 if let Some(kind) = measured {
@@ -9840,6 +9873,113 @@ mod tests {
                 .status,
             FeatureStatus::Blocked
         );
+    }
+
+    /// Says that the bodies `0` belong to another component.
+    struct Beside(&'static [&'static str]);
+
+    impl infer::Host for Beside {
+        fn fit(
+            &mut self,
+            _: &History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> infer::Fit {
+            infer::Fit::Unknown
+        }
+
+        fn elsewhere(&mut self, _: &str) -> std::collections::BTreeSet<String> {
+            self.0.iter().map(|id| (*id).to_owned()).collect()
+        }
+    }
+
+    #[test]
+    fn a_mapped_extrude_is_not_held_against_the_bodies_of_other_components() {
+        // A drafted extrude that starts 7 mm above its sketch. After it, the source stores a cube
+        // the extrude made and one 500 mm away along X, which stands there before it too.
+        let lit = |value: f64| json!({"kind":"literal","value":value});
+        let span = |length: f64| {
+            json!({"kind":"between","start":{"kind":"at_origin"},
+                "end":{"kind":"amount","value":lit(length)}})
+        };
+        let mut raised = design::extrude(1, Some(span(2.0)), json!({"kind":"new_body"}));
+        raised["value"]["origin"] = json!({"kind":"offset","value":lit(7.0)});
+        raised["value"]["draft"] =
+            json!({"end":lit(0.1),"neutral":"origin","holes":{"kind":"with_region"}});
+        let mut model = design::with_design(
+            cube(),
+            vec![
+                design::feature(
+                    1,
+                    "Block",
+                    design::extrude(1, Some(span(1.0)), json!({"kind":"new_body"})),
+                ),
+                design::feature(2, "Raised", raised),
+            ],
+            vec![design::square_sketch(1, 1, 1.0)],
+            Vec::new(),
+        );
+        let shape =
+            serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+        let copy = |space: &str, by: f64| -> Value {
+            let text = shape.to_string().replace("synthetic:cube:", space);
+            let mut copy: Value = serde_json::from_str(&text).unwrap();
+            for (arena, key) in [
+                ("points", "/position/x"),
+                ("surfaces", "/geometry/value/origin/x"),
+                ("curves", "/geometry/value/origin/x"),
+            ] {
+                for row in copy[arena].as_array_mut().unwrap() {
+                    let x = row.pointer_mut(key).unwrap();
+                    *x = json!(x.as_f64().unwrap() + by);
+                }
+            }
+            copy
+        };
+        let beside = copy("synthetic:beside:", 500.0);
+        let mut after = beside.clone();
+        for (arena, rows) in copy("synthetic:made:", 0.0).as_object().unwrap() {
+            after[arena]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.as_array().unwrap().iter().cloned());
+        }
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let state = |n: u32, records: &Value| {
+            json!({"id":format!("test:design:evaluation#{n}"),"scope":scope,"status":"current",
+                "of":{"kind":"state","value":{"kind":"after",
+                    "value":{"kind":"feature","value":design::feature_id(n)}}},
+                "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],
+                    "names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}})
+        };
+        wire["design"]["evaluations"] = json!([state(1, &beside), state(2, &after)]);
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        // The places along X of the edges the extrude is held against.
+        let held = |beside: &'static [&'static str]| -> Vec<f64> {
+            let mapping = map_with_profile_check(
+                &model,
+                &mut Report::default(),
+                crate::SolidCraftVersion::default(),
+                true,
+                &mut Beside(beside),
+                None,
+            );
+            let reasons: Vec<_> = mapping.features.iter().map(|f| f.reason.clone()).collect();
+            let history = mapping.result.unwrap();
+            let samples = history
+                .features
+                .iter()
+                .find_map(|feature| feature.get(extrude::RESULT_SAMPLES))
+                .unwrap_or_else(|| panic!("no samples: {reasons:?}"));
+            let rows = samples.as_array().unwrap().iter();
+            rows.map(|point| point["x"].as_f64().unwrap()).collect()
+        };
+        assert!(held(&[]).iter().any(|x| *x >= 500.0));
+        let own = held(&["synthetic:beside:body#0"]);
+        assert!(!own.is_empty());
+        assert!(own.iter().all(|x| *x < 500.0), "{own:?}");
     }
 
     #[test]
