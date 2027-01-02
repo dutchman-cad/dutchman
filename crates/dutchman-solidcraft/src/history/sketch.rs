@@ -229,6 +229,7 @@ pub(crate) fn map(
     crossing.extend(stray);
     let mut builder = Builder {
         spare: spare_lines(sketch, &entities, ctx),
+        turn: turn.unwrap_or(UNTURNED),
         ..Builder::on_plane([origin, x, y])
     };
     for source in &entities {
@@ -315,6 +316,25 @@ pub(crate) fn map(
     if projected_origin(&entities) || origin_point_tied(&entities, &ties) {
         builder.anchor_at_origin(&mut constraints);
     }
+    let omitted = super::dof::unkept(&builder.points, &builder.curves, &constraints);
+    let reasons: Vec<String> = omitted
+        .iter()
+        .filter_map(|(index, why)| {
+            let row = constraints.get(*index)?;
+            let reason = match why {
+                super::dof::Unkept::Held => "the rest of the sketch already holds it",
+                super::dof::Unkept::Unchecked => {
+                    "the rest of the sketch could not be checked against it"
+                }
+                super::dof::Unkept::Disagrees => "the sketch does not measure it",
+            };
+            Some(format!(
+                "{} {}: {reason}",
+                row.get("id")?.as_str()?,
+                row.get("type")?.as_str()?.replace('_', " ")
+            ))
+        })
+        .collect();
     let left_out = super::dof::keep_dimensions(&builder.points, &builder.curves, &mut constraints);
     if left_out > 0 {
         report.push(
@@ -322,8 +342,9 @@ pub(crate) fn map(
             format!("sketch \"{name}\""),
             format!(
                 "{left_out} dimension{} left out, so that the sketch is not over-constrained or \
-                 moved; its geometry is exact",
+                 moved ({}); its geometry is exact",
                 if left_out == 1 { "" } else { "s" },
+                reasons.join(", "),
             ),
         );
     }
@@ -932,10 +953,24 @@ pub(crate) struct Builder {
     pub(crate) shapes: BTreeMap<String, Shape>,
     /// The model origin and the x and y directions of the sketch's plane, where it has one.
     pub(crate) frame: Option<[V3; 3]>,
+    /// How the source sketch's axes lie in the written ones, as [`follow_plane`] gives it: by
+    /// quarter turns. The positions are turned already, and what a constraint says of an axis is
+    /// turned as it is mapped.
+    pub(super) turn: [f64; 4],
     /// The fixed lines drawn to mirror about. They hold no profile to the sketch origin.
     pub(crate) axes: Vec<usize>,
     /// Solid lines of no length that nothing uses ([`spare_lines`]), by source id.
     spare: BTreeSet<String>,
+}
+
+/// The turn of a sketch that is written along the axes it has in the source.
+const UNTURNED: [f64; 4] = [1.0, 0.0, 0.0, 1.0];
+
+/// A state of a [`Builder`] that [`Builder::undo`] goes back to.
+pub(crate) struct Mark {
+    points: usize,
+    curves: usize,
+    counters: BTreeMap<&'static str, u64>,
 }
 
 impl Default for Builder {
@@ -951,6 +986,7 @@ impl Default for Builder {
             point_displacement: 0.0,
             shapes: BTreeMap::new(),
             frame: None,
+            turn: UNTURNED,
             axes: Vec::new(),
             spare: BTreeSet::new(),
         }
@@ -964,6 +1000,18 @@ impl Builder {
             frame: Some(frame),
             ..Builder::default()
         }
+    }
+
+    /// A vector or a position of the source sketch, along the written axes.
+    pub(super) fn turned(&self, [u, v]: P2) -> P2 {
+        let [a, b, c, d] = self.turn;
+        [a * u + c * v, b * u + d * v]
+    }
+
+    /// Whether what runs along x in the source sketch is written along y.
+    pub(super) fn quarter_turned(&self) -> bool {
+        let [along, ..] = self.turn;
+        along.abs() < 0.5
     }
 
     /// The curve at `index`, as written.
@@ -1084,12 +1132,9 @@ impl Builder {
         self.curves.push(curve);
     }
 
-    /// Pins a sketch that nothing anchors to the origin its geometry touches. A source sketch
-    /// is solved in place, so a profile that meets the sketch origin is tied to it there; the
-    /// tie is a projected origin point that is not carried over, and without it a dimension
-    /// edit slides the whole profile sideways (across a revolve axis, say). Only a sketch with
-    /// no fixed point or curve, no reference line and no constraint on the origin gains the
-    /// tie, to the first point lying exactly on it.
+    /// Retains the projected origin tie in every direction not already placed by a constraint.
+    /// A dimension to a sketch axis places only the direction across it; the tie along it must
+    /// stay, so editing the dimension cannot slide a revolve profile along its axis.
     pub(crate) fn anchor_at_origin(&self, constraints: &mut Vec<Value>) {
         let fixed = self
             .points
@@ -1101,13 +1146,68 @@ impl Builder {
                     && (c.get("fixed").and_then(Value::as_bool) == Some(true)
                         || c.get("infinite").and_then(Value::as_bool) == Some(true))
             });
-        let on_origin = constraints.iter().any(|c| {
-            ["p", "q"]
+        if fixed {
+            return;
+        }
+        let mut placed_x = false;
+        let mut placed_y = false;
+        for c in constraints.iter() {
+            if c.get("driven").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let kind = c.get("type").and_then(Value::as_str);
+            let on_origin = ["p", "q"]
                 .iter()
-                .any(|key| c.get(key).and_then(Value::as_u64) == Some(0))
-                || c.get("type").and_then(Value::as_str) == Some("fix")
-        });
-        if fixed || on_origin {
+                .any(|key| c.get(key).and_then(Value::as_u64) == Some(0));
+            if on_origin {
+                match kind {
+                    Some("distance_x" | "vertical_points") => placed_x = true,
+                    Some("distance_y" | "horizontal_points") => placed_y = true,
+                    _ => return,
+                }
+            }
+            if kind == Some("fix") {
+                return;
+            }
+            let keys: &[&str] = match kind {
+                Some("point_line_distance") => &["l"],
+                Some("point_on_curve") => &["c"],
+                Some("collinear" | "tangent") => &["a", "b"],
+                _ => continue,
+            };
+            for key in keys {
+                let Some(curve) = c
+                    .get(*key)
+                    .and_then(Value::as_u64)
+                    .and_then(|index| usize::try_from(index).ok())
+                    .filter(|index| self.axes.contains(index))
+                    .and_then(|index| self.curve_json(index))
+                    .filter(|curve| curve.get("infinite").and_then(Value::as_bool) == Some(true))
+                else {
+                    continue;
+                };
+                let at = |key| {
+                    curve
+                        .get(key)
+                        .and_then(Value::as_u64)
+                        .and_then(|index| usize::try_from(index).ok())
+                        .and_then(|index| self.positions.get(index))
+                        .copied()
+                };
+                let (Some([ax, ay]), Some([bx, by])) = (at("a"), at("b")) else {
+                    continue;
+                };
+                if (ax - bx).abs() <= COINCIDENT && (ay - by).abs() > COINCIDENT {
+                    placed_x = true;
+                } else if (ay - by).abs() <= COINCIDENT && (ax - bx).abs() > COINCIDENT {
+                    placed_y = true;
+                } else {
+                    // Only coordinate axes have an unambiguous remaining coordinate tie.
+                    return;
+                }
+            }
+        }
+        if placed_x && placed_y {
             return;
         }
         let Some(point) = self
@@ -1120,9 +1220,14 @@ impl Builder {
         else {
             return;
         };
+        let kind = match (placed_x, placed_y) {
+            (true, false) => "horizontal_points",
+            (false, true) => "vertical_points",
+            _ => "coincident",
+        };
         constraints.push(json!({
             "id": format!("k{}", constraints.len() + 1),
-            "type": "coincident",
+            "type": kind,
             "p": point,
             "q": 0,
         }));
@@ -1145,6 +1250,46 @@ impl Builder {
     /// The index a newly appended helper curve will have.
     pub(crate) fn curve_count(&self) -> usize {
         self.curves.len()
+    }
+
+    /// Where the sketch stands before the helpers of one constraint are drawn.
+    pub(crate) fn mark(&self) -> Mark {
+        Mark {
+            points: self.points.len(),
+            curves: self.curves.len(),
+            counters: self.counters.clone(),
+        }
+    }
+
+    /// Whether the constraint `row` places a point or curve drawn since `mark`, other than a
+    /// sketch axis, which is fixed on its own.
+    pub(crate) fn places_helper(&self, mark: &Mark, row: &Value) -> bool {
+        let index = |key: &str| usize::try_from(row.get(key)?.as_u64()?).ok();
+        ["p", "q"]
+            .iter()
+            .filter_map(|key| index(key))
+            .any(|point| point >= mark.points)
+            || ["a", "b", "c", "l"]
+                .iter()
+                .filter_map(|key| index(key))
+                .any(|curve| curve >= mark.curves && !self.axes.contains(&curve))
+    }
+
+    /// Takes back the points and curves drawn since `mark` for a constraint that is left out, and
+    /// their ids, so that later ones get the ids they would have had.
+    pub(crate) fn undo(&mut self, mark: Mark) {
+        if self.points.len() == mark.points && self.curves.len() == mark.curves {
+            return;
+        }
+        self.points.truncate(mark.points);
+        self.positions.truncate(mark.points);
+        self.curves.truncate(mark.curves);
+        self.axes.retain(|index| *index < mark.curves);
+        self.shapes.retain(|_, shape| match shape {
+            Shape::Curve(curve) => curve.index < mark.curves,
+            _ => true,
+        });
+        self.counters = mark.counters;
     }
 
     /// Leaves out the construction `kind` entity `id` whose ends are both `point`, and says so.
@@ -2330,6 +2475,48 @@ mod tests {
     }
 
     #[test]
+    fn a_sketch_written_a_quarter_turn_around_turns_its_relations_too() {
+        // An upright line in the YZ plane sets the height. The second sketch lies there, and its x
+        // axis runs along the model's y.
+        let mut upright = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        upright["id"] = json!("s1");
+        let mut top = frame([0.0, 0.0, 10.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+        top["id"] = json!("s2");
+        let line = |id: &str, sketch: &str, a: P2, b: P2| {
+            json!({"id": id, "sketch": sketch, "geometry": {"kind": "line",
+                "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}})
+        };
+        let model = json!({
+        "sketches": [upright, top],
+        "sketch_entities": [
+            line("a", "s1", [0.0, 0.0], [0.0, 10.0]),
+            line("b", "s2", [2.0, 3.0], [9.0, 3.0]),
+        ],
+        "parameters": [{"id": "h", "value": {"kind": "length", "value": 10.0}}],
+        "sketch_constraints": [
+            {"id": "k1", "sketch": "s1", "definition": {"kind": "vertical_distance",
+                "first": {"kind": "origin"}, "second": {"kind": "end", "value": "a"},
+                "parameter": "h"}},
+            {"id": "k2", "sketch": "s2", "definition": {"kind": "horizontal", "entity": "b"}},
+        ]});
+        let mut ctx = Context::testing(&model);
+        ctx.params.insert("h".to_owned(), "Height".to_owned());
+        let mut report = Report::default();
+        let mut mapped = |id: &str| {
+            let definition = json!({"sketch": {"kind": "planar", "sketch": id}});
+            map(&json!({}), &definition, &mut ctx, &mut report).unwrap()
+        };
+        mapped("s1");
+        let turned = mapped("s2");
+        assert_eq!(turned["plane"]["type"], "offset", "{turned}");
+        // The line is level in the source, and runs along the written y axis.
+        let points = turned["sketch"]["points"].as_array().unwrap();
+        assert_eq!(points[1]["pos"], json!([-3.0, 2.0]));
+        assert_eq!(points[2]["pos"], json!([-3.0, 9.0]));
+        assert_eq!(turned["sketch"]["constraints"][0]["type"], "vertical");
+    }
+
+    #[test]
     fn only_a_fusion_sketch_leaves_a_datum_anchor_for_the_projected_origin() {
         let model = json!({});
         let mut ctx = Context::new(&model);
@@ -2585,6 +2772,27 @@ mod tests {
             vec![json!({"id": "k1", "type": "distance", "p": 0, "q": 2, "value": 5.0})];
         builder.anchor_at_origin(&mut anchored);
         assert_eq!(anchored.len(), 1);
+        // A height above the x axis keeps the tie along x only. A parallel relation places
+        // neither coordinate, so both coordinates stay tied to the origin.
+        let axis = builder.curve_count();
+        let (a, b) = (builder.own_point([1.0, 0.0]), builder.own_point([2.0, 0.0]));
+        builder.curve(
+            None,
+            "l",
+            true,
+            json!({"type": "line", "a": a, "b": b}),
+            &[("infinite", json!(true)), ("fixed", json!(true))],
+        );
+        builder.axes.push(axis);
+        let held = json!({"id": "k1", "type": "point_line_distance", "p": 3, "l": axis,
+            "value": 30.0});
+        let level = json!({"id": "k1", "type": "parallel", "a": 0, "b": axis});
+        for (constraint, tie) in [(held, "vertical_points"), (level, "coincident")] {
+            let mut constraints = vec![constraint];
+            builder.anchor_at_origin(&mut constraints);
+            assert_eq!(constraints.len(), 2, "{constraints:?}");
+            assert_eq!(constraints[1]["type"], tie);
+        }
         // A sketch that does not touch the origin gains nothing.
         let mut away = Builder::default();
         away.entity(&line([1.0, 1.0], [5.0, 1.0]), &mut report)

@@ -3,17 +3,57 @@
 //! Geometry is already exact (sketches are written at their solved positions), so constraints
 //! carry design intent only: a constraint that does not map is dropped and reported, never a
 //! reason to flatten. A dimension's value is measured from the solved geometry, so the solver
-//! starts satisfied, and it is linked to its SolidCraft parameter where the source names one.
+//! starts satisfied, and it is linked to its SolidCraft parameter where the source names one. A
+//! dimension whose source number is not the measured one is dropped, with both numbers. One whose
+//! parameter only differs by its sign or by rounding keeps the measured value without the link, and
+//! so does a plain number that only differs by rounding.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
-use super::sketch::{distance, number, Builder, Curve, Shape, P2};
+use super::dof::Unkept;
+use super::sketch::{distance, number, Builder, Curve, Shape, COINCIDENT, GAP, P2};
 use super::Context;
 use crate::VersionGate;
+
+mod exact;
+
+/// Marks which source constraint a row came from while the sketch is mapped.
+const FROM: &str = "_from";
+
+/// A source constraint that has SolidCraft rows.
+struct Source {
+    /// Its position and name, as [`constraint_label`] gives them.
+    label: String,
+    /// Its kind, in words.
+    kind: String,
+    /// What it is counted under when it is kept, and whether that is as another kind.
+    counted: (String, bool),
+    /// The number the source states for it.
+    stated: Option<f64>,
+}
+
+/// How a dimension's parameter, or its plain number, compares with the size the solved sketch
+/// measures.
+#[derive(Debug, PartialEq)]
+enum Fit {
+    /// The same number, or one that cannot be compared. The parameter drives the dimension.
+    Same,
+    /// The same size, but the parameter would not drive exactly that: it has the other sign, or it
+    /// is off by no more than [`LOOSE`]. The dimension keeps the measured size without it.
+    Unlinked(String),
+    /// Another number.
+    Other(String),
+}
+
+/// How far (mm) a stated number may be from the measured size and still mean that size. Curve ends
+/// no farther apart than [`GAP`] are written as one point, which moves each end of a dimension by
+/// up to that much. The parameter is never linked across such a difference.
+const LOOSE: f64 = 2.0 * GAP;
 
 /// The constraints of sketch `sketch_id`, mapped onto `builder`'s points and curves. What does
 /// not map is reported under `label`.
@@ -28,7 +68,11 @@ pub(crate) fn map(
     let mut dropped: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut total = 0usize;
     let mut position = 0usize;
-    let mut mapper = Mapper { ctx, builder };
+    let mut dimensions = BTreeSet::new();
+    let mut sources: Vec<Source> = Vec::new();
+    // The dimensions kept at a size other than the stated number, by source, and why.
+    let mut unlinked: Vec<(usize, String)> = Vec::new();
+    let mut mapper = Mapper::new(ctx, builder);
     for row in ctx
         .arena("sketch_constraints")
         .iter()
@@ -39,6 +83,10 @@ pub(crate) fn map(
             continue;
         }
         total += 1;
+        let definition = row.get("definition").unwrap_or(&Value::Null);
+        if is_dimension(definition) {
+            dimensions.insert(constraint_label(position, row, ctx));
+        }
         if row.get("virtual_space").and_then(Value::as_bool) == Some(true) {
             dropped
                 .entry(
@@ -49,22 +97,72 @@ pub(crate) fn map(
                 .push(constraint_label(position, row, ctx));
             continue;
         }
-        let definition = row.get("definition").unwrap_or(&Value::Null);
-        match mapper.map(definition) {
-            Ok(mapped) => {
-                let driven = row.get("driving").and_then(Value::as_bool) == Some(false);
-                for mut constraint in mapped {
-                    if let Some(note) = mapper.parameter_mismatch(&constraint, definition) {
-                        report.push(Severity::Info, label, note);
+        let driven = row.get("driving").and_then(Value::as_bool) == Some(false);
+        let mark = mapper.builder.mark();
+        let mut loose = None;
+        let mapped = mapper.map(definition).and_then(|rows| {
+            let curves: Vec<Value> = (0..mapper.builder.curve_count())
+                .filter_map(|index| mapper.builder.curve_json(index).cloned())
+                .collect();
+            let points: Vec<Value> = mapper
+                .builder
+                .positions
+                .iter()
+                .enumerate()
+                .map(|(index, at)| json!({"pos": at, "fixed": index == 0}))
+                .collect();
+            if !super::dof::unshown(&points, &curves, &rows).is_empty() {
+                return Err(format!(
+                    "{}: the solved sketch does not show it",
+                    spoken(definition)
+                ));
+            }
+            for row in &rows {
+                match mapper.parameter_fit(row, definition) {
+                    Fit::Same => {}
+                    // A dimension whose parameter holds another number would reshape the sketch.
+                    Fit::Other(why) if !driven => {
+                        return Err(format!("{}: {why}", spoken(definition)));
                     }
-                    let agrees = definition
+                    // A reference dimension reshapes nothing, whatever its parameter holds.
+                    Fit::Other(why) | Fit::Unlinked(why) => loose = Some(why),
+                }
+            }
+            Ok(rows)
+        });
+        match mapped {
+            Ok(mapped) => {
+                if definition.get("kind").and_then(Value::as_str) != Some("disabled") {
+                    sources.push(Source {
+                        label: constraint_label(position, row, ctx),
+                        kind: spoken(definition),
+                        counted: exact::counted(definition, &mapped),
+                        stated: number(definition.get("stated")),
+                    });
+                    if let Some(why) = loose {
+                        let what = "it keeps the size the sketch has, without its parameter";
+                        unlinked.push((sources.len() - 1, format!("{why}; {what}")));
+                    }
+                }
+                for mut constraint in mapped {
+                    let fit = definition
                         .get("stated")
-                        .and_then(|stated| agrees_with(&constraint, stated.as_f64()));
+                        .and_then(|stated| stated_fit(&constraint, stated.as_f64()));
+                    if let Some(Fit::Unlinked(why)) = &fit {
+                        let what = "it keeps the size the sketch has";
+                        unlinked.push((sources.len() - 1, format!("{why}; {what}")));
+                    }
+                    let placing = constraint.get("value").is_none()
+                        && mapper.builder.places_helper(&mark, &constraint);
                     if let Some(fields) = constraint.as_object_mut() {
-                        if let Some(agrees) = agrees {
+                        fields.insert(FROM.to_owned(), json!(sources.len() - 1));
+                        if let Some(fit) = fit {
+                            let agrees = !matches!(fit, Fit::Other(_));
                             fields.insert(super::dof::STATED.to_owned(), json!(agrees));
                         }
-                        if driven {
+                        // What only holds a helper in place drives nothing of the source, and a
+                        // reference dimension reads its size off the helper.
+                        if driven && !placing {
                             fields.insert("driven".to_owned(), json!(true));
                         }
                     }
@@ -72,6 +170,8 @@ pub(crate) fn map(
                 }
             }
             Err(kind) => {
+                // A constraint that is left out leaves none of its helpers behind.
+                mapper.builder.undo(mark);
                 fn names_chain(value: &Value, shapes: &BTreeMap<String, Shape>) -> bool {
                     match value {
                         Value::String(id) => {
@@ -91,11 +191,52 @@ pub(crate) fn map(
             }
         }
     }
+    mapper.forget_axes();
     let mut out = unheld_mirrors(out);
+    let gone = leave_out_dimensions(&mut out, &sources, builder);
     for (index, constraint) in out.iter_mut().enumerate() {
         if let Some(fields) = constraint.as_object_mut() {
+            fields.remove(FROM);
             fields.insert("id".to_owned(), json!(format!("k{}", index + 1)));
         }
+    }
+    for (from, why) in unlinked {
+        if let Some(source) = sources.get(from).filter(|_| !gone.sources.contains(&from)) {
+            report.push(
+                Severity::Info,
+                label,
+                format!("{} {}: {why}", source.label, source.kind),
+            );
+        }
+    }
+    let (kept, replaced) = tally(&sources, &gone.sources);
+    if let Some(reasons) = &gone.reasons {
+        let count = gone.rows;
+        report.push(
+            Severity::Degraded,
+            label,
+            format!(
+                "{count} dimension{} left out, so that the sketch is not over-constrained or \
+                 moved ({reasons}){}; its geometry is exact",
+                if count == 1 { "" } else { "s" },
+                if dropped.is_empty() {
+                    format!("{kept}{replaced}")
+                } else {
+                    String::new()
+                },
+            ),
+        );
+    } else if dropped.is_empty() && !replaced.is_empty() {
+        // A sketch whose constraints all have a counterpart needs no line.
+        report.push(
+            Severity::Info,
+            label,
+            format!(
+                "some constraints are written another way with the same effect: {}; its geometry \
+                 is exact",
+                format!("{kept}{replaced}").trim_start_matches(", ")
+            ),
+        );
     }
     if !dropped.is_empty() {
         let count: usize = dropped.values().map(Vec::len).sum();
@@ -103,7 +244,11 @@ pub(crate) fn map(
             .iter()
             .map(|(kind, names)| {
                 let n = names.len();
-                let listed = listed_labels(names);
+                let listed = if names.iter().any(|name| dimensions.contains(name)) {
+                    names.join(", ")
+                } else {
+                    listed_labels(names)
+                };
                 if n == 1 {
                     format!("{kind} [{listed}]")
                 } else {
@@ -115,7 +260,8 @@ pub(crate) fn map(
             Severity::Degraded,
             label,
             format!(
-                "{count} of {total} constraints not carried ({}); its geometry is exact",
+                "{count} of {total} constraints not carried ({}){kept}{replaced}; its geometry is \
+                 exact",
                 kinds.join(", ")
             ),
         );
@@ -123,20 +269,259 @@ pub(crate) fn map(
     out
 }
 
-/// For a constraint mapped from a dimension: whether the number the source states for it, if
-/// any, is the one the sketch measures. `None` for a constraint that holds no number, such as
-/// the parallel written beside a line spacing.
-fn agrees_with(constraint: &Value, stated: Option<f64>) -> Option<bool> {
-    let measured = number(constraint.get("value"))?;
-    let angle = matches!(
-        constraint.get("type").and_then(Value::as_str),
-        Some("angle" | "line_angle")
+/// Whether the source row states a dimension, including one whose operands cannot map.
+fn is_dimension(definition: &Value) -> bool {
+    ["parameter", "distance_parameter", "stated"]
+        .iter()
+        .any(|key| definition.get(*key).is_some_and(|v| !v.is_null()))
+        || matches!(
+            definition.get("kind").and_then(Value::as_str),
+            Some(
+                "distance"
+                    | "distance_loci"
+                    | "distance_loci_value"
+                    | "distance_along"
+                    | "axis_distance"
+                    | "horizontal_distance"
+                    | "vertical_distance"
+                    | "radius"
+                    | "diameter"
+                    | "major_radius"
+                    | "minor_radius"
+                    | "angle"
+                    | "angle_to_axis"
+                    | "arc_angle"
+                    | "polar_distance"
+                    | "midpoint_coordinate"
+                    | "repeated_distance"
+                    | "repeated_length"
+                    | "repeated_radius"
+                    | "repeated_diameter"
+                    | "total_length"
+                    | "fixed_length"
+                    | "fixed_angle"
+                    | "parallel_line_set_distance"
+            )
+        )
+}
+
+/// The dimensions left out of a mapped sketch.
+#[derive(Default)]
+struct Gone {
+    /// How many rows.
+    rows: usize,
+    /// The source constraints they came from.
+    sources: BTreeSet<usize>,
+    /// Which ones and why, in words. `None` when there are none.
+    reasons: Option<String>,
+}
+
+/// Takes the dimensions out of `rows` that would over-constrain the sketch or move it. The
+/// relations and the other dimensions stay.
+fn leave_out_dimensions(rows: &mut Vec<Value>, sources: &[Source], builder: &Builder) -> Gone {
+    let points: Vec<Value> = builder
+        .positions
+        .iter()
+        .enumerate()
+        .map(|(index, at)| json!({"pos": at, "fixed": index == 0}))
+        .collect();
+    let curves: Vec<Value> = (0..builder.curve_count())
+        .filter_map(|index| builder.curve_json(index).cloned())
+        .collect();
+    let mut found: BTreeMap<usize, Unkept> = super::dof::held_dimensions(&points, &curves, rows)
+        .into_iter()
+        .map(|at| (at, Unkept::Held))
+        .collect();
+    found.extend(super::dof::unkept(&points, &curves, rows));
+    let mut gone = Gone::default();
+    if found.is_empty() {
+        return gone;
+    }
+    let mut reasons: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut kept = Vec::new();
+    for (at, row) in std::mem::take(rows).into_iter().enumerate() {
+        let Some(why) = found.get(&at) else {
+            kept.push(row);
+            continue;
+        };
+        gone.rows += 1;
+        let from = row
+            .get(FROM)
+            .and_then(Value::as_u64)
+            .and_then(|from| usize::try_from(from).ok());
+        let Some((from, source)) = from.and_then(|from| Some((from, sources.get(from)?))) else {
+            continue;
+        };
+        gone.sources.insert(from);
+        let mut name = format!("{} {}", source.label, source.kind);
+        let reason = match why {
+            Unkept::Held => "the rest of the sketch already holds it",
+            Unkept::Unchecked => "the rest of the sketch could not be checked against it",
+            Unkept::Disagrees => {
+                if let (Some(stated), Some(measured)) = (source.stated, number(row.get("value"))) {
+                    let angle = matches!(
+                        row.get("type").and_then(Value::as_str),
+                        Some("angle" | "line_angle" | "arc_sweep")
+                    );
+                    let (stated, measured, unit) = if angle {
+                        (stated.to_degrees(), measured.to_degrees(), "°")
+                    } else {
+                        (stated, measured, " mm")
+                    };
+                    name = format!(
+                        "{name}, {}{unit} but {}{unit} in the sketch",
+                        shown(stated),
+                        shown(measured)
+                    );
+                }
+                "the sketch does not measure it"
+            }
+        };
+        let names = reasons.entry(reason).or_default();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    *rows = kept;
+    gone.reasons = Some(
+        reasons
+            .iter()
+            .map(|(reason, names)| format!("{reason} [{}]", names.join(", ")))
+            .collect::<Vec<_>>()
+            .join(", "),
     );
-    Some(stated.is_none_or(|stated| {
-        // A distance along an axis is written as its magnitude.
-        let stated = if angle { stated } else { stated.abs() };
-        (stated - measured).abs() <= 1e-6 * measured.abs().max(1.0)
-    }))
+    gone
+}
+
+/// The parts of a report line that count what the sketch keeps, by kind: written as they are,
+/// and written as constraints of another kind. A part with nothing to count is empty.
+fn tally(sources: &[Source], gone: &BTreeSet<usize>) -> (String, String) {
+    let mut kinds: [BTreeMap<&str, usize>; 2] = Default::default();
+    let [kept, replaced] = &mut kinds;
+    for (index, source) in sources.iter().enumerate() {
+        if !gone.contains(&index) {
+            let (name, other) = &source.counted;
+            let kinds = if *other { &mut *replaced } else { &mut *kept };
+            *kinds.entry(name.as_str()).or_insert(0) += 1;
+        }
+    }
+    let part = |kinds: &BTreeMap<&str, usize>, what: &str| {
+        if kinds.is_empty() {
+            return String::new();
+        }
+        let names: Vec<String> = kinds
+            .iter()
+            .map(|(name, count)| match count {
+                1 => (*name).to_owned(),
+                _ => format!("{name} ×{count}"),
+            })
+            .collect();
+        let count: usize = kinds.values().sum();
+        format!(", {count} {what} ({})", names.join(", "))
+    };
+    (part(kept, "kept"), part(replaced, "replaced"))
+}
+
+/// A number as a report shows it: no more than six decimals.
+fn shown(value: f64) -> String {
+    let rounded = (value * 1e6).round() / 1e6;
+    // Not a negative zero.
+    format!("{}", if rounded == 0.0 { 0.0 } else { rounded })
+}
+
+/// The kind of a constraint definition in words.
+fn spoken(definition: &Value) -> String {
+    let named = |value: Option<&Value>, otherwise: &str| {
+        value
+            .and_then(Value::as_str)
+            .unwrap_or(otherwise)
+            .to_owned()
+    };
+    match named(definition.get("kind"), "unknown").as_str() {
+        "native" => format!(
+            "native {}",
+            named(definition.get("native_kind"), "constraint")
+        ),
+        "internal_alignment" => format!(
+            "internal alignment {}",
+            named(definition.pointer("/alignment/kind"), "helper")
+        ),
+        other => other.replace('_', " "),
+    }
+}
+
+/// The number a source parameter holds, with what it measures.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Amount {
+    /// Millimeters.
+    Length(f64),
+    /// Radians.
+    Angle(f64),
+    /// A number without a unit.
+    Plain(f64),
+}
+
+/// What a source parameter holds: its evaluated value, or else its expression when that is one
+/// number with a unit, converted to millimeters or radians. A longer expression without an
+/// evaluated value is not computed here.
+fn amount(parameter: &Value) -> Option<Amount> {
+    if let Some(value) = parameter.get("value").filter(|value| !value.is_null()) {
+        let held = number(value.get("value"))?;
+        return match value.get("kind")?.as_str()? {
+            "length" => Some(Amount::Length(held)),
+            "angle" => Some(Amount::Angle(held)),
+            "real" | "integer" => Some(Amount::Plain(held)),
+            _ => None,
+        };
+    }
+    let text = parameter.get("expression")?.as_str()?.trim();
+    let digits = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let held = digits
+        .trim_end()
+        .parse::<f64>()
+        .ok()
+        .filter(|held| held.is_finite())?;
+    Some(match text.get(digits.len()..)? {
+        "mm" => Amount::Length(held),
+        "cm" => Amount::Length(held * 10.0),
+        "m" => Amount::Length(held * 1000.0),
+        "in" => Amount::Length(held * 25.4),
+        "ft" => Amount::Length(held * 304.8),
+        "deg" => Amount::Angle(held.to_radians()),
+        "rad" => Amount::Angle(held),
+        _ => return None,
+    })
+}
+
+/// For a constraint mapped from a dimension: how the number the source states for it, if any,
+/// compares with the one the sketch measures. `None` for a constraint that holds no number, such
+/// as the parallel written beside a line spacing.
+fn stated_fit(constraint: &Value, stated: Option<f64>) -> Option<Fit> {
+    let measured = number(constraint.get("value"))?;
+    let Some(stated) = stated else {
+        return Some(Fit::Same);
+    };
+    let kind = constraint.get("type").and_then(Value::as_str);
+    // A distance and the sweep of an arc are written as their magnitude.
+    let (size, unit) = match kind {
+        Some("angle" | "line_angle") => (stated, "°"),
+        Some("arc_sweep") => (stated.abs(), "°"),
+        _ => (stated.abs(), " mm"),
+    };
+    let off = (size - measured).abs();
+    if off <= 1e-6 * measured.abs().max(1.0) {
+        return Some(Fit::Same);
+    }
+    if unit == "°" {
+        let why = disagreement(stated.to_degrees(), measured.to_degrees(), unit);
+        return Some(Fit::Other(why));
+    }
+    let why = disagreement(stated, measured, unit);
+    Some(if off <= LOOSE {
+        Fit::Unlinked(why)
+    } else {
+        Fit::Other(why)
+    })
 }
 
 /// How many dropped constraints a reason names before it says how many more there are.
@@ -185,6 +570,9 @@ fn listed_labels(names: &[String]) -> String {
 struct Mapper<'a, 'model> {
     ctx: &'a Context<'model>,
     builder: &'a mut Builder,
+    /// Why the constraint being mapped is dropped, where there is more to say than its kind's
+    /// usual reason.
+    why: RefCell<Option<String>>,
 }
 
 /// What holds one entity as the mirror image of another.
@@ -195,7 +583,29 @@ struct Mirrored {
     circles: Option<(usize, usize)>,
 }
 
+impl<'a, 'model> Mapper<'a, 'model> {
+    fn new(ctx: &'a Context<'model>, builder: &'a mut Builder) -> Self {
+        Mapper {
+            ctx,
+            builder,
+            why: RefCell::new(None),
+        }
+    }
+}
+
 impl Mapper<'_, '_> {
+    /// Drops the constraint being mapped for this reason.
+    fn refuse<T>(&self, why: impl Into<String>) -> Option<T> {
+        *self.why.borrow_mut() = Some(why.into());
+        None
+    }
+
+    /// Drops the dimension being mapped because the source states another number for it than
+    /// the solved sketch measures.
+    fn disagrees<T>(&self, stated: f64, measured: f64, unit: &str) -> Option<T> {
+        self.refuse(disagreement(stated, measured, unit))
+    }
+
     /// The SolidCraft constraints for one CADIR constraint definition (none when it is already
     /// true by construction), or the kind that did not map.
     fn map(&mut self, definition: &Value) -> Result<Vec<Value>, String> {
@@ -204,24 +614,8 @@ impl Mapper<'_, '_> {
             .and_then(Value::as_str)
             .unwrap_or("unknown");
         let field = |key: &str| definition.get(key).unwrap_or(&Value::Null);
-        let unmapped = || match kind {
-            "native" => format!(
-                "native {}",
-                definition
-                    .get("native_kind")
-                    .and_then(Value::as_str)
-                    .unwrap_or("constraint")
-            ),
-            "internal_alignment" => format!(
-                "internal alignment {}",
-                definition
-                    .get("alignment")
-                    .and_then(|value| value.get("kind"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("helper")
-            ),
-            other => other.replace('_', " "),
-        };
+        *self.why.get_mut() = None;
+        self.draw_axes(kind, definition);
         let mapped = match kind {
             "disabled" => Some(Vec::new()),
             "projected_copy" => {
@@ -296,20 +690,26 @@ impl Mapper<'_, '_> {
             "midpoint" => self
                 .point(field("point"))
                 .zip(self.curve(field("entity"), &["line"]))
-                .map(|(p, l)| vec![json!({"type": "midpoint", "p": p, "l": l.index})]),
+                .map(|(p, l)| vec![json!({"type": "midpoint", "p": p, "l": l.index})])
+                .or_else(|| self.arc_midpoint(definition)),
             "concentric" => self.concentric(definition),
             "collinear" => self.pair("collinear", definition, &["line"]),
             "parallel" => self.pair("parallel", definition, &["line"]),
-            "perpendicular" => self.pair("perpendicular", definition, &["line"]),
+            "perpendicular" => self
+                .pair("perpendicular", definition, &["line"])
+                .or_else(|| self.square_to_circle(definition)),
             "tangent" => self.pair(
                 "tangent",
                 definition,
                 &["line", "circle", "arc", "spline", "conic"],
             ),
             "equal" => self.equal(definition),
-            "horizontal" | "vertical" => self
-                .curve(field("entity"), &["line"])
-                .map(|l| vec![json!({"type": kind, "l": l.index})]),
+            "horizontal" | "vertical" => {
+                let level = (kind == "horizontal") != self.builder.quarter_turned();
+                let written = if level { "horizontal" } else { "vertical" };
+                self.curve(field("entity"), &["line"])
+                    .map(|l| vec![json!({"type": written, "l": l.index})])
+            }
             "fixed" => match self.shape(field("entity")).cloned() {
                 Some(Shape::Point(p)) => Some(vec![json!({"type": "fix", "p": p})]),
                 Some(Shape::Curve(c)) => {
@@ -330,14 +730,30 @@ impl Mapper<'_, '_> {
                 self.loci_distance(kind, definition)
             }
             "distance" => self.entity_distance(definition),
-            "radius" | "diameter" => self.radius(kind, definition),
+            "radius" | "diameter" | "minor_radius" => self.radius(kind, definition),
+            "major_radius" => self.major_radius(definition),
             "angle" => self.angle(definition),
+            "angle_at_points" => self.angle_at_points(definition),
+            "axis_distance" => self.loci_distance("distance_loci", definition),
+            "equal_members" => self.equal_members(definition),
+            "fixed_length" | "fixed_angle" => self.fixed_lines(kind, definition),
+            "distance_along" => self.distance_along(definition),
+            "slot" => self.slot(field("slot")),
             "angle_to_axis" => self.angle_to_axis(definition),
             "native" => self.native(definition),
             _ => None,
         };
+        let mapped = mapped.and_then(|rows| self.shown_on_axes(rows));
+        let why = self.why.get_mut().take();
         mapped.ok_or_else(|| {
+            if let Some(why) = why {
+                return format!("{}: {why}", spoken(definition));
+            }
             let reason = match kind {
+                "slot" => "requires a slot of two parallel lines or two arcs about one center, closed by an arc at each end",
+                "total_length" => "SolidCraft has no dimension for the total length of several curves",
+                "distance_along" => "requires two resolved points, at least one of them off the line it is measured along",
+                "major_radius" | "minor_radius" => "requires a whole ellipse",
                 "angle_difference" | "scalar_equality" => "solver scalar identities have no sketch entity binding",
                 "snells_law" => "SolidCraft has no refraction constraint",
                 "weight" => "SolidCraft has no driving rational spline weight dimension",
@@ -357,6 +773,10 @@ impl Mapper<'_, '_> {
                     "SolidCraft holds no link from this sketch to that geometry",
                 "symmetric" => "its pair does not mirror in the solved sketch about a sketch line, or about a default plane seen edge-on",
                 "distance_loci" => "its operands or value cannot be expressed; a distance to a circle or arc must match the solved gap and needs SolidCraft 0.69.0 or newer",
+                "native" if definition.get("native_kind").and_then(Value::as_str) == Some("pierce") =>
+                    "SolidCraft has no constraint that holds a point where a curve crosses the sketch plane",
+                "native" if definition.get("native_kind").and_then(Value::as_str) == Some("weight") =>
+                    "SolidCraft has no driving rational spline weight dimension",
                 "native" if matches!(definition.get("native_kind").and_then(Value::as_str),
                     Some("angle_difference" | "scalar_equality")) =>
                     "solver scalar identities have no sketch entity binding",
@@ -365,7 +785,7 @@ impl Mapper<'_, '_> {
                 "coincident" => "requires resolved points or a point and curve; curve-only entity loci do not identify which points must coincide",
                 _ => "its operands or dimension value cannot be expressed by this SolidCraft constraint",
             };
-            format!("{}: {reason}", unmapped())
+            format!("{}: {reason}", spoken(definition))
         })
     }
 
@@ -602,10 +1022,10 @@ impl Mapper<'_, '_> {
             }
             let dir = direction.get("direction")?.as_array()?;
             let spacing = number(direction.get("spacing"))?;
-            Some([
+            Some(self.builder.turned([
                 number(dir.first())? * spacing,
                 number(dir.get(1))? * spacing,
-            ])
+            ]))
         };
         let first = displacement(directions.first()?)?;
         let second = displacement(directions.get(1)?)?;
@@ -727,11 +1147,11 @@ impl Mapper<'_, '_> {
         let name = axis.get("value")?;
         match axis.get("kind")?.as_str()? {
             "sketch_axis" => {
-                let [u, v] = match name.as_str()? {
+                let [u, v] = self.builder.turned(match name.as_str()? {
                     "x_axis" => [1.0, 0.0],
                     "y_axis" => [0.0, 1.0],
                     _ => return None,
-                };
+                });
                 Some(([[u, v], [2.0 * u, 2.0 * v]], None))
             }
             // A default plane shows as a line where its normal lies in the sketch plane.
@@ -755,12 +1175,19 @@ impl Mapper<'_, '_> {
         }
     }
 
-    /// What holds `first` as the mirror image of `second` in the line through `ends`, where the
-    /// solved sketch shows it.
-    fn mirrored_points(&self, first: &Value, second: &Value, ends: [P2; 2]) -> Option<Mirrored> {
+    /// What holds `first` as the mirror image of `second`, where the solved sketch shows it.
+    /// `image` gives a point's mirror image, and `turns` says whether the mirror turns a
+    /// counterclockwise arc into a clockwise one: a line does, a point does not.
+    fn mirrored_points(
+        &self,
+        first: &Value,
+        second: &Value,
+        image: &dyn Fn(P2) -> Option<P2>,
+        turns: bool,
+    ) -> Option<Mirrored> {
         let mirrors = |p: usize, q: usize| {
             let (at, to) = (self.position(p)?, self.position(q)?);
-            Some(distance(reflect(at, ends)?, to) <= super::sketch::COINCIDENT)
+            Some(distance(image(at)?, to) <= super::sketch::COINCIDENT)
         };
         let all =
             |pairs: &[(usize, usize)]| pairs.iter().all(|&(p, q)| mirrors(p, q) == Some(true));
@@ -794,14 +1221,16 @@ impl Mapper<'_, '_> {
                         vec![(a.center?, b.center?)]
                     }
                     ("arc", "arc") => {
-                        // Both run counterclockwise as written, so a mirror swaps their ends.
+                        // Both run counterclockwise as written, so a mirror line swaps their
+                        // ends.
                         let end = |c: &Curve, key: &str| {
                             usize::try_from(self.builder_curve(c.index)?.get(key)?.as_u64()?).ok()
                         };
+                        let (from, to) = if turns { ("b", "a") } else { ("a", "b") };
                         vec![
                             (a.center?, b.center?),
-                            (end(a, "a")?, end(b, "b")?),
-                            (end(a, "b")?, end(b, "a")?),
+                            (end(a, "a")?, end(b, from)?),
+                            (end(a, "b")?, end(b, to)?),
                         ]
                     }
                     _ => return None,
@@ -817,8 +1246,12 @@ impl Mapper<'_, '_> {
     fn symmetric(&mut self, definition: &Value) -> Option<Vec<Value>> {
         let (ends, line) = self.mirror_line(definition.get("axis")?)?;
         let line = line.map(|line| (line.index, line.start, line.end));
-        let mirrored =
-            self.mirrored_points(definition.get("first")?, definition.get("second")?, ends)?;
+        let mirrored = self.mirrored_points(
+            definition.get("first")?,
+            definition.get("second")?,
+            &|p| reflect(p, ends),
+            true,
+        )?;
         let (l, start, end) = match line {
             Some(line) => line,
             None => (self.axis(ends)?, None, None),
@@ -875,10 +1308,15 @@ impl Mapper<'_, '_> {
         Some((c.index, center, radius))
     }
 
-    /// Whether the dimension's parameter states what the solved sketch measures.
+    /// Whether the dimension's number is the size the solved sketch measures, up to rounding,
+    /// which keeps the parameter off it. Its sign only says on which side that is.
     fn states(&self, definition: &Value, measured: f64) -> Option<()> {
-        ((self.distance_value(definition)? - measured).abs() <= super::sketch::COINCIDENT)
-            .then_some(())
+        let stated = self.distance_value(definition)?;
+        if (stated.abs() - measured).abs() <= LOOSE {
+            Some(())
+        } else {
+            self.disagrees(stated, measured, " mm")
+        }
     }
 
     /// A distance to the edge of a circle or arc, from a point or from another circle or arc.
@@ -995,9 +1433,12 @@ impl Mapper<'_, '_> {
             }
             if bound {
                 self.states(definition, measured)?;
-            } else if (number(definition.get("distance"))?.abs() - measured).abs() > near {
+            } else {
                 // The sign only says on which side the result lies, which the solved sketch shows.
-                return None;
+                let stated = number(definition.get("distance"))?.abs();
+                if (stated - measured).abs() > near {
+                    return self.disagrees(stated, measured, " mm");
+                }
             }
             out.extend(self.dimension(constraint, definition));
         }
@@ -1007,8 +1448,9 @@ impl Mapper<'_, '_> {
     /// A construction carrier lets SolidCraft express relations between existing loci
     /// without replacing the profile's original entities.
     fn carrier(&mut self, p: usize, q: usize) -> Option<usize> {
-        if p == q {
-            return None;
+        // Two points can lie on one spot: a point drawn there never becomes the sketch origin.
+        if p == q || distance(self.position(p)?, self.position(q)?) <= COINCIDENT {
+            return self.refuse("a line it needs between two of its points has no length");
         }
         let l = self.builder.curve_count();
         self.builder.curve(
@@ -1030,7 +1472,10 @@ impl Mapper<'_, '_> {
         }
         let a = self.position(p)?;
         let b = self.position(q)?;
+        // The angle counts from the source sketch's x axis.
         let angle = number(definition.get("angle"))?;
+        let [u, v] = self.builder.turned([angle.cos(), angle.sin()]);
+        let angle = v.atan2(u);
         if (distance(a, b) - value).abs() > 1e-6
             || wrap((b[1] - a[1]).atan2(b[0] - a[0]) - angle).abs() > ANGLE_TOLERANCE
         {
@@ -1063,6 +1508,8 @@ impl Mapper<'_, '_> {
         };
         let (p, q) = pair("first")?;
         let (r, s) = pair("second")?;
+        let apart = |p: usize, q: usize| Some(distance(self.position(p)?, self.position(q)?));
+        self.same_size(apart(p, q)?, apart(r, s)?)?;
         if p == q || r == s {
             return Some([coincident(&[p, q]), coincident(&[r, s])].concat());
         }
@@ -1077,13 +1524,20 @@ impl Mapper<'_, '_> {
         let a = self.position(p)?;
         let b = self.position(q)?;
         let midpoint = [a[0] * 0.5 + b[0] * 0.5, a[1] * 0.5 + b[1] * 0.5];
-        let (axis, kind) = match definition.get("axis")?.as_str()? {
-            "u" => (0, "distance_x"),
-            "v" => (1, "distance_y"),
-            _ => return None,
+        let along = self
+            .builder
+            .turned(match definition.get("axis")?.as_str()? {
+                "u" => [1.0, 0.0],
+                "v" => [0.0, 1.0],
+                _ => return None,
+            });
+        let kind = if along[0].abs() > 0.5 {
+            "distance_x"
+        } else {
+            "distance_y"
         };
         let value = number(definition.get("value"))?;
-        if (midpoint.get(axis)? - value).abs() > 1e-6 {
+        if (midpoint[0] * along[0] + midpoint[1] * along[1] - value).abs() > 1e-6 {
             return None;
         }
         let (point, mut out) = if p == q {
@@ -1103,18 +1557,25 @@ impl Mapper<'_, '_> {
         if p == q {
             return Some(Vec::new());
         }
+        // Points at one u are one above the other, unless the sketch is written a quarter turn
+        // around.
+        let above = match relation.get("axis")?.as_str()? {
+            "u" => true,
+            "v" => false,
+            _ => return None,
+        } != self.builder.quarter_turned();
         // A point level with the origin was proven by nothing but the solved sketch.
         if p == 0 || q == 0 {
-            let coordinate = usize::from(relation.get("axis")?.as_str()? == "v");
+            let coordinate = usize::from(!above);
             let apart = self.position(p)?.get(coordinate)? - self.position(q)?.get(coordinate)?;
             if apart.abs() > super::sketch::COINCIDENT {
                 return None;
             }
         }
-        let kind = match relation.get("axis")?.as_str()? {
-            "u" => "vertical_points",
-            "v" => "horizontal_points",
-            _ => return None,
+        let kind = if above {
+            "vertical_points"
+        } else {
+            "horizontal_points"
         };
         Some(vec![json!({"type": kind, "p": p, "q": q})])
     }
@@ -1123,7 +1584,10 @@ impl Mapper<'_, '_> {
         let p = self.point(definition.get("point")?)?;
         let values = definition.get("values")?.as_array()?;
         let [u, v] = self.position(p)?;
-        if (number(values.first())? - u).abs() > 1e-6 || (number(values.get(1))? - v).abs() > 1e-6 {
+        let [x, y] = self
+            .builder
+            .turned([number(values.first())?, number(values.get(1))?]);
+        if (x - u).abs() > 1e-6 || (y - v).abs() > 1e-6 {
             return None;
         }
         // A point held at the sketch origin is coincident with SolidCraft's own origin point,
@@ -1149,6 +1613,9 @@ impl Mapper<'_, '_> {
     }
 
     fn concentric(&self, definition: &Value) -> Option<Vec<Value>> {
+        if let Some(center) = self.centered_point(definition) {
+            return Some(center);
+        }
         let a = self.curve(
             definition.get("first")?,
             &["circle", "arc", "ellipse", "compound_conic"],
@@ -1211,33 +1678,6 @@ impl Mapper<'_, '_> {
         self.pair("smooth", definition, &["line", "arc", "spline", "conic"])
     }
 
-    fn point_symmetric(&mut self, definition: &Value) -> Option<Vec<Value>> {
-        let p = self.point(definition.get("first")?)?;
-        let q = self.point(definition.get("second")?)?;
-        let center = self.point(definition.get("center")?)?;
-        let a = self.position(p)?;
-        let b = self.position(q)?;
-        if distance(
-            self.position(center)?,
-            [a[0] * 0.5 + b[0] * 0.5, a[1] * 0.5 + b[1] * 0.5],
-        ) > 1e-6
-        {
-            return None;
-        }
-        if p == q {
-            return Some(coincident(&[p, center]));
-        }
-        let l = self.builder.curve_count();
-        self.builder.curve(
-            None,
-            "l",
-            true,
-            json!({"type": "line", "a": p, "b": q}),
-            &[],
-        );
-        Some(vec![json!({"type": "midpoint", "p": center, "l": l})])
-    }
-
     fn polygon(&mut self, polygon: &Value) -> Option<Vec<Value>> {
         let lines: Vec<Curve> = polygon
             .get("entities")?
@@ -1287,15 +1727,11 @@ impl Mapper<'_, '_> {
         {
             return None;
         }
-        let c = self.builder.own_point(center);
-        let circle = self.builder.curve_count();
-        self.builder.curve(
-            None,
-            "c",
-            true,
-            json!({"type": "circle", "c": c, "r": radius}),
-            &[],
-        );
+        let first = lines.first()?;
+        let ends = (self.position(first.start?)?, self.position(first.end?)?);
+        let inner = point_line(center, ends.0, ends.1)?;
+        let (circle, mut stated) =
+            self.polygon_circle(polygon, first.index, (center, radius, inner))?;
         let mut out: Vec<Value> = lines
             .windows(2)
             .filter_map(|pair| {
@@ -1307,10 +1743,11 @@ impl Mapper<'_, '_> {
                 .into_iter()
                 .map(|p| json!({"type": "point_on_curve", "p": p, "c": circle})),
         );
+        out.append(&mut stated);
         Some(out)
     }
 
-    fn repeated_distance(&self, definition: &Value) -> Option<Vec<Value>> {
+    fn repeated_distance(&mut self, definition: &Value) -> Option<Vec<Value>> {
         let mut out = Vec::new();
         for measurement in definition.get("measurements")?.as_array()? {
             let kind = match measurement.get("kind")?.as_str()? {
@@ -1328,7 +1765,7 @@ impl Mapper<'_, '_> {
         Some(out)
     }
 
-    fn repeated(&self, kind: &str, definition: &Value) -> Option<Vec<Value>> {
+    fn repeated(&mut self, kind: &str, definition: &Value) -> Option<Vec<Value>> {
         let mut out = Vec::new();
         for entity in definition.get("entities")?.as_array()? {
             let dimension = json!({"entity": entity, "entities": [entity], "parameter": definition.get("parameter")?});
@@ -1378,29 +1815,41 @@ impl Mapper<'_, '_> {
         Some(out)
     }
 
-    fn arc_angle(&self, definition: &Value) -> Option<Vec<Value>> {
-        let c = self.curve(definition.get("entity")?, &["arc"])?;
-        let value = number(definition.get("angle"))?;
-        if value > TAU {
-            return None;
-        }
-        let center = self.position(c.center?)?;
-        // Sweep constraints address the emitted CCW arc; endpoint loci retain source order.
-        let row = self.builder_curve(c.index)?;
+    /// The angle an arc sweeps, counterclockwise as it is written.
+    fn sweep(&self, arc: &Curve) -> Option<f64> {
+        let center = self.position(arc.center?)?;
+        // The emitted arc is counterclockwise; endpoint loci retain source order.
+        let row = self.builder_curve(arc.index)?;
         let endpoint = |key: &str| self.position(usize::try_from(row.get(key)?.as_u64()?).ok()?);
-        let a = endpoint("a")?;
-        let b = endpoint("b")?;
-        let sweep = signed_angle(
+        let (a, b) = (endpoint("a")?, endpoint("b")?);
+        let turn = signed_angle(
             [a[0] - center[0], a[1] - center[1]],
             [b[0] - center[0], b[1] - center[1]],
-        )?
-        .rem_euclid(TAU);
-        if wrap(sweep - value).abs() > ANGLE_TOLERANCE {
-            return None;
+        )?;
+        Some(turn.rem_euclid(TAU))
+    }
+
+    fn arc_angle(&self, definition: &Value) -> Option<Vec<Value>> {
+        let c = self.curve(definition.get("entity")?, &["arc"])?;
+        let sweep = self.sweep(c)?;
+        if self.holds_no_angle(definition) {
+            return self.refuse(NO_ANGLE);
         }
-        Some(vec![
+        let stated = number(definition.get("angle")).or_else(|| self.angle_value(definition));
+        let bound = definition.get("parameter").is_some_and(|id| !id.is_null());
+        let value = match stated {
+            // A clockwise arc can have a negative sweep. Its parameter would drive that as it is.
+            Some(stated) if stated < 0.0 && !bound => -stated,
+            Some(stated) => stated,
+            None => sweep,
+        };
+        if !(0.0..=TAU).contains(&value) || wrap(sweep - value).abs() > ANGLE_TOLERANCE {
+            return self.disagrees(value.to_degrees(), sweep.to_degrees(), "°");
+        }
+        Some(self.dimension(
             json!({"type": "arc_sweep", "c": c.index, "value": value}),
-        ])
+            definition,
+        ))
     }
 
     /// What the source entity `id` became.
@@ -1533,56 +1982,83 @@ impl Mapper<'_, '_> {
             .cloned()
     }
 
-    /// Compare the named parameter with the dimension measured from the solved sketch.
-    fn parameter_mismatch(&self, constraint: &Value, definition: &Value) -> Option<String> {
-        // Angles already check solved directions in radians in angle/angle_to_axis.
+    /// Compares the named parameter with the dimension measured from the solved sketch.
+    fn parameter_fit(&self, constraint: &Value, definition: &Value) -> Fit {
+        self.compared(constraint, definition).unwrap_or(Fit::Same)
+    }
+
+    /// [`Self::parameter_fit`], or `None` where there is nothing to compare.
+    fn compared(&self, constraint: &Value, definition: &Value) -> Option<Fit> {
+        let kind = constraint.get("type").and_then(Value::as_str);
+        // Angles already check solved directions in radians where they are mapped.
         // Keep that check separate from this millimeter length comparison.
-        if matches!(
-            constraint.get("type").and_then(Value::as_str),
-            Some("angle" | "line_angle")
-        ) {
+        if matches!(kind, Some("angle" | "line_angle" | "arc_sweep")) {
             return None;
         }
         let id = definition
             .get("parameter")
             .or_else(|| {
-                (constraint.get("type").and_then(Value::as_str) == Some("length"))
+                (kind == Some("length"))
                     .then(|| definition.get("distance_parameter"))
                     .flatten()
             })?
             .as_str()?;
+        let measured = number(constraint.get("value"))?;
         let parameter = self.ctx.row("parameters", id)?;
-        if parameter.pointer("/value/kind")?.as_str()? != "length" {
-            return None;
-        }
-        let mut expected = number(parameter.pointer("/value/value"))?;
+        let (mut expected, unit) = match amount(parameter)? {
+            Amount::Length(length) => (length, " mm"),
+            // Without a unit it can only drive the sketch as millimeters.
+            Amount::Plain(plain) => (plain, ""),
+            Amount::Angle(_) => {
+                return Some(Fit::Other(
+                    "its parameter holds an angle, not a length".to_owned(),
+                ));
+            }
+        };
         // An axis distance dimension's parameter is twice the distance it drives.
         if constraint.get("half_of").is_some() {
             expected /= 2.0;
         }
-        // Axis distances use a positive magnitude parameter in `unsigned_dimensions`.
-        if matches!(
-            constraint.get("type").and_then(Value::as_str),
-            Some("distance_x" | "distance_y")
-        ) {
+        // Axis distances use a positive magnitude parameter in `unsigned_dimensions`, which knows a
+        // negative parameter by its evaluated length only.
+        if matches!(kind, Some("distance_x" | "distance_y"))
+            && parameter.pointer("/value/kind").and_then(Value::as_str) == Some("length")
+        {
             expected = expected.abs();
         }
-        let measured = number(constraint.get("value"))?;
         // CADIR lengths and solved sketch coordinates are both mm, regardless of
         // the expression's display unit. Use the sketch point coincidence tolerance.
-        if (expected - measured).abs() <= super::sketch::COINCIDENT {
-            return None;
+        if (expected - measured).abs() <= COINCIDENT {
+            return Some(Fit::Same);
         }
-        let name = parameter.get("name").and_then(Value::as_str).unwrap_or(id);
-        Some(format!(
-            "dimension parameter {name} value {expected} disagrees with the solved sketch dimension {measured}; kept the measured literal value"
-        ))
+        let why = if unit.is_empty() {
+            format!(
+                "its parameter's value {} has no unit and disagrees with the solved sketch \
+                 dimension {} mm",
+                shown(expected),
+                shown(measured)
+            )
+        } else {
+            disagreement(expected, measured, unit)
+        };
+        // A distance can carry a sign for the side it is measured to. A line's length and a radius
+        // have no side.
+        let size = if matches!(kind, Some("length" | "radius" | "diameter")) {
+            expected
+        } else {
+            expected.abs()
+        };
+        Some(if (size - measured).abs() <= LOOSE {
+            Fit::Unlinked(why)
+        } else {
+            Fit::Other(why)
+        })
     }
 
     fn dimension(&self, mut constraint: Value, definition: &Value) -> Vec<Value> {
-        // A parameter without an evaluated value can't be compared, so it keeps its binding
-        // as before; only a measured disagreement drops it (with a note).
-        if self.parameter_mismatch(&constraint, definition).is_none() {
+        // A parameter without an evaluated value can't be compared, so it keeps its binding;
+        // `map` drops a dimension with a measured disagreement and says so.
+        if self.parameter_fit(&constraint, definition) == Fit::Same {
             if let (Some(param), Some(fields)) =
                 (self.param(definition), constraint.as_object_mut())
             {
@@ -1592,7 +2068,7 @@ impl Mapper<'_, '_> {
         vec![constraint]
     }
 
-    fn loci_distance(&self, kind: &str, definition: &Value) -> Option<Vec<Value>> {
+    fn loci_distance(&mut self, kind: &str, definition: &Value) -> Option<Vec<Value>> {
         let first = definition.get("first")?;
         let second = definition.get("second")?;
         let round = |locus: &Value| {
@@ -1601,9 +2077,40 @@ impl Mapper<'_, '_> {
                     .get("value")
                     .is_some_and(|id| self.round(id).is_some())
         };
-        if kind == "distance_loci" && (round(first) || round(second)) {
-            return self.circle_distance(first, second, definition);
+        if kind == "distance_loci" {
+            let line = |locus: &Value| {
+                (locus.get("kind")?.as_str()? == "entity")
+                    .then(|| self.curve(locus.get("value")?, &["line"]))
+                    .flatten()
+            };
+            match (line(first), line(second)) {
+                (Some(_), Some(_)) => {
+                    let mut spacing = definition.clone();
+                    spacing.as_object_mut()?.insert(
+                        "entities".to_owned(),
+                        json!([first.get("value"), second.get("value")]),
+                    );
+                    return self.entity_distance(&spacing);
+                }
+                (Some(l), None) if round(second) => {
+                    let (l, circle) = (l.clone(), self.round(second.get("value")?)?);
+                    return self.line_circle_distance(&l, circle, definition);
+                }
+                (None, Some(l)) if round(first) => {
+                    let (l, circle) = (l.clone(), self.round(first.get("value")?)?);
+                    return self.line_circle_distance(&l, circle, definition);
+                }
+                _ => {}
+            }
+            if round(first) || round(second) {
+                return self.circle_distance(first, second, definition);
+            }
         }
+        let kind = match (kind, self.builder.quarter_turned()) {
+            ("horizontal_distance", true) => "vertical_distance",
+            ("vertical_distance", true) => "horizontal_distance",
+            _ => kind,
+        };
         let (p, q) = (self.point(first), self.point(second));
         if p.is_some() && p == q {
             return None;
@@ -1616,12 +2123,7 @@ impl Mapper<'_, '_> {
             ("distance_loci", Some(p), None) | ("distance_loci", None, Some(p)) => {
                 let line = if q.is_none() { second } else { first };
                 let l = self.curve(line.get("value")?, &["line"])?;
-                let value = point_line(
-                    self.position(p)?,
-                    self.position(l.start?)?,
-                    self.position(l.end?)?,
-                )?;
-                json!({"type": "point_line_distance", "p": p, "l": l.index, "value": value})
+                return self.point_entity_distance(p, l, definition);
             }
             ("horizontal_distance", Some(p), Some(q)) => {
                 let value = (self.position(q)?[0] - self.position(p)?[0]).abs();
@@ -1686,7 +2188,15 @@ impl Mapper<'_, '_> {
             .get("parameter")
             .and_then(Value::as_str)
             .and_then(|id| self.ctx.row("parameters", id))
-            .and_then(|parameter| number(parameter.pointer("/value/value")))
+            .and_then(
+                |parameter| match number(parameter.pointer("/value/value")) {
+                    Some(value) => Some(value),
+                    None => match amount(parameter)? {
+                        Amount::Length(length) => Some(length),
+                        _ => None,
+                    },
+                },
+            )
             .or_else(|| number(definition.get("stated")))
     }
 
@@ -1703,35 +2213,37 @@ impl Mapper<'_, '_> {
         let b = self.position(line.end?)?;
         let at = self.position(p)?;
         let value = point_line(at, a, b)?;
-        let expected = self.distance_value(definition);
-        if let Some(expected) = expected {
-            if (expected - value).abs() > 1e-6 {
-                if self
-                    .builder_curve(line.index)?
-                    .get("infinite")
-                    .and_then(Value::as_bool)
-                    == Some(true)
-                {
-                    return None;
+        let stated = self.distance_value(definition);
+        if let Some(stated) = stated.filter(|stated| (stated.abs() - value).abs() > COINCIDENT) {
+            let infinite = self
+                .builder_curve(line.index)?
+                .get("infinite")
+                .and_then(Value::as_bool)
+                == Some(true);
+            let delta = [b[0] - a[0], b[1] - a[1]];
+            let t = ((at[0] - a[0]) * delta[0] + (at[1] - a[1]) * delta[1])
+                / (delta[0] * delta[0] + delta[1] * delta[1]);
+            let end = if infinite {
+                None
+            } else if t < 0.0 {
+                line.start
+            } else if t > 1.0 {
+                line.end
+            } else {
+                None
+            };
+            if let Some(q) = end {
+                let size = distance(at, self.position(q)?);
+                if (stated.abs() - size).abs() <= COINCIDENT {
+                    return Some(self.dimension(
+                        json!({"type": "distance", "p": p, "q": q, "value": size}),
+                        definition,
+                    ));
                 }
-                let delta = [b[0] - a[0], b[1] - a[1]];
-                let t = ((at[0] - a[0]) * delta[0] + (at[1] - a[1]) * delta[1])
-                    / (delta[0] * delta[0] + delta[1] * delta[1]);
-                let q = if t < 0.0 {
-                    line.start?
-                } else if t > 1.0 {
-                    line.end?
-                } else {
-                    return None;
-                };
-                let value = distance(at, self.position(q)?);
-                if (expected - value).abs() > 1e-6 {
-                    return None;
-                }
-                return Some(self.dimension(
-                    json!({"type": "distance", "p": p, "q": q, "value": value}),
-                    definition,
-                ));
+            }
+            // `dimension` leaves the parameter off one that is only rounded.
+            if (stated.abs() - value).abs() > LOOSE {
+                return self.disagrees(stated, value, " mm");
             }
         }
         Some(self.dimension(
@@ -1743,7 +2255,7 @@ impl Mapper<'_, '_> {
     /// Disjoint parallel finite segments can instead measure between their nearest ends.
     /// A unique closest pair and the source value must both prove that interpretation.
     fn parallel_end_distance(&self, a: &Curve, b: &Curve, definition: &Value) -> Option<Value> {
-        let expected = self.distance_value(definition)?;
+        let expected = self.distance_value(definition)?.abs();
         for line in [a, b] {
             if self
                 .builder_curve(line.index)?
@@ -1785,11 +2297,14 @@ impl Mapper<'_, '_> {
         Some(json!({"type": "distance", "p": p, "q": q, "value": value}))
     }
 
-    fn entity_distance(&self, definition: &Value) -> Option<Vec<Value>> {
+    fn entity_distance(&mut self, definition: &Value) -> Option<Vec<Value>> {
         let entities = definition.get("entities")?.as_array()?;
         match entities.as_slice() {
             [line] => {
-                let l = self.curve(line, &["line"])?;
+                let Some(l) = self.curve(line, &["line"]) else {
+                    let why = self.curved_length(line, definition)?;
+                    return self.refuse(why);
+                };
                 let value = distance(self.position(l.start?)?, self.position(l.end?)?);
                 Some(self.dimension(
                     json!({"type": "length", "l": l.index, "value": value}),
@@ -1821,13 +2336,19 @@ impl Mapper<'_, '_> {
                         self.position(b.end?)?,
                     )?;
                     let mut out = vec![json!({"type": "parallel", "a": a.index, "b": b.index})];
-                    let constraint = if self
+                    let spacing = json!({"type": "point_line_distance", "p": p, "l": b.index,
+                        "value": value});
+                    let constraint = match self
                         .distance_value(definition)
-                        .is_some_and(|expected| (expected - value).abs() > 1e-6)
+                        .filter(|stated| (stated.abs() - value).abs() > COINCIDENT)
                     {
-                        self.parallel_end_distance(a, b, definition)?
-                    } else {
-                        json!({"type": "point_line_distance", "p": p, "l": b.index, "value": value})
+                        Some(stated) => match self.parallel_end_distance(a, b, definition) {
+                            Some(ends) => ends,
+                            // `dimension` leaves the parameter off one that is only rounded.
+                            None if (stated.abs() - value).abs() <= LOOSE => spacing,
+                            None => return self.disagrees(stated, value, " mm"),
+                        },
+                        None => spacing,
                     };
                     out.extend(self.dimension(constraint, definition));
                     return Some(out);
@@ -1848,21 +2369,33 @@ impl Mapper<'_, '_> {
         }
     }
 
+    /// A radius or diameter. One whose number is the other of the two is written as what the
+    /// solved circle shows it measures.
     fn radius(&self, kind: &str, definition: &Value) -> Option<Vec<Value>> {
-        let kinds: &[&str] = if kind == "radius" {
-            &["circle", "arc", "ellipse"]
-        } else {
-            &["circle", "arc"]
+        let kinds: &[&str] = match kind {
+            "radius" => &["circle", "arc", "ellipse"],
+            "minor_radius" => &["ellipse"],
+            _ => &["circle", "arc"],
         };
         let c = self.curve(definition.get("entity")?, kinds)?;
         let radius = match c.kind {
             "circle" | "ellipse" => number(self.builder_curve(c.index)?.get("r"))?,
             _ => distance(self.position(c.center?)?, self.position(c.start?)?),
         };
-        let value = if kind == "diameter" {
-            radius * 2.0
+        let mut sizes = [("radius", radius), ("diameter", radius * 2.0)];
+        if kind == "diameter" {
+            sizes.reverse();
+        }
+        let [named, other] = sizes;
+        let states = |size: f64| {
+            self.distance_value(definition)
+                .is_some_and(|stated| (stated - size).abs() <= super::sketch::COINCIDENT)
+        };
+        // An ellipse has no diameter dimension.
+        let (kind, value) = if c.kind != "ellipse" && !states(named.1) && states(other.1) {
+            other
         } else {
-            radius
+            named
         };
         Some(self.dimension(
             json!({"type": kind, "c": c.index, "value": value}),
@@ -1874,44 +2407,111 @@ impl Mapper<'_, '_> {
     /// `a` to `b` (plus a half turn with `flip`); the source's parameter holds the angle as
     /// shown. Of the four ways to state it, the one the solved geometry satisfies with the
     /// parameter's value is written, so the parameter keeps driving the same angle.
+    ///
+    /// A right angle or a straight one can be stated in two ways that then follow the parameter
+    /// in opposite directions. Where the source says which angle it shows, that way is written.
     fn angle(&self, definition: &Value) -> Option<Vec<Value>> {
         let a = self.curve(definition.get("first")?, &["line"])?;
         let b = self.curve(definition.get("second")?, &["line"])?;
         let measured = signed_angle(self.direction(a)?, self.direction(b)?)?;
-        let constraint = match self.angle_value(definition) {
-            Some(value) => {
-                let (reverse, flip) = angle_statements(measured, value).next()?;
-                let (x, y) = if reverse { (b, a) } else { (a, b) };
-                let mut constraint =
-                    json!({"type": "angle", "a": x.index, "b": y.index, "value": value});
-                if let (true, Some(fields)) = (flip, constraint.as_object_mut()) {
-                    fields.insert("flip".to_owned(), json!(true));
-                }
-                constraint
-            }
-            None => json!({"type": "angle", "a": a.index, "b": b.index,
-                           "value": measured.rem_euclid(TAU)}),
-        };
-        Some(self.dimension(constraint, definition))
+        let statement = self.angle_statement(measured, definition)?;
+        Some(self.angle_between(a.index, b.index, statement, definition))
     }
 
-    /// A line's angle from the sketch's horizontal axis, as SolidCraft's signed line angle.
-    /// Only written when the geometry and the parameter agree on the sign, so the parameter
-    /// drives it the same way.
+    /// How to state a dimension between two directions whose signed counter-clockwise angle is
+    /// `measured`: its value, whether the directions are taken in reverse order, and whether a
+    /// half turn is added.
+    fn angle_statement(&self, measured: f64, definition: &Value) -> Option<(f64, bool, bool)> {
+        if self.holds_no_angle(definition) {
+            return self.refuse(NO_ANGLE);
+        }
+        let Some(value) = self.angle_value(definition) else {
+            return Some((measured.rem_euclid(TAU), false, false));
+        };
+        let ways: Vec<(bool, bool)> = angle_statements(measured, value).collect();
+        let found = match sector_statement(definition.get("sector"), measured) {
+            Some(named) if ways.contains(&named) => Some(named),
+            // Several ways fit now and turn apart when the parameter changes, and the source names
+            // none of them.
+            Some(_) if ways.len() > 1 => {
+                return self.refuse(format!(
+                    "its {}° is not the side of the lines that the source names",
+                    shown(value.to_degrees())
+                ));
+            }
+            _ => ways.first().copied(),
+        };
+        match found {
+            Some((reverse, flip)) => Some((value, reverse, flip)),
+            None => self.disagrees(
+                value.to_degrees(),
+                measured.rem_euclid(TAU).to_degrees(),
+                "°",
+            ),
+        }
+    }
+
+    /// The angle dimension between the lines at `a` and `b`, stated as `statement` says.
+    fn angle_between(
+        &self,
+        a: usize,
+        b: usize,
+        statement: (f64, bool, bool),
+        definition: &Value,
+    ) -> Vec<Value> {
+        let (value, reverse, flip) = statement;
+        let (x, y) = if reverse { (b, a) } else { (a, b) };
+        let mut constraint = json!({"type": "angle", "a": x, "b": y, "value": value});
+        if let (true, Some(fields)) = (flip, constraint.as_object_mut()) {
+            fields.insert("flip".to_owned(), json!(true));
+        }
+        self.dimension(constraint, definition)
+    }
+
+    /// Whether the dimension's parameter holds a number that is not an angle.
+    fn holds_no_angle(&self, definition: &Value) -> bool {
+        definition
+            .get("parameter")
+            .and_then(Value::as_str)
+            .and_then(|id| amount(self.ctx.row("parameters", id)?))
+            .is_some_and(|amount| !matches!(amount, Amount::Angle(_)))
+    }
+
+    /// A line's angle from one of the sketch's axes: SolidCraft's signed line angle where that is
+    /// its own x axis, else an angle from a fixed construction line along the axis. A line angle is
+    /// only written when the geometry and the parameter agree on the sign, so the parameter drives
+    /// it the same way.
     fn angle_to_axis(&mut self, definition: &Value) -> Option<Vec<Value>> {
-        if definition.get("axis")?.as_str()? == "vertical" {
+        if self.holds_no_angle(definition) {
+            return self.refuse(NO_ANGLE);
+        }
+        let [u, v] = self
+            .builder
+            .turned(match definition.get("axis")?.as_str()? {
+                "horizontal" => [1.0, 0.0],
+                "vertical" => [0.0, 1.0],
+                _ => return None,
+            });
+        if u < 0.5 {
             let l = self.curve(definition.get("entity")?, &["line"])?.clone();
             let d = self.direction(&l)?;
-            let measured = d[1].atan2(d[0]) - PI * 0.5;
+            let measured = d[1].atan2(d[0]) - v.atan2(u);
             let value = self.angle_value(definition).unwrap_or(measured);
             let (reverse, flip) = [(false, false), (false, true), (true, false), (true, true)]
                 .into_iter()
                 .find(|(reverse, flip)| {
                     let turn = if *reverse { -measured } else { measured };
                     wrap(turn - value - if *flip { PI } else { 0.0 }).abs() <= ANGLE_TOLERANCE
+                })
+                .or_else(|| {
+                    self.disagrees(
+                        value.to_degrees(),
+                        measured.rem_euclid(TAU).to_degrees(),
+                        "°",
+                    )
                 })?;
             let a = self.builder.own_point([0.0, 0.0]);
-            let b = self.builder.own_point([0.0, 1.0]);
+            let b = self.builder.own_point([u, v]);
             let axis = self.carrier(a, b)?;
             self.builder.fix_curve(axis)?;
             let (first, second) = if reverse {
@@ -1924,15 +2524,14 @@ impl Mapper<'_, '_> {
                 definition,
             ));
         }
-        if definition.get("axis")?.as_str()? != "horizontal" {
-            return None;
-        }
         let l = self.curve(definition.get("entity")?, &["line"])?;
         let d = self.direction(l)?;
         let measured = d[1].atan2(d[0]);
         let value = match self.angle_value(definition) {
             Some(value) if wrap(measured - value).abs() <= ANGLE_TOLERANCE => value,
-            Some(_) => return None,
+            Some(value) => {
+                return self.disagrees(value.to_degrees(), measured.to_degrees(), "°");
+            }
             None => measured,
         };
         Some(self.dimension(
@@ -1952,10 +2551,10 @@ impl Mapper<'_, '_> {
         let Some(id) = definition.get("parameter").and_then(Value::as_str) else {
             return number(definition.get("stated"));
         };
-        let value = self.ctx.row("parameters", id)?.get("value")?;
-        (value.get("kind")?.as_str()? == "angle")
-            .then(|| number(value.get("value")))
-            .flatten()
+        match amount(self.ctx.row("parameters", id)?)? {
+            Amount::Angle(angle) => Some(angle),
+            _ => None,
+        }
     }
 
     fn builder_curve(&self, index: usize) -> Option<&Value> {
@@ -2029,7 +2628,14 @@ fn unheld_mirrors(rows: Vec<Value>) -> Vec<Value> {
                             false
                         } else if joined.contains(&pair) {
                             if lying.insert((pair.0, line)) {
-                                out.push(json!({"type": "point_on_curve", "p": pair.0, "c": line}));
+                                let mut on =
+                                    json!({"type": "point_on_curve", "p": pair.0, "c": line});
+                                if let (Some(from), Some(fields)) =
+                                    (row.get(FROM), on.as_object_mut())
+                                {
+                                    fields.insert(FROM.to_owned(), from.clone());
+                                }
+                                out.push(on);
                             }
                             false
                         } else {
@@ -2078,6 +2684,34 @@ fn angle_statements(measured: f64, value: f64) -> impl Iterator<Item = (bool, bo
             let target = value + if *flip { PI } else { 0.0 };
             wrap(turn - target).abs() <= ANGLE_TOLERANCE
         })
+}
+
+/// The way of [`angle_statements`] that a source's `sector` asks for between two directions
+/// whose signed counter-clockwise angle is `measured`. `None` where the source does not say
+/// which angle it shows.
+fn sector_statement(sector: Option<&Value>, measured: f64) -> Option<(bool, bool)> {
+    let sector = sector?;
+    match sector.get("kind")?.as_str()? {
+        "minor" => Some((measured < 0.0, false)),
+        "major" => Some((measured > 0.0, false)),
+        "directed" => Some((
+            sector.pointer("/value/clockwise")?.as_bool()?,
+            sector.pointer("/value/second_reversed")?.as_bool()?,
+        )),
+        _ => None,
+    }
+}
+
+/// Why an angle dimension whose parameter holds another kind of number is dropped.
+const NO_ANGLE: &str = "its parameter's value is not an angle";
+
+/// Why a dimension is dropped whose stated number is not the measured one.
+fn disagreement(stated: f64, measured: f64, unit: &str) -> String {
+    format!(
+        "its stated value {}{unit} disagrees with the solved sketch dimension {}{unit}",
+        shown(stated),
+        shown(measured)
+    )
 }
 
 /// The signed angle from `a` to `b`, counter-clockwise.
@@ -2150,10 +2784,7 @@ mod tests {
                 &mut Report::default(),
             )
             .unwrap();
-        let mut mapper = Mapper {
-            ctx: &ctx,
-            builder: &mut builder,
-        };
+        let mut mapper = Mapper::new(&ctx, &mut builder);
         let result = mapper
             .map(&json!({"kind":"arc_angle","entity":"cw",
             "angle":std::f64::consts::FRAC_PI_2}))
@@ -2444,19 +3075,24 @@ mod tests {
         let (out, report) = run(vec![
             json!({"kind": "coincident", "entities": ["m", "b"]}),
             json!({"kind": "coincident", "entities": ["b", "m"]}),
-            json!({"kind": "distance", "entities": ["m", "t"], "parameter": "f3d:model:parameter#1"}),
-            json!({"kind": "distance", "entities": ["t", "m"], "parameter": "f3d:model:parameter#1"}),
-            json!({"kind": "distance", "entities": ["b", "t"], "parameter": "f3d:model:parameter#1"}),
         ]);
         assert!(report.losses().is_empty(), "{:?}", report.losses());
         assert_eq!(out[0]["type"], "point_on_curve");
         assert_eq!(out[1]["type"], "point_on_curve");
-        for i in [2, 3, 5] {
-            assert_eq!(out[i]["type"], "point_line_distance");
-            assert_eq!(out[i]["value"], 30.0);
-            assert_eq!(out[i]["param"], "width");
+        // One at a time: together they would state one distance more than once.
+        for (entities, spacing) in [
+            (["m", "t"], &["point_line_distance"][..]),
+            (["t", "m"], &["point_line_distance"][..]),
+            (["b", "t"], &["parallel", "point_line_distance"][..]),
+        ] {
+            let (out, report) = run(vec![json!({"kind": "distance", "entities": entities,
+                "parameter": "f3d:model:parameter#1"})]);
+            assert!(report.losses().is_empty(), "{:?}", report.losses());
+            assert_eq!(types(&out), spacing);
+            let dimension = out.last().unwrap();
+            assert_eq!(dimension["value"], 30.0);
+            assert_eq!(dimension["param"], "width");
         }
-        assert_eq!(out[4]["type"], "parallel");
     }
 
     #[test]
@@ -2489,6 +3125,36 @@ mod tests {
     }
 
     #[test]
+    fn a_reference_dimension_stays_when_its_parameter_holds_another_number() {
+        // The bottom edge is 40 long. A reference dimension only reports that.
+        for driving in [false, true] {
+            let model = json!({"parameters":[{"id":"p", "value":{"kind":"length", "value":35.0}}],
+                "sketch_constraints": [{"sketch": SKETCH, "driving": driving,
+                    "definition": {"kind": "distance", "entities": ["b"], "parameter": "p"}}]});
+            let mut ctx = Context::testing(&model);
+            ctx.params.insert("p".to_owned(), "Length".to_owned());
+            let mut builder = Builder::default();
+            let mut report = Report::default();
+            for e in entities() {
+                builder.entity(&e, &mut report).unwrap();
+            }
+            let out = map(SKETCH, "sketch", &ctx, &mut builder, &mut report);
+            let detail = &report.losses()[0].detail;
+            assert!(detail.contains("35 mm disagrees"), "{detail}");
+            if driving {
+                assert!(out.is_empty(), "{out:?}");
+                assert_eq!(report.losses()[0].severity, Severity::Degraded);
+            } else {
+                assert_eq!(
+                    out,
+                    [json!({"id": "k1", "type": "length", "l": 0, "value": 40.0, "driven": true})]
+                );
+                assert_eq!(report.losses()[0].severity, Severity::Info);
+            }
+        }
+    }
+
+    #[test]
     fn finite_point_line_distance_uses_the_endpoint_only_when_its_value_matches() {
         let model = json!({"parameters": [{"id": "p", "value": {"kind": "length", "value": 2.0}}]});
         let mut ctx = Context::testing(&model);
@@ -2507,10 +3173,7 @@ mod tests {
                 &mut report,
             )
             .unwrap();
-        let mut mapper = Mapper {
-            ctx: &ctx,
-            builder: &mut builder,
-        };
+        let mut mapper = Mapper::new(&ctx, &mut builder);
         let d = json!({"kind": "distance", "entities": ["outside", "segment"], "parameter": "p"});
         let out = mapper.map(&d).unwrap();
         assert_eq!(out[0]["type"], "distance");
@@ -2523,12 +3186,7 @@ mod tests {
         let mismatch =
             json!({"parameters": [{"id": "p", "value": {"kind": "length", "value": 3.0}}]});
         let ctx = Context::testing(&mismatch);
-        assert!(Mapper {
-            ctx: &ctx,
-            builder: &mut builder
-        }
-        .map(&d)
-        .is_err());
+        assert!(Mapper::new(&ctx, &mut builder).map(&d).is_err());
     }
 
     #[test]
@@ -2547,12 +3205,9 @@ mod tests {
                 &mut report,
             )
             .unwrap();
-        assert!(Mapper {
-            ctx: &ctx,
-            builder: &mut builder
-        }
-        .map(&json!({"kind": "distance", "entities": ["p", "axis"], "parameter": "p"}))
-        .is_err());
+        assert!(Mapper::new(&ctx, &mut builder)
+            .map(&json!({"kind": "distance", "entities": ["p", "axis"], "parameter": "p"}))
+            .is_err());
     }
 
     #[test]
@@ -2567,12 +3222,9 @@ mod tests {
         builder
             .entity(&line("b", [2.0, 2.0], [3.0, 2.0]), &mut report)
             .unwrap();
-        let out = Mapper {
-            ctx: &ctx,
-            builder: &mut builder,
-        }
-        .map(&json!({"kind": "distance", "entities": ["a", "b"], "parameter": "p"}))
-        .unwrap();
+        let out = Mapper::new(&ctx, &mut builder)
+            .map(&json!({"kind": "distance", "entities": ["a", "b"], "parameter": "p"}))
+            .unwrap();
         assert_eq!(out[0]["type"], "parallel");
         assert_eq!(out[1]["type"], "distance");
         assert_eq!(out[1]["p"], 2);
@@ -2630,19 +3282,23 @@ mod tests {
                 builder.entity(&e, &mut report).unwrap();
             }
             let out = map(SKETCH, "sketch", &ctx, &mut builder, &mut report);
-            assert_eq!(out[0]["value"], 40.0);
-            assert_eq!(out[0].get("param").is_some(), binds);
-            let notes = format!("{:?}", report.losses());
-            assert_eq!(
-                notes.contains("disagrees with the solved sketch dimension"),
-                !binds
-            );
-            if !binds {
-                assert!(notes.contains("span"));
-                assert!(report
-                    .losses()
-                    .iter()
-                    .all(|loss| loss.severity == Severity::Info));
+            if binds {
+                assert_eq!(out[0]["value"], 40.0);
+                assert_eq!(out[0]["param"], "span_in");
+                assert!(report.losses().is_empty(), "{:?}", report.losses());
+                continue;
+            }
+            // It would reshape the sketch, so it is left out with both numbers.
+            assert!(out.is_empty(), "{out:?}");
+            let [loss] = report.losses() else {
+                panic!("{:?}", report.losses());
+            };
+            assert_eq!(loss.severity, Severity::Degraded);
+            for part in [
+                "#1 \"span_in\"",
+                "47 mm disagrees with the solved sketch dimension 40 mm",
+            ] {
+                assert!(loss.detail.contains(part), "{}", loss.detail);
             }
         }
     }
@@ -2657,8 +3313,6 @@ mod tests {
                 json!({"kind": "distance_loci", "first": locus("center", "c"),
                    "second": locus("entity", "b"), "parameter": "f3d:model:parameter#9"}),
                 json!({"kind": "diameter", "entity": "c", "parameter": "f3d:model:parameter#9"}),
-                json!({"kind": "distance_loci", "first": locus("entity", "b"),
-                   "second": locus("center", "c"), "parameter": "f3d:model:parameter#9"}),
             ],
             40.0,
         );
@@ -2678,8 +3332,12 @@ mod tests {
             out[3],
             json!({"id": "k4", "type": "diameter", "c": 4, "value": 10.0})
         );
-        assert_eq!(out[4]["type"], "point_line_distance");
-        assert_eq!(out[4]["value"], 15.0);
+        // The same distance named from the line.
+        let (out, _) = run(vec![json!({"kind": "distance_loci",
+            "first": locus("entity", "b"), "second": locus("center", "c"),
+            "parameter": "f3d:model:parameter#9"})]);
+        assert_eq!(out[0]["type"], "point_line_distance");
+        assert_eq!(out[0]["value"], 15.0);
     }
 
     fn run_with_params(constraints: Vec<Value>, parameters: Value) -> Vec<Value> {
@@ -3087,15 +3745,25 @@ mod tests {
     }
 
     #[test]
-    fn a_stated_dimension_is_marked_by_whether_the_sketch_measures_it() {
-        for (stated, agrees) in [(40.0, true), (25.0, false)] {
-            let (out, _) = run(vec![json!({"kind": "distance", "entities": ["b"],
-                "stated": stated})]);
-            assert_eq!(out.len(), 1, "{out:?}");
-            assert_eq!(out[0]["value"], 40.0);
-            assert_eq!(out[0]["_stated"], agrees, "{stated}");
-            assert!(out[0].get("param").is_none());
-        }
+    fn a_stated_dimension_is_kept_only_when_the_sketch_measures_it() {
+        let stated = |number: f64| {
+            run(vec![json!({"kind": "distance", "entities": ["b"],
+                "stated": number})])
+        };
+        let (out, report) = stated(40.0);
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0]["value"], 40.0);
+        assert_eq!(out[0]["_stated"], true);
+        assert!(out[0].get("param").is_none());
+        let (out, report) = stated(25.0);
+        assert!(out.is_empty(), "{out:?}");
+        let detail = &report.losses()[0].detail;
+        assert!(detail.starts_with("1 dimension left out"), "{detail}");
+        assert!(
+            detail.contains("[#1 distance, 25 mm but 40 mm in the sketch]"),
+            "{detail}"
+        );
     }
 
     #[test]

@@ -686,8 +686,9 @@ The first part of a subject such as `f3d/material.not-transferred` is a stable c
 cadmpeg; in `--json` it is the `code` field, which scripts can match on.
 
 Sketch length dimensions keep a named parameter only when its value in millimeters agrees
-with the solved sketch. A disagreement keeps the measured literal and adds an informational
-note naming the parameter and both values.
+with the solved sketch. Rounding of at most 0.0002 mm keeps the measured dimension and drops
+only its parameter link, with an informational note giving both values. Larger disagreements
+leave the dimension out with a reason. See [Sketch constraints and dimensions](history.md#sketch-constraints-and-dimensions).
 
 Sketch dimensions keep parameter expressions when their operands map, including
 point-to-line distances and parallel-line spacing. An equation that names a variable in

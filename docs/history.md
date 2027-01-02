@@ -548,8 +548,8 @@ source signs it) when exactly one matches. A sketch lying parallel to an origin 
 height of a point of an earlier sketch, which that sketch's dimensions place, is written as
 that origin plane offset by those dimensions, so a cut on the end of a screw follows its
 length; the sketch's axes are turned back when the source drew them turned by a half or
-quarter turn, and a sketch with other curves than points, lines, circles, and arcs keeps a fixed
-plane. When a selection holds loops that lie inside one another, each inner loop is a hole of the loop around it (an annulus is its outer and inner circle). A sketch
+quarter turn, together with their horizontal and vertical relations and dimensions. A sketch
+with other curves than points, lines, circles, and arcs keeps a fixed plane. When a selection holds loops that lie inside one another, each inner loop is a hole of the loop around it (an annulus is its outer and inner circle). A sketch
 with a parameter and at most four loose points (nothing in the source fixes them) keeps each
 where it was drawn, tied to the origin when it sits there and otherwise at its drawn distance
 from it, so one edit cannot move it across the profile.
@@ -1146,6 +1146,77 @@ the initial geometry; check geometry again after changing a parameter.
 When a typed thin extrusion disagrees with its model-history projection, its refusal
 names the field (for example, profile/curves, direction, span/extent, boolean, or
 options). The final geometry is kept when that disagreement prevents editable history.
+
+### Sketch constraints and dimensions
+
+Constraints are checked against the stored solved sketch before they are written. A relation
+that misses it by more than 0.01 mm is left out; dimensions and relations to sketch axes keep
+their stricter checks. This is what each constraint kind becomes. Where no version is named,
+it applies to every supported SolidCraft version.
+
+| In the source | In SolidCraft | Left out |
+| --- | --- | --- |
+| Coincident | Coincident, or point on curve; a point on a sketch axis is on a fixed construction line drawn there | Two curves without a named point |
+| Concentric | Concentric; coincident centers for ellipses and for a point | |
+| Collinear, parallel | The same, also to a sketch axis | |
+| Perpendicular | The same; for a line and a circle or arc, its center on the line | Other curves |
+| Tangent | Tangent; collinear for two lines | An unresolved contact |
+| Curvature | Smooth | Curves that share no end |
+| Horizontal, vertical | The same, for a line or two points | |
+| Midpoint | Midpoint; for an arc, a point on it at equal distances from its ends | A point that isn't in the middle |
+| Symmetric about a line | Symmetric | |
+| Symmetric about a point | That point in the middle between each point and its image, and equal radii | Splines and conics |
+| Equal, two or more | Equal, each to the first | Lines with circles; three or more of different sizes |
+| Equal distances | Equal construction lines | Distances that differ |
+| Fixed | Fixed | |
+| Fixed length, fixed angle | A dimension at the size the line has | Curves |
+| Distance | Length, distance, horizontal distance, vertical distance, or point to line; two parallel lines also get Parallel | Lines that aren't parallel |
+| Distance along a sketch line | Point to line, from a construction line square to it | Two points that both lie on that line |
+| Distance to a circle or arc | From a point or another circle: the gap between them. From a line: a construction circle that touches it, and the gap between the circles. Since 0.69.0 | Older versions; a curve that crosses the other |
+| Distance across a centerline | Point to line, at half the parameter | A value that isn't twice the distance |
+| Length | Length of one line | The length along an arc or circle, and the total of several curves |
+| Radius, diameter | The one its number measures | |
+| Major, minor radius | A distance from the center, and Radius | Elliptical arcs |
+| Angle between lines | Angle, on the side the source names, also over 180° | An angle the lines don't make; a right or straight angle on another side than the source names |
+| Angle of an arc, angle at a point | Arc sweep; Angle between two construction lines | |
+| Offset | Parallel and point to line; for circles, concentric plus the gap (since 0.69.0) | Other curves |
+| Pattern | Pattern of points and radii | A count or span set by a parameter |
+| Regular polygon | Equal sides with their corners on a construction circle, its center point, and its circle | A polygon that isn't regular |
+| Slot | Straight: tangent sides and equal ends. Along an arc: sides about one center, and a construction line across each end that runs through that center and the end's own | A slot whose ends don't touch its sides |
+| Pierce, spline weight | | Not supported yet |
+
+A constraint in the second column that stands in for another kind takes away exactly the freedom
+the source constraint does. It is written only where the solved sketch shows it, and so is a
+relation to a sketch axis. The lines and circles drawn for them are construction geometry.
+
+Dimensions are checked before they are written:
+
+- The number has to be the one the solved sketch measures. Otherwise the dimension is left out, and
+  the report gives both numbers.
+- A dimension keeps the parameter and expression it has in the source. A parameter stated only as a
+  number with a unit (mm, cm, m, in, ft, deg, or rad) is converted for the check. One stated as a
+  longer expression without a value can't be checked, and keeps its link.
+- A distance whose parameter is that number with a minus sign, and a dimension whose parameter is off
+  by 0.0002 mm or less, keep the measured size without the parameter, and the report says so. A plain
+  number that is off by as little gives way to the measured size too. An angle has no such margin.
+- A reference dimension of a line's length, a radius or diameter, or the distance between two points
+  keeps the measured size whatever number its parameter holds. Any other one has to match, like a
+  driving dimension.
+- A horizontal or vertical distance with an evaluated
+  negative parameter keeps its link through a second parameter that holds the size.
+- A dimension that the rest of the sketch already holds is left out, so that the sketch isn't
+  over-constrained. Relations stay, and dimensions with a parameter are kept before those without.
+  The same sketch always leaves out the same ones.
+- A source without a parameter for a dimension states only its number. That dimension is also left
+  out where Dutchman can't check the constraints around it.
+
+Horizontal and vertical relations, distances along both sketch axes, and references to those
+axes follow the axes when the sketch is written turned or mirrored. A projected origin tie
+stays along any direction that an axis constraint leaves free, so changing the height of a
+revolve profile does not slide it along its axis.
+
+Every dimension left out is named with its reason. When something is left out or written another way, the report counts what the sketch kept, what was
+replaced, and what was left out, by kind.
 
 ### Emboss and engrave
 
