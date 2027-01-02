@@ -782,7 +782,7 @@ fn concerns(losses: &BTreeSet<At>, step: &str, body: &str) -> bool {
     })
 }
 
-/// The ids `text` names in `form`, or `None` when it has another form.
+/// The ids `text` names in `form`, or `None` when it has another form or a shortened list.
 fn named<'t>(form: &Form, text: &'t str) -> Option<(Names, Vec<&'t str>)> {
     let rest = text.strip_prefix(form.lead)?;
     if matches!(form.names, Names::TooFew | Names::NoStates) {
@@ -796,10 +796,7 @@ fn named<'t>(form: &Form, text: &'t str) -> Option<(Names, Vec<&'t str>)> {
     if form.names == Names::BodiesOfStream {
         ids = ids.rsplit_once(" of ")?.0;
     }
-    let ids: Vec<&str> = ids.split(", ").collect();
-    ids.iter()
-        .all(|id| !id.is_empty())
-        .then_some((form.names, ids))
+    Some((form.names, super::super::omitted::whole_list(ids)?))
 }
 
 #[cfg(test)]

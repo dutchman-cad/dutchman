@@ -37,7 +37,9 @@ fn omission(message: &str) -> Option<Omission> {
     let bodies: BTreeSet<String> = if let Some(rest) = rest.strip_prefix("the bodies ") {
         let (bodies, rest) = rest.split_once(" of the head of ")?;
         let (_, reason) = rest.split_once(": ")?;
-        reason_of_stop(reason).then(|| bodies.split(", ").map(str::to_owned).collect())?
+        // A shortened list names no set of bodies.
+        let bodies = whole_list(bodies).unwrap_or_default();
+        reason_of_stop(reason).then(|| bodies.into_iter().map(str::to_owned).collect())?
     } else {
         let (_, reason) = rest
             .strip_prefix("the states of ")?
@@ -48,6 +50,17 @@ fn omission(message: &str) -> Option<Omission> {
         scope: Some(scope.to_owned()),
         bodies,
     })
+}
+
+/// The ids a loss lists, or `None` when it names only the first of them and counts the others, as
+/// `a, b and 3 more`: what it says holds for ids it does not give then.
+pub(super) fn whole_list(ids: &str) -> Option<Vec<&str>> {
+    let shortened = ids
+        .strip_suffix(" more")
+        .and_then(|ids| ids.rsplit_once(" and "))
+        .is_some_and(|(_, count)| count.parse::<usize>().is_ok());
+    let ids: Vec<&str> = ids.split(", ").collect();
+    (!shortened && ids.iter().all(|id| !id.is_empty())).then_some(ids)
 }
 
 fn reason_of_stop(reason: &str) -> bool {
@@ -143,5 +156,29 @@ impl Omission {
                 .bodies
                 .iter()
                 .any(|body| self.bodies.contains(body.id.as_str()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_shortened_list_of_omitted_bodies_names_none() {
+        let loss = |bodies: &str| {
+            format!(
+                "scope a: the states after its timeline items omit the bodies {bodies} of the \
+                 head of Design/BREP.1: feature b stores state 4, which meets no later one."
+            )
+        };
+        let whole = omission(&loss("body#1, body#2")).unwrap();
+        assert_eq!(whole.bodies.len(), 2);
+        let short = omission(&loss("body#1, body#2 and 3 more")).unwrap();
+        assert_eq!(short.scope.as_deref(), Some("a"));
+        // Any body may be missing then, so a state that holds the first ones proves nothing.
+        assert!(short.bodies.is_empty());
+        assert!(short.hides("a", &Topology::default()));
     }
 }

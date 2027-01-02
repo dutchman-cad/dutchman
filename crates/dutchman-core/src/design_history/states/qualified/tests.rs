@@ -409,6 +409,43 @@ fn a_derived_base_whose_history_was_assumed_gives_no_evidence_at_its_step() {
 }
 
 #[test]
+fn a_shortened_list_can_mean_any_body() {
+    let read = |code: &str, detail: String| {
+        let mut report = Report::default();
+        report.push_coded(Severity::Info, code, code, detail);
+        Doubts::read(report.losses(), &block(None))
+    };
+    let two = "test:model:body#1, test:model:body#2";
+    let short = format!("{two} and 3 more");
+    let inherited = |ids: &str| {
+        read(
+            "f3d/history.state-body-inherited",
+            format!("scope {SCOPE}: the states after its timeline items hold the current bodies {ids} as the current geometry does, also before the item that makes them: they lie in no model blob with a history, and no timeline item is joined to them."),
+        )
+    };
+    assert!(!inherited(two).unread());
+    assert!(inherited(&short).unread());
+    let lingering = |ids: &str| {
+        read(
+            "f3d/history.state-body-consumer-unresolved",
+            format!("scope {SCOPE}: the states after its timeline items keep the bodies {ids} whose removal has no one known timeline item: the head of {STREAM} holds them, and the consuming scopes record 7 of Design/BulkStream.dat select them."),
+        )
+    };
+    assert!(!lingering(two).unread());
+    assert!(lingering(&short).unread());
+    let owned = |ids: &str| {
+        read(
+            "f3d/history.state-owner-assumed",
+            format!("scope {SCOPE}: the states after its timeline items give the bodies {ids} of {STREAM} the owner {SCOPE} of the current bodies of that history; the file states no owner for them."),
+        )
+    };
+    // The third body is only counted.
+    let own = feature_id(1);
+    assert!(!owned(two).owner_assumed(&own, "test:model:body#3"));
+    assert!(owned(&short).owner_assumed(&own, "test:model:body#3"));
+}
+
+#[test]
 fn only_an_assumed_owner_puts_the_component_of_a_body_in_doubt() {
     let read = |code: &str, detail: &str| {
         let mut report = Report::default();
