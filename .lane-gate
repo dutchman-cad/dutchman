@@ -1,0 +1,4 @@
+-p dutchman -p dutchman-core -p dutchman-plugin -p dutchman-solidcraft
+all
+solidcraft newest
+binary dutchman
