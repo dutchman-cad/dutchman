@@ -408,6 +408,42 @@ fn a_derived_base_whose_history_was_assumed_gives_no_evidence_at_its_step() {
     assert!(doubts(&text("f3d:other#1")).unproven(&feature_id(1)).all);
 }
 
+/// The reader of a whole design names the steps of a merged one by the ids they have in it, and
+/// doesn't address the loss to that design.
+#[test]
+fn a_doubt_about_a_step_of_a_merged_design_is_found_for_that_step() {
+    let doubts = |code: &str, detail: &str| {
+        let mut report = Report::default();
+        report.push_coded(Severity::Info, code, code, detail);
+        Doubts::read(report.losses(), &CadIr::empty())
+    };
+    let scope = "f3d:xref:product-definition#Bracket.f3d";
+    let (first, second) = (
+        "f3d:Bracket.f3d@model:feature#1",
+        "f3d:Bracket.f3d@model:feature#2",
+    );
+    let inferred = doubts(
+        "f3d/history.state-inferred",
+        &format!("scope {scope}: the states after features {first}, {second} are inferred: why."),
+    );
+    let steps = BTreeSet::from([first.to_owned(), second.to_owned()]);
+    assert_eq!(inferred.unproven(first).inferred, steps);
+    assert_eq!(*inferred.unproven(&feature_id(1)), Default::default());
+    // A wording that isn't known puts every step of the merged design in doubt, and no other.
+    let unknown = doubts(
+        "f3d/history.state-inferred",
+        &format!("scope {scope}: worded in another way."),
+    );
+    assert!(unknown.unproven(first).all);
+    assert_eq!(*unknown.unproven(&feature_id(1)), Default::default());
+    let marker = doubts(
+        "f3d/history.rollback-unread",
+        "timeline f3d:Bracket.f3d@design:timeline#1: its marker does not read.",
+    );
+    assert_eq!(marker.unproven(first).timelines.len(), 1);
+    assert!(marker.unproven(&feature_id(1)).timelines.is_empty());
+}
+
 #[test]
 fn only_an_assumed_owner_puts_the_component_of_a_body_in_doubt() {
     let read = |code: &str, detail: &str| {
