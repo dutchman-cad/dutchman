@@ -50,6 +50,8 @@ mod emboss;
 mod end_body;
 mod extent;
 mod face_edges;
+pub(crate) mod foreign_limits;
+pub(crate) mod foreign_profiles;
 pub mod handover;
 mod helix;
 pub mod hidden;
@@ -478,8 +480,22 @@ thread_local! {
 pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     #[cfg(test)]
     PROJECTION_CALLS.with(|calls| calls.set(calls.get() + 1));
-    let design = history_design(ir).ok()?;
+    let design = projected_design(ir)?;
     project_design(ir, &design, report)
+}
+
+/// [`history_design`] without the frames that say where profiles were picked. A pick that names a
+/// component beside such a frame would hide its step from the readers of the rows. The slicing of
+/// components reads the frames from the document.
+fn projected_design(ir: &CadIr) -> Option<Value> {
+    let mut design = history_design(ir).ok()?;
+    let features = design.get_mut("features").and_then(Value::as_array_mut);
+    for feature in features.into_iter().flatten() {
+        if let Some(definition) = feature.get_mut("definition") {
+            crate::assembly::picked_place::forget(definition);
+        }
+    }
+    Some(design)
 }
 
 /// [`project`], for a document whose reader reported `doubts` about its stored states.
@@ -490,7 +506,7 @@ pub(crate) fn project_doubting(
 ) -> Option<(Value, Projected)> {
     #[cfg(test)]
     PROJECTION_CALLS.with(|calls| calls.set(calls.get() + 1));
-    let design = history_design(ir).ok()?;
+    let design = projected_design(ir)?;
     let rewritten = Rewritten {
         doubts: doubts.clone(),
         ..Rewritten::default()
@@ -613,6 +629,7 @@ fn project_planned<'a>(
     plan.split_out = ir.fragment;
     plan.sliced = crate::assembly::is_slice(&ir.design);
     plan.left_out = left_out::reasons(ir);
+    plan.foreign_profiles = foreign_profiles::rows(ir);
     plan.final_solids = ir
         .geometry
         .bodies
@@ -1003,6 +1020,8 @@ struct Plan<'a> {
     unevaluated: BTreeSet<String>,
     /// Why planes and sketches of other components aren't in this part, by id.
     left_out: BTreeMap<String, String>,
+    /// The inputs that hold the profile faces of other components, by the step that sweeps them.
+    foreign_profiles: BTreeMap<String, Value>,
     /// The number of solid bodies the finished design or part holds.
     final_solids: usize,
     /// How many bodies the source saves that are not proven to be a solid or a sheet, where
@@ -1445,6 +1464,7 @@ impl<'a> Plan<'a> {
             datum_inputs: BTreeSet::new(),
             unevaluated: BTreeSet::new(),
             left_out: BTreeMap::new(),
+            foreign_profiles: BTreeMap::new(),
             final_solids: 0,
             saved_general_count: 0,
             split_out: false,
@@ -3222,7 +3242,11 @@ impl Rows {
         let (inputs, refused): (Vec<Value>, Vec<Value>) =
             std::mem::take(&mut plan.input_topologies)
                 .into_iter()
-                .partition(|state| text(state, "input_of").is_some_and(|id| admitted.contains(id)));
+                .partition(|state| {
+                    text(state, "input_of")
+                        .or_else(|| text(state, foreign_profiles::PROFILE_OF))
+                        .is_some_and(|id| admitted.contains(id))
+                });
         plan.input_topologies = refused;
         let constraints = sketch::constraints(plan.design, &self.sketches);
         let mut rows: serde_json::Map<String, Value> = [

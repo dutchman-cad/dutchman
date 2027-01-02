@@ -1307,12 +1307,12 @@ impl<'a> StateIndex<'a> {
     }
 
     /// The faces the model holds right before `feature`, or `None` when no stored state says.
-    pub(super) fn faces_before(&self, feature: &str) -> Option<BTreeSet<String>> {
+    pub fn faces_before(&self, feature: &str) -> Option<BTreeSet<String>> {
         let place = self.outputs.places.get(feature)?;
-        if self.held_before(place)?.is_empty() {
+        let Some(position) = self.input_position(place)? else {
             return Some(BTreeSet::new());
-        }
-        let (_, _, state) = self.bodies_before(place)?;
+        };
+        let (_, _, state) = bodies(self, place.scope, &position)?;
         let faces = &state.state.records().faces;
         Some(
             faces
@@ -1320,6 +1320,71 @@ impl<'a> StateIndex<'a> {
                 .map(|face| face.id.as_str().to_owned())
                 .collect(),
         )
+    }
+
+    /// The `faces` as the model holds them right before `feature`, with what bounds them and
+    /// nothing else. `None` when a face is missing there, or when no stored state says.
+    pub(crate) fn faces_held_before(
+        &self,
+        feature: &str,
+        faces: &BTreeSet<&str>,
+    ) -> Option<Topology> {
+        let place = self.outputs.places.get(feature)?;
+        let position = self.input_position(place)??;
+        let (_, _, state) = bodies(self, place.scope, &position)?;
+        let records = state.state.records();
+        let owners = faces_bodies(records);
+        let wanted: BTreeSet<&str> = faces
+            .iter()
+            .map(|face| owners.get(face).copied())
+            .collect::<Option<_>>()?;
+        let held = only_bodies(records, &wanted, Some(faces))?;
+        (held.faces.len() == faces.len()).then_some(held)
+    }
+
+    /// The bodies on which `feature` made faces, sampled right after it, and those faces. `None`
+    /// when no stored state says, or when the bodies are too large.
+    pub(crate) fn made_faces(&self, feature: &str) -> Option<(Value, BTreeSet<String>)> {
+        let before = self.faces_before(feature)?;
+        let after = self.records_after(feature)?;
+        let owners = faces_bodies(&after);
+        let new: BTreeSet<String> = owners
+            .keys()
+            .filter(|face| !before.contains(**face))
+            .map(|face| (*face).to_owned())
+            .collect();
+        let changed: BTreeSet<&str> = new
+            .iter()
+            .filter_map(|face| owners.get(face.as_str()).copied())
+            .collect();
+        let sample = sampled(&only_bodies(&after, &changed, None)?)?;
+        Some((sample, new))
+    }
+
+    /// Where the state right before the step at `place` stands: `Some(None)` when the model holds
+    /// nothing there, and `None` when no stored state says.
+    fn input_position(&self, place: &Place<'_>) -> Option<Option<Position>> {
+        if self.omits_around(place) {
+            return None;
+        }
+        if self.evaluations.at(place.scope, &place.before).is_some() {
+            return Some(Some(place.before.clone()));
+        }
+        if let Some(earlier) = &place.input_after {
+            let earlier = Position::After(Member::Feature(earlier.clone()));
+            return (!self.omits_at(place.scope, &earlier)).then_some(Some(earlier));
+        }
+        if !self.opens_history(place) {
+            return None;
+        }
+        // Before the first step of a scope that can build a body, the model holds what the
+        // state at the timeline's start states, and nothing where none is stored there.
+        match timeline_start(place)
+            .filter(|start| self.evaluations.at(place.scope, start).is_some())
+        {
+            Some(start) if self.omits_at(place.scope, &start) => None,
+            start => Some(start),
+        }
     }
 
     /// Whether no step of the scope that can build a body comes before `place`.
@@ -4345,7 +4410,7 @@ fn small_flat_faces(records: &Topology) -> BTreeSet<&str> {
 }
 
 /// The body of each face of `records` that has one.
-fn faces_bodies(records: &Topology) -> BTreeMap<&str, &str> {
+pub(super) fn faces_bodies(records: &Topology) -> BTreeMap<&str, &str> {
     let regions: BTreeMap<&str, &str> = records
         .regions
         .iter()
@@ -4690,6 +4755,11 @@ fn sample_records(records: &Topology, entity_names: Vec<Value>) -> Option<Value>
         ("body_writers", json!([])),
         ("vertices", json!([])),
     ]))
+}
+
+/// The sampled geometry of `records`, whose entities have no names.
+pub(super) fn sampled(records: &Topology) -> Option<Value> {
+    sample_records(records, Vec::new())
 }
 
 /// The fields of a face that sampling reads.

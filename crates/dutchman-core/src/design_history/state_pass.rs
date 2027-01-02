@@ -491,7 +491,11 @@ pub(super) fn read(
         })
         .collect();
     // The rows keep the order of the timeline, the pinned states after the implicit ones.
-    plan.input_topologies = inputs.into_values().chain(pinned_rows).collect();
+    plan.input_topologies = inputs
+        .into_values()
+        .chain(pinned_rows)
+        .chain(plan.foreign_profiles.values().cloned())
+        .collect();
     // The entries were met in the order of the states.
     parts.follow(
         plan.input_topologies

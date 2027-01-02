@@ -444,6 +444,14 @@ pub(super) fn map(
         .ok_or("its face has no plane")?;
     let x = unit(cross(helper, normal)).ok_or("its face has no plane")?;
     let y = unit(cross(normal, x)).ok_or("its face has no plane")?;
+    // The body of another component's face is not in the replay, so its side comes stated.
+    let outward = value.get("outward").map(|side| v3(Some(side)).ok_or(BAD));
+    let outward = outward.transpose()?;
+    let y = match outward {
+        Some(outward) if dot(normal, outward).abs() < 1.0 - NEAR => return Err(BAD.to_owned()),
+        Some(outward) if dot(normal, outward) < 0.0 => scale(y, -1.0),
+        _ => y,
+    };
     for face in &mut faces {
         face.area = area(face, origin, x, y)?;
     }
@@ -478,6 +486,9 @@ pub(super) fn map(
     let profiles = selection(&proof.faces, proof.origin, proof.x, proof.y, &mapped)?;
     ctx.sketches.insert(key.clone(), mapped);
     ctx.extra.push(sketch);
+    if outward.is_some() {
+        return Ok((key, profiles));
+    }
     ctx.blends.push(super::blend::Pending {
         feature: 0,
         outcome: 0,
@@ -2604,7 +2615,9 @@ fn input_state<'a>(
         .iter()
         .filter(|state| state.get("id").and_then(Value::as_str) == Some(state_id));
     let state = states.next().ok_or("its input topology is missing")?;
-    if states.next().is_some() || state.get("input_of") != feature.get("id") {
+    // The outline of another component's face names its step apart from the part's own states.
+    let own = state.get("input_of").or_else(|| state.get("profile_of"));
+    if states.next().is_some() || own != feature.get("id") {
         return Err("its input topology does not uniquely belong to this feature".to_owned());
     }
     Ok(ctx.whole(state))
@@ -5343,6 +5356,35 @@ mod tests {
 
     fn point(x: f64, y: f64) -> Value {
         json!({"x": x, "y": y, "z": 0.0})
+    }
+
+    #[test]
+    fn a_face_with_a_stated_side_is_drawn_on_that_side_without_a_proof_on_a_body() {
+        let corners = [(0.0, 0.0), (4.0, 0.0), (4.0, 3.0), (0.0, 3.0)];
+        let edges: Vec<Value> = (0..4)
+            .map(|n| {
+                let (a, b) = (corners[n], corners[(n + 1) % 4]);
+                let mid = point((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+                json!({"edge": format!("e{n}"), "faces": ["face"], "start": point(a.0, a.1),
+                    "interior": mid, "end": point(b.0, b.1),
+                    "tangent": point((b.0 - a.0) / 4.0, (b.1 - a.1) / 4.0)})
+            })
+            .collect();
+        let model = json!({"feature_input_topologies": [{"id": "state", "input_of": "feature",
+            "faces": ["face"], "edge_geometry": edges}]});
+        let feature = json!({"id": "feature"});
+        for side in [1.0, -1.0] {
+            let mut ctx = Context::testing(&model);
+            let value = json!({"state": "state", "faces": ["face"],
+                "outward": {"x": 0.0, "y": 0.0, "z": side}});
+            let (key, _) = map(&feature, &value, &mut ctx, None).unwrap();
+            assert!((ctx.sketches[&key].normal[2] - side).abs() < 1e-9);
+            assert!(ctx.blends.is_empty());
+        }
+        let mut ctx = Context::testing(&model);
+        let along = json!({"state": "state", "faces": ["face"],
+            "outward": {"x": 1.0, "y": 0.0, "z": 0.0}});
+        assert!(map(&feature, &along, &mut ctx, None).is_err());
     }
 
     #[test]
