@@ -316,3 +316,28 @@ fn losses_with_other_codes_are_left_out_at_once() {
     );
     assert_eq!(Losses::of(report.losses()).0.len(), 2);
 }
+
+#[test]
+fn a_step_whose_region_may_leave_a_hole_out_is_told_unless_the_loss_rules_it_out() {
+    let design = design(&extrude("amount"));
+    let code = "f3d/feature.profile-island-absence-assumed";
+    let told = |code: &str, detail: &str| {
+        let report = report(code, detail);
+        ["f3d:model:feature#1", "f3d:model:feature#11"]
+            .map(|id| holes_left_out(&json!({"id": id}), &design, &Losses::of(report.losses())))
+    };
+    let took = "1 extrude profile selection took a face that a curve outside the arrangement can lie in (DR-124).";
+    // Without a name, or with names that are not all of them, it can be any step.
+    assert_eq!(told(code, took), [true, true]);
+    for records in [
+        "Feature f3d:model:feature#11 and 2 more",
+        "Profile group f3d:group#7",
+        "Feature f3d:model:feature#11, Feature f3d:other#3",
+    ] {
+        let detail = format!("{took} Records: {records}.");
+        assert_eq!(told(code, &detail), [true, true], "{records}");
+    }
+    let named = format!("{took} Records: Feature f3d:model:feature#11.");
+    assert_eq!(told(code, &named), [false, true]);
+    assert_eq!(told("f3d/feature.other", took), [false, false]);
+}

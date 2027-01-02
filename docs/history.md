@@ -1324,8 +1324,11 @@ several, an unmeasured trial, or nothing to compare with keeps the refusal. All 
 design, or of one part in an assembly, share two minutes from the first one measured; nothing new
 is started after that, and a step still unmeasured keeps the refusal.
 
-A trimmed profile region, including a revolve's, is selected by a point inside its boundary. A
-region whose boundary is pinched where a hole touches it from inside, such as a circle tangent to a
+A trimmed profile region, including a revolve's, is selected by a point inside its boundary, or
+by several when other curves divide it. Where Dutchman can't settle whether every area between
+the curves inside such a region belongs to it, the feature may use only part of the region, and
+the loss `history/profile-area-unsettled` names it.
+A region whose boundary is pinched where a hole touches it from inside, such as a circle tangent to a
 side of the square it lies in, is selected the same way when the target is SolidCraft 0.54 or
 newer; older targets pick the hole too, so they keep the refusal. When the target is SolidCraft 0.60 or
 newer, so is a region whose boundary several holes touch at one point each, one with holes that touch each
