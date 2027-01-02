@@ -433,10 +433,11 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
         run: |
-          # GitHub keeps the main commit an older pull request was opened on as its base, so gates
-          # that reached main since then would count as new. Compare with main as it is now.
+          # GitHub keeps the commit an older pull request was opened on as its base, so gates that
+          # reached the target branch since then would count as new. Compare with that branch as it
+          # is now. It is not always main: a pull request can build on another branch.
           if [ "${{ github.event_name }}" = workflow_dispatch ] || [ "${{ github.event_name }}" = pull_request ]; then
-            BASE=$(git merge-base origin/main HEAD)
+            BASE=$(git merge-base "origin/${GITHUB_BASE_REF:-main}" HEAD)
           fi
           # A first push without a base still audits against HEAD; PR and queue bases must exist.
           if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
