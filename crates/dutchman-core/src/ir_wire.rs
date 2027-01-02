@@ -488,21 +488,22 @@ mod tests {
 
     #[test]
     fn an_angle_without_a_stated_unit_is_an_angle_for_the_history() {
-        let row = |id: &str, name: &str| {
-            serde_json::json!({"id": id, "scope": "part", "position": 0, "name": name,
+        let row = |id: &str, name: &str, position: u32| {
+            serde_json::json!({"id": id, "scope": "part", "position": position, "name": name,
                 "kind": {"kind": "quantity", "value": {"length":0,"mass":0,"angle":1,"time":0}},
                 "definition": {"kind":"expression", "value":{"kind":"source", "value":{
                     "dialect":{"kind":"fusion"},
                     "tokens":[{"kind":"text","value":"45 deg"}], "unplaced":[]}}},
                 "value":{"kind":"number","value":std::f64::consts::FRAC_PI_4}})
         };
-        let mut stated = row("stated", "first");
+        let mut stated = row("stated", "first", 0);
         stated["unit"] = serde_json::json!([{"symbol":"deg","power":1}]);
         let view = crate::ir_read::ReadView::from_test_document(serde_json::json!({
             "model":{}, "design":{
                 "scopes":[{"definition":"part","roots":["root"]}],
-                "containers":[{"kind":"ordered","value":{"id":"root","members":[]}}],
-                "features":[], "parameters":[stated, row("unstated", "second")]}}));
+                "containers":[{"kind":"ordered","value":{"id":"root","members":[
+                    {"kind":"feature","value":"a"}]}}],
+                "features":[{"id":"a","name":"Edit"}], "parameters":[stated, row("unstated", "second", 1)]}}));
         let rows = parameter_rows(&CadIr::empty(), &view);
         assert_eq!(rows.len(), 2);
         for row in rows {

@@ -1254,6 +1254,8 @@ fn an_inventor_drill_point_starts_where_the_stated_depth_ends() {
             json!({"kind": "bore", "diameter": lit(json!(4.0)),
                 "bottom": {"kind": "drill_point", "value": point}}),
             |hole| {
+                hole["positions"] = json!({"kind": "placed", "value": [{"inputs": [],
+                    "after": [], "resolved_in": {}, "resolved": xyz([3.0, 4.0, 10.0])}]});
                 if !through {
                     hole["extent"] = json!({"kind": "amount", "value": lit(json!(6.0))});
                 }
