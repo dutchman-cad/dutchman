@@ -874,6 +874,9 @@ fn hole(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value
     if row.get("direction_assumed").is_some() {
         return Err("which way it is drilled is not stated".to_owned());
     }
+    if row.get("depth_assumed").is_some() {
+        return Err("where its depth ends is not stated".to_owned());
+    }
     only(row, HOLE)?;
     let mut out = Map::new();
     out.insert("kind".into(), json!("hole"));
@@ -1555,6 +1558,12 @@ mod tests {
     fn a_hole_drilled_an_assumed_way_is_unread() {
         let key = "direction_assumed";
         unread_with("hole", &drilled(), "", key, json!(true), "which way");
+    }
+
+    #[test]
+    fn a_hole_of_an_assumed_depth_is_unread() {
+        let key = "depth_assumed";
+        unread_with("hole", &drilled(), "", key, json!(true), "depth ends");
     }
 
     #[test]

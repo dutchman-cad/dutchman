@@ -1273,6 +1273,10 @@ fn map_ends(
                 _ if operation == "new_body" || every_input_body => None,
                 Ok(targets) => targets,
                 Err(_) if matches!(scoped_targets, Ok(Some(_))) => None,
+                // With one body there, no name is needed to take it.
+                Err(_) if sole_unnamed_seed(preceding) && targets_unlisted_results(feature, ctx) => {
+                    None
+                }
                 Err(why) => {
                     return Err(format!(
                         "its target bodies are not resolved: {why}; an extrude that combines with only some bodies needs them, so it is not supported yet"
@@ -1603,6 +1607,43 @@ pub(super) fn stored_targets(
     }
     let selection = json!({"kind": "bodies", "value": ids});
     super::modify::body_names(feature, &selection, ctx).map(Some)
+}
+
+/// Whether each target the record names is the result of an earlier step that is replayed and
+/// whose reader lists no output bodies, as the Inventor reader does for every step.
+fn targets_unlisted_results(feature: &Value, ctx: &Context) -> bool {
+    let picks = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|id| {
+            ctx.design
+                .get("features")?
+                .as_array()?
+                .iter()
+                .find(|record| record.get("id").and_then(Value::as_str) == Some(id))
+        })
+        .and_then(|record| {
+            record
+                .pointer("/definition/operation/value/output/boolean/targets/picks/value")?
+                .as_array()
+        });
+    picks.is_some_and(|picks| {
+        !picks.is_empty()
+            && picks.iter().all(|pick| {
+                pick.pointer("/target/kind").and_then(Value::as_str) == Some("feature_result")
+                    && pick
+                        .pointer("/target/value")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| {
+                            ctx.feature_ids.contains_key(id)
+                                && ctx
+                                    .row("features", id)
+                                    .and_then(|row| row.get("outputs"))
+                                    .and_then(Value::as_array)
+                                    .is_some_and(Vec::is_empty)
+                        })
+            })
+    })
 }
 
 /// Whether a target pick names a body in a form [`stored_targets`] resolves: a body generated
@@ -4317,6 +4358,31 @@ mod tests {
             ])),
             Ok(Some(vec!["Body B".to_owned(), "Body A".to_owned()]))
         );
+    }
+
+    #[test]
+    fn targets_of_steps_without_listed_outputs_are_known_by_the_step_alone() {
+        let result = |id: &str| json!({"kind": "feature_result", "value": id});
+        let (mut model, design) = targeted(picks(vec![result("feature:a")]));
+        model["features"][0]["outputs"] = json!([]);
+        let cut = json!({"id": "feature:cut"});
+        let mut ctx = Context::testing(&model);
+        ctx.design = &design;
+        // A step that is not replayed made no body here.
+        assert!(!targets_unlisted_results(&cut, &ctx));
+        ctx.feature_ids.insert("feature:a".to_owned(), 1);
+        assert!(targets_unlisted_results(&cut, &ctx));
+        // Listed outputs that do not resolve, or a body named in another way, still refuse.
+        for target in [result("feature:both"), made_by("feature:a")] {
+            let (mut model, design) = targeted(picks(vec![result("feature:a"), target]));
+            model["features"][0]["outputs"] = json!([]);
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            for id in ["feature:a", "feature:both"] {
+                ctx.feature_ids.insert(id.to_owned(), 1);
+            }
+            assert!(!targets_unlisted_results(&cut, &ctx));
+        }
     }
 
     #[test]

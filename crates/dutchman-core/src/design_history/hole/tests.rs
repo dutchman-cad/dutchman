@@ -1233,6 +1233,57 @@ fn an_unread_target_of_a_creo_hole_with_a_restated_entry_face_is_inferred() {
 }
 
 #[test]
+fn an_inventor_drill_point_starts_where_the_stated_depth_ends() {
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Block",
+            extrude(1, Some(blind(10.0)), new_body()),
+        )],
+        vec![square_sketch(1, 1), hole_sketch()],
+        None,
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let plan = super::Plan::new(&design).unwrap();
+    let project = |feature: &str, depth_to: Option<&str>, through: bool| {
+        let mut point = json!({"angle": lit(json!(2.0))});
+        if let Some(depth_to) = depth_to {
+            point["depth_to"] = json!(depth_to);
+        }
+        let operation = hole(
+            json!({"kind": "bore", "diameter": lit(json!(4.0)),
+                "bottom": {"kind": "drill_point", "value": point}}),
+            |hole| {
+                if !through {
+                    hole["extent"] = json!({"kind": "amount", "value": lit(json!(6.0))});
+                }
+            },
+        );
+        super::project(
+            &operation["value"],
+            feature,
+            &plan,
+            &super::Sketches::new(&design),
+            &super::Binder::new(&design),
+        )
+        .map(|(row, _)| row["value"].clone())
+    };
+    let inventor = "inventor:design:feature#2";
+    let row = project(inventor, None, false).unwrap();
+    assert_eq!(row["bottom"]["depth_to_tip"], false);
+    assert_eq!(row["depth_assumed"], true);
+    // What the file states is not assumed, and a through hole has no depth to end.
+    let row = project(inventor, Some("tip"), false).unwrap();
+    assert_eq!(row["bottom"]["depth_to_tip"], true);
+    assert!(row.get("depth_assumed").is_none());
+    let row = project(inventor, None, true).unwrap();
+    assert!(row.get("depth_assumed").is_none());
+    // Other sources stay unread.
+    let why = project("sldprt:model:feature#2", None, false).unwrap_err();
+    assert!(why.contains("tip or its shoulder"), "{why}");
+}
+
+#[test]
 fn a_creo_entry_face_that_restates_its_placements_is_not_bound() {
     let ir = design_only(
         vec![feature(

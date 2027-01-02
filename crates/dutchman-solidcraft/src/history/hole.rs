@@ -332,8 +332,8 @@ pub(crate) fn map(
         return Err("a tapered hole is not mapped yet".to_owned());
     }
 
-    // Without a finished check, an unconfirmed direction stays beside the original.
-    ctx.native_loft_replay_required |= direction_assumed(definition);
+    // Without a finished check, an unconfirmed direction or depth stays beside the original.
+    ctx.native_loft_replay_required |= direction_assumed(definition) || depth_assumed(definition);
     let id = ctx.id();
     ctx.builds = true;
     let mut out = json!({
@@ -549,6 +549,11 @@ fn starts(
 
 const UNCONFIRMED_OPEN_SIDE: &str = "its drilling direction is not confirmed by the file, and as \
                                      read it points away from the body and would remove nothing";
+
+/// Whether the file does not say that the hole's depth ends with its full diameter.
+fn depth_assumed(definition: &Value) -> bool {
+    definition.get("depth_assumed").and_then(Value::as_bool) == Some(true)
+}
 
 /// Whether nothing in the file confirms the sense the hole drills in.
 fn direction_assumed(definition: &Value) -> bool {

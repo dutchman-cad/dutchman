@@ -190,6 +190,8 @@ fn parameter_rows(ir: &CadIr, view: &crate::ir_read::ReadView) -> Vec<Value> {
                 Some(ParameterAmount::Number(value)) => match parameter.entry.unit {
                     Some("mm") => ("length", json!(value)),
                     Some("deg") => ("angle", json!(value.to_radians())),
+                    // An angle whose source states no unit is held in radians.
+                    Some("rad") => ("angle", json!(value)),
                     _ => ("real", json!(value)),
                 },
                 Some(ParameterAmount::Integer(value)) => ("integer", json!(value)),
@@ -482,6 +484,32 @@ mod tests {
             document["model"]["sketches"],
             document["native"]["onshape"]["sketches"]
         );
+    }
+
+    #[test]
+    fn an_angle_without_a_stated_unit_is_an_angle_for_the_history() {
+        let row = |id: &str, name: &str| {
+            serde_json::json!({"id": id, "scope": "part", "position": 0, "name": name,
+                "kind": {"kind": "quantity", "value": {"length":0,"mass":0,"angle":1,"time":0}},
+                "definition": {"kind":"expression", "value":{"kind":"source", "value":{
+                    "dialect":{"kind":"fusion"},
+                    "tokens":[{"kind":"text","value":"45 deg"}], "unplaced":[]}}},
+                "value":{"kind":"number","value":std::f64::consts::FRAC_PI_4}})
+        };
+        let mut stated = row("stated", "first");
+        stated["unit"] = serde_json::json!([{"symbol":"deg","power":1}]);
+        let view = crate::ir_read::ReadView::from_test_document(serde_json::json!({
+            "model":{}, "design":{
+                "scopes":[{"definition":"part","roots":["root"]}],
+                "containers":[{"kind":"ordered","value":{"id":"root","members":[]}}],
+                "features":[], "parameters":[stated, row("unstated", "second")]}}));
+        let rows = parameter_rows(&CadIr::empty(), &view);
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row["value"]["kind"], "angle", "{row}");
+            let value = row["value"]["value"].as_f64().unwrap();
+            assert!((value - std::f64::consts::FRAC_PI_4).abs() < 1e-12, "{row}");
+        }
     }
 
     #[test]
