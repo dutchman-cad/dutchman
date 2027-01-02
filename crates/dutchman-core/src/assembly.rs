@@ -7,6 +7,7 @@
 //! part file is read once, however often it is placed.
 
 pub(crate) mod consumed;
+mod cut_line;
 mod export;
 mod foreign;
 mod freecad;
@@ -5834,6 +5835,51 @@ fn slice(
                 );
                 continue;
             };
+            // The pieces of a split can show that its line lay at its own coordinates instead.
+            let mut movement = movement;
+            let unmoved: BTreeMap<&str, &cut_line::CutLine> = state_index
+                .into_iter()
+                .flat_map(|index| &index.cuts)
+                .filter(|(id, cut)| {
+                    cut.sketch == sketch
+                        && keep.contains_key(id.as_str())
+                        && rows
+                            .get(id.as_str())
+                            .is_some_and(|entry| owned(entry.row) || adopted(entry.row))
+                        && !cut.cuts_at(&movement)
+                        && cut.cuts_at(&IDENTITY)
+                })
+                .map(|(id, cut)| (id.as_str(), cut))
+                .collect();
+            if !unmoved.is_empty() {
+                let mut shared = false;
+                for feature in &model.ir.design.features {
+                    let id = feature.id.as_str();
+                    // A step that isn't the part's yet but changes its bodies can still join it.
+                    let ours = keep.contains_key(id)
+                        || state_index
+                            .and_then(|index| index.feature_bodies.get(id))
+                            .is_some_and(|changed| {
+                                changed.iter().any(|body| bodies.contains(&body.as_str()))
+                            });
+                    if ours
+                        && !unmoved.contains_key(id)
+                        && !builders.contains(&id)
+                        && lookup.uses(&model.ir, feature, sketch)?
+                    {
+                        shared = true;
+                        break;
+                    }
+                }
+                if shared {
+                    for (id, cut) in unmoved {
+                        let line = (cut.sketch.clone(), cut.entity.clone());
+                        taken.cut_lines.insert(id.to_owned(), line);
+                    }
+                } else {
+                    movement = IDENTITY;
+                }
+            }
             carried.insert(sketch.to_owned(), movement);
             // Dimensions that need nothing else of the sketch's component come along.
             if !same
@@ -6263,6 +6309,9 @@ struct Taken {
     pasted: BTreeMap<String, Vec<String>>,
     /// What the whole design knows of the part's pastes and its own states can't show.
     paste_notes: BTreeMap<String, String>,
+    /// The splits that get a sketch of their own, each with the sketch and the line it names: the
+    /// line lay elsewhere than where the part holds that sketch for other steps.
+    cut_lines: BTreeMap<String, (String, String)>,
     /// The pastes the part refuses for what the states of the whole design show of them.
     refused: BTreeMap<String, &'static str>,
 }
@@ -6318,6 +6367,7 @@ fn typed_part(
         .filter(|entity| sketch_ids.contains(entity.sketch.as_str()))
         .cloned()
         .collect();
+    cut_line::give(&mut ir.design, &source.design, &taken.cut_lines)?;
     // After the sketch entities: a sketch text can take its height from a parameter.
     history_slice::parameters(&mut ir.design, &source.design)?;
     ir.geometry = crate::ir_retain::geometry(&source.geometry, &kept);
@@ -8523,6 +8573,145 @@ mod tests {
         assert!(unprojected_sketches(&ir.design, &rows, &BTreeMap::new())
             .unwrap()
             .is_empty());
+    }
+
+    /// Block, at the origin, is split by the line at x = 0 of a sketch of Layout, which stands at
+    /// x = 30 now. The pieces stored after the split start at `pieces`, 10 mm long each. With
+    /// `shared`, Block also extrudes that sketch.
+    fn split_by_layouts_line(pieces: [f64; 2], shared: bool) -> Model {
+        use crate::design_history::tests as design;
+        let body = "synthetic:cube:body#0";
+        let split = json!({"kind": "split", "value": {"native_options": {}, "source_settings": {},
+            "mode": {"kind": "by_tools",
+                "targets": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+                    "target": {"kind": "native", "value": {}},
+                    "native": {"codec": "f3d", "value": {"kind": "integers", "value": [3]}},
+                    "resolved": [{"kind": "body", "value": body}]}]}},
+                "tools": {"kind": "geometry", "extend": {"kind": "extended"},
+                    "tools": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+                        "target": {"kind": "sketch_entity",
+                            "value": "test:design:sketch-entity#23"}}]}}},
+                "method": {"kind": "project", "value": {"kind": "sketch_normal"}},
+                "kept": {"kind": "all", "value": {"form": "bodies"}}}}});
+        let mut features = vec![
+            design::feature(4, "Shape", design::native("synthetic:shape")),
+            design::feature(
+                3,
+                "Lines",
+                json!({"kind": "sketch", "value": design::sketch_id(2)}),
+            ),
+            design::feature(1, "Split", split),
+        ];
+        if shared {
+            features.push(design::feature(
+                5,
+                "Boss",
+                design::extrude(2, Some(design::blind(5.0)), design::new_body()),
+            ));
+        }
+        let model = component_histories(
+            design::two_scopes(features, vec![design::square_sketch(2, 3)], &[3]),
+            "layout",
+            false,
+            0,
+        );
+        let block = cadmpeg_ir::examples::unit_cube().unwrap();
+        let before = serde_json::to_value(&block.geometry).unwrap();
+        let at = |from: &str, to: &str, x: f64| {
+            let text = before.to_string().replace(from, to);
+            let mut records: Value = serde_json::from_str(&text).unwrap();
+            records["bodies"][0]["transform"] = json!([
+                [1.0, 0.0, 0.0, x],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0]
+            ]);
+            records
+        };
+        // The split body keeps its id and gets other faces.
+        let mut after = at("synthetic:cube:face#", "synthetic:cut:face#", pieces[0]);
+        let other = at("synthetic:cube:", "synthetic:piece:", pieces[1]);
+        for (arena, rows) in other.as_object().unwrap() {
+            if let (Some(all), Some(rows)) = (after[arena].as_array_mut(), rows.as_array()) {
+                all.extend(rows.clone());
+            }
+        }
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let state = |n: u32, records: &Value| {
+            json!({"id": format!("test:design:evaluation#{n}"), "status": "current",
+                "scope": "f3d:model:component#block",
+                "of": {"kind": "state", "value": {"kind": "after",
+                    "value": {"kind": "feature", "value": design::feature_id(n)}}},
+                "content": {"base": {"kind": "empty"}, "delta": {"records": records,
+                    "removed": [], "names": [], "owners": {}, "members": {},
+                    "instance_bodies": [], "poses": []}}})
+        };
+        wire["design"]["evaluations"] = json!([state(4, &before), state(1, &after)]);
+        Model {
+            ir: crate::test_products::read(&wire).into(),
+            ..model
+        }
+    }
+
+    /// Where the sketches of Block's part start along x, by their ids, and the sketch and line
+    /// that its split names.
+    fn block_sketches(model: &Model) -> (BTreeMap<String, f64>, Value) {
+        use crate::design_history::tests as design;
+        let assembly = local_assembly(model).unwrap().unwrap();
+        let part = assembly
+            .parts
+            .iter()
+            .find(|part| part.name == "Block")
+            .unwrap();
+        let wire = crate::ir_wire::to_value(&part.ir).unwrap();
+        let starts = wire["model"]["sketches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                let x = row["placement"]["frame"]["origin"]["x"].as_f64().unwrap();
+                (row["id"].as_str().unwrap().to_owned(), x)
+            })
+            .collect();
+        let split = wire["model"]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == design::feature_id(1))
+            .unwrap();
+        let tool = split.pointer("/definition/value/value/tool/value").cloned();
+        (starts, tool.unwrap_or_default())
+    }
+
+    #[test]
+    fn a_line_that_split_the_body_at_its_own_coordinates_keeps_its_sketch_there() {
+        use crate::design_history::tests as design;
+        let (starts, tool) = block_sketches(&split_by_layouts_line([-10.0, 0.0], false));
+        assert_eq!(starts, BTreeMap::from([(design::sketch_id(2), 0.0)]));
+        assert_eq!(tool["sketch"], json!(design::sketch_id(2)));
+        // Pieces that meet where the components stand now, and pieces that meet at neither place.
+        for pieces in [[20.0, 30.0], [-9.5, 0.5]] {
+            let (starts, _) = block_sketches(&split_by_layouts_line(pieces, false));
+            assert_eq!(starts, BTreeMap::from([(design::sketch_id(2), 30.0)]));
+        }
+    }
+
+    #[test]
+    fn a_split_gets_its_own_sketch_where_another_step_uses_the_same_one() {
+        use crate::design_history::tests as design;
+        let (starts, tool) = block_sketches(&split_by_layouts_line([-10.0, 0.0], true));
+        let own = format!("{}/split/1", design::sketch_id(2));
+        assert_eq!(
+            starts,
+            BTreeMap::from([(design::sketch_id(2), 30.0), (own.clone(), 0.0)])
+        );
+        assert_eq!(tool["sketch"], json!(own));
+        assert_eq!(tool["line"], json!("test:design:sketch-entity#23/split/1"));
+        // Without that proof there is one sketch, where the components stand now.
+        for pieces in [[20.0, 30.0], [-9.5, 0.5]] {
+            let (starts, tool) = block_sketches(&split_by_layouts_line(pieces, true));
+            assert_eq!(starts, BTreeMap::from([(design::sketch_id(2), 30.0)]));
+            assert_eq!(tool["sketch"], json!(design::sketch_id(2)));
+        }
     }
 
     #[test]

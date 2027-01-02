@@ -2790,9 +2790,16 @@ impl<'a> StateIndex<'a> {
             .filter(current)
             .and_then(held_by)
             .ok_or(UNSTORED)?;
+        // The reader also keeps single edges that a step's picks were saved with, each as a wire
+        // body of its own. They have no faces, so they are no part of a body that was cut.
+        let solid =
+            |body: &cadmpeg_ir::topology::Body| body.kind != cadmpeg_ir::topology::BodyKind::Wire;
         let ids = |state: &StoredState| -> BTreeSet<String> {
             let bodies = state.state.records().bodies.iter();
-            bodies.map(|body| body.id.as_str().to_owned()).collect()
+            bodies
+                .filter(|body| solid(body))
+                .map(|body| body.id.as_str().to_owned())
+                .collect()
         };
         let (held, left) = (ids(&before), ids(&after));
         if !cut.iter().all(|body| held.contains(*body)) {
@@ -2812,7 +2819,7 @@ impl<'a> StateIndex<'a> {
         }
         let records = after.state.records();
         let mut pieces = Vec::new();
-        for row in &records.bodies {
+        for row in records.bodies.iter().filter(|row| solid(row)) {
             let id = row.id.as_str();
             if !cut.contains(&id) && held.contains(id) {
                 continue;
