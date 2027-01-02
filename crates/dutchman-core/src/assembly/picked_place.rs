@@ -258,6 +258,43 @@ pub(crate) fn forget(definition: &mut Value) {
     }
 }
 
+/// Takes the component out of the picks of a split's tool that are construction planes the part
+/// has, as `held` says by their ids. The part holds such a plane at its own place, so nothing is
+/// left for the component to say. An origin plane has no row to move, and keeps it.
+pub(super) fn settle_planes(
+    feature: &mut Feature,
+    held: &dyn Fn(&str) -> bool,
+) -> Result<(), String> {
+    if !matches!(feature.definition.operation, FeatureOperation::Split(_)) {
+        return Ok(());
+    }
+    let mut definition =
+        serde_json::to_value(&feature.definition).map_err(|err| err.to_string())?;
+    let inputs = definition
+        .pointer_mut("/operation/value/mode/tools/inputs")
+        .and_then(Value::as_array_mut);
+    let mut named = false;
+    for input in inputs.into_iter().flatten() {
+        let picks = input
+            .pointer_mut("/reference/value/picks/value")
+            .and_then(Value::as_array_mut);
+        for pick in picks.into_iter().flatten() {
+            let plane = pick.pointer("/target/kind").and_then(Value::as_str) == Some("datum")
+                && pick
+                    .pointer("/target/value/feature")
+                    .and_then(Value::as_str)
+                    .is_some_and(held);
+            if let Some(fields) = pick.as_object_mut().filter(|_| plane) {
+                named |= fields.remove("context").is_some();
+            }
+        }
+    }
+    if named {
+        feature.definition = serde_json::from_value(definition).map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
 /// Takes the frame `option` out of `operation`, and the doubt about it. Whether it was there.
 fn take_out(operation: &mut Value, option: &str) -> bool {
     let mut remove = |field: &str, key: &str| {
