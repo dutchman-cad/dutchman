@@ -5969,8 +5969,8 @@ fn slice(
                         (to.0.as_deref(), to.1),
                         (from.0.as_deref(), from.1),
                     );
-                    // They are at one place now, and nothing states that they were then.
-                    if by == Ok(IDENTITY)
+                    // Nothing states that they were then where they are now.
+                    if by.is_ok()
                         && lookup.met_since(
                             &histories,
                             tree(),
@@ -5980,7 +5980,7 @@ fn slice(
                     {
                         if let Ok(mut unsure) = slices.unsure.lock() {
                             unsure.insert(format!(
-                                "{name}: {} uses a plane, axis, or point of another component at the place it has now; a later step can have moved the components, so check where the step is",
+                                "{name}: {} uses a plane, axis, or point of another component at the place it has now; the components can have moved since, so check where the step is",
                                 shown_name(step)
                             ));
                         }
@@ -6190,7 +6190,7 @@ fn slice(
                     solved_plane::Verdict::Follows(by, why) => {
                         let moves = taken.planes.entry(id.to_owned()).or_default();
                         moves.push((used, by));
-                        Some(("at the place it has now, like its sketch", why))
+                        Some(("at the place it has now", why))
                     }
                     solved_plane::Verdict::Unsure(why) => Some(("where the step states it", why)),
                     solved_plane::Verdict::Stops(why) => {
@@ -10018,6 +10018,31 @@ mod tests {
             let reason = split["value"]["projection_reason"].as_str().unwrap();
             assert!(reason.contains(why), "{reason}");
         }
+    }
+
+    #[test]
+    fn a_plane_of_a_component_shown_elsewhere_than_stored_goes_there_and_is_named() {
+        use crate::design_history::tests as design;
+        // The plane x = 5 of Layout, which the source stores at x = 30.
+        for (shown, unsure) in [(30.0, false), (50.0, true)] {
+            let mut there = IDENTITY;
+            there[0][3] = 30.0;
+            let (model, _) = up_to_a_plane(false, &json!(there), false, false);
+            let model = with_displayed(&model, &[(1, shown)]);
+            let plane = limit_of(&model).unwrap();
+            assert!(near_mm(&plane["origin"]["x"], shown + 5.0), "{plane}");
+            assert_eq!(unsure_of_a_plane(&model), unsure, "{shown}");
+        }
+        // A plane the part takes over, whose component is shown turned back. Block is at x = 25.
+        let split = split_by_another_plane(false, 0, None);
+        assert!(!unsure_of_a_plane(&split));
+        let split = with_displayed(&split, &[(1, 50.0)]);
+        let (wire, _) = block_of(&split);
+        let plane = row_of(&wire["design"]["features"], &design::feature_id(2)).unwrap();
+        let construction = &plane["definition"]["operation"]["value"]["element"]["value"];
+        let x = &construction["resolved"]["origin"]["x"];
+        assert!(near_mm(x, 30.0), "{construction}");
+        assert!(unsure_of_a_plane(&split));
     }
 
     /// Component `Block` extrudes a square of its own up to a plane it states solved: one of

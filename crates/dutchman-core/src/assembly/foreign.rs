@@ -35,6 +35,8 @@ pub(super) struct Lookup {
     occurrences: BTreeSet<String>,
     /// The occurrences for which a stored state states another place than the design's own.
     posed: BTreeSet<String>,
+    /// The occurrences that stand elsewhere now than where the source stores them.
+    displaced: BTreeSet<String>,
 }
 
 /// The datums and sketches a step needs to be there.
@@ -45,7 +47,7 @@ pub(super) struct Needs {
 }
 
 impl Lookup {
-    pub fn new(ir: &CadIr) -> Result<Self, String> {
+    pub fn new(ir: &CadIr, displaced: BTreeSet<String>) -> Result<Self, String> {
         let mut lookup = Self {
             sketch_of: ir
                 .design
@@ -70,6 +72,7 @@ impl Lookup {
                 .map(|row| row.id.as_str().to_owned())
                 .collect(),
             posed: BTreeSet::new(),
+            displaced,
         };
         let mut placed: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for row in &ir.model.occurrences {
@@ -374,6 +377,18 @@ impl Lookup {
                 .is_some_and(|history| history.members.iter().any(|id| self.can_move(id, chain)))
     }
 
+    /// Whether the two components lie to each other now as the source doesn't store it. What holds
+    /// both moves them together.
+    fn displaced(&self, tree: &Tree<'_>, [first, second]: [Option<&str>; 2]) -> bool {
+        if self.displaced.is_empty() {
+            return false;
+        }
+        let (first, second) = (tree.chains([first, None]), tree.chains([second, None]));
+        first
+            .symmetric_difference(&second)
+            .any(|id| self.displaced.contains(*id))
+    }
+
     /// How a datum of the component `there` moves into the coordinates of `here`, for `step`.
     pub fn movement(
         &self,
@@ -395,8 +410,8 @@ impl Lookup {
         between(&to, &from).ok_or_else(|| SCALED.to_owned())
     }
 
-    /// Whether the components can have been apart when `step` ran, though they are at one place
-    /// now and [`Self::movement`] takes them as such.
+    /// Whether the components can have lain to each other in another way when `step` ran, though
+    /// [`Self::movement`] takes them as they are now.
     pub fn met_since(
         &self,
         histories: &[ScopeHistory],
@@ -405,7 +420,7 @@ impl Lookup {
         components: [Option<&str>; 2],
     ) -> bool {
         let chain = tree.chains(components);
-        self.moved_since(histories, (step, datum), &chain)
+        self.moved_since(histories, (step, datum), &chain) || self.displaced(tree, components)
     }
 
     /// Every way a solved plane of the component `there` can move into the coordinates of `here`
@@ -419,7 +434,8 @@ impl Lookup {
         there: (Option<&str>, Option<Placement3x4>),
     ) -> Places {
         let chain = tree.chains([here.0, there.0]);
-        let moved = self.moved_since(histories, (step, datum), &chain);
+        let displaced = self.displaced(tree, [here.0, there.0]);
+        let moved = displaced || self.moved_since(histories, (step, datum), &chain);
         let all = |(id, one): (Option<&str>, Option<Placement3x4>)| match (one, id) {
             (Some(one), _) => Some(vec![one]),
             (None, Some(id)) => tree.worlds(id),
@@ -450,7 +466,7 @@ impl Lookup {
             now,
             settled: !moved,
             why: if moved { Some(MOVED.to_owned()) } else { why },
-            follows: false,
+            follows: displaced,
         }
     }
 }
@@ -478,7 +494,8 @@ pub(super) struct Places {
     pub settled: bool,
     /// Why one way isn't certain, when it isn't.
     pub why: Option<String>,
-    /// Whether the step also uses a sketch of the component, which the part has moved this way.
+    /// Whether the plane goes this way though it isn't certain: with a sketch of the component that
+    /// the step uses too, or with a component that stands elsewhere than the source stores.
     pub follows: bool,
 }
 
@@ -771,6 +788,7 @@ mod tests {
                 .map(str::to_owned)
                 .into(),
             posed: BTreeSet::new(),
+            displaced: BTreeSet::new(),
         };
         let mut joints = Vec::new();
         for (id, definition) in steps {
@@ -878,6 +896,34 @@ mod tests {
         assert!(!moves_block(&lookup(&steps), "far"));
         let [near, far] = steps;
         assert!(moves_block(&lookup(&[near, far, ("gear", gear)]), "far"));
+    }
+
+    #[test]
+    fn what_holds_both_components_moves_them_together() {
+        let row = |id: &str, parent: Value| {
+            json!({"id": id, "prototype": {"kind": "local", "definition": id}, "parent": parent,
+                "transform": IDENTITY})
+        };
+        let inside = json!({"kind": "occurrence", "occurrence": "holder"});
+        let rows = [
+            row("holder", json!({"kind": "root"})),
+            row("block", inside.clone()),
+            row("arm", inside),
+        ];
+        let tree = Tree::new(&rows);
+        for (moved, other, expected) in [
+            ("holder", Some("arm"), false),
+            ("holder", None, true),
+            ("arm", Some("arm"), true),
+            ("arm", None, false),
+        ] {
+            let lookup = Lookup {
+                displaced: BTreeSet::from([moved.to_owned()]),
+                ..lookup(&[])
+            };
+            let found = lookup.displaced(&tree, [Some("block"), other]);
+            assert_eq!(found, expected, "{moved} {other:?}");
+        }
     }
 
     #[test]

@@ -965,7 +965,8 @@ component that only a motion link moves gets no note. When the position isn't ce
   same component, the plane goes with that sketch instead, with the same note. The history stops
   only when the part or the other component is placed more than once and none of the places fits.
 - **When the two components are at one place now but can have been apart,** the position is used,
-  and the report says that it isn't certain.
+  and the report says that it isn't certain. The same goes where the design shows one of them
+  elsewhere than it stores it, for example after a drag whose position wasn't captured.
 - **For a sketch,** see [the rules for each component's history](#components).
 
 ## Sketch text

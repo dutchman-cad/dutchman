@@ -297,8 +297,7 @@ pub(super) enum Verdict {
     /// It is right as it is.
     Stays,
     Moves(Placement3x4),
-    /// It moves with a sketch of its component that the step uses too, though that place isn't
-    /// certain, and why.
+    /// It moves to the place its component has now, though that isn't certain, and why.
     Follows(Placement3x4, String),
     /// It stays, but its place isn't certain, and why.
     Unsure(String),
