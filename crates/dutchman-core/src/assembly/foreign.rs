@@ -997,7 +997,7 @@ mod tests {
         );
         let id = design::feature_id(3);
         let step = ir.design.features.iter().find(|row| row.id.as_str() == id);
-        let found = Lookup::new(&ir)
+        let found = Lookup::new(&ir, BTreeSet::new())
             .unwrap()
             .profile_sketches(step.unwrap())
             .unwrap();
