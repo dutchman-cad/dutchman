@@ -199,10 +199,17 @@ mod tests {
         row["value"]["native_options"].clone()
     }
 
+    /// Names `context` in `pick`, unless it is null.
+    fn name(pick: &mut Value, context: Value) {
+        if !context.is_null() {
+            pick["context"] = context;
+        }
+    }
+
     /// An extrude whose pick names `context`.
     fn step(context: Value) -> Value {
         let mut step = extrude(1, Some(blind(5.0)), new_body());
-        step["value"]["profile"]["picks"]["value"][0]["context"] = context;
+        name(&mut step["value"]["profile"]["picks"]["value"][0], context);
         step
     }
 
@@ -276,7 +283,7 @@ mod tests {
         let turn = |axis: Value| {
             let mut step = revolve(1, blind(1.0));
             let mut pick = step["value"]["profile"]["picks"]["value"][0].clone();
-            pick["context"] = axis;
+            name(&mut pick, axis);
             step["value"]["profile"]["picks"]["value"][0]["context"] = apart();
             step["value"]["axis"]["inputs"] = json!([{"reference": {"kind": "picks",
                 "value": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [pick]}}}}]);
