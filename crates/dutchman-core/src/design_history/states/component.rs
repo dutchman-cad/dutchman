@@ -214,10 +214,9 @@ impl<'a> StateIndex<'a> {
         if faces(state.records(), body.id.as_str()).is_empty() {
             return None;
         }
-        let by_body = body_records(state.records())?;
-        let keep = by_body.get(body.id.as_str())?;
-        let mut records = state.records().clone();
-        crate::ir_retain::retain_geometry(&mut records, &|id| keep.contains_key(id));
+        // Only the rows of this body are copied: the state around it can be hundreds of times larger.
+        let keep = body_rows::Rows::new(state.records()).reached(body.id.as_str())?;
+        let records = crate::ir_retain::geometry(state.records(), &|id| keep.contains(id));
         // A topology reference must not bring another owned body into the reference part.
         (records.bodies.len() == 1).then_some(records)
     }
