@@ -33,6 +33,21 @@ pub(crate) const AREA_RELATIVE: f64 = 1e-3;
 /// larger observed error permits serialization roundoff, scaled by max(1, |source|).
 pub(crate) const PARAMETER_RELATIVE: f64 = 5e-12;
 
+/// How closely a formula's stored value must be what the formula gives with its driven
+/// dimensions rounded as the source displays them, relative to the source value. Both are double
+/// precision (2.2e-16 relative), so this leaves some hundred steps for the arithmetic.
+pub(crate) const DRIVEN_FORMULA_RELATIVE: f64 = 2e-14;
+
+/// The least that comparison allows, in millimeters, degrees, or plain units. A small difference
+/// of large lengths keeps their error: one step at 1000 mm is 1.1e-13. This stays well below the
+/// 1e-10 to 1e-9 mm that the rounding itself usually moves a length.
+pub(crate) const DRIVEN_FORMULA_MIN: f64 = 1e-12;
+
+/// The most that rounding may move a formula, in millimeters, degrees, or plain units. Ten
+/// decimals round one length in inches by up to 1.3e-9 mm and one in meters by up to 5e-8 mm; a
+/// formula that magnifies that past this value is compared as it is stored.
+pub(crate) const DRIVEN_ROUNDING_MAX: f64 = 1e-6;
+
 /// A body the source stores with its own exact box: the least its center may differ from a
 /// replayed body's, in millimeters, and the share of the replayed box diagonal.
 pub(crate) const STORED_EXACT: (f64, f64) = (0.5, 0.01);
@@ -156,6 +171,9 @@ pub fn report() -> Value {
         "source_comparison": {
             "parameter_relative": PARAMETER_RELATIVE,
             "parameter_scale_floor": 1.0,
+            "driven_formula_relative": DRIVEN_FORMULA_RELATIVE,
+            "driven_formula_min": DRIVEN_FORMULA_MIN,
+            "driven_rounding_max": DRIVEN_ROUNDING_MAX,
             "centroid_min_mm": POSITION_MIN_MM,
             "centroid_diagonal_relative": POSITION_DIAGONAL_RELATIVE,
             "counts": "raw kernel counts are informational; available merged analytic face counts must match, except that the pieces of a face split by a live step may stay apart when the raw counts are equal; edge counts are informational; free-form or mesh totals are not compared; analytic surface-kind counts must match when available, or meet source minimums when the source has free-form faces",

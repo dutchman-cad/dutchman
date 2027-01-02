@@ -271,7 +271,7 @@ cancel):
 | Analytic surface-kind counts | Available merged counts of planes, cylinders, cones, and spheres must match. For sources with free-form faces, explicit analytic counts are minimums because replay may recognize B-splines as analytic surfaces. Mesh bodies are not checked. |
 | Center of mass | Final history comparisons use the position allowance above on actual centroids, when both are available. A box center is never substituted. |
 | Closed shell | Final history comparisons require source and replay closure to agree; a source sheet may be open. |
-| Named parameters | Replayed numeric values must match source values within 5e-12 times max(1, absolute source value), allowing measured reply serialization roundoff. Omitted or renamed parameters are not checked. |
+| Named parameters | Replayed numeric values must match source values within 5e-12 times max(1, absolute source value), allowing measured reply serialization roundoff. In a Fusion file, a formula over a driven dimension may also differ by exactly what rounding that dimension to ten decimals of its display unit explains, and by at most 1e-6 (see [json.md](json.md)). Omitted or renamed parameters are not checked. |
 | Manifoldness | Not checked: the evaluator exposes no explicit manifold result. |
 
 Final comparisons record each check as `pass`, `fail`, or `not_checked` in

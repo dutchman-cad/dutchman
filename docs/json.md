@@ -1483,12 +1483,21 @@ Quantity kinds must match: lengths, angles, and scalars cannot substitute for on
 an unavailable or unrecognized replay unit is `not_checked`. Values come directly
 from the source model and the replay's evaluated named parameters, in millimeters, degrees,
 or scalar units. Serialization roundoff allows 5e-12 times the larger of one and the source magnitude.
+In the Fusion files measured so far, a formula that names a driven dimension (one with a value
+and no expression) has the value it gives with that dimension rounded to ten decimals of its
+display unit. The written design keeps 12 significant digits of the dimension instead. For a
+Fusion file, such a formula passes when its source value is what the formula gives with the
+rounded dimensions (within 2e-14 of the value, and at least 1e-12), its replayed value is what the
+formula gives with the written ones, and the two differ by at most 1e-6 millimeters, degrees, or
+scalar units. Its `check` then carries a `note` that says so, and `tolerance` includes the
+rounding. `verification_tolerances` lists the limits as `source_comparison.driven_formula_relative`,
+`source_comparison.driven_formula_min`, and `source_comparison.driven_rounding_max`.
 `verification_tolerances.source_comparison` records `parameter_relative` (5e-12),
 `parameter_scale_floor` (1), `centroid_min_mm` (0.01),
 `centroid_diagonal_relative` (2e-4), and explanatory `counts` and `manifold` fields. Evaluation errors and mismatched available
 values fail; omitted or renamed parameters, absent source numeric values, and unavailable
 replay values are `not_checked`. A parameter renamed by mapping is not checked, even when
-its mapped name is present; a missing mapped name is also `not_checked`. Source expressions and written expressions are not used as proof of equality.
+its mapped name is present; a missing mapped name is also `not_checked`. Source expressions and written expressions are not used as proof of equality, except for the Fusion formulas over driven dimensions described above.
 A failed check prevents an otherwise matching final history from being reported as verified.
 Unavailable checks never strengthen the existing overall verification status.
 

@@ -131,11 +131,16 @@ impl Defaults {
 
 /// A value as a parameter reports it: degrees for an angle.
 pub(super) fn reported(value: Value, kind: InputKind) -> f64 {
-    rounded(if kind == InputKind::Angle {
+    rounded(unrounded(value, kind))
+}
+
+/// [`reported`] with every bit kept.
+pub(super) fn unrounded(value: Value, kind: InputKind) -> f64 {
+    if kind == InputKind::Angle {
         value.v / RADIANS
     } else {
         value.v
-    })
+    }
 }
 
 pub(super) fn from_reported(v: f64, unit_name: &str) -> Value {
