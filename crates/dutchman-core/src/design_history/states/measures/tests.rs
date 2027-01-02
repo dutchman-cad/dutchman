@@ -869,6 +869,40 @@ fn a_design_past_the_limits_leaves_its_earliest_states_unmeasured() {
         ..LIMITS
     };
     assert_eq!(known(all), [false, true, true]);
+    // The second state changes nothing and is not copied: only the last one and the first, which
+    // holds two cubes, count in full.
+    for (records, first) in [(3 * cube, false), (3 * cube + 1, true)] {
+        assert_eq!(known(Limits { records, ..LIMITS }), [first, true, true]);
+    }
+}
+
+#[test]
+fn a_state_after_one_that_changes_nothing_is_the_same_as_without_it() {
+    let states_of = |between: bool| {
+        let base = after(if between { 2 } else { 3 });
+        let part = model(design(|cube, nothing| {
+            let mut all = vec![state(3, nothing, &current())];
+            if between {
+                all.push(state(2, nothing, &after(3)));
+            }
+            all.push(state(1, &moved(cube, "synthetic:second:", 100.0), &base));
+            all
+        }));
+        states(&part, &[]).after(&part, &feature_id(1)).unwrap()
+    };
+    assert_eq!(states_of(true).bodies, states_of(false).bodies);
+    // One that only gives the body to another component changes no record, and still counts.
+    let mut wire = crate::ir_wire::to_value(&chain()).unwrap();
+    let second = &mut wire["design"]["evaluations"][1]["content"]["delta"];
+    second["owners"] = json!({CUBE: OTHER});
+    let part = model(crate::ir_wire::from_value(wire).unwrap());
+    let states = states(&part, &[]);
+    let owner = |n: u32| {
+        states.measured().steps[&feature_id(n)].bodies[0]
+            .owner
+            .clone()
+    };
+    assert_eq!([owner(3), owner(2)], [SCOPE, OTHER]);
 }
 
 #[test]

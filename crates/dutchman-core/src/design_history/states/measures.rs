@@ -266,7 +266,11 @@ impl<'a> DesignStates<'a> {
 
 /// The state the walk stands at, and what is known of its bodies.
 struct At<'a> {
+    /// The evaluation that `state` was resolved for.
     evaluation: &'a Evaluation,
+    /// The last evaluation walked that is the same state: `evaluation`, or one that changes
+    /// nothing after it.
+    same: &'a Evaluation,
     state: ResolvedState,
     /// The measures of its bodies made so far.
     known: BTreeMap<String, MeasuredBody>,
@@ -274,9 +278,22 @@ struct At<'a> {
     ends: BTreeSet<String>,
 }
 
+impl At<'_> {
+    /// Whether `evaluation` is stated as this state with nothing changed.
+    fn is(&self, evaluation: &Evaluation) -> bool {
+        evaluation.scope == self.same.scope
+            && evaluation.configuration == self.same.configuration
+            && evaluation.content.as_ref().is_some_and(|content| {
+                matches!(&content.base, StateBase::Evaluation(base) if *base == self.same.id)
+                    && content.delta == StateDelta::default()
+            })
+    }
+}
+
 /// Measures every stored state of `ir`, from the last step back. Fusion states each state as a
 /// change of the next later one, so each is one change away from the state just resolved, and
-/// only the bodies the change touches need measuring.
+/// only the bodies the change touches need measuring. A step that changes nothing has the state
+/// just resolved, which is not copied and takes next to nothing of the records allowed.
 fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured {
     let index = StateIndex::new(ir);
     let mut steps: Vec<(usize, &str, &Evaluation)> = index
@@ -311,8 +328,13 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
     let mut present: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut at: Option<At<'_>> = None;
     for (rank, feature, evaluation) in steps {
+        let unchanged = at.as_ref().is_some_and(|at| at.is(evaluation));
         // Decided on the stated sizes: resolving a state copies all of its records.
-        let size = stated_size(&index, evaluation, &mut sizes);
+        let size = if unchanged {
+            1
+        } else {
+            stated_size(&index, evaluation, &mut sizes)
+        };
         let fits = size <= limits.state_records && size <= records_left;
         records_left = records_left.saturating_sub(size.max(1));
         if !fits {
@@ -323,24 +345,41 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
             at = None;
             continue;
         }
-        let resolved = match &at {
-            Some(at) => resolver.resolve_with_parent(
-                &at.evaluation.id,
-                &at.state,
-                &evaluation.id,
-                &chain_limits,
-            ),
-            None => resolver.resolve(&evaluation.id, &chain_limits),
+        let mut now = match at.take() {
+            Some(before) if unchanged => At {
+                same: evaluation,
+                ..before
+            },
+            before => {
+                let resolved = match &before {
+                    Some(at) => resolver.resolve_with_parent(
+                        &at.evaluation.id,
+                        &at.state,
+                        &evaluation.id,
+                        &chain_limits,
+                    ),
+                    None => resolver.resolve(&evaluation.id, &chain_limits),
+                };
+                let Ok(state) = resolved else {
+                    continue;
+                };
+                sizes.insert(
+                    evaluation.id.as_str(),
+                    crate::ir_retain::identities(state.records()).len(),
+                );
+                let (known, ends) = carried(ir, before, evaluation, &state);
+                At {
+                    evaluation,
+                    same: evaluation,
+                    state,
+                    known,
+                    ends,
+                }
+            }
         };
-        let Ok(state) = resolved else {
-            at = None;
-            continue;
-        };
-        sizes.insert(
-            evaluation.id.as_str(),
-            crate::ir_retain::identities(state.records()).len(),
-        );
-        let (mut known, ends) = carried(ir, at.take(), evaluation, &state);
+        let At {
+            state, known, ends, ..
+        } = &mut now;
         let here: BTreeSet<String> = state
             .records()
             .bodies
@@ -364,7 +403,7 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
                 .flatten()
                 .map(|body| body.as_str())
                 .collect();
-            if let Some(bodies) = step(ir, &state, &left_out, &ends, &mut known, &mut faces_left) {
+            if let Some(bodies) = step(ir, state, &left_out, ends, known, &mut faces_left) {
                 out.steps.insert(
                     feature.to_owned(),
                     Step {
@@ -382,12 +421,7 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
                 );
             }
         }
-        at = Some(At {
-            evaluation,
-            state,
-            known,
-            ends,
-        });
+        at = Some(now);
     }
     // Last, because a loss may name any body some state holds.
     let mut timelines = BTreeMap::new();
@@ -709,7 +743,7 @@ fn carried(
     };
     let holders = holders(state.records());
     match (&content.base, before) {
-        (StateBase::Evaluation(base), Some(before)) if *base == before.evaluation.id => {
+        (StateBase::Evaluation(base), Some(before)) if *base == before.same.id => {
             let At {
                 state: later,
                 mut known,
