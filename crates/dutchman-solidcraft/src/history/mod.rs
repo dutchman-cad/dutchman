@@ -3698,6 +3698,10 @@ fn map_into(
             (!open_pick).then(|| format!("{reason}: {}", doubt.why()))
         });
         let judged = operation_kind(feature) == Some("extrude");
+        let wider = open_pick
+            .then(|| face_profile::settled::with_vanished(feature, &ctx))
+            .flatten();
+        let feature = wider.as_ref().unwrap_or(feature);
         let split = several_sketches::one_sweep_per_part(feature, &ctx);
         let feature = split.as_ref().unwrap_or(feature);
         let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)

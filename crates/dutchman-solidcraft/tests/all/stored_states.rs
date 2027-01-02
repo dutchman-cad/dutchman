@@ -1197,6 +1197,84 @@ fn a_moved_face_beside_one_that_vanishes_is_kept_when_the_result_confirms_it() {
     assert!(reason.contains("point to another face"), "{reason}");
 }
 
+/// Answers as SolidCraft does for [`NOTCHED`], whose notch goes only when all its faces are deleted.
+#[derive(Debug)]
+struct NotchDeleted;
+
+impl SolidCraftEvaluator for NotchDeleted {
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let features = document["features"].as_array().unwrap();
+        let live = |kind: &str| {
+            let mut live = features.iter().filter(|row| row["suppressed"] != true);
+            live.find(|row| row["type"] == kind)
+        };
+        let deleted = live("delete_face").map(|row| row["faces"].as_array().unwrap().len());
+        let body = measured(match (live("extrude"), deleted) {
+            (Some(_), None) => NOTCHED,
+            (Some(_), Some(3)) | (None, _) => BAR,
+            _ => return Err("face 1 would lose its boundary".to_owned()),
+        });
+        let faces = body["faces"].clone();
+        Ok(json!({"bodies": [body], "timeline": [], "total": {"faces": faces}}))
+    }
+
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("scripted host without commands".to_owned())
+    }
+}
+
+#[test]
+fn a_deleted_face_takes_the_faces_that_vanish_with_it() {
+    const BODY: &str = "synthetic:plate:body#0";
+    let _integration_test = crate::parallel_test();
+    let converted = |face: usize| {
+        let deleted = json!({"kind": "delete_faces", "value": {
+            "faces": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+                "target": {"kind": "native", "value": {}},
+                "native": {"codec": "f3d", "value": {"kind": "integers", "value": [7]}},
+                "resolved": [{"kind": "face",
+                    "value": format!("synthetic:whole:face#{face}")}]}]}},
+            "heal": {"kind": "extend"}, "native_options": {}, "source_settings": {}}});
+        let model = design_of_plates(
+            &[("Plate", extrude(1)), ("Delete", deleted)],
+            &[NOTCHED],
+            (&[BODY], plate("end", BODY, "Plate", BAR)),
+            &[(1, plate("whole", BODY, "Plate", NOTCHED))],
+            (2, &[1, 2]),
+        );
+        let mut report = Report::default();
+        report.push_coded(
+            dutchman_core::Severity::Degraded,
+            "source",
+            "f3d/feature.face-recipe-prior-feature-assumed",
+            format!(
+                "Face operand synthetic:operand#7 selects preceding face {face} by a complete \
+                 counted boundary whose references name one earlier feature."
+            ),
+        );
+        SolidCraftWriter::new()
+            .evaluator(Arc::new(NotchDeleted))
+            .write(&model, &mut Vec::new(), &mut report)
+            .unwrap();
+        let features = &report.outcome().unwrap().features;
+        let mut steps = features
+            .iter()
+            .filter(|feature| feature.name.as_deref() == Some("Delete"));
+        steps.next().unwrap().clone()
+    };
+    // The bottom of the notch. Its two walls go with it.
+    let kept = converted(2);
+    assert_eq!(kept.status, FeatureStatus::Mapped, "{:?}", kept.reason);
+    // A side that stays where it is.
+    let stopped = converted(5);
+    assert_eq!(stopped.status, FeatureStatus::Blocked);
+    let reason = stopped.reason.unwrap();
+    assert!(reason.contains("point to another face"), "{reason}");
+}
+
 fn assert_an_assumed_cut_is_judged_by_its_own_state(
     writer: impl Fn(&AssumedCut) -> SolidCraftWriter,
 ) {

@@ -71,6 +71,29 @@ pub(in super::super) fn check(feature: &Value, ctx: &Context) -> Result<(), Doub
     around(kind, feature, ctx).map_err(|why| doubt(kind, why))
 }
 
+/// `feature` with every face that left its surface among the deleted ones, when the stored shapes
+/// show more of them than it picks. Deleting one face of a pocket or a round can take others
+/// with it, which SolidCraft wants to be told. Only for a pick whose result is compared with the
+/// stored body: that shows whether the others belong to the step. `None` where the pick says it
+/// all.
+pub(in super::super) fn with_vanished(feature: &Value, ctx: &Context) -> Option<Value> {
+    if super::super::operation_kind(feature) != Some("delete_face") {
+        return None;
+    }
+    let picked = picked("delete_face", super::super::operation(feature)).ok()?;
+    let id = feature.get("id").and_then(Value::as_str)?;
+    let (before, after) = ctx.states()?.shapes_around(id).ok()?;
+    let mut all = left(&before, &after).ok()?;
+    all.extend(picked.iter().copied());
+    if all.len() == picked.len() || all.len() > FACES {
+        return None;
+    }
+    let all: Vec<Value> = all.into_iter().map(Value::from).collect();
+    let mut wider = feature.clone();
+    *wider.pointer_mut("/definition/value/value/faces/value/faces")? = Value::Array(all);
+    Some(wider)
+}
+
 fn doubt(kind: &str, why: String) -> Doubt {
     // An extrude has its own check of the face it starts from.
     if kind != "extrude" && [SEVERAL, NOT_SHOWN, TOO_MANY].contains(&why.as_str()) {
