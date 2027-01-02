@@ -52,7 +52,7 @@ pub(crate) fn settle(design: &mut Value) {
 
 /// The picks of a rule that takes explicit picks and the faces connected to them, without the
 /// connected ones. `None` for every other rule, and for one that limits the connection.
-fn picked_alone(picks: &Value) -> Option<Value> {
+pub(crate) fn picked_alone(picks: &Value) -> Option<Value> {
     if kind(picks) != Some("rule") {
         return None;
     }
@@ -77,6 +77,16 @@ fn picked_alone(picks: &Value) -> Option<Value> {
     }
     let seeds = term.get("seeds")?.as_array()?;
     (!seeds.is_empty()).then(|| json!({"kind": "named", "value": seeds}))
+}
+
+/// The picks of a limit that names its faces, or that takes one with the faces connected to it.
+pub(crate) fn named(picks: &Value) -> Option<Vec<&Value>> {
+    let seeds = if picked_alone(picks).is_some() {
+        picks.pointer("/value/terms/0/seeds")
+    } else {
+        picks.get("value")
+    };
+    Some(seeds?.as_array()?.iter().collect())
 }
 
 #[cfg(test)]

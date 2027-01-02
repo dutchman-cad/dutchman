@@ -50,6 +50,7 @@ mod emboss;
 mod end_body;
 mod extent;
 mod face_edges;
+pub(crate) mod foreign_limits;
 pub mod handover;
 mod helix;
 pub mod hidden;
