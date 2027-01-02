@@ -435,7 +435,7 @@ folder instead of the original's. The panel names the selected bundle and uses i
 for the same drag-or-upload-link route that the copied DM uses. **Get updates on Discord** copies a claim code to paste on its
 own in Dutchy's DM, after joining the server.
 
-Each result card shows its run's log path as a small "Run log:" line (hover it for the whole path),
+Each result card shows its run's log path as a small "Run log:" line (a long path loses folders from its front; hover it for the whole path),
 then **Show this run's log** and **Copy log to…**, available when
 the run ends. Show selects that file on Windows and macOS, or opens its folder on Linux.
 Copy lets you save it elsewhere,

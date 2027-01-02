@@ -4611,8 +4611,7 @@ impl App {
                 worker::pick(Pick::Models(None), self.sender.clone(), ui.ctx().clone());
             }
             if let Some(path) = &self.options.models_dir {
-                ui.add(egui::Label::new(path.display().to_string()).truncate())
-                    .on_hover_text(path.display().to_string());
+                platform::path_line(ui, &display(path), |path| RichText::new(path.to_owned()));
             }
         });
         ui.end_row();
@@ -5126,28 +5125,29 @@ impl App {
             });
             ui.end_row();
             ui.label("");
-            let checker = match &self.checker {
-                Ok(cli) => crate::i18n::format(
-                    crate::i18n::current_locale(),
-                    crate::i18n::Text::LeftChecker,
-                    &[("path", &display(cli))],
-                ),
-                Err(dutchman_solidcraft::NoCli::Blocked(why)) => why.clone(),
-                Err(dutchman_solidcraft::NoCli::TooOld(why)) => {
-                    format!("History is written unchecked: {why}.")
+            let small = |text: String| RichText::new(text).small().color(p.tide);
+            let locale = crate::i18n::current_locale();
+            let unchecked = match &self.checker {
+                Ok(cli) => {
+                    platform::path_line(ui, &display(cli), |path| {
+                        let words = crate::i18n::Text::LeftChecker;
+                        small(crate::i18n::format(locale, words, &[("path", path)]))
+                    });
+                    None
                 }
-                Err(dutchman_solidcraft::NoCli::NotFound(_)) => crate::i18n::format(
-                    crate::i18n::current_locale(),
+                Err(dutchman_solidcraft::NoCli::Blocked(why)) => Some(why.clone()),
+                Err(dutchman_solidcraft::NoCli::TooOld(why)) => {
+                    Some(format!("History is written unchecked: {why}."))
+                }
+                Err(dutchman_solidcraft::NoCli::NotFound(_)) => Some(crate::i18n::format(
+                    locale,
                     crate::i18n::Text::LeftNoChecker,
                     &[("env", dutchman_solidcraft::CLI_ENV)],
-                ),
+                )),
             };
-            let label = egui::Label::new(RichText::new(&checker).small().color(p.tide));
-            if matches!(self.checker, Err(dutchman_solidcraft::NoCli::Blocked(_))) {
-                ui.add(label.wrap());
-            } else {
-                // Keep paths on one line; the whole path is on hover.
-                ui.add(label.truncate()).on_hover_text(checker);
+            if let Some(why) = unchecked {
+                // It says what to do, so all of it has to be readable.
+                ui.add(egui::Label::new(small(why)).wrap());
             }
             ui.end_row();
             ui.label("");
@@ -7217,15 +7217,9 @@ fn row_ui(
     }
     if row.status == Status::Converted && row.report.is_some() {
         if let Some(output) = row.output.as_deref().map(display) {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(format!("→ {output}"))
-                        .monospace()
-                        .color(p.tide),
-                )
-                .truncate(),
-            )
-            .on_hover_text(output);
+            platform::path_line(ui, &output, |path| {
+                RichText::new(format!("→ {path}")).monospace().color(p.tide)
+            });
         }
         let outcome_text = row
             .report
@@ -11014,6 +11008,52 @@ mod result_file_tests {
 #[cfg(all(test, feature = "test-support"))]
 mod replace_screenshots {
     use super::*;
+
+    #[test]
+    #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn long_path_screenshots() {
+        use egui_kittest::kittest::Queryable;
+        let Some(dir) = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").map(PathBuf::from) else {
+            return;
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = PathBuf::from(
+            "/home/you/Documents/Projects/Workshop/Machines/Milling machine/Spindle/Drawings and models/Converted",
+        );
+        let input = PathBuf::from("/home/you/Documents/bracket.step");
+        let output = folder.join("bracket.sc");
+        let report = serde_json::json!({
+            "ok": true, "mode": "import", "losses": [],
+            "input": {"path": input, "format": "step"},
+            "output": {"path": output}
+        });
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(move |cc| {
+                crate::set_diagnostics_folder(PathBuf::from("/tmp/demo/diagnostics"));
+                let mut app = App::new(cc);
+                app.sync_state_path = None;
+                app.preview_solidcraft(Some("0.74.0"));
+                app.inputs = vec![input.clone()];
+                app.size_inputs = Some(app.inputs.clone());
+                app.out_dir = Some(folder);
+                app.rows = vec![Row {
+                    input,
+                    output: Some(output),
+                    status: Status::Converted,
+                    progress: None,
+                    job: None,
+                    size: Some(100_000),
+                    report: Some(report),
+                }];
+                app.estimate_key = Some(app.current_estimate_key());
+                app
+            });
+        h.ctx.set_theme(egui::Theme::Light);
+        h.run_steps(16);
+        assert!(h.query_by_label_contains("bracket.sc").is_some());
+        h.render().unwrap().save(dir.join("long-path.png")).unwrap();
+    }
 
     #[test]
     #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
