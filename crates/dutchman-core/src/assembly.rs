@@ -12320,7 +12320,7 @@ mod tests {
             let mut report = Report::default();
             for (code, text) in &losses {
                 let text = format!("scope synthetic:fixture:definition#file: {text}");
-                report.push_coded(Severity::Info, "history", *code, text);
+                report.push_coded(Severity::Info, "history", code, text);
             }
             model.ir.read_doubts(report.losses());
             let marked = |ir: &crate::ModelIr| {

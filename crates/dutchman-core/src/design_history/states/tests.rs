@@ -1747,7 +1747,7 @@ fn second_is_idle(ir: &CadIr, step: &str, losses: &[(&str, String)]) -> bool {
     assert!(index.idle(step).is_some());
     let mut report = crate::Report::default();
     for (code, detail) in losses {
-        report.push_coded(crate::Severity::Info, "history", *code, detail.clone());
+        report.push_coded(crate::Severity::Info, "history", code, detail.clone());
     }
     index.doubt(super::Doubts::read(report.losses(), ir));
     index.idle(step).is_some()
