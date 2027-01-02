@@ -6,6 +6,11 @@ three-part assembly) come out at FreeCAD's volume. Before 0.1.5 FreeCAD document
 in the nightly builds only: cadmpeg 0.6.3 stored some faces as replicas of curves, kept each
 feature's intermediate shape as a body of its own and could turn revolved faces inwards.
 
+Mirrored component occurrences retain exact surfaces and curves stored under their own
+placements, including nested placements. Their trim boundaries follow the mirrored
+surface, and their edge parameter ranges are preserved. A carrier whose shape is not
+stated still gets a named refusal, with its original component kept.
+
 Faces with internal or external edge uses retain those edges as shell wire geometry.
 Their actual boundary edges still determine shell closure; native face associations that
 cannot be carried are reported.

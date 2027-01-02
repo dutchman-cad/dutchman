@@ -7,17 +7,22 @@ use cadmpeg_ir::geometry::analytic::{
     CircleCurve, ConeSurface, CylinderSurface, DegenerateCurve, EllipseCurve, HyperbolaCurve,
     LineCurve, ParabolaCurve, PlaneSurface, SphereSurface, TorusSurface,
 };
-use cadmpeg_ir::geometry::procedural_curves::ProceduralCurveDefinition;
+use cadmpeg_ir::geometry::pcurve::{
+    PcurveGeometry, PcurveInlineForm, PcurveMetadata, PlacedPcurve,
+};
+use cadmpeg_ir::geometry::procedural_curves::{DirectedParameterRange, ProceduralCurveDefinition};
 use cadmpeg_ir::geometry::procedural_surfaces::ProceduralSurfaceDefinition;
+use cadmpeg_ir::geometry::sampled::PolylineSamples;
 use cadmpeg_ir::geometry::{
-    CurveGeometry, SolvedCurveGeometry, SolvedSurfaceGeometry, SurfaceGeometry,
+    CurveGeometry, PlacedCurve, PlacedSurface, SolvedCurveGeometry, SolvedSurfaceGeometry,
+    SurfaceGeometry,
 };
 use cadmpeg_ir::ids::{CurveId, SurfaceId};
 use cadmpeg_ir::math::{Point3, Vector3};
-use cadmpeg_ir::topology::{LoopBoundary, Sense};
-use cadmpeg_ir::transform::Transform;
+use cadmpeg_ir::topology::{LoopBoundary, PcurveUse, Sense};
+use cadmpeg_ir::transform::{Transform, Transform2};
 use cadmpeg_ir::units::OrthonormalFrame3;
-use cadmpeg_ir::units::{FinitePoint3, FiniteVector3};
+use cadmpeg_ir::units::{FinitePoint3, FiniteVector, FiniteVector3};
 use dutchman_core::placement::{compose, rigid, MIRROR_X};
 use dutchman_core::{Assembly, Error, MissingGeometry, Model, Parts, Report, Severity};
 
@@ -345,7 +350,7 @@ fn frame(source: &OrthonormalFrame3, reverse_axis: bool) -> Reflected<Orthonorma
 
 /// Returns the surface mirrored across the YZ plane, built from its own parameters so no
 /// carrier holds a transform that reverses handedness. The second value says whether the
-/// carrier's own normal flips relative to the mirrored solid (free-form surfaces only).
+/// carrier's own normal flips relative to the mirrored solid (including placed bases).
 fn surface(source: &SolvedSurfaceGeometry) -> Reflected<(SolvedSurfaceGeometry, bool)> {
     Ok(match source {
         SolvedSurfaceGeometry::Plane(s) => (
@@ -395,7 +400,30 @@ fn surface(source: &SolvedSurfaceGeometry) -> Reflected<(SolvedSurfaceGeometry, 
             s.try_map_control_points(|_, p| point(p))?;
             (SolvedSurfaceGeometry::Nurbs(s), true)
         }
-        _ => return Err(failure("a surface kind without an exact mirrored form")),
+        SolvedSurfaceGeometry::Polygonal(s) => {
+            let mut s = s.clone();
+            s.edit_vertices(|vertices| {
+                for p in vertices {
+                    *p = flip(*p);
+                }
+                Ok(())
+            })
+            .map_err(failure)?;
+            (SolvedSurfaceGeometry::Polygonal(s), true)
+        }
+        SolvedSurfaceGeometry::Transformed(s) => {
+            let (basis, reversed) = surface(s.basis())?;
+            (
+                SolvedSurfaceGeometry::Transformed(
+                    PlacedSurface::try_new(Box::new(basis), conjugate(s.transform())?)
+                        .map_err(failure)?,
+                ),
+                reversed,
+            )
+        }
+        SolvedSurfaceGeometry::Unknown { .. } => {
+            return Err(failure("a surface kind without an exact mirrored form"))
+        }
     })
 }
 
@@ -436,8 +464,192 @@ fn curve(source: &SolvedCurveGeometry) -> Reflected<SolvedCurveGeometry> {
         }
         // Composite curves refer to other arena carriers, which are mirrored individually.
         SolvedCurveGeometry::Composite { .. } => source.clone(),
-        _ => return Err(failure("a curve kind without an exact mirrored form")),
+        SolvedCurveGeometry::Polyline(c) => {
+            let mut c = c.clone();
+            c.edit_samples(|samples| {
+                match samples {
+                    PolylineSamples::Unparameterized { points } => {
+                        for p in points.iter_mut() {
+                            *p = flip(*p);
+                        }
+                    }
+                    PolylineSamples::Parameterized { vertices } => {
+                        for v in vertices.iter_mut() {
+                            v.point = flip(v.point);
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .map_err(failure)?;
+            SolvedCurveGeometry::Polyline(c)
+        }
+        SolvedCurveGeometry::Transformed(c) => SolvedCurveGeometry::Transformed(
+            PlacedCurve::try_new(Box::new(curve(c.basis())?), conjugate(c.transform())?)
+                .map_err(failure)?,
+        ),
+        SolvedCurveGeometry::Unknown { .. } => {
+            return Err(failure("a curve kind without an exact mirrored form"))
+        }
     })
+}
+
+/// M T B = (M T M)(M B). Preserve the exact coefficients, including translation.
+/// An improper or singular source placement cannot be retained on a carrier.
+fn conjugate(transform: &Transform) -> Reflected<Transform> {
+    if transform.orientation() != Some(1.0) {
+        return Err(failure(
+            "a carrier placement that is singular or reverses handedness",
+        ));
+    }
+    Transform::affine(compose(
+        &compose(&MIRROR_X, &transform.affine_rows()),
+        &MIRROR_X,
+    ))
+    .ok_or_else(|| failure("mirrored carrier placement is not finite"))
+}
+
+/// Analytic frames keep M(axis) and M(reference), hence their other axis is -M(y).
+/// Planes negate v; surfaces of revolution negate u. Pole-wise mirrors keep both.
+fn chart(source: &SolvedSurfaceGeometry) -> [f64; 2] {
+    match source {
+        SolvedSurfaceGeometry::Plane(_) => [1.0, -1.0],
+        SolvedSurfaceGeometry::Cylinder(_)
+        | SolvedSurfaceGeometry::Cone(_)
+        | SolvedSurfaceGeometry::Sphere(_)
+        | SolvedSurfaceGeometry::Torus(_) => [-1.0, 1.0],
+        SolvedSurfaceGeometry::Transformed(s) => chart(s.basis()),
+        _ => [1.0, 1.0],
+    }
+}
+
+fn reflect_pcurves(part: &mut Model) -> Result<(), Error> {
+    let m = &mut part.ir.geometry;
+    let surfaces: BTreeMap<_, _> = m
+        .surfaces
+        .iter()
+        // A swept wall without a solved form keeps its base curve's parameters.
+        .map(|s| (&s.id, s.geometry.solved().map_or([1.0, 1.0], chart)))
+        .collect();
+    let faces: BTreeMap<_, _> = m.faces.iter().map(|f| (&f.id, &f.surface)).collect();
+    let loops: BTreeMap<_, _> = m.loops.iter().map(|l| (&l.id, &l.face)).collect();
+    let mut charts = BTreeMap::new();
+    let mut assign = |uses: &[PcurveUse], face| -> Result<(), Error> {
+        if uses.is_empty() {
+            return Ok(());
+        }
+        let scales = faces
+            .get(face)
+            .and_then(|s| surfaces.get(s))
+            .ok_or_else(|| failure("pcurve support surface is not stated"))?;
+        for usage in uses {
+            if charts
+                .insert(usage.pcurve.clone(), *scales)
+                .is_some_and(|old| old != *scales)
+            {
+                return Err(failure("a pcurve shared by incompatible surface charts"));
+            }
+        }
+        Ok(())
+    };
+    for c in &m.coedges {
+        if !c.pcurves.is_empty() {
+            let face = loops
+                .get(&c.owner_loop)
+                .ok_or_else(|| failure("pcurve owning loop is not stated"))?;
+            assign(&c.pcurves, *face)?;
+        }
+    }
+    for l in &m.loops {
+        if let LoopBoundary::Vertex { pcurves, .. } = &l.boundary {
+            assign(pcurves, &l.face)?;
+        }
+        for vertex in l.anchored_vertex_uses() {
+            assign(&vertex.pcurves, &l.face)?;
+        }
+    }
+    for p in &mut m.pcurves {
+        let mut scales = charts.get(&p.id).copied();
+        if let PcurveMetadata::General { form } = &p.metadata {
+            if let Some(support) = &form.support_surface {
+                let stated = surfaces
+                    .get(support)
+                    .ok_or_else(|| failure("pcurve support surface is not stated"))?;
+                if scales.is_some_and(|s| s != *stated) {
+                    return Err(failure("a pcurve shared by incompatible surface charts"));
+                }
+                scales = Some(*stated);
+            }
+        }
+        let Some([u, v]) = scales else {
+            continue;
+        }; // An unused carrier has no trim to move.
+        if [u, v] == [1.0, 1.0] {
+            continue;
+        }
+        let transform = Transform2::affine([[u, 0.0, 0.0], [0.0, v, 0.0]])
+            .ok_or_else(|| failure("pcurve chart is not finite"))?;
+        // A 2D chart may reverse orientation; the prohibition concerns 3D carriers.
+        // Wrapping preserves every pcurve kind, its parameter and any seam winding.
+        p.geometry = PcurveGeometry::Transformed(
+            PlacedPcurve::try_new(Box::new(p.geometry.clone()), transform).map_err(failure)?,
+        );
+        let offset = |value: FiniteVector<2>| {
+            let [a, b] = value.get();
+            FiniteVector::new([u * a, v * b]).ok_or_else(|| failure("pcurve offset is not finite"))
+        };
+        match &mut p.metadata {
+            PcurveMetadata::General { form } => {
+                form.uv_offset = form.uv_offset.map(offset).transpose()?;
+            }
+            PcurveMetadata::AsmInline { form } => {
+                *form = PcurveInlineForm::new(
+                    form.wrapper_reversed,
+                    form.native_tail_flags,
+                    offset(form.uv_offset())?,
+                    form.fit_tolerance(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn drop_pcurves(part: &mut Model) {
+    let m = &mut part.ir.geometry;
+    m.pcurves.clear();
+    for coedge in &mut m.coedges {
+        coedge.pcurves.clear();
+    }
+    for boundary in &mut m.loops {
+        if let LoopBoundary::Vertex { pcurves, .. } = &mut boundary.boundary {
+            pcurves.clear();
+        }
+        if boundary.coedges().is_empty() {
+            continue;
+        }
+        let mut uses = boundary.anchored_vertex_uses().to_vec();
+        for vertex in &mut uses {
+            vertex.pcurves.clear();
+        }
+        let ring = boundary.coedges().to_vec();
+        // The ring is the one it had, so it is accepted as it was.
+        let _ = boundary.replace_ring(ring, uses);
+    }
+}
+
+fn reverse_pcurve_uses(uses: &mut [PcurveUse]) -> Result<(), Error> {
+    for usage in uses {
+        usage.parameter_range = usage
+            .parameter_range
+            .map(|range| {
+                let [start, end] = range.endpoints();
+                DirectedParameterRange::new([end, start])
+            })
+            .transpose()
+            .map_err(failure)?;
+    }
+    Ok(())
 }
 
 /// Whether a surface has only its construction to say its shape.
@@ -553,8 +765,12 @@ fn reflect_constructions(part: &mut Model) -> Result<BTreeSet<SurfaceId>, Error>
 /// Mirrors the part across the YZ plane in its own carriers: points, curves and surfaces are
 /// rebuilt from mirrored parameters (no carrier holds a reflecting transform, which STEP
 /// readers refuse), and loops and faces are reoriented so every solid keeps outward faces
-/// and positive volume. Parameter-space curves are dropped; the 3D edges carry the shape.
+/// and positive volume. Parameter-space trims follow their surface's mirrored chart. When one
+/// of them can't, the part is mirrored without any: the 3D edges carry the shape.
 fn reflect(part: &mut Model) -> Result<(), Error> {
+    if reflect_pcurves(part).is_err() {
+        drop_pcurves(part);
+    }
     for position in &mut part.ir.geometry.points {
         position.set_position(
             FinitePoint3::new(flip(position.position().get()))
@@ -594,10 +810,6 @@ fn reflect(part: &mut Model) -> Result<(), Error> {
             None => CurveGeometry::Solved(mirrored),
         };
     }
-    part.ir.geometry.pcurves.clear();
-    for coedge in &mut part.ir.geometry.coedges {
-        coedge.pcurves.clear();
-    }
     for face in &mut part.ir.geometry.faces {
         // A mirrored analytic surface keeps its outward side; a free-form one is mirrored
         // pole by pole, which turns its parametric normal against the solid.
@@ -607,20 +819,19 @@ fn reflect(part: &mut Model) -> Result<(), Error> {
     }
     for coedge in &mut part.ir.geometry.coedges {
         coedge.sense = reverse(coedge.sense);
+        reverse_pcurve_uses(&mut coedge.pcurves)?;
     }
     for boundary in &mut part.ir.geometry.loops {
         if let LoopBoundary::Vertex { pcurves, .. } = &mut boundary.boundary {
-            pcurves.clear();
+            reverse_pcurve_uses(pcurves)?;
         }
         if boundary.coedges().is_empty() {
             continue;
         }
         let mut uses = boundary.anchored_vertex_uses().to_vec();
-        for vertex in &mut uses {
-            vertex.pcurves.clear();
-        }
         // A pole after one edge is before that edge in the reversed ring.
         for vertex in &mut uses {
+            reverse_pcurve_uses(&mut vertex.pcurves)?;
             vertex.after = boundary
                 .next_coedge(&vertex.after)
                 .cloned()
@@ -789,6 +1000,213 @@ mod tests {
         }
     }
 
+    fn xyz(p: Point3) -> [f64; 3] {
+        [p.x, p.y, p.z]
+    }
+
+    fn close(a: [f64; 3], b: [f64; 3]) {
+        for (a, b) in a.into_iter().zip(b) {
+            assert!((a - b).abs() < 1e-10, "{a} != {b}");
+        }
+    }
+
+    const SHIFT: [[f64; 4]; 3] = [
+        [1.0, 0.0, 0.0, 7.0],
+        [0.0, 1.0, 0.0, -2.0],
+        [0.0, 0.0, 1.0, 3.0],
+    ];
+    const TURN: [[f64; 4]; 3] = [
+        [0.0, -1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+
+    fn placed_surface(basis: SolvedSurfaceGeometry, rows: [[f64; 4]; 3]) -> SolvedSurfaceGeometry {
+        SolvedSurfaceGeometry::Transformed(
+            PlacedSurface::try_new(Box::new(basis), Transform::affine(rows).unwrap()).unwrap(),
+        )
+    }
+
+    fn placed_curve(basis: SolvedCurveGeometry, rows: [[f64; 4]; 3]) -> SolvedCurveGeometry {
+        SolvedCurveGeometry::Transformed(
+            PlacedCurve::try_new(Box::new(basis), Transform::affine(rows).unwrap()).unwrap(),
+        )
+    }
+
+    fn surface_at(s: &SolvedSurfaceGeometry, u: f64, v: f64) -> [f64; 3] {
+        xyz(cadmpeg_ir::eval::decode::surface_point(
+            cadmpeg_ir::eval::admission::EvaluationAdmission::Standard,
+            &SurfaceGeometry::Solved(s.clone()),
+            u,
+            v,
+        )
+        .unwrap()
+        .get())
+    }
+
+    fn curve_at(c: &SolvedCurveGeometry, t: f64) -> [f64; 3] {
+        xyz(cadmpeg_ir::eval::decode::curve_point(
+            cadmpeg_ir::eval::admission::EvaluationAdmission::Standard,
+            &CurveGeometry::Solved(c.clone()),
+            t,
+        )
+        .unwrap()
+        .get())
+    }
+
+    fn surfaces() -> Vec<SolvedSurfaceGeometry> {
+        use cadmpeg_ir::scalar::{
+            Angle, NonNegativeLength, NonZeroLength, PositiveLength, PositiveReal,
+        };
+        let o = FinitePoint3::new(Point3::new(3.0, 4.0, 5.0)).unwrap();
+        let f = OrthonormalFrame3::new(Vector3::new(0.0, 0.0, 1.0), Vector3::new(1.0, 0.0, 0.0))
+            .unwrap();
+        let r = PositiveLength::new(2.0).unwrap();
+        vec![
+            SolvedSurfaceGeometry::Plane(PlaneSurface::new(o, f)),
+            SolvedSurfaceGeometry::Cylinder(CylinderSurface::new(o, f, r)),
+            SolvedSurfaceGeometry::Cone(ConeSurface::new(
+                o,
+                f,
+                NonNegativeLength::new(2.0).unwrap(),
+                PositiveReal::new(0.5).unwrap(),
+                Angle::new(std::f64::consts::FRAC_PI_4).unwrap(),
+            )),
+            SolvedSurfaceGeometry::Torus(TorusSurface::new(
+                o,
+                f,
+                PositiveLength::new(4.0).unwrap(),
+                NonZeroLength::new(2.0).unwrap(),
+            )),
+            SolvedSurfaceGeometry::Sphere(SphereSurface::new(
+                o,
+                f,
+                NonZeroLength::new(2.0).unwrap(),
+            )),
+            serde_json::from_value(
+                serde_json::json!({"kind":"nurbs", "u_degree":1, "v_degree":1,
+                "u_knots":[0,0,1,1], "v_knots":[0,0,1,1], "u_periodic":false, "v_periodic":false,
+                "normal_reversed":false, "poles":{"kind":"polynomial", "rows":[
+                    [{"x":3,"y":4,"z":5},{"x":3,"y":6,"z":5}],
+                    [{"x":5,"y":4,"z":5},{"x":5,"y":6,"z":7}]]}}),
+            )
+            .unwrap(),
+        ]
+    }
+
+    fn curves() -> Vec<SolvedCurveGeometry> {
+        use cadmpeg_ir::geometry::analytic::OrderedMajorRadius;
+        use cadmpeg_ir::scalar::PositiveLength;
+        let o = FinitePoint3::new(Point3::new(3.0, 4.0, 5.0)).unwrap();
+        let f = OrthonormalFrame3::new(Vector3::new(0.0, 0.0, 1.0), Vector3::new(1.0, 0.0, 0.0))
+            .unwrap();
+        let r = PositiveLength::new(2.0).unwrap();
+        vec![
+            SolvedCurveGeometry::Line(
+                LineCurve::try_new(o.get(), Vector3::new(1.0, 0.0, 0.0)).unwrap(),
+            ),
+            SolvedCurveGeometry::Circle(CircleCurve::new(o, f, r)),
+            SolvedCurveGeometry::Ellipse(EllipseCurve::new(
+                o,
+                f,
+                OrderedMajorRadius::new(r, PositiveLength::new(1.0).unwrap()).unwrap(),
+            )),
+            SolvedCurveGeometry::Parabola(ParabolaCurve::new(o, f, r)),
+            SolvedCurveGeometry::Hyperbola(HyperbolaCurve::new(o, f, r, r)),
+            SolvedCurveGeometry::Degenerate(DegenerateCurve::new(o)),
+            serde_json::from_value(serde_json::json!({"kind":"nurbs", "degree":2,
+                "knots":[0,0,0,1,1,1], "periodic":false, "poles":{"kind":"rational", "points":[
+                    {"point":{"x":3,"y":4,"z":5},"weight":1},
+                    {"point":{"x":5,"y":6,"z":7},"weight":0.5},
+                    {"point":{"x":7,"y":4,"z":5},"weight":1}]}}))
+            .unwrap(),
+        ]
+    }
+
+    #[test]
+    fn placed_carriers_mirror_exactly_in_both_nesting_orders_and_twice() {
+        for (outer, inner) in [(TURN, SHIFT), (SHIFT, TURN)] {
+            for (n, basis) in surfaces().into_iter().enumerate() {
+                let source = placed_surface(placed_surface(basis, inner), outer);
+                let (mirrored, reversed) = surface(&source).unwrap();
+                assert_eq!(reversed, n == 5);
+                let [u_scale, v_scale] = chart(&source);
+                for [u, v] in [[0.0, 0.0], [0.3, 0.7], [0.5, 0.5]] {
+                    close(surface_at(&mirrored, u_scale * u, v_scale * v), {
+                        let [x, y, z] = surface_at(&source, u, v);
+                        [-x, y, z]
+                    });
+                    let twice = surface(&mirrored).unwrap().0;
+                    close(surface_at(&twice, u, v), surface_at(&source, u, v));
+                }
+                // Hand computed: R(S(3,4,5))=(-2,10,8), S(R(3,4,5))=(3,1,8).
+                let expected = if outer == TURN {
+                    [
+                        [2.0, 10.0, 8.0],
+                        [2.0, 12.0, 8.0],
+                        [2.0, 12.0, 8.0],
+                        [2.0, 16.0, 8.0],
+                        [2.0, 12.0, 8.0],
+                        [2.0, 10.0, 8.0],
+                    ]
+                } else {
+                    [
+                        [-3.0, 1.0, 8.0],
+                        [-3.0, 3.0, 8.0],
+                        [-3.0, 3.0, 8.0],
+                        [-3.0, 7.0, 8.0],
+                        [-3.0, 3.0, 8.0],
+                        [-3.0, 1.0, 8.0],
+                    ]
+                };
+                close(surface_at(&mirrored, 0.0, 0.0), expected[n]);
+                if n == 5 {
+                    // Bilinear midpoint (4,5,5.5) before the two placements.
+                    close(
+                        surface_at(&mirrored, 0.5, 0.5),
+                        if outer == TURN {
+                            [3.0, 11.0, 8.5]
+                        } else {
+                            [-2.0, 2.0, 8.5]
+                        },
+                    );
+                }
+                assert_surface_placements_proper(&mirrored);
+            }
+            for (n, basis) in curves().into_iter().enumerate() {
+                let source = placed_curve(placed_curve(basis, inner), outer);
+                let mirrored = curve(&source).unwrap();
+                // Circle, ellipse and hyperbola start two units along the reference axis.
+                let x = if [1, 2, 4].contains(&n) { 5.0 } else { 3.0 };
+                close(
+                    curve_at(&mirrored, 0.0),
+                    if outer == TURN {
+                        [2.0, x + 7.0, 8.0]
+                    } else {
+                        [-3.0, x - 2.0, 8.0]
+                    },
+                );
+                for t in [0.0, 0.3, 0.5, 1.0] {
+                    let [x, y, z] = curve_at(&source, t);
+                    close(curve_at(&mirrored, t), [-x, y, z]);
+                    close(curve_at(&curve(&mirrored).unwrap(), t), [x, y, z]);
+                }
+                let mut c = &mirrored;
+                while let SolvedCurveGeometry::Transformed(p) = c {
+                    assert_eq!(p.transform().orientation(), Some(1.0));
+                    c = p.basis();
+                }
+            }
+        }
+    }
+
+    fn assert_surface_placements_proper(mut s: &SolvedSurfaceGeometry) {
+        while let SolvedSurfaceGeometry::Transformed(p) = s {
+            assert_eq!(p.transform().orientation(), Some(1.0));
+            s = p.basis();
+        }
+    }
+
     /// The cube placed once at `transform`.
     fn placed(transform: [[f64; 4]; 3]) -> Assembly {
         Assembly {
@@ -809,6 +1227,444 @@ mod tests {
             joint_notes: Vec::new(),
             stored_placements: Vec::new(),
         }
+    }
+
+    #[test]
+    fn placed_carriers_keep_ranges_volume_centroid_and_outward_faces() {
+        let mut original = crate::testing::cube();
+        let t = Transform::affine(compose(&TURN, &SHIFT)).unwrap();
+        for p in &mut original.ir.geometry.points {
+            let [x, y, z] = xyz(p.position().get());
+            p.set_position(FinitePoint3::new(Point3::new(2.0 - y, x + 7.0, z + 3.0)).unwrap());
+        }
+        for s in &mut original.ir.geometry.surfaces {
+            s.geometry = SurfaceGeometry::Solved(placed_surface(
+                placed_surface(s.geometry.solved().unwrap().clone(), SHIFT),
+                TURN,
+            ));
+        }
+        for c in &mut original.ir.geometry.curves {
+            c.geometry = CurveGeometry::Solved(placed_curve(
+                c.geometry.solved().unwrap().clone(),
+                t.affine_rows(),
+            ));
+        }
+        let mut mirrored = original.clone();
+        reflect(&mut mirrored).unwrap();
+        assert!((signed_volume(&mirrored) - 1000.0).abs() < 1e-8);
+        // A closed cube uses each edge twice, in opposite directions.
+        for edge in &mirrored.ir.geometry.edges {
+            let uses: Vec<_> = mirrored
+                .ir
+                .geometry
+                .coedges
+                .iter()
+                .filter(|c| c.edge == edge.id)
+                .collect();
+            assert_eq!(uses.len(), 2);
+            assert_ne!(uses[0].sense, uses[1].sense);
+        }
+        close(centroid(&original), [-3.0, 12.0, 8.0]);
+        close(centroid(&mirrored), [3.0, 12.0, 8.0]);
+        for (before, after) in original
+            .ir
+            .geometry
+            .edges
+            .iter()
+            .zip(&mirrored.ir.geometry.edges)
+        {
+            assert_eq!(before, after); // Includes each edge's directed parameter range.
+        }
+        for (before, after) in original
+            .ir
+            .geometry
+            .faces
+            .iter()
+            .zip(&mirrored.ir.geometry.faces)
+        {
+            assert_eq!(before.sense, after.sense);
+        }
+        reflect(&mut mirrored).unwrap();
+        assert_eq!(original.ir.geometry, mirrored.ir.geometry);
+    }
+
+    fn centroid(model: &Model) -> [f64; 3] {
+        let m = &model.ir.geometry;
+        let mut moment = [0.0; 3];
+        for l in &m.loops {
+            let polygon: Vec<_> = l
+                .coedges()
+                .iter()
+                .map(|id| {
+                    let c = m.coedges.iter().find(|c| c.id == *id).unwrap();
+                    let e = m.edges.iter().find(|e| e.id == c.edge).unwrap();
+                    let v = if c.sense == Sense::Forward {
+                        e.start()
+                    } else {
+                        e.end()
+                    }
+                    .unwrap();
+                    let v = m.vertices.iter().find(|p| p.id == *v).unwrap();
+                    xyz(m
+                        .points
+                        .iter()
+                        .find(|p| p.id == v.point)
+                        .unwrap()
+                        .position()
+                        .get())
+                })
+                .collect();
+            let a = polygon[0];
+            for bc in polygon[1..].windows(2) {
+                let [b, c] = [bc[0], bc[1]];
+                let cross = cross(b, c);
+                let volume = a.iter().zip(cross).map(|(a, b)| a * b).sum::<f64>() / 6.0;
+                for i in 0..3 {
+                    moment[i] += volume * (a[i] + b[i] + c[i]) / 4.0;
+                }
+            }
+        }
+        moment.map(|v| v / signed_volume(model))
+    }
+
+    #[test]
+    fn unknown_and_improper_carriers_keep_named_refusals() {
+        assert!(surface(&SolvedSurfaceGeometry::Unknown { record: None })
+            .unwrap_err()
+            .to_string()
+            .contains("a surface kind without an exact mirrored form"));
+        assert!(curve(&SolvedCurveGeometry::Unknown { record: None })
+            .unwrap_err()
+            .to_string()
+            .contains("a curve kind without an exact mirrored form"));
+        for t in [MIRROR_X, [[0.0; 4]; 3]] {
+            assert!(conjugate(&Transform::affine(t).unwrap())
+                .unwrap_err()
+                .to_string()
+                .contains("singular or reverses handedness"));
+        }
+    }
+
+    #[test]
+    fn pcurves_follow_placed_surface_charts_and_reversed_loop_traversal() {
+        use cadmpeg_ir::geometry::pcurve::{LinePcurve, Pcurve};
+        use cadmpeg_ir::math::Point2;
+        use cadmpeg_ir::topology::{AnchoredVertexUse, PcurveUse};
+        for basis in surfaces() {
+            let mut model = crate::testing::cube();
+            let m = &mut model.ir.geometry;
+            let surface_id = m.faces[0].surface.clone();
+            let placed = placed_surface(placed_surface(basis, SHIFT), TURN);
+            let scales = chart(&placed);
+            m.surfaces
+                .iter_mut()
+                .find(|s| s.id == surface_id)
+                .unwrap()
+                .geometry = SurfaceGeometry::Solved(placed.clone());
+            let loop_id = m
+                .loops
+                .iter()
+                .find(|l| l.face == m.faces[0].id)
+                .unwrap()
+                .id
+                .clone();
+            let boundary = m.loops.iter_mut().find(|l| l.id == loop_id).unwrap();
+            let coedge_id = boundary.coedges()[0].clone();
+            let pcurve_id =
+                serde_json::from_value(serde_json::json!("test:model:pcurve#1")).unwrap();
+            let usage = PcurveUse {
+                pcurve: pcurve_id,
+                isoparametric: Some(false),
+                parameter_range: Some(
+                    serde_json::from_value(serde_json::json!([0.2, 0.8])).unwrap(),
+                ),
+            };
+            let vertex = m.vertices[0].id.clone();
+            let anchor = AnchoredVertexUse {
+                vertex: vertex.clone(),
+                after: coedge_id.clone(),
+                pcurves: vec![usage.clone()],
+            };
+            let ring = boundary.coedges().to_vec();
+            boundary.replace_ring(ring, vec![anchor]).unwrap();
+            let mut pole_loop = boundary.clone();
+            pole_loop.id =
+                serde_json::from_value(serde_json::json!("test:model:loop#pole")).unwrap();
+            pole_loop.boundary = LoopBoundary::Vertex {
+                vertex,
+                pcurves: vec![usage.clone()],
+            };
+            m.loops.push(pole_loop);
+            m.coedges
+                .iter_mut()
+                .find(|c| c.id == coedge_id)
+                .unwrap()
+                .pcurves = vec![usage.clone()];
+            let mut metadata = PcurveMetadata::default();
+            if let PcurveMetadata::General { form } = &mut metadata {
+                form.support_surface = Some(surface_id);
+                form.uv_offset = FiniteVector::new([0.1, 0.2]);
+            }
+            m.pcurves.push(Pcurve {
+                id: usage.pcurve.clone(),
+                geometry: PcurveGeometry::Line(
+                    LinePcurve::try_new(Point2::new(0.1, 0.2), Point2::new(0.3, 0.4)).unwrap(),
+                ),
+                metadata,
+            });
+            let before = model.clone();
+            reflect(&mut model).unwrap();
+            for t in [0.2, 0.5, 0.8] {
+                let uv = cadmpeg_ir::eval::decode::pcurve_uv(
+                    cadmpeg_ir::eval::admission::EvaluationAdmission::Standard,
+                    &model
+                        .ir
+                        .geometry
+                        .pcurves
+                        .iter()
+                        .find(|p| p.id == usage.pcurve)
+                        .unwrap()
+                        .geometry,
+                    t,
+                )
+                .unwrap()
+                .get();
+                let [u, v] = [0.1 + 0.3 * t, 0.2 + 0.4 * t];
+                close([uv.u, uv.v, 0.0], [scales[0] * u, scales[1] * v, 0.0]);
+                let [x, y, z] = surface_at(&placed, u, v);
+                let mirrored = model
+                    .ir
+                    .geometry
+                    .surfaces
+                    .iter()
+                    .find(|s| s.id == before.ir.geometry.faces[0].surface)
+                    .unwrap();
+                close(
+                    surface_at(mirrored.geometry.solved().unwrap(), uv.u, uv.v),
+                    [-x, y, z],
+                );
+            }
+            let mirrored_usage = &model
+                .ir
+                .geometry
+                .coedges
+                .iter()
+                .find(|c| c.id == coedge_id)
+                .unwrap()
+                .pcurves[0];
+            let mut reversed_usage = usage.clone();
+            reversed_usage.parameter_range = Some(DirectedParameterRange::new([0.8, 0.2]).unwrap());
+            assert_eq!(mirrored_usage, &reversed_usage);
+            assert_eq!(model.ir.geometry.edges, before.ir.geometry.edges);
+            let ring = model
+                .ir
+                .geometry
+                .loops
+                .iter()
+                .find(|l| l.id == loop_id)
+                .unwrap();
+            assert_eq!(
+                ring.anchored_vertex_uses()[0].pcurves.as_slice(),
+                std::slice::from_ref(&reversed_usage)
+            );
+            let LoopBoundary::Vertex { pcurves, .. } =
+                &model.ir.geometry.loops.last().unwrap().boundary
+            else {
+                panic!("pole loop");
+            };
+            assert_eq!(pcurves.as_slice(), std::slice::from_ref(&reversed_usage));
+            assert_eq!(
+                model.ir.geometry.pcurves[0]
+                    .metadata
+                    .uv_offset()
+                    .unwrap()
+                    .get(),
+                [scales[0] * 0.1, scales[1] * 0.2]
+            );
+            reflect(&mut model).unwrap();
+            assert_eq!(model.ir.geometry.coedges, before.ir.geometry.coedges);
+            assert_eq!(model.ir.geometry.loops, before.ir.geometry.loops);
+            for t in [0.2, 0.8] {
+                let uv = cadmpeg_ir::eval::decode::pcurve_uv(
+                    cadmpeg_ir::eval::admission::EvaluationAdmission::Standard,
+                    &model
+                        .ir
+                        .geometry
+                        .pcurves
+                        .iter()
+                        .find(|p| p.id == usage.pcurve)
+                        .unwrap()
+                        .geometry,
+                    t,
+                )
+                .unwrap()
+                .get();
+                close([uv.u, uv.v, 0.0], [0.1 + 0.3 * t, 0.2 + 0.4 * t, 0.0]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_trim_that_cannot_follow_its_surface_does_not_stop_the_mirror() {
+        use cadmpeg_ir::geometry::pcurve::{LinePcurve, Pcurve};
+        use cadmpeg_ir::math::Point2;
+        let original = crate::testing::cube();
+        let mut model = original.clone();
+        let m = &mut model.ir.geometry;
+        let usage = PcurveUse {
+            pcurve: serde_json::from_value(serde_json::json!("test:model:pcurve#1")).unwrap(),
+            isoparametric: Some(false),
+            parameter_range: None,
+        };
+        m.coedges[0].pcurves = vec![usage.clone()];
+        let mut metadata = PcurveMetadata::default();
+        if let PcurveMetadata::General { form } = &mut metadata {
+            form.support_surface =
+                Some(serde_json::from_value(serde_json::json!("test:model:surface#none")).unwrap());
+        }
+        m.pcurves.push(Pcurve {
+            id: usage.pcurve,
+            geometry: PcurveGeometry::Line(
+                LinePcurve::try_new(Point2::new(0.0, 0.0), Point2::new(1.0, 0.0)).unwrap(),
+            ),
+            metadata,
+        });
+        assert!(reflect_pcurves(&mut model.clone()).is_err());
+        reflect(&mut model).unwrap();
+        let mut plain = original;
+        drop_pcurves(&mut plain);
+        reflect(&mut plain).unwrap();
+        assert_eq!(model.ir.geometry, plain.ir.geometry);
+        assert!((signed_volume(&model) - 1000.0).abs() < 1e-8);
+    }
+
+    #[test]
+    fn a_trim_on_a_swept_wall_without_a_solved_form_stays_as_it_is() {
+        use cadmpeg_ir::geometry::pcurve::{LinePcurve, Pcurve};
+        use cadmpeg_ir::math::Point2;
+        let mut model = crate::testing::cube();
+        let m = &mut model.ir.geometry;
+        let line = PcurveGeometry::Line(
+            LinePcurve::try_new(Point2::new(0.0, 0.0), Point2::new(1.0, 0.0)).unwrap(),
+        );
+        let on = |m: &cadmpeg_ir::document::Topology, n: usize| {
+            let ring = m.loops.iter().find(|l| l.id == m.coedges[n].owner_loop);
+            let face = m.faces.iter().find(|f| f.id == ring.unwrap().face);
+            face.unwrap().surface.clone()
+        };
+        let wall = on(m, 0);
+        let flat = (1..m.coedges.len()).find(|&n| on(m, n) != wall).unwrap();
+        for (n, id) in [(0, "test:model:pcurve#1"), (flat, "test:model:pcurve#2")] {
+            let usage = PcurveUse {
+                pcurve: serde_json::from_value(serde_json::json!(id)).unwrap(),
+                isoparametric: Some(false),
+                parameter_range: None,
+            };
+            m.coedges[n].pcurves = vec![usage.clone()];
+            m.pcurves.push(Pcurve {
+                id: usage.pcurve,
+                geometry: line.clone(),
+                metadata: PcurveMetadata::default(),
+            });
+        }
+        let swept = m.surfaces.iter_mut().find(|s| s.id == wall).unwrap();
+        swept.geometry = SurfaceGeometry::Procedural {
+            construction: serde_json::from_value(serde_json::json!("test:model:wall#1")).unwrap(),
+            cache: None,
+        };
+        reflect_pcurves(&mut model).unwrap();
+        let [kept, moved] = model.ir.geometry.pcurves.as_slice() else {
+            panic!("two trims");
+        };
+        assert_eq!(kept.geometry, line);
+        assert!(matches!(moved.geometry, PcurveGeometry::Transformed(_)));
+    }
+
+    #[test]
+    fn sampled_carriers_keep_their_samples_connectivity_and_error_bounds() {
+        use cadmpeg_ir::geometry::sampled::{PolygonalSurface, PolylineCurve, PolylineVertex};
+        let mesh = PolygonalSurface::new(
+            vec![
+                Point3::new(2.0, 0.0, 0.0),
+                Point3::new(2.0, 1.0, 0.0),
+                Point3::new(2.0, 0.0, 1.0),
+            ],
+            vec![[0, 1, 2]],
+            0.01,
+        )
+        .unwrap();
+        let source = SolvedSurfaceGeometry::Polygonal(mesh.clone());
+        let (mirrored, reversed) = surface(&source).unwrap();
+        assert!(reversed);
+        let SolvedSurfaceGeometry::Polygonal(m) = &mirrored else {
+            panic!("mesh");
+        };
+        assert_eq!(m.triangles(), mesh.triangles());
+        assert_eq!(m.chordal_deflection(), mesh.chordal_deflection());
+        assert_eq!(m.vertices()[0].get().x, -2.0);
+        assert_eq!(surface(&mirrored).unwrap().0, source);
+        let samples = PolylineSamples::Parameterized {
+            vertices: vec![
+                PolylineVertex {
+                    parameter: 2.0,
+                    point: Point3::new(2.0, 3.0, 4.0),
+                },
+                PolylineVertex {
+                    parameter: 5.0,
+                    point: Point3::new(6.0, 7.0, 8.0),
+                },
+            ]
+            .try_into()
+            .unwrap(),
+        };
+        let source = SolvedCurveGeometry::Polyline(PolylineCurve::new(samples, 0.01).unwrap());
+        let mirrored = curve(&source).unwrap();
+        let SolvedCurveGeometry::Polyline(m) = &mirrored else {
+            panic!("polyline");
+        };
+        let SolvedCurveGeometry::Polyline(c) = &source else {
+            panic!("polyline");
+        };
+        assert_eq!(
+            m.parameters().unwrap().collect::<Vec<_>>(),
+            c.parameters().unwrap().collect::<Vec<_>>()
+        );
+        assert_eq!(m.chordal_deflection(), c.chordal_deflection());
+        close(curve_at(&mirrored, 2.0), [-2.0, 3.0, 4.0]);
+        assert_eq!(curve(&mirrored).unwrap(), source);
+    }
+
+    #[test]
+    fn placed_spline_surface_reverses_its_face_sense_through_nested_placements() {
+        let mut model = crate::testing::cube();
+        let target = model.ir.geometry.faces[0].surface.clone();
+        let basis = surfaces().pop().unwrap();
+        let placed = placed_surface(
+            placed_surface(basis, dutchman_core::placement::IDENTITY),
+            dutchman_core::placement::IDENTITY,
+        );
+        model
+            .ir
+            .geometry
+            .surfaces
+            .iter_mut()
+            .find(|s| s.id == target)
+            .unwrap()
+            .geometry = SurfaceGeometry::Solved(placed);
+        let before = model.ir.geometry.faces.clone();
+        reflect(&mut model).unwrap();
+        for (a, b) in before.iter().zip(&model.ir.geometry.faces) {
+            assert_eq!(
+                b.sense,
+                if a.surface == target {
+                    reverse(a.sense)
+                } else {
+                    a.sense
+                }
+            );
+        }
+        reflect(&mut model).unwrap();
+        assert_eq!(model.ir.geometry.faces, before);
     }
 
     #[test]

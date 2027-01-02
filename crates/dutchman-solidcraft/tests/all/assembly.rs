@@ -3573,8 +3573,7 @@ fn a_placement_left_out_names_its_own_file_when_parts_move_up() {
     assert_eq!(left_out, [(Some("scaled.ipt"), 1)]);
 }
 
-/// A cube with one face on a surface that is the same plane, stated as a placed copy: it can be
-/// written, but has no mirrored form.
+/// A cube with an improper carrier placement, which cannot remain on a mirrored carrier.
 fn no_mirrored_form(model: &mut Model) {
     use cadmpeg_ir::geometry::{PlacedSurface, SolvedSurfaceGeometry, SurfaceGeometry};
     let part = &mut model.assembly.as_mut().unwrap().parts[0];
@@ -3582,7 +3581,7 @@ fn no_mirrored_form(model: &mut Model) {
     let basis = surface.geometry.solved().unwrap().clone();
     let placed = PlacedSurface::try_new(
         Box::new(basis),
-        cadmpeg_ir::transform::Transform::identity(),
+        cadmpeg_ir::transform::Transform::affine(dutchman_core::placement::MIRROR_X).unwrap(),
     );
     surface.geometry = SurfaceGeometry::Solved(SolvedSurfaceGeometry::Transformed(placed.unwrap()));
 }
@@ -4981,6 +4980,138 @@ fn assembly_display_meshes_do_not_duplicate_placed_solids() {
         .unwrap()
         .iter()
         .any(|f| f["type"] == "mesh_import"));
+}
+
+#[test]
+fn reflection_writes_both_copies_of_a_part_with_placed_carriers() {
+    let _integration_test = crate::parallel_test();
+    use cadmpeg_ir::geometry::{
+        CurveGeometry, PlacedCurve, PlacedSurface, SolvedCurveGeometry, SolvedSurfaceGeometry,
+        SurfaceGeometry,
+    };
+    use cadmpeg_ir::transform::Transform;
+    let mut model = placed_twice();
+    let a = model.assembly.as_mut().unwrap();
+    for s in &mut a.parts[0].ir.geometry.surfaces {
+        s.geometry = SurfaceGeometry::Solved(SolvedSurfaceGeometry::Transformed(
+            PlacedSurface::try_new(
+                Box::new(s.geometry.solved().unwrap().clone()),
+                Transform::identity(),
+            )
+            .unwrap(),
+        ));
+    }
+    for c in &mut a.parts[0].ir.geometry.curves {
+        c.geometry = CurveGeometry::Solved(SolvedCurveGeometry::Transformed(
+            PlacedCurve::try_new(
+                Box::new(c.geometry.solved().unwrap().clone()),
+                Transform::identity(),
+            )
+            .unwrap(),
+        ));
+    }
+    a.placements[1].transform = dutchman_core::placement::MIRROR_X;
+    let (bytes, report) = written(&model);
+    let doc = document(&bytes);
+    assert_proper_occurrences(&doc);
+    let occurrences = doc["occurrences"].as_array().unwrap();
+    assert_eq!(occurrences.len(), 2);
+    assert_ne!(occurrences[0]["component"], occurrences[1]["component"]);
+    assert_eq!(doc["components"].as_array().unwrap().len(), 2);
+    assert_same_points(
+        &placed_points(
+            &definition_points(&bytes, &occurrences[0]["component"]),
+            &dutchman_core::placement::MIRROR_X,
+        ),
+        &placed_points(
+            &definition_points(&bytes, &occurrences[1]["component"]),
+            &dutchman_core::placement::IDENTITY,
+        ),
+    );
+    assert!(
+        !report
+            .losses()
+            .iter()
+            .any(|l| l.detail.contains("cannot reflect component geometry")),
+        "{:?}",
+        report.losses()
+    );
+}
+
+#[test]
+fn mirrored_freecad_part_with_a_hole_replays_closed_at_the_same_volume() {
+    let _integration_test = crate::parallel_test();
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures/core_design_product.FCStd");
+    let source = read(Format::FreeCadDocument, &input, &mut Report::default()).unwrap();
+    let part = dutchman_core::parts::catalog(&source)
+        .into_iter()
+        .filter(|p| !p.assembly && p.bodies == 1)
+        .map(|p| dutchman_core::parts::select(&source, p.number, false).unwrap())
+        .find(|p| {
+            p.ir.geometry
+                .bodies
+                .iter()
+                .any(|b| b.id.as_str().contains("body#Cut:"))
+        })
+        .expect("the public fixture's box cut by a round through hole");
+    assert!(part.ir.geometry.surfaces.iter().any(|s| matches!(
+        s.geometry.solved(),
+        Some(cadmpeg_ir::geometry::SolvedSurfaceGeometry::Transformed(_))
+    )));
+    let mut model = placed_twice();
+    let a = model.assembly.as_mut().unwrap();
+    a.parts = vec![part].into();
+    a.placements[1].transform = dutchman_core::placement::MIRROR_X;
+    let mut bytes = Vec::new();
+    let mut report = Report::default();
+    SolidCraftWriter::new()
+        .import_only(true)
+        .verification(Verification::Off)
+        .write(&model, &mut bytes, &mut report)
+        .unwrap();
+    let doc = document(&bytes);
+    assert_eq!(doc["occurrences"].as_array().unwrap().len(), 2);
+    assert_proper_occurrences(&doc);
+    assert!(
+        !report
+            .losses()
+            .iter()
+            .any(|l| l.detail.contains("cannot reflect component geometry")),
+        "{:?}",
+        report.losses()
+    );
+    let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
+        return;
+    };
+    let bodies = evaluate(&cli, &bytes);
+    assert_eq!(bodies.len(), 2);
+    // Public fixture: 30 x 20 x 10 box, coaxial R4 through hole at (15,10).
+    let volume = 6000.0 - 160.0 * std::f64::consts::PI;
+    for b in &bodies {
+        assert_eq!(b["closed"], true, "{b}");
+        assert!(
+            (b["volume_mm3"].as_f64().unwrap() - volume).abs() < 1e-6,
+            "{b}"
+        );
+    }
+    let mut bounds: Vec<_> = bodies
+        .iter()
+        .map(|b| {
+            [
+                b["bbox"]["min"][0].as_f64().unwrap(),
+                b["bbox"]["max"][0].as_f64().unwrap(),
+            ]
+        })
+        .collect();
+    bounds.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    assert_same_points(
+        &[
+            [bounds[0][0], bounds[0][1], 0.0],
+            [bounds[1][0], bounds[1][1], 0.0],
+        ],
+        &[[-30.0, 0.0, 0.0], [0.0, 30.0, 0.0]],
+    );
 }
 
 /// One side of a mate as cadmpeg states it for SolidWorks: a plane or an axis of the block
