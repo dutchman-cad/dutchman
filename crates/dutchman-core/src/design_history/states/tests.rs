@@ -2117,6 +2117,47 @@ fn a_rewrite_needs_states_the_file_itself_places() {
     }
 }
 
+/// Two designs merged into one have states of their own: what one of them may lack says nothing of
+/// a step of the other.
+#[test]
+fn a_state_that_may_lack_changes_is_no_doubt_about_another_merged_design() {
+    let wire = crate::ir_wire::to_value(&three_steps(extrude(2, Some(blind(1.0)), cut()))).unwrap();
+    let (first, second) = ("f3d:First.f3d@design:", "f3d:Second.f3d@design:");
+    let of = |design: &str, id: &str| id.replace("test:design:", design);
+    let mut both: Value = serde_json::from_str(&of(first, &wire.to_string())).unwrap();
+    let other: Value = serde_json::from_str(&of(second, &wire.to_string())).unwrap();
+    for part in ["design", "model"] {
+        for (arena, rows) in other[part].as_object().unwrap() {
+            let (Some(rows), Some(into)) = (rows.as_array(), both[part][arena].as_array_mut())
+            else {
+                continue;
+            };
+            let more: Vec<Value> = rows
+                .iter()
+                .filter(|row| !into.contains(row))
+                .cloned()
+                .collect();
+            into.extend(more);
+        }
+    }
+    let ir = crate::ir_wire::from_str(&both.to_string()).unwrap();
+    let steps = [first, second].map(|design| of(design, &feature_id(2)));
+    for (short, usable) in [(first, [false, true]), (second, [true, false])] {
+        let mut index = super::StateIndex::new(&ir);
+        for step in &steps {
+            assert!(index.rewritten(step).is_ok(), "{step}");
+        }
+        let detail = format!(
+            "scope {}: no timeline position joins the states 8, 9 of x.smbh, which it stores after state 7 of feature {}. They are the states of scopes that the timeline does not list.",
+            of(short, SCOPE),
+            of(short, &feature_id(1)),
+        );
+        index.doubt(doubts(&ir, "f3d/history.state-tail-assumed", &detail));
+        let read = steps.each_ref().map(|step| index.rewritten(step).is_ok());
+        assert_eq!(read, usable, "{short}");
+    }
+}
+
 #[test]
 fn a_later_step_that_may_give_the_body_away_leaves_its_owner_unknown() {
     let body_to_component = || crate::design_history::tests::native("f3d:BodyToComponent");

@@ -1963,11 +1963,15 @@ impl<'a> StateIndex<'a> {
         let rank = |position: &Position| self.outputs.positions.get(position).copied();
         let after = |step: &String| rank(&self.outputs.places.get(step)?.after);
         let here = rank(&place.after);
-        if unproven
-            .short
-            .iter()
-            .any(|step| after(step).is_none_or(|short| here.is_none_or(|here| here >= short)))
-        {
+        // The designs merged into one share their doubts, but not their states.
+        let elsewhere = |step: &String| {
+            let place_of = self.outputs.places.get(step);
+            place_of.is_some_and(|step| step.scope.definition != place.scope.definition)
+        };
+        if unproven.short.iter().any(|step| {
+            !elsewhere(step)
+                && after(step).is_none_or(|short| here.is_none_or(|here| here >= short))
+        }) {
             return true;
         }
         let bridged = unproven.bridged.iter();
