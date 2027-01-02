@@ -506,7 +506,7 @@ report says so. A step is never written to change every body in that case. Bodie
 such as a contour flange or some imported solids, count too. This applies to
 extrusions, revolutions, sweeps, lofts, coils, and solid primitives, and to helical sweeps that join.
 
-When no state is stored before such an extrusion or revolution, its target is still the one body
+When no state is stored before such an extrusion, coil, or joining helical sweep, its target is still the one body
 there, if every earlier step of the part is read, those steps make exactly one body, and the finished
 part is one solid. Otherwise the history stops at the step.
 
