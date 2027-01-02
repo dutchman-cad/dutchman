@@ -1462,6 +1462,31 @@ impl<'a> StateIndex<'a> {
         self.doubts.inherits(body) || self.doubts.unborn(feature, body)
     }
 
+    /// Whether the model holds `body` right before `later` with the same records as right after
+    /// `first`. `false` when no state says.
+    pub fn same_until(&self, first: &str, later: &str, body: &str) -> bool {
+        let held = |state: Option<StateBodies>| {
+            let (evaluation, _, state) = state?;
+            let held = StateBody {
+                id: body.to_owned(),
+                name: None,
+                evaluation,
+                state_of: None,
+            };
+            if !self.is_evidence(&held) || state.faces(body).is_empty() {
+                return None;
+            }
+            body_records(state.state.records())?.remove(body)
+        };
+        let place = |step: &str| {
+            let place = self.outputs.places.get(step)?;
+            (!self.omits_around(place)).then_some(place)
+        };
+        let made = place(first).and_then(|at| held(bodies(self, at.scope, &at.after)));
+        let kept = place(later).and_then(|at| held(self.bodies_before(at)));
+        made.is_some() && made == kept
+    }
+
     /// Whether the states right before and right after `feature` hold `body` with the same
     /// records. `false` when no state says.
     pub fn unchanged_by(&self, feature: &str, body: &str) -> bool {

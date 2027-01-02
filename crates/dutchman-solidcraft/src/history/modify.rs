@@ -384,6 +384,10 @@ fn made_together(source: &Value, selection: &Value, ctx: &Context) -> Option<Str
     let selected = selection.pointer("/value/bodies")?.as_array()?;
     selected.iter().take(MAX_HELD).find_map(|body| {
         let body = body.as_str()?;
+        // One that has a name isn't what stops the step.
+        if ctx.generated_bodies.iter().any(|((_, id), _)| id == body) {
+            return None;
+        }
         let step = maker(source, body, ctx)?;
         let made: std::collections::BTreeSet<&str> = ctx
             .arena("feature_result_topologies")
@@ -1104,6 +1108,109 @@ pub(super) fn mirror(
         ctx.unnamed_bodies = true;
     }
     Ok(mirror_feature(source, ctx, &bodies, &plane, combine, names))
+}
+
+/// The name of the body that the mirror `source` repeats and the id of its copy, when it repeats
+/// one step that made one body, the stored states show that body as that step left it, and a later
+/// step picks the copy.
+///
+/// SolidCraft names the copy of a repeated step itself, so no later step could use it. A mirror of
+/// the body makes the same copy and can name it.
+pub(super) fn mirrors_a_made_body(
+    source: &Value,
+    definition: &Value,
+    ctx: &Context,
+) -> Option<(String, String)> {
+    let kind = |value: &Value| value.get("kind").and_then(Value::as_str).map(str::to_owned);
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0
+        || definition.get("pattern").and_then(kind).as_deref() != Some("mirror")
+    {
+        return None;
+    }
+    let [seed] = definition.get("seeds")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let seed = seed
+        .get("value")
+        .filter(|_| kind(seed).as_deref() == Some("feature"))?
+        .as_str()?;
+    let row = ctx.row("features", seed)?;
+    let makes = matches!(
+        super::operation_kind(row),
+        Some("extrude" | "revolve" | "loft" | "sweep")
+    ) && super::operation(row).get("op").and_then(Value::as_str) == Some("new_body");
+    let own = source.get("id")?.as_str()?;
+    if !makes || repeated_later(own, ctx) {
+        return None;
+    }
+    let states = ctx.states()?;
+    let sole = |step: &str| match states.proven_new_bodies(step)?.as_slice() {
+        [body] => Some(body.clone()),
+        _ => None,
+    };
+    let copy = sole(own)?;
+    // The states are compared last: that reads all of their records.
+    if !super::made_together::picked_later(source, &[copy.as_str()].into(), ctx) {
+        return None;
+    }
+    let body = sole(seed)?;
+    if !states.same_until(seed, own, &body) || !states.unchanged_by(own, &body) {
+        return None;
+    }
+    let mut names = ctx
+        .named_bodies
+        .iter()
+        .map(|(id, name)| (id, name))
+        .chain(
+            ctx.generated_bodies
+                .iter()
+                .map(|((_, id), name)| (id, name)),
+        )
+        .filter(|(id, _)| **id == body)
+        .map(|(_, name)| name);
+    let name = names.next()?;
+    (names.all(|other| other == name) && !ctx.body_name_shared(&body, name))
+        .then(|| (name.clone(), copy))
+}
+
+/// Whether a pattern repeats the step `id`. SolidCraft would repeat the step it was written as.
+fn repeated_later(id: &str, ctx: &Context) -> bool {
+    ctx.arena("features").iter().any(|row| {
+        let seeds = super::operation(row).get("seeds").and_then(Value::as_array);
+        seeds.into_iter().flatten().any(|seed| {
+            seed.get("kind").and_then(Value::as_str) == Some("feature")
+                && seed.get("value").and_then(Value::as_str) == Some(id)
+        })
+    })
+}
+
+/// Maps the mirror `source` as a mirror of the body that [`mirrors_a_made_body`] found, and names
+/// its copy.
+pub(super) fn mirror_made_body(
+    source: &Value,
+    definition: &Value,
+    (body, copy): &(String, String),
+    ctx: &mut Context,
+) -> Result<Value, String> {
+    let pattern = definition
+        .get("pattern")
+        .ok_or("its mirror plane is missing")?;
+    let origin =
+        v3(pattern.get("plane_origin")).ok_or("its mirror plane origin is not resolved")?;
+    let normal =
+        v3(pattern.get("plane_normal")).ok_or("its mirror plane normal is not resolved")?;
+    let plane = plane(origin, normal)?;
+    let unnamed = ctx.unnamed_bodies;
+    let name = super::made_together::name_sole(source, copy, unnamed, ctx)
+        .ok_or("no free name was found for its copy")?;
+    Ok(mirror_feature(
+        source,
+        ctx,
+        std::slice::from_ref(body),
+        &plane,
+        false,
+        Some(vec![name]),
+    ))
 }
 
 /// SolidCraft's mirror of `bodies` about `plane`, its copies named `names`.
@@ -4018,6 +4125,62 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_mirrored_step_whose_copy_is_picked_later_mirrors_its_body() {
+        use crate::history::made_together::tests::{step, stored, LEFT, RIGHT};
+        // Step 1 makes a body, step 3 mirrors step 1, and step 4 picks what `picked` names.
+        let model = |picked: &str, again: bool| {
+            let row = |n: usize, kind: &str, value: Value| {
+                json!({"id": step(n), "ordinal": n, "name": format!("Step {n}"), "outputs": [],
+                    "definition": {"kind": "operation", "value": {"kind": kind, "value": value}}})
+            };
+            let mirror = |seed: usize| {
+                json!({"seeds": [{"kind": "feature", "value": step(seed)}],
+                    "pattern": {"kind": "mirror", "plane_origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                        "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}})
+            };
+            let last = if again {
+                row(4, "pattern", mirror(3))
+            } else {
+                row(4, "combine", json!({"bodies": [picked]}))
+            };
+            json!({"bodies": [], "features": [row(1, "extrude", json!({"op": "new_body"})),
+                row(2, "sketch", json!({})), row(3, "pattern", mirror(1)), last]})
+        };
+        let run = |model: &Value, before: f64, version: crate::SolidCraftVersion| {
+            let after = [("left", 50.0), ("right", -50.0)];
+            let source = stored(&[(1, &[("left", before)]), (2, &after[..1]), (3, &after)]);
+            let mut ctx = Context::testing(model);
+            ctx.set_source(&source);
+            ctx.target_version = version;
+            ctx.generated_bodies
+                .push(((step(1), LEFT.to_owned()), "Block".to_owned()));
+            let feature = &model["features"][2];
+            let definition = super::super::operation(feature);
+            let found = mirrors_a_made_body(feature, definition, &ctx)?;
+            assert_eq!(found, ("Block".to_owned(), RIGHT.to_owned()));
+            let made = mirror_made_body(feature, definition, &found, &mut ctx).unwrap();
+            assert!(!ctx.unnamed_bodies);
+            let named = &ctx.generated_bodies.last().unwrap();
+            assert_eq!(named.0, (step(3), RIGHT.to_owned()));
+            assert_eq!(made["body_names"], json!([named.1]));
+            Some(made)
+        };
+        let now = crate::SolidCraftVersion::V0_69_0;
+        let made = run(&model(RIGHT, false), 50.0, now).unwrap();
+        assert_eq!(made["type"], "mirror");
+        assert_eq!(made["bodies"], json!(["Block"]));
+        assert_eq!(made["features"], json!([]));
+        assert_eq!(made["combine"], false);
+        // The copy isn't picked, a step moved the body in between, a later pattern repeats the
+        // mirror itself, or the target can't name the copy.
+        assert!(run(&model(LEFT, false), 50.0, now).is_none());
+        assert!(run(&model(RIGHT, false), 40.0, now).is_none());
+        assert!(run(&model(RIGHT, true), 50.0, now).is_none());
+        let old = crate::SolidCraftVersion::V0_45_0;
+        assert!(run(&model(RIGHT, false), 50.0, old).is_none());
     }
 
     #[test]

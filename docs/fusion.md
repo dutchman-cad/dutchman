@@ -267,6 +267,9 @@ the history, such a state proves no body absent and none the only one. A body or
 face it does hold is still used.
 
 A mirror of one body names its single new output for later combines.
+A mirror of one step that made one new body is written as a mirror of that body when a later step
+picks the copy and the stored states show the body unchanged up to the mirror: SolidCraft (0.69 or
+newer) can name the copy only then. Any other mirror of steps repeats the steps.
 A generated selection can resolve through its earlier producer when that
 producer has one declared result body and one named output. Ambiguous generated
 results, historical selections, and native body references remain blockers.
