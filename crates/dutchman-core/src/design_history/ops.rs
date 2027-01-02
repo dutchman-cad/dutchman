@@ -9334,6 +9334,7 @@ mod only_body_tests {
         // A second solid in the finished part.
         let mut plan = part();
         plan.final_solids = 2;
+        plan.after_possible_body.insert("consumer".into());
         assert_eq!(refused(&plan), why);
         // A second body before the step, or a step that could have made one.
         for between in [
