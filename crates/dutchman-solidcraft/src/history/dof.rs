@@ -46,7 +46,12 @@ fn index(value: &Value, key: &str) -> Option<usize> {
 }
 
 impl Sketch {
+    /// A sketch small enough for the elimination.
     fn read(points: &[Value], curves: &[Value]) -> Option<Sketch> {
+        Self::whole(points, curves).filter(|sketch| sketch.start.len() <= MAX_UNKNOWNS)
+    }
+
+    fn whole(points: &[Value], curves: &[Value]) -> Option<Sketch> {
         let mut start = Vec::new();
         let mut fixed = Vec::new();
         for point in points {
@@ -91,9 +96,6 @@ impl Sketch {
                 }
             }
             shapes.push(Some(shape));
-        }
-        if start.len() > MAX_UNKNOWNS {
-            return None;
         }
         Some(Sketch {
             shapes,
@@ -336,6 +338,51 @@ fn residuals(sketch: &Sketch, constraint: &Value, v: &[f64]) -> Option<Vec<f64>>
     })
 }
 
+/// Whether the constraints of a sketch hold with its points at `moved` as they do at `points`:
+/// every dimension measures the same, and no other relation is further off. `false` too for a
+/// curve or a constraint this analysis does not model.
+pub(super) fn still_hold(
+    points: &[Value],
+    moved: &[Value],
+    curves: &[Value],
+    constraints: &[Value],
+) -> bool {
+    /// How far a dimension or a relation may be off and still hold, in sketch units.
+    const HOLDS: f64 = 1e-9;
+    // A reference dimension measures whatever is there.
+    let mut active = constraints
+        .iter()
+        .filter(|c| c.get("driven").and_then(Value::as_bool) != Some(true))
+        .peekable();
+    if active.peek().is_none() {
+        return true;
+    }
+    let (Some(before), Some(after)) = (Sketch::whole(points, curves), Sketch::whole(moved, curves))
+    else {
+        return false;
+    };
+    active.all(|constraint| {
+        let (Some(was), Some(is)) = (
+            residuals(&before, constraint, &before.start),
+            // A fixed point is held where it was before the move.
+            residuals(&before, constraint, &after.start),
+        ) else {
+            return false;
+        };
+        // The residual of a dimension is what it measures.
+        let dimension = ["value", "param", "half_of"]
+            .iter()
+            .any(|key| constraint.get(key).is_some());
+        was.iter().zip(&is).all(|(was, is)| {
+            if dimension {
+                (is - was).abs() <= HOLDS
+            } else {
+                is.abs() <= was.abs().max(HOLDS)
+            }
+        })
+    })
+}
+
 /// The Jacobian rows of every equation, by central differences.
 fn jacobian(sketch: &Sketch, constraints: &[&Value]) -> Option<Vec<Vec<f64>>> {
     let n = sketch.start.len();
@@ -517,6 +564,14 @@ mod tests {
     }
 
     #[test]
+    fn a_fixed_point_does_not_hold_once_it_is_moved() {
+        let at = |x: f64| vec![point("origin", 0.0, 0.0), point("p1", x, 2.0)];
+        let fix = [json!({"type": "fix", "p": 1})];
+        assert!(still_hold(&at(4.0), &at(4.0), &[], &fix));
+        assert!(!still_hold(&at(4.0), &at(4.000_005), &[], &fix));
+    }
+
+    #[test]
     fn a_point_sliding_along_a_dimensioned_edge_is_held() {
         // A step profile: the notch corner (3) only lies on the vertical through point 2,
         // so its height is free while the width is dimensioned.
@@ -585,6 +640,46 @@ mod tests {
             json!({"type": "distance_x", "p": 1, "q": 2, "value": 3.0, "param": "W"}),
         ];
         assert!(holds(&points, &curves, &constraints).is_empty());
+    }
+
+    #[test]
+    fn a_moved_side_has_to_keep_every_dimension_and_relation() {
+        // An upright line from (4, 0) to (4, 3) beside the one on x = 0, moved a little in x.
+        let at = |x: f64| {
+            vec![
+                point("origin", 0.0, 0.0),
+                point("p1", x, 0.0),
+                point("p2", x, 3.0),
+                point("p3", 0.0, 3.0),
+            ]
+        };
+        let curves = vec![
+            json!({"type": "line", "a": 1, "b": 2}),
+            json!({"type": "line", "a": 0, "b": 3}),
+        ];
+        let holds =
+            |constraint: Value| still_hold(&at(4.0), &at(3.999_995), &curves, &[constraint]);
+        for kept in [
+            json!({"type": "vertical", "l": 0}),
+            json!({"type": "parallel", "a": 0, "b": 1}),
+            json!({"type": "length", "l": 0, "value": 3.0, "param": "H"}),
+            json!({"type": "distance_x", "p": 0, "q": 1, "value": 4.0, "driven": true}),
+        ] {
+            assert!(holds(kept.clone()), "{kept}");
+        }
+        for broken in [
+            json!({"type": "distance_x", "p": 0, "q": 1, "value": 4.0}),
+            json!({"type": "point_line_distance", "p": 1, "l": 1, "value": 4.0, "param": "W"}),
+            json!({"type": "smooth", "a": 0, "b": 1}),
+        ] {
+            assert!(!holds(broken.clone()), "{broken}");
+        }
+        assert!(still_hold(
+            &at(4.0),
+            &at(3.0),
+            &[json!({"type": "spline"})],
+            &[]
+        ));
     }
 
     #[test]

@@ -1032,6 +1032,10 @@ Only when they run past each other by no more than 0.000009 mm at their ends are
 joined like the two sides of a gap. The same reading applies to outlines of curve pieces from
 every format; the distances were measured on Fusion designs only.
 
+A side that two picked regions share can be drawn twice, a few millionths of a millimeter apart. See
+[the sketch profiles of the history page](history.md#feature-by-feature) for when one line is written
+on the other.
+
 A hole that touches the region's outline in a point, such as a circle tangent to a side of its
 plate or a rectangle that meets a notch corner to corner, is stated by Fusion as part of the outer
 boundary. Dutchman reads the outline and its holes from it when the exact lines, arcs, and circles

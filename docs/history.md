@@ -879,6 +879,20 @@ selected profile loops overlap each other, and the area they cover together cann
 yet. Overlapping loops with a hole or a curved side are covered in
 [Overlapping regions](#overlapping-regions).
 
+Two regions picked by one step can share a side that the source draws twice: a line along a
+projected edge, a few millionths of a millimeter beside it. Fusion takes the two lines for one and
+makes one flat face there, while SolidCraft leaves a narrow step, so that no later step finds the
+face again. When the shape stored right after the step has one flat face along that whole side, at
+the place of one of the lines, Dutchman writes the other line there too, and the report says so.
+Both lines stay in the sketch, and the lines that end on the moved one keep their direction. This is
+for straight, parallel lines between 0.000001 and 0.00001 mm apart; SolidCraft closes smaller gaps
+itself. The sketch stays as it was drawn when no
+such shape is stored, when the shape has two faces there, when another step that uses these curves
+doesn't show the same place, or when a dimension or constraint of the sketch holds the line where
+it is. It also stays when the sketch has text, or has constraints together with an ellipse, a
+spline, or a kind of constraint that Dutchman can't check here. No dimension is changed or removed
+for this.
+
 A feature that takes a whole sketch, or a list of its profile loops, treats loops inside loops
 as holes (even-odd nesting), as Fusion does: two concentric circles are a ring, not a disc. The
 selection is written as whole boundaries (outer loop and its holes). Loops that touch or cross
