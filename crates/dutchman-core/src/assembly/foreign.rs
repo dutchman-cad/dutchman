@@ -32,8 +32,8 @@ pub(super) struct Lookup {
     /// Whether a joint, a rigid group or a motion link was not read: it can connect any two
     /// occurrences.
     open: bool,
-    /// The occurrences the design states, whose identities the joints use.
-    occurrences: BTreeSet<String>,
+    /// Where the design lists each occurrence, by the identities the joints use.
+    pub occurrences: BTreeMap<String, usize>,
     /// The occurrences for which a stored state states another place than the design's own.
     posed: BTreeSet<String>,
     /// The occurrences that stand elsewhere now than where the source stores them.
@@ -70,7 +70,8 @@ impl Lookup {
                 .model
                 .occurrences
                 .iter()
-                .map(|row| row.id.as_str().to_owned())
+                .enumerate()
+                .map(|(at, row)| (row.id.as_str().to_owned(), at))
                 .collect(),
             posed: BTreeSet::new(),
             displaced,
@@ -248,7 +249,7 @@ impl Lookup {
                 .get("value")
                 .and_then(Value::as_str)
                 .filter(|_| occurrence.get("kind").and_then(Value::as_str) == Some("occurrence"))
-                .filter(|id| self.occurrences.contains(*id));
+                .filter(|id| self.occurrences.contains_key(*id));
             match known {
                 Some(id) => {
                     held.insert(id.to_owned());
@@ -300,7 +301,7 @@ impl Lookup {
         }
         chain.iter().any(|held| {
             // An occurrence known by another identity can be any of those the joints hold.
-            !self.occurrences.contains(*held)
+            !self.occurrences.contains_key(*held)
                 || self
                     .groups
                     .get(*held)
@@ -790,7 +791,7 @@ mod tests {
             groups: BTreeMap::new(),
             open: false,
             occurrences: ["block", "arm", "hand", "holder", "left", "right"]
-                .map(str::to_owned)
+                .map(|id| (id.to_owned(), 0))
                 .into(),
             posed: BTreeSet::new(),
             displaced: BTreeSet::new(),

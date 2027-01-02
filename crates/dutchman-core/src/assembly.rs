@@ -6212,8 +6212,8 @@ fn slice(
                 }
             }
             let occurrence = |id: &str| {
-                let mut placed = model.ir.model.occurrences.iter();
-                serde_json::to_value(placed.find(|row| row.id.as_str() == id)?).ok()
+                let at = *lookup.occurrences.get(id)?;
+                serde_json::to_value(model.ir.model.occurrences.get(at)?).ok()
             };
             let verdicts =
                 foreign_face::place(feature, &definition, &limits, &occurrence, drawn, faces);

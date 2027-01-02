@@ -5,6 +5,8 @@
 //! it puts the surface into the part ([`placed_pick`]) and the projection takes it from there.
 //! A pick no slice placed stops its step: its surface would lie in the wrong coordinates.
 
+use std::collections::{BTreeSet, HashMap};
+
 use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::options::NativeOptions;
 use cadmpeg_ir::report::loss::LossNote;
@@ -177,18 +179,21 @@ pub(crate) fn record(ir: &mut CadIr, losses: &[LossNote]) {
     if found.is_empty() {
         return;
     }
+    // The losses by every word in them: one of these is the step.
+    let mut by_word: HashMap<&str, BTreeSet<usize>> = HashMap::new();
+    for (at, open) in found.iter().enumerate() {
+        for word in words(open.message) {
+            by_word.entry(word).or_default().insert(at);
+        }
+    }
     for feature in &mut ir.design.features {
-        let id = feature.id.as_str();
+        let Some(about) = by_word.get(feature.id.as_str()) else {
+            continue;
+        };
         let FeatureOperation::Extrude(extrude) = &mut feature.definition.operation else {
             continue;
         };
-        let about: Vec<&Open<'_>> = found
-            .iter()
-            .filter(|open| words(open.message).any(|word| word == id))
-            .collect();
-        if about.is_empty() {
-            continue;
-        }
+        let about: Vec<&Open<'_>> = about.iter().filter_map(|at| found.get(*at)).collect();
         let Ok(operation) = serde_json::to_value(&*extrude) else {
             continue;
         };
