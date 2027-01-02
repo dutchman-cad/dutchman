@@ -115,6 +115,9 @@ fn a_reading_that_was_always_given_changes_nothing() {
         (cylinder, &whole, format!("CylinderPrimitive {RECORD} uses the referenced support frame as its base frame (DR-813).")),
         (cylinder, &whole, format!("CylinderPrimitive {RECORD} composes its scope-local matrix after the referenced support (DR-813).")),
         (word, &whole, reads.clone()),
+        ("feature.extrude-profile-group-union-assumed", &whole, "1 extrude profile group(s) compose multiple same-sketch region operands as the union of their regions (DR-165). Records: Feature f3d:model:feature#1.".to_owned()),
+        ("feature.profile-coincident-direction-assumed", &whole, "Feature f3d:model:feature#1 selects a profile that depends on the member flags of an edge of coincident curves: a selected ring has such an edge, or a ring with such an edge has the curves of a member list.".to_owned()),
+        ("feature.extrude-face-extend-assumed", &whole, "Extrude f3d:model:feature#1 assumes that face-extend option 1 ends it at the selected face alone, extended past its bounds (DR-4774).".to_owned()),
         ("feature.extrude-target-direction-assumed", &whole, "Extrude f3d:model:feature#1 travels by its stored direction reversal: its target is not read as a plane that the whole profile meets on one side of its start plane (DR-461).".to_owned()),
         ("feature.direction-frame-assumed", &whole, "feature f3d:model:feature#1: the vector of the direction is stated as stored, in the frame of the component that owns the feature, although its record names no locators (DR-4642).".to_owned()),
         ("feature.extrude-target-word-assumed", &whole, "Extrude f3d:model:feature#1 assumes that target word 0 of the first side selects the nearest place where the profile meets the target (DR-329).".to_owned()),
@@ -132,6 +135,8 @@ fn a_reading_that_was_always_given_changes_nothing() {
     let new = [
         (cylinder, &whole, format!("CylinderPrimitive {RECORD} takes the stored frame of a support placement whose inferred-axis bytes are nonzero (DR-813)."), PLACE),
         (word, &symmetric, reads, END),
+        ("feature.extrude-profile-group-union-assumed", &whole, "Feature f3d:model:feature#1 is read to extrude the regions of 2 of its 2 Sketch-profile operands together; the operands name several Sketches (DR-165).".to_owned(), REGION),
+        ("feature.profile-coincident-direction-assumed", &whole, "Feature f3d:model:feature#1 reads its Sketch-profile operand 40 from rings that name several curves along one edge; one of these curves runs as its flag states, and the flags of the others are not used (DR-124).".to_owned(), REGION),
         (word, &whole, "Extrude f3d:model:feature#1 assumes that its thin-wall block keeps its place behind the opaque distance word (DR-819).".to_owned(), END),
         ("feature.extrude-target-direction-assumed", &whole, "Extrude f3d:model:feature#1 travels to its target plane as its offset moves it across the start plane (DR-461).".to_owned(), DIRECTION),
         ("feature.direction-frame-assumed", &whole, "feature f3d:model:feature#1: the vector of the direction is taken from the frame of the component that its record names into that of the component that owns the feature (DR-4642).".to_owned(), DIRECTION),
