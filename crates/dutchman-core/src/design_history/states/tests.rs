@@ -4873,6 +4873,72 @@ fn a_cut_body_never_stays_beside_its_paste() {
 }
 
 #[test]
+fn the_states_name_the_body_that_a_cut_moves_without_saying_which() {
+    use crate::design_history::{kept_copy, KeptCopy};
+    let source = ("source", 20.0, Some(SCOPE));
+    let other = ("other", 60.0, Some(SCOPE));
+    let elsewhere = ("pasted", 5.0, Some(OTHER));
+    // cadmpeg states that a body was moved, and only the body it ends as.
+    let mut cut = cut_of(None);
+    cut["value"]["origin"] = json!({"kind": "base"});
+    cut["value"]["native_options"] = json!({"f3d:moved_body_suffixes": {"kind": "list", "value": [
+        {"kind": "integer", "value": {"kind": "literal", "value": 7}}]}});
+    let project = |after: Held| {
+        let (row, messages) = project_paste(cut.clone(), Some(&[source, other]), after);
+        let kept = match kept_copy(PASTE, &cut, &row) {
+            Some(KeptCopy::Stored(bodies)) => bodies,
+            _ => Vec::new(),
+        };
+        (kept, messages)
+    };
+    let (kept, messages) = project(&[other, elsewhere]);
+    assert_eq!(kept, ["synthetic:pasted:body#0"], "{messages}");
+    for (after, reason) in [
+        // No body went.
+        (&[source, other, elsewhere][..], "not say which bodies"),
+        // Two went, and one came.
+        (&[elsewhere][..], "not say which bodies"),
+        // It went to no other component.
+        (
+            &[other, ("pasted", 20.0, Some(SCOPE))][..],
+            "takes a body out of its component",
+        ),
+    ] {
+        let (kept, messages) = project(after);
+        assert!(kept.is_empty(), "{kept:?}");
+        assert!(messages.contains(reason), "{messages}");
+    }
+
+    // A body whose faces go on in the pasted one is not seen to leave its own part.
+    let (row, messages) = project_paste_with(
+        cut.clone(),
+        Some(&[source, other]),
+        &[other, elsewhere],
+        &[],
+        |wire| {
+            let text = wire.to_string();
+            let same = text.replace("synthetic:pasted:face#", "synthetic:source:face#");
+            *wire = serde_json::from_str(&same).unwrap();
+        },
+    );
+    assert!(
+        !matches!(kept_copy(PASTE, &cut, &row), Some(KeptCopy::Stored(_))),
+        "{messages}"
+    );
+    assert!(messages.contains("not say which bodies"), "{messages}");
+
+    // Two bodies moved together.
+    let mut both = cut.clone();
+    both["value"]["bodies"] = json!(["synthetic:pasted:body#0", "synthetic:beside:body#0"]);
+    let after = [elsewhere, ("beside", 45.0, Some(OTHER))];
+    let (row, messages) = project_paste(both.clone(), Some(&[source, other]), &after);
+    let Some(KeptCopy::Stored(bodies)) = kept_copy(PASTE, &both, &row) else {
+        panic!("{messages}");
+    };
+    assert_eq!(bodies.len(), 2, "{messages}");
+}
+
+#[test]
 fn a_copy_is_compared_by_its_surfaces_and_not_by_its_corners_alone() {
     let source = ("source", 20.0, None);
     let project = |edit: fn(&mut Value)| {

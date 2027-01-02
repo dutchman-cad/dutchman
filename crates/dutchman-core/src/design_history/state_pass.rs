@@ -351,11 +351,16 @@ pub(super) fn read(
                 else {
                     continue;
                 };
+                let sources = if body::pasted::moves_unstated(step) {
+                    None
+                } else {
+                    Some(body::pasted::sources(step))
+                };
                 pastes.insert(
                     id.clone(),
                     index.paste(
                         id,
-                        body::pasted::sources(step),
+                        sources,
                         body::pasted::picked(step),
                         body::pasted::is_cut(step),
                         plan.sliced,

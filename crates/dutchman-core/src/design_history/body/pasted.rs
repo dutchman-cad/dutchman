@@ -66,6 +66,12 @@ fn source(value: &Value) -> Option<&Value> {
         .or_else(|| value.pointer("/origin/source"))
 }
 
+/// Whether a cut and paste says that it moves bodies, but not which. The stored states can show
+/// them.
+pub(in super::super) fn moves_unstated(operation: &Value) -> bool {
+    is_cut(operation) && source(payload(operation)).is_none()
+}
+
 fn named(selection: &Value) -> Option<&Vec<Value>> {
     selection
         .get("picks")
