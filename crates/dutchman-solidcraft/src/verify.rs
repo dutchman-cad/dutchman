@@ -2656,6 +2656,19 @@ mod extent_surface_tests {
     }
 
     #[test]
+    fn the_names_of_the_bodies_alone_take_one_call() {
+        let work = crate::work::Budget::new(1, "bodies");
+        let host = EmptyTopology(Duration::ZERO);
+        let counted = crate::evaluator::Counted {
+            evaluator: &host,
+            work: &work,
+        };
+        let replay = replay_bodies(&counted, Duration::from_secs(5), &[], 1).unwrap();
+        assert!(replay.bodies.is_empty());
+        assert!(replay_bodies(&counted, Duration::from_secs(5), &[], 1).is_err());
+    }
+
+    #[test]
     fn blend_proof_call_exhaustion_has_the_same_reason_with_a_slow_host() {
         for delay in [Duration::ZERO, Duration::from_millis(2)] {
             for _ in 0..4 {
@@ -4036,6 +4049,29 @@ pub(crate) fn replay_edges(
         measure_circles(cli, timeout, design, after, &mut steps);
     }
     Ok(steps)
+}
+
+/// The bodies of `design` with the timeline rolled to just after the feature `after`, by their
+/// names alone, in one call. `Err` when a feature up to there fails.
+pub(crate) fn replay_bodies(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    design: &[u8],
+    after: u64,
+) -> Result<Replay, String> {
+    let results = cli.run(
+        design,
+        &crate::replay::roll_commands(after),
+        timeout,
+        "bodies",
+    )?;
+    let inspect = results
+        .get(1)
+        .ok_or_else(|| format!("{CLI_NAME} result is missing a step"))?;
+    step_bodies(inspect).map(|bodies| Replay {
+        bodies,
+        faces: Vec::new(),
+    })
 }
 
 /// This optional pass must not discard the existing edge/face proof when an evaluator

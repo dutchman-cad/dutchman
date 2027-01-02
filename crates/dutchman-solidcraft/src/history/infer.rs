@@ -145,8 +145,13 @@ pub(crate) trait Host {
     /// ([`Host::assumes_match`]).
     fn assumed_picks(&mut self, _steps: Vec<String>) {}
 
+    /// The source steps with these ids pick the body a join leaves, which keeps its name only
+    /// after a replay ([`super::survivor`]). A plan takes that replay as given too.
+    fn assumed_keeps(&mut self, _steps: Vec<String>) {}
+
     /// The bodies SolidCraft rebuilds right after the feature `after` of `prefix`, with their
-    /// edges and faces. The replay counts against `_allowed`. `Err` says why there is none.
+    /// edges and faces, or by their names alone for [`super::made_together::Allowed::Joins`]. The
+    /// replay counts against `_allowed`. `Err` says why there is none.
     fn rebuilt(
         &mut self,
         _prefix: &History,

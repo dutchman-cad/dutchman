@@ -1483,7 +1483,9 @@ impl Names {
             taken: ctx
                 .named_bodies
                 .iter()
-                .map(|(_, name)| name.clone())
+                .map(|(_, name)| name)
+                .chain(&ctx.spent_names)
+                .cloned()
                 .collect(),
             next: HashMap::new(),
         }

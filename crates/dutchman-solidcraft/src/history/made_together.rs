@@ -48,6 +48,14 @@ const TIME: Duration = infer::MEASURE_BUDGET;
 /// The time the replays of [`MAX_PIECE_REPLAYS`] may take together.
 const PIECE_TIME: Duration = Duration::from_secs(60);
 
+/// Most replays that show the bodies a join of every body leaves ([`super::survivor`]), for one
+/// history. They are allowed on top too, so that no step after the join loses one.
+const MAX_JOIN_REPLAYS: usize = 4;
+
+/// The time the replays of [`MAX_JOIN_REPLAYS`] may take together: a quarter of [`TIME`], as for
+/// their number.
+const JOIN_TIME: Duration = Duration::from_secs(30);
+
 /// Why nothing was replayed, or no body shown, as the end of the reason a later step stops with.
 pub(crate) const CHECKS_OFF: &str =
     "verification is turned off; turn it on so that a SolidCraft replay can show it";
@@ -71,6 +79,8 @@ pub(crate) enum Allowed {
     /// That of the pieces of cuts and splits, and of bodies made together in a state too large to
     /// read whole.
     Pieces,
+    /// That of joins of every body. Such a replay gives only the names of the bodies.
+    Joins,
 }
 
 /// What is left of one allowance.
@@ -101,12 +111,15 @@ pub(crate) struct Rebuilds {
     known: Vec<Rebuild>,
     together: Allowance,
     pieces: Allowance,
+    joins: Allowance,
 }
 
 struct Rebuild {
     features: Vec<Value>,
     params: Vec<Value>,
     sheet_rules: Vec<Value>,
+    /// Whether it gives only the names of the bodies.
+    names_only: bool,
     replay: Result<Replay, String>,
     took: Duration,
 }
@@ -117,6 +130,7 @@ impl Default for Rebuilds {
             known: Vec::new(),
             together: Allowance::new(MAX_REPLAYS, TIME),
             pieces: Allowance::new(MAX_PIECE_REPLAYS, PIECE_TIME),
+            joins: Allowance::new(MAX_JOIN_REPLAYS, JOIN_TIME),
         }
     }
 }
@@ -126,6 +140,7 @@ impl Rebuilds {
     pub(crate) fn start(&mut self) {
         self.together = Allowance::new(MAX_REPLAYS, TIME);
         self.pieces = Allowance::new(MAX_PIECE_REPLAYS, PIECE_TIME);
+        self.joins = Allowance::new(MAX_JOIN_REPLAYS, JOIN_TIME);
     }
 
     /// The replay of `prefix`, from `run` unless it is known. `run` gets the calls and the time
@@ -139,14 +154,17 @@ impl Rebuilds {
         let own = match allowed {
             Allowed::MadeTogether => &mut self.together,
             Allowed::Pieces => &mut self.pieces,
+            Allowed::Joins => &mut self.joins,
         };
         let left = own.time.saturating_sub(own.spent);
         if own.asked >= own.most || left.is_zero() {
             return Err(USED_UP.to_owned());
         }
         own.asked = own.asked.saturating_add(1);
+        let names_only = allowed == Allowed::Joins;
         let known = self.known.iter().find(|known| {
-            known.features == prefix.features
+            known.names_only == names_only
+                && known.features == prefix.features
                 && known.params == prefix.params
                 && known.sheet_rules == prefix.sheet_rules
         });
@@ -167,11 +185,21 @@ impl Rebuilds {
             features: prefix.features.clone(),
             params: prefix.params.clone(),
             sheet_rules: prefix.sheet_rules.clone(),
+            names_only,
             replay: replay.clone(),
             took,
         });
         replay
     }
+}
+
+/// The bodies of one step that got no name, because no later step picks one of them.
+#[derive(Clone)]
+pub(super) struct Nameless {
+    /// The id of the feature written for the step that made them.
+    pub(super) row: u64,
+    /// Their CADIR ids.
+    pub(super) bodies: Vec<String>,
 }
 
 /// One body the step made.
@@ -247,14 +275,25 @@ fn picks(feature: &Value, made: &[Made], grouped: bool, ctx: &Context) -> Vec<St
         .filter(|body| !body.bound && body.solid.is_some())
         .map(|body| body.id.as_str())
         .collect();
+    steps_picking(feature, &ids, ctx)
+        .into_iter()
+        .filter(|row| !grouped || !body_groups::takes_all(row, &all))
+        .filter_map(|row| row.get("id")?.as_str())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The steps after `feature` that pick one of the bodies `ids`.
+pub(super) fn steps_picking<'c>(
+    feature: &Value,
+    ids: &BTreeSet<&str>,
+    ctx: &Context<'c>,
+) -> Vec<&'c Value> {
     let ordinal = |row: &Value| row.get("ordinal").and_then(Value::as_u64);
     let own = ordinal(feature);
     ctx.arena("features")
         .iter()
-        .filter(|row| ordinal(row) > own && mentions(operation(row), &ids))
-        .filter(|row| !grouped || !body_groups::takes_all(row, &all))
-        .filter_map(|row| row.get("id")?.as_str())
-        .map(str::to_owned)
+        .filter(|row| ordinal(row) > own && mentions(operation(row), ids))
         .collect()
 }
 
@@ -304,7 +343,9 @@ pub(super) fn tell_apart(
         return;
     }
     if operation_kind(feature) == Some("split_body") {
-        return tell_split(feature, unnamed, ctx, history, params, check);
+        tell_split(feature, unnamed, ctx, history, params, check);
+        reserve_pieces(feature, ctx, history);
+        return;
     }
     // One feature has to make all the bodies, or its names are not one list.
     let mut written = history
@@ -359,6 +400,12 @@ pub(super) fn tell_apart(
     let all: BTreeSet<&str> = made.iter().map(|body| body.id.as_str()).collect();
     let opens = picked_later(feature, &open, ctx);
     if !opens && !picked_later(feature, &all, ctx) {
+        // A join that takes all bodies does not pick them, but may have to name them.
+        let row = maker.get("id").and_then(Value::as_u64);
+        if let (Some(row), true, None) = (row, given.is_empty(), copies) {
+            let bodies = made.into_iter().map(|body| body.id).collect();
+            ctx.nameless.push(Nameless { row, bodies });
+        }
         return;
     }
     // The solids called by the names the step has now come first, as they do now.
@@ -905,6 +952,30 @@ fn tell_split(
     bind(feature, &made, unnamed, ctx);
 }
 
+/// Keeps the names of the pieces that the split `history` ends with leaves from any later body.
+/// Where nothing says which piece is which, no name is bound to one, but SolidCraft still has a
+/// body of each name.
+fn reserve_pieces(feature: &Value, ctx: &mut Context, history: &History) {
+    if !super::modify::keeps_all(operation(feature)) {
+        return;
+    }
+    let split = history.features.last();
+    let Some(split) = split.filter(|row| row.get("type").and_then(Value::as_str) == Some("split"))
+    else {
+        return;
+    };
+    let given = split.get("body_names").and_then(Value::as_array);
+    let names = split
+        .get("body")
+        .into_iter()
+        .chain(given.into_iter().flatten());
+    for name in names.filter_map(Value::as_str) {
+        if !ctx.body_name_taken(name) {
+            ctx.spent_names.push(name.to_owned());
+        }
+    }
+}
+
 /// Which of `names` each of the `pieces` of the stored `state` has on the replay of the history
 /// up to the split it ends with: the first is the split body's own, the others are those the split
 /// gives. `Err` says why, unless every piece is found, each under a name of its own, among `count`
@@ -1362,7 +1433,7 @@ pub(super) mod tests {
     }
 
     /// Writes the step `n` of `model` as an extrude and tells its bodies apart.
-    fn write(
+    pub(in crate::history) fn write(
         n: usize,
         model: &Value,
         ctx: &mut Context,
@@ -1652,6 +1723,38 @@ pub(super) mod tests {
         }
         rebuilds.start();
         assert!(rebuilds.of(Allowed::Pieces, &more, run).is_ok());
+    }
+
+    #[test]
+    fn the_replays_of_joins_leave_the_others_theirs() {
+        let mut rebuilds = Rebuilds::default();
+        let step = |n: usize| asked(json!([{"id": n}]), json!([]));
+        let run = |_: &Budget, _: Duration| Some(Replay::default());
+        for _ in 0..2 {
+            rebuilds.start();
+            for n in 0..MAX_JOIN_REPLAYS {
+                assert!(rebuilds.of(Allowed::Joins, &step(n), run).is_ok());
+            }
+            let refused = rebuilds.of(Allowed::Joins, &step(99), run);
+            assert_eq!(refused.unwrap_err(), USED_UP);
+            for n in 0..MAX_REPLAYS {
+                assert!(rebuilds.of(Allowed::MadeTogether, &step(n), run).is_ok());
+            }
+        }
+        // Their calls and time are their own too.
+        rebuilds.start();
+        let spent = rebuilds.of(Allowed::Joins, &step(100), |work, time| {
+            assert_eq!(time, JOIN_TIME);
+            while work.charge().is_ok() {}
+            None
+        });
+        assert_eq!(spent.unwrap_err(), USED_UP);
+        // One of the same step that gives only names is no use for telling bodies apart.
+        let other = rebuilds.of(Allowed::MadeTogether, &step(100), |work, time| {
+            assert!(time == TIME && work.charge().is_ok());
+            Some(Replay::default())
+        });
+        assert!(other.is_ok());
     }
 
     #[test]
@@ -2142,6 +2245,11 @@ pub(super) mod tests {
         let feature = &model["features"][1];
         ctx.looks.insert("Body 1".to_owned(), json!("look"));
         tell_apart(feature, 1, unnamed, &mut ctx, &mut history, &[], check);
+        // SolidCraft has a body of each of these names, also where none could be told apart.
+        let given = history.features[1]["body_names"].as_array().unwrap();
+        for name in given.iter().filter_map(Value::as_str).chain(["Body 1"]) {
+            assert_eq!(ctx.body_name_taken(name), pieces == "all", "{name}");
+        }
         // The split body keeps its look, whatever it is called.
         let split = name(&ctx, LEFT).unwrap_or_else(|| "Body 1".to_owned());
         assert_eq!(ctx.looks, BTreeMap::from([(split, json!("look"))]));

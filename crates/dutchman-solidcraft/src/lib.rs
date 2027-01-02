@@ -4203,6 +4203,9 @@ impl history::infer::Host for Measuring<'_, '_> {
                 evaluator: &until,
                 work,
             };
+            if allowed == history::made_together::Allowed::Joins {
+                return verify::replay_bodies(&counted, writer.timeout, &design, after).ok();
+            }
             verify::replay_edges(&counted, writer.timeout, &design, &[after], true, true)
                 .ok()?
                 .pop()?

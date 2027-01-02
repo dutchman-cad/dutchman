@@ -1904,6 +1904,11 @@ pub(crate) struct Context<'a> {
     unnamed_bodies: bool,
     /// Bodies steps made together that a later Combine takes all at once.
     body_groups: Vec<body_groups::Group>,
+    /// Bodies steps made together that no later step picks, so that none of them has a name.
+    nameless: Vec<made_together::Nameless>,
+    /// Names no other body may get, though no later step can pick a body by them: those of bodies
+    /// that had none until the join that used them up, and of split pieces nobody could tell apart.
+    spent_names: Vec<String>,
     /// Why SolidCraft did not show which body is which, by the CADIR id of the step that made
     /// them together.
     untold: BTreeMap<String, String>,
@@ -2097,6 +2102,8 @@ impl<'a> Context<'a> {
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
             body_groups: Vec::new(),
+            nameless: Vec::new(),
+            spent_names: Vec::new(),
             untold: BTreeMap::new(),
             unnamed_mirror_copies: Vec::new(),
             split_names: Vec::new(),
@@ -2212,6 +2219,7 @@ impl<'a> Context<'a> {
             .map(|(_, known)| known)
             .chain(self.generated_bodies.iter().map(|(_, known)| known))
             .chain(self.body_groups.iter().flat_map(body_groups::Group::names))
+            .chain(&self.spent_names)
             .any(|known| known == name)
     }
 
@@ -4157,7 +4165,18 @@ fn map_into(
                 }
                 history.features.push(mapped);
                 if of_fusion(feature) {
-                    survivor::keep(feature, before, &ctx, &mut history);
+                    // A step that waits for a proof may not rebuild yet.
+                    let waits =
+                        ctx.blends.len() > blends || ctx.terminal_faces.len() > terminal_faces;
+                    survivor::keep(
+                        feature,
+                        before,
+                        waits,
+                        &mut ctx,
+                        &mut history,
+                        &params,
+                        check,
+                    );
                 }
                 if operation(feature).get("both_sides").is_some() {
                     hole_sides::note(&mut history, before);
