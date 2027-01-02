@@ -246,6 +246,70 @@ fn a_body_a_later_step_changes_is_measured_again_and_not_as_it_ends() {
     assert_eq!(states.after(&part, &feature_id(2)), None);
 }
 
+#[test]
+fn a_body_is_untouched_between_two_states_that_share_its_records() {
+    let untouched = |ir: CadIr, earlier: u32, later: u32| {
+        let part = model(ir);
+        let found = states(&part, &[]).untouched(&feature_id(earlier), &feature_id(later));
+        found.into_iter().collect::<Vec<_>>()
+    };
+    // The second cube is gone after the first step.
+    assert_eq!(untouched(chain(), 1, 2), [CUBE]);
+    assert_eq!(untouched(chain(), 1, 3), [CUBE]);
+    // The step moves the cube, which keeps its ids. And no state is stored after the second one.
+    let moving = || {
+        design(|cube, nothing| {
+            vec![
+                state(3, nothing, &current()),
+                state(1, &moved(cube, "synthetic:cube:", 7.0), &after(3)),
+            ]
+        })
+    };
+    assert!(untouched(moving(), 1, 3).is_empty());
+    assert!(untouched(moving(), 2, 3).is_empty());
+}
+
+#[test]
+fn a_body_with_a_part_the_reader_left_open_is_not_untouched() {
+    use cadmpeg_ir::document::Topology;
+    use cadmpeg_ir::geometry::{
+        CurveGeometry, SolvedCurveGeometry, SolvedSurfaceGeometry, SurfaceGeometry,
+    };
+    use cadmpeg_ir::topology::Unstated;
+    // The cube changed by `change`, and no step that touches it.
+    let untouched = |change: fn(&mut Topology)| {
+        let mut ir = design(|_, nothing| {
+            vec![
+                state(3, nothing, &current()),
+                state(2, nothing, &after(3)),
+                state(1, nothing, &after(2)),
+            ]
+        });
+        change(&mut ir.geometry);
+        let part = model(ir);
+        let states = states(&part, &[]);
+        let held = states.after(&part, &feature_id(1)).unwrap();
+        assert_eq!(ids(&held), [CUBE]);
+        let found = states.untouched(&feature_id(1), &feature_id(2));
+        found.into_iter().collect::<Vec<_>>()
+    };
+    assert_eq!(untouched(|_| ()), [CUBE]);
+    let surface: fn(&mut Topology) = |geometry| {
+        geometry.surfaces[0].geometry =
+            SurfaceGeometry::Solved(SolvedSurfaceGeometry::Unknown { record: None });
+    };
+    let curve: fn(&mut Topology) = |geometry| {
+        geometry.curves[0].geometry =
+            CurveGeometry::Solved(SolvedCurveGeometry::Unknown { record: None });
+    };
+    let shell: fn(&mut Topology) = |geometry| {
+        geometry.shells[0].unstated = Some(Unstated::Members);
+    };
+    for change in [surface, curve, shell] {
+        assert!(untouched(change).is_empty());
+    }
+}
+
 /// `geometry` with a construction for the curve `made`, as a part of the curve `source`.
 fn construct(geometry: &mut Value, made: &str, source: &str) {
     let arenas = geometry.as_object_mut().unwrap();
