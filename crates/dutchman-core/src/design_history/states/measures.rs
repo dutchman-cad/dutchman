@@ -1485,7 +1485,11 @@ fn face_counts(meeting: &Meeting<'_>) -> BTreeMap<String, (u64, u64)> {
             .zip(slots.iter().copied().skip(1))
             .collect()
     };
-    meeting.counts(next, |_, (first, _), (second, _)| first.same(second))
+    // Two faces of one surface that look opposite ways are never one, as where a body touches
+    // itself along an edge.
+    meeting.counts(next, |_, (first, from), (second, to)| {
+        first.same(second) && first.joins(second, (from, to), f64::INFINITY)
+    })
 }
 
 /// Each body's size, as [`JOINED_SHARE`] takes it.

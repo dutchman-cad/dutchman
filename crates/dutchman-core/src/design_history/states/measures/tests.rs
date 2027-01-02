@@ -1007,6 +1007,8 @@ fn adjacent_faces_of_one_surface_count_once() {
     assert_eq!(joined_counts(&placed(&[(at, 0.0), (far, 0.024)]))[CUBE], 5);
     // Two faces that look opposite ways bound a slit, however thin.
     assert_eq!(beside(0.017, true), ((6, 6), 6));
+    // So do two that lie on one plane: the body touches itself along their edge.
+    assert_eq!(beside(0.0, true), ((6, 6), 6));
 }
 
 /// Fails when a new pin words a loss about the states in a way that isn't understood here, or has
