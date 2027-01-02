@@ -12512,60 +12512,51 @@ mod tests {
         }
     }
 
-    /// Names for extrude `n` the step's own occurrence and that of its sketch, each by its place
-    /// along x, and states what they give, as a decode does.
+    /// Names for extrude `n` the step's own occurrence and that of its sketch, which the file stores
+    /// at `own` and `target` along x, and states what they give, as a decode does.
     fn pick_standing(wire: &mut Value, n: u32, own: f64, target: f64) {
         pick_at(wire, n, [0.0; 3], false);
-        let path = |x: f64| {
-            let rows = wire["model"]["occurrences"].as_array().unwrap();
-            let row = rows
-                .iter()
-                .find(|row| transform(row).is_ok_and(|at| at[0][3] == x));
-            json!([{"occurrence": {"kind": "occurrence", "value": row.unwrap()["id"]}}])
-        };
-        let (own, target) = (path(own), path(target));
-        let step = &mut operation(wire, n)["value"];
-        step["native_options"]
+        let options = &mut operation(wire, n)["value"]["native_options"];
+        options
             .as_object_mut()
             .unwrap()
             .remove("f3d:ProfilePlacement");
-        let context = &mut step["profile"]["picks"]["value"][0]["context"]["value"];
-        context["own"] = own;
-        context["target"] = target;
-        let mut ir = crate::ir_wire::from_value(wire.clone()).unwrap();
+        // `pick_at` names these two.
+        let mut file = wire.clone();
+        let rows = file["model"]["occurrences"].as_array_mut().unwrap();
+        for (id, x) in [(0, own), (1, target)] {
+            let id = format!("f3d:model:occurrence#{id}");
+            let row = rows.iter_mut().find(|row| row["id"] == id).unwrap();
+            row["transform"] = json!([
+                [1.0, 0.0, 0.0, x],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0]
+            ]);
+        }
+        let mut ir = crate::ir_wire::from_value(file).unwrap();
         standing_pick::record(&mut ir, &[]);
-        *wire = crate::ir_wire::to_value(&ir).unwrap();
+        let mut file = crate::ir_wire::to_value(&ir).unwrap();
+        *operation(wire, n) = operation(&mut file, n).take();
         assert!(operation(wire, n).to_string().contains("ProfilePlacement"));
     }
 
     #[test]
     fn the_occurrences_a_pick_names_place_its_sketch() {
-        let stated = |places: &[f64], own: f64, edit: fn(&mut Value)| {
-            shared_square_part(0.0, places, false, |wire| {
+        // Of several copies, the one the pick was made in counts. Where the design shows the
+        // components now says nothing about the pick.
+        for (shown, own, corner) in [
+            (&[38.0][..], 38.0, -8.0),
+            (&[538.0, 938.0], 538.0, -508.0),
+            (&[538.0, 938.0], 938.0, -908.0),
+            (&[58.0], 38.0, -8.0),
+        ] {
+            let part = shared_square_part(0.0, shown, false, |wire| {
                 pick_standing(wire, 1, own, 30.0);
                 wire["design"]["evaluations"] = json!([]);
-                edit(wire);
-            })
-        };
-        let part = stated(&[38.0], 38.0, |_| {});
-        assert!(takes(&part, 1));
-        assert_corner(&part, [-8.0, 0.0, 0.0]);
-        // Of two copies, the one the pick was made in.
-        for (own, corner) in [(538.0, -508.0), (938.0, -908.0)] {
-            let part = stated(&[538.0, 938.0], own, |_| {});
+            });
             assert!(takes(&part, 1));
             assert_corner(&part, [corner, 0.0, 0.0]);
         }
-        // Another pose that takes the place of the stored one says nothing about the pick.
-        let part = stated(&[38.0], 38.0, |wire| {
-            for row in wire["model"]["occurrences"].as_array_mut().unwrap() {
-                if transform(row).is_ok_and(|at| at[0][3] == 30.0) {
-                    row["transform"][0][3] = json!(50.0);
-                }
-            }
-        });
-        assert!(takes(&part, 1));
-        assert_corner(&part, [-8.0, 0.0, 0.0]);
     }
 
     #[test]
