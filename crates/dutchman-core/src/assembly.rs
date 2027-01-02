@@ -1715,6 +1715,15 @@ fn local_components_in_document(
         &tree.component_names,
         report,
     );
+    let open_cuts = slices.open_cuts.lock().map(|n| n.clone());
+    for note in open_cuts.unwrap_or_default() {
+        report.push_coded(
+            Severity::Degraded,
+            "components",
+            "history/cut-body-open",
+            note,
+        );
+    }
     // A design's root component is held by what holds the design: the document, or the
     // occurrence that inserts it. cadmpeg names its occurrence `root-…`. A Fusion component
     // grounded to the one it is in is held there too.
@@ -6047,11 +6056,44 @@ fn slice(
             &same_place,
         )?;
         if !saved_edges_only && !bodies.is_empty() {
-            pastes.follow_cuts(&model.ir.design, rows, index, bodies, &keep, &scopes)?;
+            let own = |owner: &str| match frame_of {
+                HistoryOwner::Definition(id) => {
+                    definition == Some(owner) || stored_frame_component(wire, owner) == id
+                }
+                HistoryOwner::Root => documents.contains(owner),
+                HistoryOwner::Unknown => false,
+            };
+            let step_owner = |step: &str| rows.get(step).and_then(|entry| feature_owner(entry.row));
+            let part = pastes::Around {
+                keep: &keep,
+                scopes: &scopes,
+                owners: &body_owners,
+                step_owner: &step_owner,
+                own: &own,
+            };
+            pastes.follow_cuts(&model.ir.design, rows, index, bodies, &part)?;
         }
-        for id in &pastes.leaving {
+        if !pastes.open.is_empty() {
+            if let Ok(mut notes) = slices.open_cuts.lock() {
+                for feature in &model.ir.design.features {
+                    if !pastes.open.contains(feature.id.as_str()) {
+                        continue;
+                    }
+                    let step = feature.name.as_deref().unwrap_or("an unnamed step");
+                    notes.insert(format!(
+                        "{name}: {step} takes a body out of another component. The file does not show whether a step of this part made it, so this part may keep an extra body; compare its bodies with the source."
+                    ));
+                }
+            }
+        }
+        for (id, why) in &pastes.leaving {
             let id = *id;
-            refused.insert(id.to_owned(), pastes::LEAVES);
+            refused.insert(id.to_owned(), *why);
+            carried_features.insert(id.to_owned());
+            keep.insert(id, ());
+        }
+        for id in pastes.removed.keys() {
+            let id = *id;
             carried_features.insert(id.to_owned());
             keep.insert(id, ());
         }
@@ -6059,6 +6101,13 @@ fn slice(
     taken.pasted = pastes.stored;
     taken.paste_notes = pastes.notes;
     taken.refused = pastes.refused;
+    taken.removed = pastes
+        .removed
+        .into_iter()
+        .map(|(id, bodies)| (id.to_owned(), bodies))
+        .collect();
+    taken.departed = pastes.departed;
+    taken.put_back = pastes.put_back;
     // The steps this part takes over, and the sketches they use, become its own.
     for id in keep.keys() {
         let Some(entry) = rows.get(*id).filter(|entry| entry.arena == "features") else {
@@ -6265,6 +6314,12 @@ struct Taken {
     paste_notes: BTreeMap<String, String>,
     /// The pastes the part refuses for what the states of the whole design show of them.
     refused: BTreeMap<String, &'static str>,
+    /// The steps that move bodies of the part to another one, with those bodies.
+    removed: BTreeMap<String, Vec<String>>,
+    /// The bodies those steps made in the other parts.
+    departed: BTreeSet<String>,
+    /// The pastes that put a body back where it was: that body, and the one it goes on as.
+    put_back: BTreeMap<String, (String, String)>,
 }
 
 /// The component's document: `keep`'s rows of `model`, in their order, with the history edits a
@@ -6294,6 +6349,10 @@ fn typed_part(
     history_slice::refuse(&mut ir.design, &taken.refused)?;
     history_slice::keep_as_stored(&mut ir.design, &taken.pasted, refused)?;
     history_slice::note_pastes(&mut ir.design, &taken.paste_notes)?;
+    let mut removed = taken.removed.clone();
+    removed.retain(|id, _| !taken.refused.contains_key(id));
+    history_slice::take_out(&mut ir.design, &removed, refused)?;
+    history_slice::put_back(&mut ir.design, &taken.put_back, refused)?;
     for feature in &mut ir.design.features {
         if let Some(row) = taken.datums.get(feature.id.as_str()) {
             *feature = serde_json::from_value(row.clone()).map_err(|err| err.to_string())?;
@@ -6330,6 +6389,7 @@ fn typed_part(
         carried,
         carried_features,
         definition,
+        &taken.departed,
     )?;
     if let Some(own) = definition {
         let adjusts = |feature: &cadmpeg_ir::design::feature::Feature| {
@@ -8783,6 +8843,7 @@ mod tests {
 
     /// The part [`Pasting`] steps are followed in beside Block.
     const PASTED_INTO: &str = "f3d:model:component#other";
+    const THIRD: &str = "f3d:model:component#third";
     const CUBE: &str = "synthetic:cube:body#0";
     const PASTED: &str = "synthetic:pasted:body#0";
 
@@ -8805,6 +8866,11 @@ mod tests {
 
         /// [`Self::slices`], with the other component `x` along X from Block.
         fn slices_at(self, x: f64) -> [Option<Model>; 2] {
+            self.noted_at(x).0
+        }
+
+        /// [`Self::slices_at`], with what the report says of bodies a part may keep.
+        fn noted_at(self, x: f64) -> ([Option<Model>; 2], Vec<String>) {
             use crate::design_history::tests as design;
             let mut sketches = vec![design::square_sketch(1, 1)];
             let extrudes = |step: &Value| step["definition"]["operation"]["kind"] == "extrude";
@@ -8858,6 +8924,36 @@ mod tests {
                 .collect();
             typed["design"]["evaluations"] = Value::Array(states);
             let (_, ends) = self.states.last().unwrap();
+            // A third component beside the other one, where a body ends in it.
+            if ends.iter().any(|(_, owner)| *owner == THIRD) {
+                for arena in ["product_definitions", "occurrences"] {
+                    let rows = typed["model"][arena].as_array_mut().unwrap();
+                    let row = rows
+                        .iter()
+                        .find(|row| row["id"] == PASTED_INTO || row["prototype"] == PASTED_INTO)
+                        .unwrap();
+                    let text = row.to_string().replace(PASTED_INTO, THIRD);
+                    let mut third: Value = serde_json::from_str(&text).unwrap();
+                    let placed = row["id"].clone();
+                    if arena == "occurrences" {
+                        third["id"] = json!(format!("{}-third", placed.as_str().unwrap()));
+                    }
+                    let id = third["id"].clone();
+                    rows.push(third);
+                    if arena == "occurrences" {
+                        for part in typed["model"]["product_definitions"]
+                            .as_array_mut()
+                            .unwrap()
+                        {
+                            if let Some(held) = part["occurrences"].as_array_mut() {
+                                if held.contains(&placed) {
+                                    held.push(id.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             typed["geometry"] = records(ends);
             let held_by = |part: &str| -> Vec<String> {
                 ends.iter()
@@ -8887,14 +8983,16 @@ mod tests {
             *model.ir = crate::test_products::read(&serde_json::from_str(&text).unwrap());
             let document = placed_document(&model);
             let slices = slicing::Index::value(&document).unwrap();
-            [BLOCK, PASTED_INTO].map(|part| {
+            let parts = [BLOCK, PASTED_INTO].map(|part| {
                 let bodies = held_by(part);
                 let bodies: Vec<&str> = bodies.iter().map(String::as_str).collect();
                 let owner = HistoryOwner::Definition(part);
-                (!bodies.is_empty()).then(|| {
-                    slice(&model, &slices, &bodies, owner, "Part".to_owned(), true).unwrap()
-                })
-            })
+                let name = if part == BLOCK { "Block" } else { "Other" };
+                (!bodies.is_empty())
+                    .then(|| slice(&model, &slices, &bodies, owner, name.to_owned(), true).unwrap())
+            });
+            let notes = slices.open_cuts.lock().unwrap();
+            (parts, notes.iter().cloned().collect())
         }
     }
 
@@ -9055,33 +9153,387 @@ mod tests {
 
     #[test]
     fn a_cut_body_leaves_its_part_and_is_a_stored_body_where_it_lands() {
+        use crate::design_history::tests as design;
         let gone = "synthetic:gone:body#0";
         let unread = json!({"at": {"kind": "input"}, "picks": {"kind": "unread"}});
         let before: Owned = &[("cube", BLOCK), ("gone", BLOCK)];
         let moved: Owned = &[("cube", BLOCK), ("pasted", PASTED_INTO)];
         let copied: Owned = &[("cube", BLOCK), ("gone", BLOCK), ("pasted", PASTED_INTO)];
+        let [removes, refuses, none] = ["delete_bodies", "native", ""];
         for (source, after, leaves, lands) in [
-            (Some(body_pick(gone)), moved, true, true),
+            (Some(body_pick(gone)), moved, removes, true),
             // The states alone show that the body goes, and that none does.
-            (None, moved, true, true),
-            (None, copied, false, true),
+            (None, moved, removes, true),
+            (None, copied, none, true),
+            // The step says that the body goes, and the state after it still holds it. The
+            // finished design does not.
+            (Some(body_pick(gone)), copied, refuses, false),
             // Neither the step nor the states say which body goes: Block is not stopped for it.
-            (Some(unread), copied, false, false),
+            (Some(unread), copied, none, false),
         ] {
-            let steps = vec![block_step(), cut_step(source)];
-            let states = &[(1, before), (2, after)];
+            let mut steps = vec![block_step(), cut_step(source)];
+            let mut states = vec![(1, before), (2, after)];
+            if leaves == refuses {
+                let later = design::native("f3d:Fillet");
+                let mut later = design::feature(3, "Later", later);
+                later["component"] = json!(PASTED_INTO);
+                steps.push(later);
+                states.push((3, moved));
+            }
+            let states = states.as_slice();
             let [from, to] = Pasting { steps, states }.slices().map(Option::unwrap);
-            // The history of the part it leaves stops there, so its final shape stands.
-            let left = step_in(&from, 2).map(|(operation, _)| operation.to_string());
-            let named = left.as_ref().is_some_and(|left| {
-                left.contains("dutchman:validation-refused") && left.contains("of this part into")
-            });
-            assert_eq!((left.is_some(), named), (leaves, leaves), "{left:?}");
+            let left = step_in(&from, 2);
+            let kind = left
+                .as_ref()
+                .map_or(&Value::Null, |(left, _)| &left["kind"]);
+            assert_eq!(kind.as_str().unwrap_or_default(), leaves, "{left:?}");
+            if let Some((left, row)) = &left {
+                if leaves == refuses {
+                    // The history of the part it leaves stops there, so its final shape stands.
+                    assert!(left.to_string().contains("of this part into"), "{left}");
+                } else {
+                    let removed = &row["definition"]["value"];
+                    assert_eq!(removed["kind"], "delete_body", "{row}");
+                    let bodies = &removed["value"]["bodies"]["value"]["bodies"];
+                    assert_eq!(bodies, &json!([gone]));
+                    // No state of the part holds the body it went on as.
+                    let wire = crate::ir_wire::to_value(&from.ir).unwrap();
+                    let states = &wire["design"]["evaluations"];
+                    assert!(states.to_string().contains(gone), "{states}");
+                    assert!(!states.to_string().contains(PASTED), "{states}");
+                }
+            }
             let (landed, _) = step_in(&to, 2).unwrap();
             let stored = landed["kind"] == "stored" && landed["value"]["origin"]["kind"] == "base";
             assert_eq!(stored, lands, "{landed}");
             assert!(!landed.to_string().contains(gone), "{landed}");
         }
+    }
+
+    #[test]
+    fn a_paste_stated_only_by_its_kind_takes_out_the_bodies_the_states_show() {
+        use crate::design_history::tests as design;
+        let gone = "synthetic:gone:body#0";
+        let before: Owned = &[("cube", BLOCK), ("gone", BLOCK)];
+        let moved: Owned = &[("cube", BLOCK), ("pasted", PASTED_INTO)];
+        let copied: Owned = &[("cube", BLOCK), ("gone", BLOCK), ("pasted", PASTED_INTO)];
+        let returned: Owned = &[("cube", BLOCK), ("pasted", BLOCK)];
+        let paste = "f3d:CopyPasteBodies";
+        for (kind, component, after, becomes) in [
+            (paste, None, moved, "delete_body"),
+            // The step can belong to the part the body leaves, or to the one it goes to.
+            (paste, Some(BLOCK), moved, "delete_body"),
+            (paste, Some(PASTED_INTO), moved, "delete_body"),
+            (paste, Some(BLOCK), returned, "move_body"),
+            // It takes nothing out, or it is no paste.
+            (paste, None, copied, ""),
+            ("f3d:SomethingElse", None, moved, ""),
+        ] {
+            let mut step = design::feature(2, "Paste", design::native(kind));
+            if let Some(component) = component {
+                step["component"] = json!(component);
+            }
+            let [from, to] = Pasting {
+                steps: vec![block_step(), step],
+                states: &[(1, before), (2, after)],
+            }
+            .slices();
+            let found =
+                step_in(&from.unwrap(), 2).map(|(_, row)| row["definition"]["value"].clone());
+            let found = found.filter(|step| step["kind"] != "native");
+            let kind = found
+                .as_ref()
+                .map_or("", |step| step["kind"].as_str().unwrap());
+            assert_eq!(kind, becomes, "{component:?}");
+            if let Some(removed) = found.filter(|_| becomes == "delete_body") {
+                let bodies = &removed["value"]["bodies"]["value"]["bodies"];
+                assert_eq!(bodies, &json!([gone]));
+            }
+            // Where the body lands, the step still says no more than its kind.
+            if component == Some(PASTED_INTO) {
+                let (landed, _) = step_in(&to.unwrap(), 2).unwrap();
+                assert_eq!(landed["kind"], "native", "{landed}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_body_cut_and_put_back_in_its_part_goes_on_there() {
+        let gone = "synthetic:gone:body#0";
+        for source in [Some(body_pick(gone)), None] {
+            let mut paste = cut_step(source);
+            paste["component"] = json!(BLOCK);
+            let [part, _] = Pasting {
+                steps: vec![block_step(), paste],
+                states: &[
+                    (1, &[("cube", BLOCK), ("gone", BLOCK)][..]),
+                    (2, &[("cube", BLOCK), ("pasted", BLOCK)][..]),
+                ],
+            }
+            .slices();
+            let (operation, row) = step_in(&part.unwrap(), 2).unwrap();
+            let step = &row["definition"]["value"];
+            assert_eq!(step["kind"], "move_body", "{operation} {row}");
+            assert_eq!(step["value"]["bodies"]["value"], json!([gone]));
+            assert_eq!(step["value"]["goes_on_as"], PASTED);
+        }
+    }
+
+    /// Step `n` in the timeline of Block: stored geometry of `component` that holds `made`. The
+    /// states alone say what goes.
+    fn stores(n: u32, component: &str, made: &[&str]) -> Value {
+        let mut step = cut_step(None);
+        step["id"] = json!(crate::design_history::tests::feature_id(n));
+        step["component"] = json!(component);
+        let made: Vec<String> = made
+            .iter()
+            .map(|name| format!("synthetic:{name}:body#0"))
+            .collect();
+        step["definition"]["operation"]["value"]["bodies"] = json!(made);
+        step
+    }
+
+    fn stored_states_text(part: &Model) -> String {
+        let wire = crate::ir_wire::to_value(&part.ir).unwrap();
+        wire["design"]["evaluations"].to_string()
+    }
+
+    #[test]
+    fn a_cut_of_several_bodies_is_a_removal_only_when_every_one_is_known() {
+        use crate::design_history::tests as design;
+        let [cube, first, second] = [("cube", BLOCK), ("first", BLOCK), ("second", BLOCK)];
+        let after: Owned = &[cube, ("one", PASTED_INTO), ("two", PASTED_INTO)];
+        let made: Owned = &[cube, first];
+        let both: Owned = &[cube, first, second];
+        // Without a state between the first two steps, nothing says which of them made a body.
+        for (states, known) in [
+            (&[(1, made), (2, made), (3, both), (4, after)][..], true),
+            (&[(2, made), (3, both), (4, after)][..], false),
+        ] {
+            let extrude = design::extrude(3, Some(design::blind(5.0)), design::new_body());
+            let mut steps = vec![
+                block_step(),
+                design::feature(2, "Fillet", design::native("f3d:Fillet")),
+                design::feature(3, "Second", extrude),
+            ];
+            for step in &mut steps {
+                step["component"] = json!(BLOCK);
+            }
+            steps.push(stores(4, PASTED_INTO, &["one", "two"]));
+            let [block, _] = Pasting { steps, states }.slices();
+            let (operation, row) = step_in(&block.unwrap(), 4).unwrap();
+            if known {
+                assert_eq!(operation["kind"], "delete_bodies", "{operation}");
+                let bodies = &row["definition"]["value"]["value"]["bodies"]["value"]["bodies"];
+                assert_eq!(bodies.as_array().map(Vec::len), Some(2), "{row}");
+            } else {
+                assert_eq!(operation["kind"], "native", "{operation}");
+                assert!(operation.to_string().contains("of this part into"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_body_from_another_component_is_not_put_back_wherever_that_component_lies_now() {
+        // It can have been elsewhere at the cut, and only the current place is stored.
+        for x in [30.0, 0.0] {
+            let [block, _] = Pasting {
+                steps: vec![block_step(), stores(2, BLOCK, &["pasted"])],
+                states: &[
+                    (1, &[("cube", BLOCK), ("gone", PASTED_INTO)][..]),
+                    (2, &[("cube", BLOCK), ("pasted", BLOCK)][..]),
+                ],
+            }
+            .slices_at(x);
+            let (operation, _) = step_in(&block.unwrap(), 2).unwrap();
+            assert_eq!(operation["kind"], "native", "{x}: {operation}");
+            let text = operation.to_string();
+            assert!(text.contains("in this part's component before"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_cut_between_other_components_does_not_stop_an_unrelated_part() {
+        use crate::design_history::tests as design;
+        let [cube, gone] = [("cube", BLOCK), ("gone", PASTED_INTO)];
+        let pasted = ("pasted", THIRD);
+        let first: Owned = &[cube];
+        let before: Owned = &[cube, gone];
+        // The state after the cut still holds the body that the step says it takes away.
+        let after: Owned = &[cube, gone, pasted];
+        let ends: Owned = &[cube, pasted];
+        // Nothing is known of the first two steps, which are Block's.
+        for (states, stops) in [
+            // The finished design has the body in the other component.
+            (&[(2, first), (3, before), (4, after)][..], false),
+            // It does not, and a step of the other component is known to work on it.
+            (&[(2, first), (3, before), (4, after), (5, ends)][..], false),
+            // Nothing shows who made it.
+            (&[(3, before), (4, after), (5, ends)][..], true),
+        ] {
+            let extrude = design::extrude(3, Some(design::blind(5.0)), design::new_body());
+            let mut cut = cut_step(Some(body_pick("synthetic:gone:body#0")));
+            cut["id"] = json!(design::feature_id(4));
+            let mut steps = vec![
+                block_step(),
+                design::feature(2, "Fillet", design::native("f3d:Fillet")),
+                design::feature(3, "Other", extrude),
+                cut,
+                design::feature(5, "Later", design::native("f3d:Fillet")),
+            ];
+            let components = [BLOCK, BLOCK, PASTED_INTO, THIRD, PASTED_INTO];
+            for (step, component) in steps.iter_mut().zip(components) {
+                step["component"] = json!(component);
+            }
+            // The last state is the design as it ends.
+            steps.truncate(states.last().unwrap().0 as usize);
+            let ([block, _], notes) = Pasting { steps, states }.noted_at(30.0);
+            let step = step_in(&block.unwrap(), 4).map(|(operation, _)| operation.to_string());
+            let mut own = notes.iter().filter(|note| note.starts_with("Block: "));
+            if stops {
+                let step = step.unwrap();
+                assert!(step.contains("does not show whether that body"), "{step}");
+            } else {
+                assert_eq!(step, None);
+            }
+            assert_eq!(own.next(), None);
+        }
+    }
+
+    #[test]
+    fn a_body_of_another_component_that_a_part_may_have_made_is_noted() {
+        use crate::design_history::tests as design;
+        let cube = ("cube", BLOCK);
+        let ([block, _], notes) = Pasting {
+            steps: vec![
+                block_step(),
+                design::feature(2, "Fillet", design::native("f3d:Fillet")),
+                stores(3, PASTED_INTO, &["pasted"]),
+            ],
+            states: &[
+                (2, &[cube, ("gone", PASTED_INTO)][..]),
+                (3, &[cube, ("pasted", PASTED_INTO)][..]),
+            ],
+        }
+        .noted_at(30.0);
+        assert_eq!(step_in(&block.unwrap(), 3), None);
+        let own: Vec<_> = notes.iter().filter(|n| n.starts_with("Block: ")).collect();
+        assert_eq!(own.len(), 1, "{notes:?}");
+        assert!(own[0].contains("compare its bodies with the source"));
+    }
+
+    #[test]
+    fn a_body_put_back_can_be_put_back_again_or_leave() {
+        let cube = ("cube", BLOCK);
+        for (leaves, component) in [(false, BLOCK), (true, PASTED_INTO)] {
+            let [block, other] = Pasting {
+                steps: vec![
+                    block_step(),
+                    stores(2, BLOCK, &["pasted"]),
+                    stores(3, component, &["last"]),
+                ],
+                states: &[
+                    (1, &[cube, ("gone", BLOCK)][..]),
+                    (2, &[cube, ("pasted", BLOCK)][..]),
+                    (3, &[cube, ("last", component)][..]),
+                ],
+            }
+            .slices();
+            let block = block.unwrap();
+            let (_, row) = step_in(&block, 2).unwrap();
+            let first = &row["definition"]["value"];
+            assert_eq!(first["kind"], "move_body", "{row}");
+            assert_eq!(first["value"]["goes_on_as"], PASTED);
+            let (operation, row) = step_in(&block, 3).unwrap();
+            let second = &row["definition"]["value"];
+            if leaves {
+                assert_eq!(second["kind"], "delete_body", "{operation} {row}");
+                let removed = &second["value"]["bodies"]["value"]["bodies"];
+                assert_eq!(removed, &json!([PASTED]));
+                assert!(!stored_states_text(&block).contains("synthetic:last:"));
+                let (landed, _) = step_in(&other.unwrap(), 3).unwrap();
+                assert_eq!(landed["kind"], "stored", "{landed}");
+            } else {
+                assert_eq!(second["kind"], "move_body", "{operation} {row}");
+                assert_eq!(second["value"]["bodies"]["value"], json!([PASTED]));
+                assert_eq!(second["value"]["goes_on_as"], "synthetic:last:body#0");
+            }
+        }
+    }
+
+    #[test]
+    fn a_body_that_leaves_and_comes_back_is_removed_and_then_stored() {
+        let cube = ("cube", BLOCK);
+        // The step that moves the body out can be the other component's or the part's own.
+        for owner in [PASTED_INTO, BLOCK] {
+            let [block, _] = Pasting {
+                steps: vec![
+                    block_step(),
+                    stores(2, owner, &["away"]),
+                    stores(3, BLOCK, &["home"]),
+                ],
+                states: &[
+                    (1, &[cube, ("gone", BLOCK)][..]),
+                    (2, &[cube, ("away", PASTED_INTO)][..]),
+                    (3, &[cube, ("home", BLOCK)][..]),
+                ],
+            }
+            .slices();
+            let block = block.unwrap();
+            assert_eq!(step_in(&block, 2).unwrap().0["kind"], "delete_bodies");
+            let (back, _) = step_in(&block, 3).unwrap();
+            assert_eq!(back["kind"], "stored", "{back}");
+            assert_eq!(back["value"]["bodies"], json!(["synthetic:home:body#0"]));
+            assert!(!stored_states_text(&block).contains("synthetic:away:"));
+        }
+    }
+
+    #[test]
+    fn a_body_that_moves_on_from_another_component_leaves_its_part_once() {
+        let cube = ("cube", BLOCK);
+        for owner in [PASTED_INTO, BLOCK] {
+            let [block, _] = Pasting {
+                steps: vec![
+                    block_step(),
+                    stores(2, owner, &["away"]),
+                    stores(3, THIRD, &["far"]),
+                ],
+                states: &[
+                    (1, &[cube, ("gone", BLOCK)][..]),
+                    (2, &[cube, ("away", PASTED_INTO)][..]),
+                    (3, &[cube, ("far", THIRD)][..]),
+                ],
+            }
+            .slices();
+            let block = block.unwrap();
+            assert_eq!(step_in(&block, 2).unwrap().0["kind"], "delete_bodies");
+            assert_eq!(step_in(&block, 3), None);
+            let states = stored_states_text(&block);
+            assert!(!states.contains("synthetic:away:"), "{states}");
+        }
+    }
+
+    #[test]
+    fn a_later_step_that_uses_a_departed_body_is_refused_itself() {
+        use crate::design_history::tests as design;
+        let mut user = design::feature(3, "User", cut_with(CUBE, body_pick(PASTED)));
+        user["component"] = json!(BLOCK);
+        let after: Owned = &[("cube", BLOCK), ("pasted", PASTED_INTO)];
+        let [block, _] = Pasting {
+            steps: vec![block_step(), stores(2, PASTED_INTO, &["pasted"]), user],
+            states: &[
+                (1, &[("cube", BLOCK), ("gone", BLOCK)][..]),
+                (2, after),
+                (3, after),
+            ],
+        }
+        .slices();
+        let block = block.unwrap();
+        assert_eq!(step_in(&block, 2).unwrap().0["kind"], "delete_bodies");
+        let (operation, _) = step_in(&block, 3).unwrap();
+        let text = operation.to_string();
+        assert!(text.contains("moved from this part into"), "{text}");
+        assert!(!stored_states_text(&block).contains(PASTED));
     }
 
     #[test]
@@ -12348,6 +12800,7 @@ mod tests {
                     members: &members,
                     container: &scope.roots[0],
                 },
+                &BTreeSet::new(),
             )
             .unwrap();
             assert!(!states.is_empty());

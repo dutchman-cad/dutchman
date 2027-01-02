@@ -301,6 +301,7 @@ fn keeps_bodies(feature: &Value) -> bool {
 fn growth_of(feature: &Value) -> Growth {
     if feature.get("suppressed").and_then(Value::as_bool) == Some(true)
         || unchanged_geometry(feature)
+        || move_body::goes_on_as(operation(feature)).is_some()
         || construction_only(feature)
         || is_occurrence_item(feature)
     {
@@ -3939,7 +3940,12 @@ fn map_into(
                 history.not_needed += 1;
                 out.push(outcome(
                     FeatureStatus::NotNeeded,
-                    helpers::helix_reason(feature, &ctx),
+                    helpers::helix_reason(feature, &ctx).or_else(|| {
+                        move_body::goes_on_as(operation(feature)).map(|_| {
+                            "it cuts a body and pastes it back where it was, which changes no shape"
+                                .to_owned()
+                        })
+                    }),
                 ));
             }
             Ok(Mapped::Consumed) => {
@@ -7303,6 +7309,7 @@ fn builds_geometry(feature: &Value) -> bool {
     let kind = kind(feature);
     feature.get("suppressed").and_then(Value::as_bool) != Some(true)
         && !unchanged_geometry(feature)
+        && move_body::goes_on_as(operation(feature)).is_none()
         && !is_flat_pattern(feature)
         && !construction_only(feature)
         && !(kind.starts_with("datum")
@@ -7619,6 +7626,9 @@ fn map_feature(
             blend::map(feature, definition, ctx, report).map(Mapped::Feature)
         }
         Some("move_face") => move_face::map(feature, definition, ctx, preceding).map(Mapped::Feature),
+        Some("move_body") if move_body::goes_on_as(definition).is_some() => {
+            move_body::go_on(definition, ctx).map(|()| Mapped::Nothing)
+        }
         Some("move_body") => {
             if let Some(stored) = move_body::stored_copy(feature, definition, ctx, preceding) {
                 // Where that can't be read either, the step stops for the reason of the copy.

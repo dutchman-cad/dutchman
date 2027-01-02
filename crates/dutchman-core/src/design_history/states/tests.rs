@@ -4827,7 +4827,8 @@ fn a_cut_body_never_stays_beside_its_paste() {
     use crate::design_history::{kept_copy, KeptCopy};
     let source = ("source", 20.0, Some(SCOPE));
     let elsewhere = ("pasted", 5.0, Some(OTHER));
-    let within = ("pasted", 20.0, Some(SCOPE));
+    // Elsewhere in its own component: the step does not say how it was moved there.
+    let within = ("pasted", 25.0, Some(SCOPE));
     let project = |operation: &Value, after: Held| {
         let (row, messages) = project_paste(operation.clone(), Some(&[source]), after);
         let kept = match kept_copy(PASTE, operation, &row) {
@@ -4870,6 +4871,43 @@ fn a_cut_body_never_stays_beside_its_paste() {
         let (kind, _, messages) = project(&plain, after);
         assert_eq!(kind, expected, "{messages}");
     }
+}
+
+#[test]
+fn a_cut_body_put_back_in_its_place_goes_on_under_its_new_id() {
+    use crate::design_history::{kept_copy, KeptCopy};
+    let pasted = "synthetic:pasted:body#0";
+    let here = Some(SCOPE);
+    let source = ("source", 20.0, here);
+    let other = ("other", 60.0, here);
+    let back = ("pasted", 20.0, here);
+    // Whether the step states its source, or the states alone show it.
+    let mut plain = cut_of(Some(SOURCE));
+    plain["value"]["origin"] = json!({"kind":"base"});
+    plain["value"]["native_options"] = json!({});
+    for operation in [cut_of(Some(SOURCE)), plain] {
+        let project = |after: Held| project_paste(operation.clone(), Some(&[source, other]), after);
+        let (row, messages) = project(&[other, back]);
+        let step = &row["definition"]["value"];
+        assert_eq!(step["kind"], "move_body", "{row} {messages}");
+        assert_eq!(step["value"]["copies"], 0);
+        assert_eq!(step["value"]["translation"], xyz([0.0; 3]));
+        assert_eq!(step["value"]["bodies"]["value"], json!([SOURCE]));
+        assert_eq!(step["value"]["goes_on_as"], pasted);
+        // Another body that changes with it, or a second new one, leaves it open.
+        for after in [
+            &[("other", 61.0, here), back][..],
+            &[other, back, ("more", 90.0, here)][..],
+        ] {
+            let (row, messages) = project(after);
+            let found = &row["definition"]["value"]["kind"];
+            assert_eq!(found, "native", "{messages}");
+        }
+    }
+    let cut = cut_of(Some(SOURCE));
+    let (row, _) = project_paste(cut.clone(), Some(&[source]), &[back]);
+    let kept = kept_copy(PASTE, &cut, &row);
+    assert!(matches!(kept, Some(KeptCopy::Copied(made)) if made == [pasted]));
 }
 
 #[test]

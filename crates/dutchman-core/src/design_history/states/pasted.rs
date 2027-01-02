@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use super::motion::{covers, positions_of, POINTS};
 use super::{bodies, body_records, StateIndex, StoredState};
+use crate::design_history::CUT_WITHIN;
 
 /// Why a paste of several bodies is no copy.
 pub(in crate::design_history) const SEVERAL: &str =
@@ -47,8 +48,21 @@ pub(crate) type ListChange = BTreeMap<String, Option<String>>;
 /// A body that a step took out of the design.
 pub(crate) struct Taken {
     pub body: String,
+    /// The component that owned it, or `None` where the reader only assumed that component.
+    pub owner: Option<String>,
     /// Whether the step made a body in the same component, so that both would be in one part.
     pub within: bool,
+}
+
+/// A body that a step took out of the design and put in again as another one, with the same shape
+/// and the same coordinates.
+#[derive(Clone)]
+pub(crate) struct PutBack {
+    pub source: String,
+    pub made: String,
+    /// The components that own the first and the second, when both are certain. The coordinates
+    /// are each in its own.
+    pub owners: Option<(String, String)>,
 }
 
 impl StateIndex<'_> {
@@ -123,9 +137,60 @@ impl StateIndex<'_> {
             })
             .map(|(id, owner)| Taken {
                 body: id.clone(),
+                owner: owner.clone(),
                 within: owner.as_ref().is_some_and(|owner| made.contains(owner)),
             })
             .collect()
+    }
+
+    /// The bodies the states stored around `feature` show it made, each with the component that
+    /// owns it, where that is certain.
+    pub(crate) fn brought_by(&self, feature: &str) -> BTreeMap<String, Option<String>> {
+        let after = self
+            .outputs
+            .places
+            .get(feature)
+            .and_then(|place| bodies(self, place.scope, &place.after));
+        self.list_change(feature)
+            .zip(after)
+            .map(|(change, (_, after, _))| {
+                change
+                    .into_iter()
+                    .filter(|(id, _)| after.contains_key(id))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The body `feature` took out of the design and the one it put in, when the stored states
+    /// prove that they are one shape with the same coordinates, and that the step did nothing
+    /// else. The two lie in one place only when one component owns both.
+    pub(crate) fn put_back(&self, feature: &str) -> Option<PutBack> {
+        if self.rests_on_assumed(feature) {
+            return None;
+        }
+        let touched = self.touched_bodies(feature).ok()?;
+        let ([source], [made], []) = (
+            touched.gone.as_slice(),
+            touched.made.as_slice(),
+            touched.changed.as_slice(),
+        ) else {
+            return None;
+        };
+        let place = self.outputs.places.get(feature)?;
+        let before = self.step_state(place, false).ok()?;
+        let after = self.step_state(place, true).ok()?;
+        sole_shape(before.records(), source, &[], after.records(), made).ok()?;
+        // cadmpeg gives a body its last owner at every earlier step.
+        let owners = self
+            .owner_in(&before, source)
+            .zip(self.owner_in(&after, made))
+            .filter(|(from, to)| from == to || !self.may_be_given_after(place));
+        Some(PutBack {
+            source: source.clone(),
+            made: made.clone(),
+            owners,
+        })
     }
 
     /// The component that owns `body` in `state`, unless the reader only assumed it. Where a state
@@ -258,10 +323,11 @@ impl StateIndex<'_> {
     }
 
     /// Checks that `feature` made one body for each of `sources`, which its input holds, and did
-    /// nothing else to the bodies but take the sources away when it is a `cut`. A copy beside its
-    /// source has to lie where the source does, in
-    /// the same shape: the reader finds the source by the final design's names, and only the
-    /// stored shapes show that it is the right one.
+    /// nothing else to the bodies but take the sources away when it is a `cut`. A body that stays
+    /// in the component of its source has to lie where the source does, in the same shape: the
+    /// reader finds the source of a copy by the final design's names, and only the stored shapes
+    /// show that it is the right one. A cut body that lies elsewhere was moved, and the step
+    /// does not say how.
     fn shows_paste(
         &self,
         feature: &str,
@@ -326,6 +392,13 @@ impl StateIndex<'_> {
                 })
                 .collect();
             sole_shape(before.records(), source, &beside, after.records(), made)?;
+        }
+        if !elsewhere && cut {
+            let ([source], [made]) = (sources, touched.made.as_slice()) else {
+                return Err(CUT_WITHIN.into());
+            };
+            sole_shape(before.records(), source, &[], after.records(), made)
+                .map_err(|_| CUT_WITHIN)?;
         }
         Ok(Pasted {
             made: touched.made,

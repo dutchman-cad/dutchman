@@ -979,6 +979,9 @@ struct Plan<'a> {
     pastes: BTreeMap<String, states::Paste>,
     /// Why each stored body that takes another one out of the design stops the history.
     cuts: BTreeMap<String, String>,
+    /// The stored bodies that are proven to be another body put back where it was: that body, and
+    /// the one it goes on as.
+    put_back: BTreeMap<String, (String, String)>,
     /// The one body each hole with unread targets changes among several, or why none is proven.
     hole_targets: BTreeMap<String, Result<String, String>>,
     /// The same for a hole beside a stored state that leaves bodies out. The hole's own size
@@ -1432,6 +1435,7 @@ impl<'a> Plan<'a> {
             touched_bodies: BTreeMap::new(),
             pastes: BTreeMap::new(),
             cuts: BTreeMap::new(),
+            put_back: BTreeMap::new(),
             hole_targets: BTreeMap::new(),
             hole_changes: BTreeMap::new(),
             input_wires: BTreeMap::new(),

@@ -1,7 +1,8 @@
 //! Fusion's pastes of bodies. A copy is rebuilt from its source only where the stored states
 //! prove that source (`StateIndex::paste`). A body pasted into another component has no source
 //! in the part it lands in, so there it is a stored body. A cut body also has to leave the
-//! component it came from. A copy whose source is not proven is a stored body too, where the
+//! component it came from. One that is pasted where it was, in the component it was in, only
+//! gets another identity. A copy whose source is not proven is a stored body too, where the
 //! stored states still show which bodies the step made.
 
 use std::collections::BTreeSet;
@@ -18,7 +19,8 @@ const MOVED: &str = "f3d:moved_body_suffixes";
 
 const CUT_ELSEWHERE: &str =
     "a body cut and pasted into another component is not supported yet outside that component";
-/// Why a step that moves a body within one component is refused.
+/// Why a step that moves a body within one component is refused, unless the stored states prove
+/// that the body stays where it was.
 pub(crate) const CUT_WITHIN: &str =
     "it takes a body out of its component and puts one in, which is not supported yet; use Move in the source design";
 
@@ -184,25 +186,41 @@ pub(super) fn copy(value: &Value, feature: &str, plan: &Plan) -> Result<Value, S
     Ok(json!({"kind":"move_body","value":row}))
 }
 
-/// Why a cut and paste of bodies stops the history of the design as a whole. In the part the
-/// bodies land in, [`kept_copy`] turns it into stored bodies.
-pub(in super::super) fn cut_refusal(operation: &Value, feature: &str, plan: &Plan) -> String {
-    let Some(paste) = plan.pastes.get(feature) else {
-        return "the states around this paste are not stored".to_owned();
-    };
-    match &paste.shown {
-        Ok(shown) if !shown.elsewhere => CUT_WITHIN.to_owned(),
-        Ok(shown) => {
-            let made: BTreeSet<&str> = shown.made.iter().map(String::as_str).collect();
-            let stated: BTreeSet<&str> = stated_bodies(operation).collect();
-            if made == stated {
-                CUT_ELSEWHERE.to_owned()
-            } else {
-                "the stored states show other new bodies than this paste states".to_owned()
-            }
-        }
-        Err(reason) => reason.clone(),
+/// The row of a cut and paste of bodies, or why it stops the history of the design as a whole.
+/// In the part the bodies land in, [`kept_copy`] turns it into stored bodies.
+pub(in super::super) fn cut(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Value, String> {
+    let shown = plan
+        .pastes
+        .get(feature)
+        .ok_or("the states around this paste are not stored")?
+        .shown
+        .as_ref()
+        .map_err(Clone::clone)?;
+    let made: BTreeSet<&str> = shown.made.iter().map(String::as_str).collect();
+    let stated: BTreeSet<&str> = stated_bodies(operation).collect();
+    // A body that a later step used up is not among those the paste states.
+    if made != stated && (shown.elsewhere || !stated.is_empty()) {
+        return Err("the stored states show other new bodies than this paste states".into());
     }
+    if shown.elsewhere {
+        return Err(CUT_ELSEWHERE.into());
+    }
+    match (sources(operation)?.as_slice(), shown.made.as_slice()) {
+        ([source], [made]) => Ok(put_back(source, made)),
+        _ => Err(CUT_WITHIN.into()),
+    }
+}
+
+/// The row of a step that takes the body `source` out and puts it back in the same place, as
+/// `made`: a move by nothing, after which the body goes on under the other identity.
+pub(in super::super) fn put_back(source: &str, made: &str) -> Value {
+    json!({"kind":"move_body","value":{
+        "bodies":{"kind":"bodies","value":[source]},"copies":0,
+        "translation":super::super::json::xyz([0.0; 3]),"goes_on_as":made}})
 }
 
 fn stated_bodies(operation: &Value) -> impl Iterator<Item = &str> {
@@ -222,7 +240,7 @@ pub(crate) enum KeptCopy {
     /// The bodies the step made, and why it is not proven which bodies they are copies of. The
     /// part keeps them as stored bodies and reports it.
     Unsourced(Vec<String>, String),
-    /// The step as it is: it makes these bodies beside their sources.
+    /// The step as it is: it makes these bodies in the component of their sources.
     Copied(Vec<String>),
     /// The states of the whole design do not prove the step. Those of the part, which state no
     /// owners, must not decide otherwise.
@@ -236,6 +254,9 @@ pub(crate) fn kept_copy(feature: &str, operation: &Value, row: &Value) -> Option
         let projected = row
             .pointer("/definition/value")
             .map_or(&Value::Null, payload);
+        if let Some(made) = text(projected, "goes_on_as") {
+            return Some(KeptCopy::Copied(vec![made.to_owned()]));
+        }
         let proven = text(projected, "projection_reason") == Some(CUT_ELSEWHERE);
         return Some(if proven {
             KeptCopy::Stored(stated_bodies(operation).map(str::to_owned).collect())

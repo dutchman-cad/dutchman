@@ -362,6 +362,10 @@ rolled-back features are written as active features.
 `design-history/face-from-producer` (Info, subject the shell's name) says the file stores no
 model before that shell, so its removed face was found on the earlier extrude by the surface
 the file states for the face.
+`history/cut-body-open` (Degraded, subject `components`) names a part and a Fusion step that takes
+a body out of another component, when the file does not show whether a step of the part made that
+body: the part may then keep an extra body.
+
 `history/foreign-sketch-fixed` (Info, subject `components`) names a part and a sketch it takes
 over from another component with fixed curves, because the sketch's dimensions depend on other
 geometry of that component.

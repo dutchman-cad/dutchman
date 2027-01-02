@@ -21,7 +21,7 @@ use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
 use super::strings;
-use crate::design_history::states::{measures::leaves_bodies, Doubts};
+use crate::design_history::states::{measures::leaves_bodies, Doubts, PutBack};
 use crate::ir_retain;
 
 /// The records of a whole document by the bodies they belong to, in every state that holds them.
@@ -47,8 +47,13 @@ pub(super) struct Index {
     pub patterned: BTreeMap<String, super::own_patterns::Changed>,
     /// The bodies each pasted component made or took away, as the states of the whole design show.
     pub pasted: BTreeMap<String, BTreeSet<String>>,
-    /// The bodies each stored-body step of Fusion took out of the design.
-    pub taken: BTreeMap<String, BTreeSet<String>>,
+    /// The bodies each stored-body step or paste of Fusion took out of the design, each with the component
+    /// that owned it, or `None` where that is not certain.
+    pub taken: BTreeMap<String, BTreeMap<String, Option<String>>>,
+    /// The bodies each step of `taken` made.
+    pub brought: BTreeMap<String, BTreeMap<String, Option<String>>>,
+    /// The steps of `taken` that put back the one body they took, with the same coordinates.
+    pub put_back: BTreeMap<String, PutBack>,
     /// The features with two stored states that only they stand between, beside steps that change
     /// no body, so that the difference shows everything they change.
     pub isolated: BTreeSet<String>,
@@ -190,6 +195,16 @@ fn removed_id(record: &RecordRef) -> &str {
     }
 }
 
+/// Whether `operation` can cut bodies out of one component and paste them into another: a step
+/// of stored bodies, or a paste of which the reader states only its kind.
+fn brings_bodies(operation: &FeatureOperation) -> bool {
+    match operation {
+        FeatureOperation::Stored { .. } => true,
+        FeatureOperation::Native { kind, .. } => kind.as_str() == "f3d:CopyPasteBodies",
+        _ => false,
+    }
+}
+
 impl Index {
     /// What is kept beside the document for the readers after the slices.
     pub fn step_bodies(&self) -> super::consumed::StepBodies {
@@ -219,6 +234,8 @@ impl Index {
             patterned: BTreeMap::new(),
             pasted: BTreeMap::new(),
             taken: BTreeMap::new(),
+            brought: BTreeMap::new(),
+            put_back: BTreeMap::new(),
             descendants: BTreeMap::new(),
             bodies_of: Vec::new(),
             reach: BTreeMap::new(),
@@ -359,9 +376,8 @@ impl Index {
             .features
             .iter()
             .filter(|feature| match &feature.definition.operation {
-                FeatureOperation::Stored { .. } => feature.id.as_str().starts_with("f3d:"),
-                FeatureOperation::Native { kind, .. } => kind.as_str() == "f3d:CopyPaste",
-                _ => false,
+                FeatureOperation::Native { kind, .. } if kind.as_str() == "f3d:CopyPaste" => true,
+                operation => feature.id.as_str().starts_with("f3d:") && brings_bodies(operation),
             })
             .map(|feature| (stored.step_visit(feature.id.as_str()), Read::Lists(feature)));
         let mut reads: Vec<(usize, Read<'_>)> = states.chain(steps).chain(lists).collect();
@@ -387,18 +403,17 @@ impl Index {
                 }
                 Read::Lists(feature) => {
                     let id = feature.id.as_str();
-                    if id.starts_with("f3d:")
-                        && matches!(
-                            feature.definition.operation,
-                            cadmpeg_ir::design::feature::FeatureOperation::Stored { .. }
-                        )
-                    {
-                        let taken: BTreeSet<String> = stored
+                    if id.starts_with("f3d:") && brings_bodies(&feature.definition.operation) {
+                        let taken: BTreeMap<String, Option<String>> = stored
                             .taken_by(id)
                             .into_iter()
-                            .map(|taken| taken.body)
+                            .map(|taken| (taken.body, taken.owner))
                             .collect();
                         if !taken.is_empty() {
+                            self.brought.insert(id.to_owned(), stored.brought_by(id));
+                            if let Some(back) = stored.put_back(id) {
+                                self.put_back.insert(id.to_owned(), back);
+                            }
                             self.taken.insert(id.to_owned(), taken);
                         }
                     }
@@ -945,12 +960,15 @@ pub(super) struct Timeline<'a> {
 }
 
 /// The stored states of `timeline` over the bodies of `slice`, for the features `slice` keeps.
+/// The bodies `departed` left the part for another one with a step the slice keeps: they are not
+/// the slice's because that step made them there.
 pub(super) fn retain(
     slice: &Design,
     kept_bodies: &Topology,
     source: &CadIr,
     index: &Index,
     timeline: &Timeline<'_>,
+    departed: &BTreeSet<String>,
 ) -> Result<Vec<Evaluation>, String> {
     let rows = &source.design.evaluations;
     // The number of members of the source history that stand before a position.
@@ -1018,6 +1036,11 @@ pub(super) fn retain(
             bodies.extend(index.bodies(id));
         }
     }
+    let gone: BTreeSet<usize> = departed
+        .iter()
+        .filter_map(|body| index.ids.get(body).copied())
+        .filter(|body| !bodies.contains(body))
+        .collect();
     let mut candidates = Vec::new();
     for at in 0..rows.len() {
         let Some((_, content, position)) = state(at) else {
@@ -1054,6 +1077,7 @@ pub(super) fn retain(
         }
     }
     candidates.sort_unstable();
+    bodies.retain(|body| !gone.contains(body));
     let ids: BTreeSet<usize> = bodies
         .iter()
         .filter_map(|body| index.reach.get(body))

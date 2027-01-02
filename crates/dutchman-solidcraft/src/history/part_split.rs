@@ -331,6 +331,7 @@ fn pieces(
     }
     let moved = ctx.arena("features").iter().any(|row| {
         super::operation_kind(row) == Some("move_body")
+            && super::move_body::goes_on_as(super::operation(row)).is_none()
             && row.get("ordinal").and_then(Value::as_u64)
                 > source.get("ordinal").and_then(Value::as_u64)
     });

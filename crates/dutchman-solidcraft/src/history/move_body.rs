@@ -130,6 +130,48 @@ pub(super) fn map(
     Ok(out)
 }
 
+/// The body the bodies of a move go on as, where the source cut one and put it back in the same
+/// place. Such a step changes no shape.
+pub(super) fn goes_on_as(definition: &Value) -> Option<&str> {
+    definition.get("goes_on_as").and_then(Value::as_str)
+}
+
+/// Follows the one body of such a step to its other identity. Its name in SolidCraft stays, and no
+/// feature is written.
+pub(super) fn go_on(definition: &Value, ctx: &mut Context) -> Result<(), String> {
+    let made = goes_on_as(definition).ok_or("the body it puts back is not given")?;
+    let selected = definition
+        .pointer("/bodies/value")
+        .and_then(Value::as_array)
+        .ok_or("the body it takes out is not given")?;
+    let named = modify::held_bodies_by_id(selected, ctx);
+    let Some([(source, name)]) = named.as_deref() else {
+        return Err("no earlier step named the body it takes out and puts back".into());
+    };
+    if ctx.named_bodies.iter().any(|(id, _)| id == made) {
+        return Err("an earlier step already named the body it puts back".into());
+    }
+    let own = ctx
+        .named_bodies
+        .iter()
+        .position(|(id, known)| Some(id) == source.as_ref() && known == name);
+    match own.and_then(|at| ctx.named_bodies.get_mut(at)) {
+        Some(entry) => made.clone_into(&mut entry.0),
+        None => ctx.named_bodies.push((made.to_owned(), name.clone())),
+    }
+    ctx.generated_bodies.retain(|(_, known)| known != name);
+    // The records it was imported from have the identities of the body that is gone.
+    ctx.imported.remove(name);
+    let look = ctx
+        .row("bodies", made)
+        .and_then(|row| row.get("color"))
+        .and_then(super::extrude::look);
+    if let Some(look) = look {
+        ctx.looks.insert(name.clone(), look);
+    }
+    Ok(())
+}
+
 /// The copy a move makes of its one selected body: the feature's one output that no earlier
 /// feature named, under the source's own name for it when that name is free.
 fn copy_name(
@@ -249,6 +291,44 @@ mod tests {
             let error = map(&json!({"outputs": outputs}), &definition, &mut ctx, &[]).unwrap_err();
             assert!(error.contains(reason), "{error}");
         }
+    }
+
+    #[test]
+    fn a_body_put_back_in_its_place_goes_on_under_its_new_id() {
+        let model = json!({});
+        let definition = json!({"bodies": {"kind": "bodies", "value": ["cut"]}, "copies": 0,
+            "translation": {"x": 0.0, "y": 0.0, "z": 0.0}, "goes_on_as": "pasted"});
+        let next = json!({"bodies": {"kind": "bodies", "value": ["pasted"]},
+            "translation": {"x": 3.0, "y": 0.0, "z": 0.0}});
+        // A body the finished design leaves out is known by the step that made it.
+        for generated in [false, true] {
+            let mut ctx = Context::testing(&model);
+            ctx.named_bodies.push(("other".into(), "Other".into()));
+            if generated {
+                ctx.generated_bodies
+                    .push((("maker".into(), "cut".into()), "Block".into()));
+            } else {
+                ctx.named_bodies.push(("cut".into(), "Block".into()));
+            }
+            go_on(&definition, &mut ctx).unwrap();
+            assert_eq!(ctx.named_bodies.len(), 2);
+            assert!(ctx.generated_bodies.is_empty());
+            // A later step finds the body under the new id alone.
+            let moved = map(&json!({}), &next, &mut ctx, &[]).unwrap();
+            assert_eq!(moved["bodies"], json!(["Block"]));
+            assert!(go_on(&definition, &mut ctx)
+                .unwrap_err()
+                .contains("no earlier step named"));
+        }
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies.extend([
+            ("cut".into(), "Block".into()),
+            ("pasted".into(), "Other".into()),
+        ]);
+        assert!(go_on(&definition, &mut ctx)
+            .unwrap_err()
+            .contains("already named"));
+        assert_eq!(ctx.named_bodies[0].0, "cut");
     }
 
     #[test]

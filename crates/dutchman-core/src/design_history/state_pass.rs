@@ -210,6 +210,7 @@ pub(super) fn read(
     let mut pastes = BTreeMap::new();
     let mut changing = Vec::new();
     let mut cuts = BTreeMap::new();
+    let mut put_back = BTreeMap::new();
     let mut hole_targets = BTreeMap::new();
     let mut hole_changes = BTreeMap::new();
     let mut input_wires = BTreeMap::new();
@@ -405,7 +406,14 @@ pub(super) fn read(
                     && operation(plan, id).and_then(kind) == Some("stored")
                     && index.taken_by(id).iter().any(|taken| taken.within)
                 {
-                    cuts.insert(id.clone(), body::pasted::CUT_WITHIN.to_owned());
+                    match index.put_back(id) {
+                        Some(back) => {
+                            put_back.insert(id.clone(), (back.source, back.made));
+                        }
+                        None => {
+                            cuts.insert(id.clone(), body::pasted::CUT_WITHIN.to_owned());
+                        }
+                    }
                 }
                 if operation(plan, id).is_some_and(super::body::removes_an_unread_body) {
                     if let Some(bodies) = index.removed_bodies(id) {
@@ -514,6 +522,7 @@ pub(super) fn read(
     place_pastes(plan, &pastes);
     plan.pastes = pastes;
     plan.cuts = cuts;
+    plan.put_back = put_back;
     plan.hole_targets = hole_targets;
     plan.hole_changes = hole_changes;
     plan.input_wires = input_wires;

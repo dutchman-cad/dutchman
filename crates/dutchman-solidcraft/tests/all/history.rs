@@ -14050,6 +14050,39 @@ fn a_base_feature_imports_its_body_as_the_state_right_after_it_holds_it() {
 }
 
 #[test]
+fn a_base_feature_does_not_import_another_body_that_its_state_holds_beside_its_own() {
+    let _integration_test = crate::parallel_test();
+    // The state holds the cube as it ends, and 60 mm away a body that no step accounts for.
+    let model = based_cube_with_states_after(&[0.0]);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let state = wire["design"]["evaluations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "test:design:evaluation#after-base0")
+        .unwrap();
+    let records = &mut state["content"]["delta"]["records"];
+    let text = records.to_string();
+    let mut other: Value =
+        serde_json::from_str(&text.replace("synthetic:cube:", "synthetic:source:")).unwrap();
+    resize(&mut other, 1.0, 60.0);
+    for (arena, rows) in other.as_object().unwrap() {
+        if let (Some(all), Some(rows)) = (records[arena].as_array_mut(), rows.as_array()) {
+            all.extend(rows.iter().cloned());
+        }
+    }
+    let model = Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+        ..model
+    };
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    assert_eq!(
+        first_import_bounds(&model, &writer),
+        [[[0.0, 0.0, 0.0], [10.0, 10.0, 10.0]]]
+    );
+}
+
+#[test]
 fn a_base_feature_with_two_different_states_right_after_it_is_refused() {
     let _integration_test = crate::parallel_test();
     let (_, report) = convert(
@@ -33506,6 +33539,131 @@ fn step<'a>(document: &'a Value, name: &str) -> &'a Value {
         .iter()
         .find(|feature| feature["name"] == name)
         .unwrap()
+}
+
+/// `model` with a state stored after each step `n` of `states`: copies of its cube, each as
+/// (name, place along X). The one called `cube` is the body the design ends with.
+fn with_cubes_after(model: &Model, states: &[(u32, &[(&str, f64)])]) -> Model {
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    let geometry = wire["geometry"].clone();
+    let copy = |name: &str, x: f64| -> Value {
+        let own = format!("synthetic:{name}:");
+        let text = geometry.to_string().replace("synthetic:cube:", &own);
+        let mut copy = serde_json::from_str(&text).unwrap();
+        resize(&mut copy, 1.0, x);
+        copy
+    };
+    let rows = states.iter().map(|(n, held)| {
+        let mut delta =
+            serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
+        for (name, _) in *held {
+            delta["owners"][format!("synthetic:{name}:body#0")] = scope.clone();
+        }
+        delta["records"] = held
+            .iter()
+            .map(|(name, x)| copy(name, *x))
+            .reduce(|mut all, more| {
+                for (arena, rows) in more.as_object().unwrap() {
+                    if let (Some(all), Some(rows)) = (all[arena].as_array_mut(), rows.as_array()) {
+                        all.extend(rows.iter().cloned());
+                    }
+                }
+                all
+            })
+            .unwrap();
+        json!({"id": format!("test:design:evaluation#{n}"), "scope": scope, "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after", "value": {"kind": "feature",
+                "value": format!("se:design:feature#{n}")}}},
+            "content": {"base": {"kind": "empty"}, "delta": delta}})
+    });
+    wire["design"]["evaluations"] = rows.collect();
+    // Only cadmpeg's Fusion steps are read as pastes.
+    let text = wire
+        .to_string()
+        .replace("se:design:feature#", "f3d:design:feature#");
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&text).unwrap().into(),
+        ..model.clone()
+    }
+}
+
+#[test]
+fn a_body_put_back_in_its_place_is_counted_as_not_needed() {
+    let _integration_test = crate::parallel_test();
+    let paste = json!({"kind": "stored", "value": {"bodies": ["synthetic:cube:body#0"],
+        "tessellations": [], "origin": {"kind": "base"}, "native_options": {},
+        "source_settings": {}}});
+    let model = design_squares(
+        vec![
+            design_step(1, 10.0, json!({"kind": "new_body"})),
+            design_feature(2, "Paste", paste),
+        ],
+        &[(1, [0.0, 0.0])],
+    );
+    let model = with_cubes_after(
+        &model,
+        &[(1, &[("source", 0.0)][..]), (2, &[("cube", 0.0)][..])],
+    );
+    let (document, report) = projected(model);
+    assert_eq!(
+        types(&document),
+        [
+            ("sketch".to_owned(), false),
+            ("extrude".to_owned(), false),
+            ("import".to_owned(), true),
+        ],
+        "{}",
+        history_line(&report)
+    );
+    let features = &report.outcome().unwrap().features;
+    let paste = features
+        .iter()
+        .find(|row| row.name.as_deref() == Some("Paste"))
+        .unwrap();
+    assert_eq!(paste.status, dutchman_core::FeatureStatus::NotNeeded);
+    assert_eq!(
+        paste.reason.as_deref(),
+        Some("it cuts a body and pastes it back where it was, which changes no shape")
+    );
+}
+
+#[test]
+fn a_body_that_leaves_the_part_is_removed_and_the_others_stay() {
+    let _integration_test = crate::parallel_test();
+    // The step that takes the second block out, as the part it leaves states it.
+    let leaves = json!({"kind": "delete_bodies", "value": {
+        "bodies": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+            {"target": {"kind": "native", "value": {}},
+                "resolved": [{"kind": "body", "value": "synthetic:second:body#0"}]}]}},
+        "retain": "delete_selected", "native_options": {}, "source_settings": {}}});
+    let model = design_squares(
+        vec![
+            design_step(1, 10.0, json!({"kind": "new_body"})),
+            design_step(2, 10.0, json!({"kind": "new_body"})),
+            design_feature(3, "Leaves", leaves),
+        ],
+        &[(1, [0.0, 0.0]), (2, [12.0, 0.0])],
+    );
+    let both: &[(&str, f64)] = &[("cube", 0.0), ("second", 12.0)];
+    let states = [(1, &both[..1]), (2, both), (3, &both[..1])];
+    let model = with_cubes_after(&model, &states);
+    let (document, report) = projected(model.clone());
+    let removes: Vec<Value> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|feature| feature["type"] == "remove")
+        .map(|feature| feature["bodies"].clone())
+        .collect();
+    let named = step(&document, "Step 2")["body_names"].clone();
+    assert_eq!(removes, [named], "{}", history_line(&report));
+    assert_ne!(removes[0], step(&document, "Step 1")["body_names"]);
+    if let Some(cli) = solidcraft() {
+        let left = volumes(&cli, &written(&model).0);
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!((left[0] - 1000.0).abs() < 1e-6, "{left:?}");
+    }
 }
 
 #[test]
