@@ -22,6 +22,13 @@ pub trait SolidCraftEvaluator: std::fmt::Debug + Send + Sync {
         false
     }
 
+    /// Whether [`run_more`](Self::run_more) answers from the opening of the last
+    /// [`run`](Self::run), so that asking one after the other costs less than asking side by
+    /// side, where each opens the design.
+    fn keeps_openings(&self) -> bool {
+        false
+    }
+
     /// Whether opening `design` again, also on a computer that never opened it, can only give the
     /// answer of its last opening here, so that the check of the finished design may take that
     /// one. A host that can't say so stays with `false` and is asked again.
@@ -254,6 +261,14 @@ impl SolidCraftEvaluator for CliEvaluator {
     fn supports_measured_rollbacks(&self) -> bool {
         self.cached_version()
             .is_some_and(|version| version >= crate::SolidCraftVersion::V0_52_0)
+    }
+
+    fn keeps_openings(&self) -> bool {
+        self.own_store.is_some()
+            && !self.unstored
+            && self
+                .cached_version()
+                .is_some_and(|version| version >= crate::import_store::KEEPS_OPENINGS)
     }
 
     fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
@@ -615,6 +630,9 @@ impl SolidCraftEvaluator for Budgeted {
     fn supports_measured_rollbacks(&self) -> bool {
         self.evaluator.supports_measured_rollbacks()
     }
+    fn keeps_openings(&self) -> bool {
+        self.evaluator.keeps_openings()
+    }
 
     fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
         self.evaluator
@@ -761,6 +779,9 @@ impl SolidCraftEvaluator for OneOriginal {
     fn supports_measured_rollbacks(&self) -> bool {
         self.evaluator.supports_measured_rollbacks()
     }
+    fn keeps_openings(&self) -> bool {
+        self.evaluator.keeps_openings()
+    }
 
     fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
         self.evaluator.evaluate(design, timeout, label)
@@ -884,6 +905,9 @@ impl SolidCraftEvaluator for Reusing {
 
     fn supports_measured_rollbacks(&self) -> bool {
         self.evaluator.supports_measured_rollbacks()
+    }
+    fn keeps_openings(&self) -> bool {
+        self.evaluator.keeps_openings()
     }
 
     fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
@@ -1134,6 +1158,9 @@ impl SolidCraftEvaluator for Proof {
     fn supports_measured_rollbacks(&self) -> bool {
         self.evaluator.supports_measured_rollbacks()
     }
+    fn keeps_openings(&self) -> bool {
+        self.evaluator.keeps_openings()
+    }
     fn evaluate(&self, design: &[u8], _: Duration, label: &str) -> Result<Value, String> {
         self.checked(label, || {
             self.evaluator.evaluate(design, Duration::MAX, label)
@@ -1192,6 +1219,9 @@ pub(crate) struct Counted<'a, E: ?Sized> {
 impl<E: SolidCraftEvaluator + ?Sized> SolidCraftEvaluator for Counted<'_, E> {
     fn supports_measured_rollbacks(&self) -> bool {
         self.evaluator.supports_measured_rollbacks()
+    }
+    fn keeps_openings(&self) -> bool {
+        self.evaluator.keeps_openings()
     }
     fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
         self.work.charge()?;

@@ -969,6 +969,70 @@ fn batches_of_steps_are_checked_together_and_count_in_their_order() {
     }
 }
 
+/// Keeps the design open, and notes which scripts of the last check asked for that opening.
+#[derive(Debug)]
+struct KeepsOpenings {
+    host: Arc<OpensElsewhere>,
+    more: std::sync::Mutex<Vec<bool>>,
+}
+impl SolidCraftEvaluator for KeepsOpenings {
+    fn supports_measured_rollbacks(&self) -> bool {
+        true
+    }
+    fn keeps_openings(&self) -> bool {
+        true
+    }
+    fn answers_alike(&self, _: &[u8]) -> bool {
+        true
+    }
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        self.host.evaluate(design, timeout, label)
+    }
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        if label == "saved design checkpoints" {
+            self.more.lock().unwrap().push(false);
+        }
+        self.host.run(design, commands, timeout, label)
+    }
+    fn run_more(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        if label == "saved design checkpoints" {
+            self.more.lock().unwrap().push(true);
+        }
+        self.host.run(design, commands, timeout, label)
+    }
+}
+
+/// The last check opens the written design itself once. The batches after the first take that
+/// opening where SolidCraft keeps it, also when there is room to run them side by side.
+#[test]
+fn later_batches_of_steps_take_the_opening_of_the_first() {
+    let model = many_steps();
+    let host = Arc::new(KeepsOpenings {
+        host: OpensElsewhere::new(true, Elsewhere::Same),
+        more: std::sync::Mutex::default(),
+    });
+    let mut writer = SolidCraftWriter::new().evaluator(host.clone()).threads(2);
+    writer.prepare_available = Some(64 << 30);
+    let mut report = Report::default();
+    writer.write(&model, &mut Vec::new(), &mut report).unwrap();
+    let evidence = report.verification_checks().last().unwrap();
+    assert!(evidence["checked"].as_u64().unwrap() > 64, "{evidence}");
+    assert_eq!(evidence["not_checked"], 0, "{evidence}");
+    assert_eq!(*host.more.lock().unwrap(), [false, true]);
+}
+
 /// SolidCraft's own check refuses an imported body on its first opening only: by then the body
 /// is in the store, and the next opening takes it from there.
 #[cfg(unix)]

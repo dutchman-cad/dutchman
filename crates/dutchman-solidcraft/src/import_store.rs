@@ -58,6 +58,8 @@ const RUNS: &str = "runs";
 /// A run starts without them, so they answer for nothing here, but for one that asks for more
 /// about the design the last run opened ([`Opened`]).
 const OPENED: &str = "opened-designs";
+/// The first SolidCraft that keeps them.
+pub(crate) const KEEPS_OPENINGS: crate::SolidCraftVersion = crate::SolidCraftVersion::V0_70_0;
 
 /// The stored bodies in `store`, or `None` when it holds anything else: then its files don't
 /// say which bodies SolidCraft has seen.

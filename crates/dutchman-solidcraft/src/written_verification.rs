@@ -245,7 +245,15 @@ impl SolidCraftWriter {
                 accepted(result)?;
             }
             if rolls {
-                let workers = self.checkpoint_workers(model, features.len().div_ceil(BATCH));
+                // Where SolidCraft keeps the design open for more questions, the batches after the
+                // first take its opening. Side by side, each would compute every step again.
+                let keeps = cli.keeps_openings();
+                let workers = if keeps {
+                    1
+                } else {
+                    self.checkpoint_workers(model, features.len().div_ceil(BATCH))
+                };
+                let mut opened = false;
                 let mut chunks: Vec<(&mut [Value], &[bool])> = features
                     .chunks_mut(BATCH)
                     .zip(shapes.chunks(BATCH))
@@ -264,7 +272,12 @@ impl SolidCraftWriter {
                         .collect();
                     let run = |script: &Result<Vec<Value>, String>| {
                         let script = script.as_ref().map_err(Clone::clone)?;
-                        cli.run(bytes, script, remaining, "saved design checkpoints")
+                        let label = "saved design checkpoints";
+                        if keeps && opened {
+                            cli.run_more(bytes, script, remaining, label)
+                        } else {
+                            cli.run(bytes, script, remaining, label)
+                        }
                     };
                     let answers = match scripts.as_slice() {
                         [script] => vec![Some(run(script))],
@@ -274,6 +287,7 @@ impl SolidCraftWriter {
                             })
                         }
                     };
+                    opened = true;
                     // In the order of the steps: what a batch says counts only after the ones
                     // before it, as when they run one by one.
                     for ((chunk, _), answer) in window.iter_mut().zip(answers) {

@@ -1084,6 +1084,8 @@ impl SolidCraftVersion {
     /// The default target since 0.60 left the release window; history added after that starts
     /// here.
     pub const V0_69_0: Self = Self([0, 69, 0]);
+    /// Keeps copies of the designs it opened.
+    pub(crate) const V0_70_0: Self = Self([0, 70, 0]);
     /// Bends a small arc drawn in a contour flange's profile at the flange's radius.
     pub const V0_80_0: Self = Self([0, 80, 0]);
 
