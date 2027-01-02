@@ -1692,6 +1692,296 @@ fn a_thin_loft_becomes_a_loft_between_two_wall_outlines() {
     }
 }
 
+/// The control points and knots of the spline side of a [`splined_loft`] section.
+const SIDE: [[f64; 2]; 4] = [[10.0, 6.0], [7.0, 9.0], [2.0, 7.0], [0.0, 4.0]];
+const SIDE_KNOTS: [f64; 7] = [0.0, 0.0, 0.0, 0.3, 1.0, 1.0, 1.0];
+
+/// A loft, 10 mm up, between a section with one spline side of uneven knots and the same section
+/// `scale` times as large about the sketch origin.
+fn splined_loft(scale: f64) -> Model {
+    let mut wire = loft_wire_with_history(10.0, |_| {});
+    let model = &mut wire["model"];
+    let section = |first: u32, sketch: &str, scale: f64| {
+        let at = |p: [f64; 2]| p.map(|c| c * scale);
+        let poles: Vec<Value> = SIDE
+            .iter()
+            .map(|p| json!({"u": p[0] * scale, "v": p[1] * scale}))
+            .collect();
+        let spline = json!({"kind": "nurbs", "curve": {"degree": 2, "periodic": false,
+            "knots": SIDE_KNOTS, "poles": {"kind": "polynomial", "points": poles}}});
+        [
+            line(first, [0.0, 0.0], at([10.0, 0.0])),
+            line(first + 1, at([10.0, 0.0]), at([10.0, 6.0])),
+            entity(first + 2, spline),
+            line(first + 3, at([0.0, 4.0]), [0.0, 0.0]),
+        ]
+        .map(|mut row| {
+            row["sketch"] = json!(sketch);
+            row
+        })
+    };
+    let rows = [section(1, SKETCH, 1.0), section(11, TOP, scale)].concat();
+    model["sketch_entities"] = json!(rows);
+    model["sketch_constraints"] = json!([]);
+    model["features"][2]["outputs"] = json!([]);
+    cube_model(&wire)
+}
+
+/// The area of the unscaled section of [`splined_loft`]: the shoelace sum over its corners and
+/// fine chords of its spline, each span evaluated by de Boor's rule.
+fn splined_area() -> f64 {
+    let mix =
+        |a: [f64; 2], b: [f64; 2], t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    let mut outline = vec![[0.0, 0.0], [10.0, 0.0]];
+    for (span, low, high) in [(0, 0.0, 0.3), (1, 0.3, 1.0)] {
+        let knot = |index: usize| SIDE_KNOTS[span + index];
+        for step in 0..=2000 {
+            let u = low + (high - low) * f64::from(step) / 2000.0;
+            let share = |from: usize, to: usize| (u - knot(from)) / (knot(to) - knot(from));
+            let first = mix(SIDE[span], SIDE[span + 1], share(1, 3));
+            let second = mix(SIDE[span + 1], SIDE[span + 2], share(2, 4));
+            outline.push(mix(first, second, share(2, 3)));
+        }
+    }
+    let next = outline.iter().cycle().skip(1);
+    let twice: f64 = outline
+        .iter()
+        .zip(next)
+        .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
+        .sum();
+    twice / 2.0
+}
+
+/// SolidCraft lofts each drawn curve as one, so a spline with uneven knots stays one curve. Both
+/// sections are alike, so the section's size grows evenly along the loft, and its volume is the
+/// integral of the squared size.
+#[test]
+fn a_loft_keeps_a_spline_of_uneven_knots_as_one_curve() {
+    let _integration_test = crate::parallel_test();
+    let (_, report) = convert(
+        &splined_loft(0.5),
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.68.0".parse().unwrap())),
+    );
+    assert!(
+        history_line(&report).contains("lofts through a spline written as exact pieces"),
+        "{}",
+        history_line(&report)
+    );
+    for scale in [1.0, 0.5] {
+        let (bytes, report) = written_with(
+            &splined_loft(scale),
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .target_version(Some("0.69.0".parse().unwrap())),
+        );
+        // Without a check of the rebuilt body the original stays visible.
+        assert!(
+            history_line(&report).contains("kept hidden beside the original"),
+            "{}",
+            history_line(&report)
+        );
+        let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let features = document["features"].as_array().unwrap();
+        let loft = features.iter().find(|f| f["type"] == "loft").unwrap();
+        for section in loft["sections"].as_array().unwrap() {
+            let sketch = features
+                .iter()
+                .find(|f| f["id"] == section["sketch"])
+                .unwrap();
+            let curves = sketch["sketch"]["curves"].as_array().unwrap();
+            assert_eq!(curves.len(), 4);
+            let splines: Vec<_> = curves.iter().filter(|c| c["type"] == "spline").collect();
+            assert_eq!(splines.len(), 1);
+            assert_eq!(splines[0]["nurbs"]["knots"], json!(SIDE_KNOTS));
+        }
+        let Some(cli) = solidcraft() else { continue };
+        let shown = with_document(&bytes, |document| {
+            for feature in document["features"].as_array_mut().unwrap() {
+                if feature["type"] == "loft" {
+                    feature["suppressed"] = json!(false);
+                }
+            }
+        });
+        let expected = 10.0 * splined_area() * (1.0 + scale + scale * scale) / 3.0;
+        let found = volumes(&cli, &shown);
+        assert!(
+            found
+                .iter()
+                .any(|volume| (volume - expected).abs() / expected
+                    < dutchman_solidcraft::VOLUME_TOLERANCE),
+            "{scale}: {found:?}, expected {expected}"
+        );
+    }
+}
+
+/// Points of the spline side of a [`splined_loft`] section, whose one interior knot is
+/// `knot`, at even steps of its parameter.
+fn side_points(knot: f64) -> Vec<[f64; 2]> {
+    let mix =
+        |a: [f64; 2], b: [f64; 2], t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    let knots = [0.0, 0.0, 0.0, knot, 1.0, 1.0, 1.0];
+    (0..=4000)
+        .map(|step| {
+            let u = f64::from(step) / 4000.0;
+            let span = usize::from(u >= knot);
+            let share = |from: usize, to: usize| {
+                (u - knots[span + from]) / (knots[span + to] - knots[span + from])
+            };
+            let first = mix(SIDE[span], SIDE[span + 1], share(1, 3));
+            let second = mix(SIDE[span + 1], SIDE[span + 2], share(2, 4));
+            mix(first, second, share(2, 3))
+        })
+        .collect()
+}
+
+/// Two sections whose splines have unlike knots. Each written sketch keeps its own. SolidCraft
+/// pairs the two curves, so the volume is held only to what pairing by parameter gives, within a
+/// percent.
+#[test]
+fn a_loft_between_splines_of_unlike_knots_keeps_the_knots_of_each() {
+    let _integration_test = crate::parallel_test();
+    let unlike = 0.6;
+    let base = splined_loft(1.0);
+    let mut wire = unshared_value(&base.ir).unwrap();
+    let side = wire["model"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "f3d:model:sketch-entity#13")
+        .unwrap();
+    side["geometry"]["curve"]["knots"][3] = json!(unlike);
+    let model = Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+        ..base
+    };
+    let (bytes, report) = written_with(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.69.0".parse().unwrap())),
+    );
+    let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let document: Value =
+        serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+    let features = document["features"].as_array().unwrap();
+    let loft = features
+        .iter()
+        .find(|f| f["type"] == "loft")
+        .unwrap_or_else(|| panic!("{}", history_line(&report)));
+    for (section, knot) in loft["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip([SIDE_KNOTS[3], unlike])
+    {
+        let sketch = features
+            .iter()
+            .find(|f| f["id"] == section["sketch"])
+            .unwrap();
+        let curves = sketch["sketch"]["curves"].as_array().unwrap();
+        let spline = curves.iter().find(|c| c["type"] == "spline").unwrap();
+        assert_eq!(spline["nurbs"]["knots"][3], json!(knot));
+    }
+    let Some(cli) = solidcraft() else { return };
+    let area = |side: &[[f64; 2]]| {
+        let outline: Vec<_> = [[0.0, 0.0], [10.0, 0.0]]
+            .iter()
+            .chain(side)
+            .copied()
+            .collect();
+        let next = outline.iter().cycle().skip(1);
+        let twice: f64 = outline
+            .iter()
+            .zip(next)
+            .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
+            .sum();
+        twice / 2.0
+    };
+    let (low, high) = (side_points(SIDE_KNOTS[3]), side_points(unlike));
+    let middle: Vec<_> = low
+        .iter()
+        .zip(&high)
+        .map(|(a, b)| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0])
+        .collect();
+    // The area is quadratic in the height, so Simpson's rule is exact.
+    let expected = 10.0 * (area(&low) + 4.0 * area(&middle) + area(&high)) / 6.0;
+    let shown = with_document(&bytes, |document| {
+        for feature in document["features"].as_array_mut().unwrap() {
+            if feature["type"] == "loft" {
+                feature["suppressed"] = json!(false);
+            }
+        }
+    });
+    let found = volumes(&cli, &shown);
+    assert!(
+        found
+            .iter()
+            .any(|volume| (volume - expected).abs() / expected < 0.01),
+        "{found:?}, expected {expected}"
+    );
+}
+
+/// The rail of [`railed_loft`] as a spline with uneven knots along the same straight edge.
+#[test]
+fn a_loft_follows_a_rail_with_its_own_knots() {
+    let _integration_test = crate::parallel_test();
+    let mut wire = railed_loft_wire(10.0);
+    let rail = wire["model"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "f3d:model:sketch-entity#31")
+        .unwrap();
+    let poles = [0.0, 2.0, 7.0, 10.0].map(|v| json!({"u": 0.0, "v": v}));
+    rail["geometry"] = json!({"kind": "nurbs", "curve": {"degree": 2, "periodic": false,
+        "knots": SIDE_KNOTS, "poles": {"kind": "polynomial", "points": poles}}});
+    let model = cube_model(&wire);
+    let target = Some("0.69.0".parse().unwrap());
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(target),
+    );
+    let features = document["features"].as_array().unwrap();
+    let loft = features
+        .iter()
+        .find(|f| f["type"] == "loft")
+        .unwrap_or_else(|| panic!("{}", history_line(&report)));
+    assert_eq!(loft["rails"][0]["curves"].as_array().unwrap().len(), 1);
+    let sketch = features
+        .iter()
+        .find(|f| f["id"] == loft["rails"][0]["sketch"])
+        .unwrap();
+    let curves = sketch["sketch"]["curves"].as_array().unwrap();
+    assert_eq!(curves.len(), 1);
+    assert_eq!(curves[0]["nurbs"]["knots"], json!(SIDE_KNOTS));
+    // Without a check of the rebuilt body the original stays visible.
+    assert!(
+        history_line(&report).contains("kept hidden beside the original"),
+        "{}",
+        history_line(&report)
+    );
+    let Some(cli) = scoped_bodies_cli() else {
+        return;
+    };
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::With(cli))
+            .target_version(target),
+    );
+    assert_eq!(
+        report.outcome().unwrap().check,
+        Check::Verified,
+        "{report:?}"
+    );
+}
+
 /// Audit only decoded CADIR settings; this does not infer Inventor's native end conditions.
 #[test]
 fn loft_settings_audit_preserves_source_order_and_two_section_mode() {

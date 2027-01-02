@@ -526,7 +526,10 @@ impl Mapper<'_, '_> {
                 {
                     return None;
                 }
-                if a.kind == "spline" && first.get("degree") != second.get("degree") {
+                if a.kind == "spline"
+                    && (first.get("degree") != second.get("degree")
+                        || first.get("nurbs") != second.get("nurbs"))
+                {
                     return None;
                 }
                 if matches!(a.kind, "circle" | "ellipse") {

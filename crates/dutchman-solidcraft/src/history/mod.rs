@@ -1880,6 +1880,8 @@ pub(crate) struct Context<'a> {
     consumed_bends: std::collections::BTreeSet<String>,
     /// All features making a composite pattern's instance set, including its seeds.
     pattern_features: BTreeMap<String, Vec<String>>,
+    /// The written sketches with a spline that has its own knots, by feature id.
+    own_knot_sketches: BTreeSet<u64>,
     /// Source ids of hollow coils, each written as an outer coil and a cut along it.
     hollow_coils: BTreeSet<String>,
     /// The patterns written as their stored results.
@@ -2086,6 +2088,7 @@ impl<'a> Context<'a> {
             composite_sweeps: BTreeSet::new(),
             consumed_bends: std::collections::BTreeSet::new(),
             pattern_features: BTreeMap::new(),
+            own_knot_sketches: BTreeSet::new(),
             hollow_coils: BTreeSet::new(),
             stored_patterns: Vec::new(),
             pattern_replay_required: false,
