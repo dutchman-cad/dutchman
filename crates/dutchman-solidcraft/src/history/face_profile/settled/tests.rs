@@ -197,14 +197,9 @@ fn only_a_pick_that_the_shapes_leave_open_waits_for_the_result() {
     // An extrude has its own check of the face it starts from.
     let several = doubt("extrude", SEVERAL.to_owned());
     assert_eq!(several, Doubt::Refused(SEVERAL.to_owned()));
-    // The result of a plane on a face is no body, and a chamfer leaves nothing else to compare.
+    // The result of a plane on a face is no body, and a loft leaves nothing else to compare.
     let model = json!({});
-    for (kind, open) in [
-        ("chamfer", true),
-        ("shell", true),
-        ("loft", true),
-        ("plane", false),
-    ] {
+    for (kind, open) in [("loft", true), ("plane", false)] {
         let feature = json!({"id": "f", "definition": {"kind": "operation",
             "value": {"kind": kind, "value": {}}}});
         let found = check(&feature, &Context::testing(&model)).unwrap_err();

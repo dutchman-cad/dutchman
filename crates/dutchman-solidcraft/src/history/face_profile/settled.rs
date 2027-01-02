@@ -14,9 +14,9 @@
 //! the picked faces fit and no other face does. Otherwise the reason says whether the shapes
 //! contradict the pick, fit several faces, or show nothing.
 //!
-//! A face next to a deleted or moved one can vanish with it, and a shell or a chamfer leaves no
-//! such trace of its pick at all. Where the shapes only leave such a pick open, the step's own
-//! result can still confirm it ([`Doubt::Open`]).
+//! A face next to a deleted or moved one can vanish with it, and a loft leaves no such trace of
+//! its picks at all. Where the shapes only leave such a pick open, the step's own result can
+//! still confirm it ([`Doubt::Open`]).
 
 use super::super::extrude;
 use super::*;
@@ -43,7 +43,7 @@ pub(in super::super) enum Doubt {
     /// The pick is wrong, can't be compared, or belongs to a step whose result says nothing of it.
     Refused(String),
     /// Nothing speaks against the pick. The step may be written if its result has to match the
-    /// bodies the file stores ([`super::super::late_join`]).
+    /// bodies the file stores right after it ([`super::super::late_join`]).
     Open(String),
 }
 
@@ -55,14 +55,12 @@ impl Doubt {
     }
 }
 
-/// Steps whose picks leave no trace to compare, but whose whole effect is in the body they make.
-const SHOWN_BY_RESULT: [&str; 3] = ["chamfer", "loft", "shell"];
-
 /// Whether the shapes stored around `feature` prove its assumed face picks. The error says why
 /// they do not.
 pub(in super::super) fn check(feature: &Value, ctx: &Context) -> Result<(), Doubt> {
     let kind = super::super::operation_kind(feature).unwrap_or_default();
-    if SHOWN_BY_RESULT.contains(&kind) {
+    // Its sections leave no trace to compare, but its whole effect is in the body it makes.
+    if kind == "loft" {
         return Err(Doubt::Open(UNTRACED.to_owned()));
     }
     if !matches!(kind, "extrude" | "delete_face" | "move_face") {
@@ -74,9 +72,9 @@ pub(in super::super) fn check(feature: &Value, ctx: &Context) -> Result<(), Doub
 /// `feature` with every face that left its surface among the deleted ones, when the stored shapes
 /// show more of them than it picks. Deleting one face of a pocket or a round can take others
 /// with it, which SolidCraft wants to be told. Only for a pick whose result is compared with the
-/// stored body: that shows whether the others belong to the step. `None` where the pick says it
-/// all.
-pub(in super::super) fn with_vanished(feature: &Value, ctx: &Context) -> Option<Value> {
+/// stored body: that shows whether the others belong to the step. The note says how many faces
+/// that makes. `None` where the pick says it all.
+pub(in super::super) fn with_vanished(feature: &Value, ctx: &Context) -> Option<(Value, String)> {
     if super::super::operation_kind(feature) != Some("delete_face") {
         return None;
     }
@@ -88,10 +86,16 @@ pub(in super::super) fn with_vanished(feature: &Value, ctx: &Context) -> Option<
     if all.len() == picked.len() || all.len() > FACES {
         return None;
     }
+    let note = format!(
+        "it is written with {} deleted faces where the file picks {}, because the shapes stored \
+         around the step show that the others went too",
+        all.len(),
+        picked.len()
+    );
     let all: Vec<Value> = all.into_iter().map(Value::from).collect();
     let mut wider = feature.clone();
     *wider.pointer_mut("/definition/value/value/faces/value/faces")? = Value::Array(all);
-    Some(wider)
+    Some((wider, note))
 }
 
 fn doubt(kind: &str, why: String) -> Doubt {

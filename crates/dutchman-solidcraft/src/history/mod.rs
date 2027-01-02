@@ -3690,18 +3690,23 @@ fn map_into(
         let terminal_faces = ctx.terminal_faces.len();
         ctx.curved_end = false;
         // A pick that the stored shapes only leave open is written, and its result has to
-        // confirm it.
-        let mut open_pick = false;
+        // confirm it. Otherwise this is why the step is refused.
+        let mut open_pick = None;
         let assumed = base::assumed_pick(feature, ctx.design, source_losses).and_then(|reason| {
             let doubt = face_profile::settled::check(feature, &ctx).err()?;
-            open_pick = matches!(doubt, face_profile::settled::Doubt::Open(_));
-            (!open_pick).then(|| format!("{reason}: {}", doubt.why()))
+            let refusal = format!("{reason}: {}", doubt.why());
+            // A step that may stand as its stored body doesn't wait for a result.
+            if freeze || matches!(doubt, face_profile::settled::Doubt::Refused(_)) {
+                return Some(refusal);
+            }
+            open_pick = Some(refusal);
+            None
         });
         let judged = operation_kind(feature) == Some("extrude");
         let wider = open_pick
-            .then(|| face_profile::settled::with_vanished(feature, &ctx))
-            .flatten();
-        let feature = wider.as_ref().unwrap_or(feature);
+            .as_ref()
+            .and_then(|_| face_profile::settled::with_vanished(feature, &ctx));
+        let feature = wider.as_ref().map_or(feature, |(wider, _)| wider);
         let split = several_sketches::one_sweep_per_part(feature, &ctx);
         let feature = split.as_ref().unwrap_or(feature);
         let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
@@ -3723,10 +3728,16 @@ fn map_into(
                 map_feature(feature, &mut ctx, report, &mut history.features)
                     .map_err(|why| older_reason(feature, &ctx, &history.features, why))
             });
-            match assumed {
+            let refused = match assumed {
                 // The step is kept only if its result is the source's, so a wrong pick
                 // can't pass.
-                Some(reason) if !mapped.as_ref().is_ok_and(judged_by_result) => {
+                Some(reason) => {
+                    Some(reason).filter(|_| !mapped.as_ref().is_ok_and(judged_by_result))
+                }
+                None => open_pick.clone().filter(|_| mapped.is_err()),
+            };
+            match refused {
+                Some(reason) => {
                     known.restore(&mut ctx);
                     ctx.extra.clear();
                     ctx.blends.truncate(blends);
@@ -3738,7 +3749,7 @@ fn map_into(
                     history.features.truncate(before);
                     Err(reason)
                 }
-                _ => mapped,
+                None => mapped,
             }
         };
         // The source's own end cap can show that a step doesn't take its whole sketch, before
@@ -3971,13 +3982,15 @@ fn map_into(
                         several,
                         oriented: fields.contains_key("orientation"),
                     };
-                    let reading = assumed::reading(feature, ctx.design, &assumed_losses, written)
-                        .or_else(|| open_pick.then_some(assumed::PICKED))
+                    let reading = (open_pick.as_ref().map(|_| assumed::PICKED))
+                        .or_else(|| assumed::reading(feature, ctx.design, &assumed_losses, written))
                         .filter(|_| frozen.is_none() && !imported_body);
                     if let Some((reading, id)) =
                         reading.zip(fields.get("id").and_then(Value::as_u64))
                     {
-                        let late = late_join::Late::assumed(&describe(feature), reading);
+                        let note = wider.as_ref().map(|(_, note)| note.clone());
+                        let late =
+                            late_join::Late::assumed(&describe(feature), reading).noting(note);
                         history.late_joins.insert(id, late);
                     }
                     if frozen.is_none()

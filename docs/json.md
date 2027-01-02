@@ -3723,6 +3723,7 @@ A loss may have a null code when only a human-readable explanation is available.
 | `history/faceless-body-left-out` | Stored geometry with no solid or surface is left out of editable history; a later step that uses it stops. A stored mesh or subdivision cage, or a body whose faces were not read, still stops the history. |
 | `history/split-face-left-out` | The split-face feature is left out of editable history. |
 | `history/split-options-unread` | A body split's native options were not read; exactly one rebuilt result matched the bodies recorded after it. |
+| `history/delete-face-more-faces` | A Delete Face is written with more faces than the file picks, because the shapes stored around the step show that the others went too. The note gives both counts. |
 | `history/k-factor-unchecked` | The file doesn't say for certain the K-factor of a sheet-metal step's bends. It changes only the flat pattern, so no comparison of the folded body can confirm it. |
 | `history/step-component-assumed` | The file doesn't say which component a step belongs to; it is in this one by its place in the file or by the bodies it changes. |
 | `history/thread-face-resize-unproven` | An equivalent resize of the threaded face has not been proven; editable thread mapping is not supported yet for this selection. |
