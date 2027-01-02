@@ -355,7 +355,7 @@ mod tests {
         let faces = before["faces"].as_array().unwrap();
         assert_eq!(faces.len(), 6);
         for kind in ["historical", "historical_faces"] {
-            let checked: Vec<Result<(), String>> = faces
+            let checked: Vec<Result<(), super::super::face_profile::settled::Doubt>> = faces
                 .iter()
                 .map(|face| super::super::face_profile::settled::check(&step(kind, face), &ctx))
                 .collect();
@@ -368,7 +368,7 @@ mod tests {
             assert!(checked
                 .iter()
                 .filter_map(|found| found.as_ref().err())
-                .all(|why| why.contains("another face")));
+                .all(|doubt| doubt.why().contains("another face")));
         }
     }
 

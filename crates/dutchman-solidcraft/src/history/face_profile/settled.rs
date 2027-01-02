@@ -13,6 +13,10 @@
 //! Every face of the shape before is tried, not only the picked one. The pick stands only when
 //! the picked faces fit and no other face does. Otherwise the reason says whether the shapes
 //! contradict the pick, fit several faces, or show nothing.
+//!
+//! A face next to a deleted or moved one can vanish with it, and a shell or a chamfer leaves no
+//! such trace of its pick at all. Where the shapes only leave such a pick open, the step's own
+//! result can still confirm it ([`Doubt::Open`]).
 
 use super::super::extrude;
 use super::*;
@@ -30,15 +34,53 @@ const SEVERAL: &str =
 const NOT_SHOWN: &str =
     "the shapes stored right before and after the step do not show which face it uses";
 const UNREAD: &str = "its picked face is not a face of the shape stored right before the step";
+const UNTRACED: &str = "only the picks of an extrude, a deleted face, and a moved face can be checked against the stored shapes";
 const TOO_MANY: &str = "the shapes stored around the step have too many faces to compare";
+
+/// Why the shapes stored around a step do not prove its assumed face picks.
+#[derive(Clone, Debug, PartialEq)]
+pub(in super::super) enum Doubt {
+    /// The pick is wrong, can't be compared, or belongs to a step whose result says nothing of it.
+    Refused(String),
+    /// Nothing speaks against the pick. The step may be written if its result has to match the
+    /// bodies the file stores ([`super::super::late_join`]).
+    Open(String),
+}
+
+impl Doubt {
+    pub(in super::super) fn why(&self) -> &str {
+        match self {
+            Self::Refused(why) | Self::Open(why) => why,
+        }
+    }
+}
+
+/// Steps whose picks leave no trace to compare, but whose whole effect is in the body they make.
+const SHOWN_BY_RESULT: [&str; 3] = ["chamfer", "loft", "shell"];
 
 /// Whether the shapes stored around `feature` prove its assumed face picks. The error says why
 /// they do not.
-pub(in super::super) fn check(feature: &Value, ctx: &Context) -> Result<(), String> {
+pub(in super::super) fn check(feature: &Value, ctx: &Context) -> Result<(), Doubt> {
     let kind = super::super::operation_kind(feature).unwrap_or_default();
-    if !matches!(kind, "extrude" | "delete_face" | "move_face") {
-        return Err("only the picks of an extrude, a deleted face, and a moved face can be checked against the stored shapes".to_owned());
+    if SHOWN_BY_RESULT.contains(&kind) {
+        return Err(Doubt::Open(UNTRACED.to_owned()));
     }
+    if !matches!(kind, "extrude" | "delete_face" | "move_face") {
+        return Err(Doubt::Refused(UNTRACED.to_owned()));
+    }
+    around(kind, feature, ctx).map_err(|why| doubt(kind, why))
+}
+
+fn doubt(kind: &str, why: String) -> Doubt {
+    // An extrude has its own check of the face it starts from.
+    if kind != "extrude" && [SEVERAL, NOT_SHOWN, TOO_MANY].contains(&why.as_str()) {
+        Doubt::Open(why)
+    } else {
+        Doubt::Refused(why)
+    }
+}
+
+fn around(kind: &str, feature: &Value, ctx: &Context) -> Result<(), String> {
     let definition = super::super::operation(feature);
     // Read the picks first: composing the stored shapes is the expensive part.
     let picked = picked(kind, definition)?;

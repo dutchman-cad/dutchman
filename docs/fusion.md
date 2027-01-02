@@ -44,7 +44,11 @@ right before and right after it confirm the assumed faces:
 
 Every other face of the shape before is tried as well, and the pick stands only when none of them
 fits. The refusal says whether the shapes point to another face, fit several, or don't show the
-face, or which of the two shapes is not stored whole. Drafted extrudes, extrudes that start away
+face, or which of the two shapes is not stored whole. A face beside a deleted one can vanish with
+it, so a Delete Face or Move Face is also written when the shapes fit several faces or don't show
+the face. So is a Chamfer, Loft, or Shell with an assumed face. These stay only when SolidCraft's
+result matches the bodies the file stores, like the assumed readings below; otherwise the history
+stops at the step. Drafted extrudes, extrudes that start away
 from the face, and outlines with curves other than lines, arcs, and circles can't be confirmed
 this way.
 An extrude of several flat faces that share edges, such as triangles of a converted mesh, is

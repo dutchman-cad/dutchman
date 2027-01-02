@@ -3689,9 +3689,13 @@ fn map_into(
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
         ctx.curved_end = false;
+        // A pick that the stored shapes only leave open is written, and its result has to
+        // confirm it.
+        let mut open_pick = false;
         let assumed = base::assumed_pick(feature, ctx.design, source_losses).and_then(|reason| {
-            let why = face_profile::settled::check(feature, &ctx).err()?;
-            Some(format!("{reason}: {why}"))
+            let doubt = face_profile::settled::check(feature, &ctx).err()?;
+            open_pick = matches!(doubt, face_profile::settled::Doubt::Open(_));
+            (!open_pick).then(|| format!("{reason}: {}", doubt.why()))
         });
         let judged = operation_kind(feature) == Some("extrude");
         let split = several_sketches::one_sweep_per_part(feature, &ctx);
@@ -3964,6 +3968,7 @@ fn map_into(
                         oriented: fields.contains_key("orientation"),
                     };
                     let reading = assumed::reading(feature, ctx.design, &assumed_losses, written)
+                        .or_else(|| open_pick.then_some(assumed::PICKED))
                         .filter(|_| frozen.is_none() && !imported_body);
                     if let Some((reading, id)) =
                         reading.zip(fields.get("id").and_then(Value::as_u64))
