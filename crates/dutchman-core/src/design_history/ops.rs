@@ -1210,8 +1210,9 @@ pub(super) fn only_body(output: &Value, feature: &str, plan: &Plan) -> Option<On
 }
 
 /// Whether a step whose target the reader could not read has only one body to change: every step
-/// before it is read, they leave its part one body, and the finished part is one solid. The step
-/// itself states that it joins, cuts or intersects, so no choice is left to confirm.
+/// before it is read, they make its part one body, and the finished part is one solid. The step
+/// itself states that it joins, cuts or intersects. An earlier cut that split the body is not seen
+/// here: the step then changes every piece, and only the check of the finished shape can tell.
 fn takes_the_only_body(output: &Value, feature: &str, plan: &Plan) -> bool {
     output.get("body") == Some(&json!({"kind":"solid"}))
         && output.pointer("/boolean/targets")
@@ -9449,7 +9450,7 @@ mod only_body_tests {
         ] {
             let unread = output(op, json!({"kind":"unread"}));
             assert_eq!(extrude_op(&unread, "consumer", &part()), Ok(op));
-            // Nothing else can be meant, so the step waits for no confirmation.
+            // The step states its operation, so it does not wait for a confirmation of its own.
             assert_eq!(only_body(&unread, "consumer", &part()), None);
 
             let refused = |mut plan: Plan| {
