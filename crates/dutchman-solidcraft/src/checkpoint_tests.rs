@@ -18,6 +18,11 @@ enum Fault {
     BodyError,
     PersistentBodyError,
     Timeout,
+    /// From the third edit on 5 mm³ are missing, less than a mesh of the body may miss. `exact`:
+    /// the host says that it measured no mesh.
+    Missing {
+        exact: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -35,6 +40,13 @@ impl Host {
             5.0
         };
         let mut body = json!({"volume_mm3":1000.0,"faces":6,"center_of_mass":[5,5,z],"bbox":{"min":[0,0,z-5.0],"max":[10,10,z+5.0]}});
+        if let (3.., Fault::Missing { exact }) = (id, self.fault) {
+            body["volume_mm3"] = json!(995.0);
+            body["area_mm2"] = json!(10_000.0);
+            if exact {
+                body["measured_by"] = json!("smlib");
+            }
+        }
         if id == 3 && matches!(self.fault, Fault::MissingBox) {
             body.as_object_mut().unwrap().remove("bbox");
         }
@@ -887,6 +899,27 @@ fn a_difference_after_unknown_steps_stops_after_the_last_step_compared() {
     history.stored_states.clear();
     let (nothing, calls) = walk(&model, &history, &step, false, Fault::Difference);
     assert_eq!((nothing.stop, calls), (None, (0, 0)));
+}
+
+#[test]
+fn a_piece_missing_from_a_body_measured_exactly_stops_the_history() {
+    let (model, step, history) = stated_fixture();
+    for batch in [false, true] {
+        let fault = Fault::Missing { exact: true };
+        let (found, _) = walk(&model, &history, &step, batch, fault);
+        let (source, reason) = found.stop.unwrap();
+        assert_eq!(source, 1);
+        assert!(
+            reason.contains("Synthetic edit 3: body differs from the source after this feature")
+                && reason.contains("volume is 995.000000 mm³, the source's 1000.000000 mm³"),
+            "{reason}"
+        );
+        // A host that doesn't say how it measured may have measured a mesh.
+        let fault = Fault::Missing { exact: false };
+        let (found, _) = walk(&model, &history, &step, batch, fault);
+        assert_eq!(found.stop, None);
+        assert_eq!(confirmed(&found), [0]);
+    }
 }
 
 #[test]
