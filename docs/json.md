@@ -369,6 +369,10 @@ geometry of that component.
 plane, axis, or point of another component where the step states it or where the components are
 now, and says why that isn't certain to be its place. The step doesn't stop for this, but it can
 for another reason: a revolve that ends at a plane isn't supported yet.
+`history/profile-position-unusable` (Degraded, subject `components`) names up to three steps, and
+counts the others, that use a sketch of another component for a profile, an axis, or cutting lines,
+when Dutchman couldn't confirm that the sketch is where it was when the step was made. The step
+doesn't stop for this. [Fusion files](fusion.md#planes-and-sketches-of-other-components) lists when.
 `design-history/text-left-out` (Degraded, subject the sketch's name) says a sketch was converted
 without the letters of one of its texts, and names what the source doesn't state. Its other curves
 are kept, and a step that takes those letters is not converted.

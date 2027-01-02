@@ -1499,6 +1499,9 @@ fn decode_native(
     crate::design_history::omitted::record(&mut ir, &decode_report.losses);
     crate::design_history::unread_skips::record(&mut ir, &decode_report.losses);
     crate::design_history::foreign_limits::record(&mut ir, &decode_report.losses);
+    if matches!(format, Format::FusionArchive | Format::FusionMultiDocument) {
+        crate::assembly::standing_pick::record(&mut ir, &decode_report.losses);
+    }
     if let Some(planning) = planning {
         planning.check_features(ir.design.features.len())?;
     }

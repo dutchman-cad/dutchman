@@ -33,6 +33,8 @@ const NO_OWN_PLACE: &str = "the design doesn't state one place for the step's ow
 const NO_PLACE: &str = "the design doesn't state where its component is";
 const UNCONFIRMED: &str =
     "the file doesn't show that the two components were where they are now when it was picked";
+const UNOWNED: &str =
+    "the file doesn't show that the place it states for the pick is one in the step's component";
 const OPEN: &str = "the file doesn't settle which face it is, or which way the step runs to it";
 
 /// A face of another component that a step starts or ends at.
@@ -205,11 +207,13 @@ pub(super) fn place(
             let Some(plane) = plane_of(&limit.surface) else {
                 return Verdict::Stops(NOT_FLAT.to_owned());
             };
-            let (unplaced, unnamed) = if limit.start {
-                (doubts.start_place, doubts.start_face)
+            let (unplaced, unnamed, unowned) = if limit.start {
+                (doubts.start_place, doubts.start_face, doubts.start_owner)
             } else {
-                (doubts.end_place, doubts.end_face)
+                (doubts.end_place, doubts.end_face, doubts.end_owner)
             };
+            // A place the file states settles where the component was, but not in whose
+            // coordinates that is.
             let (by, unplaced) = match at_pick(feature, definition, limits, limit) {
                 Err(why) => return Verdict::Stops(why.to_owned()),
                 Ok(Some(by)) => (by, false),
@@ -218,17 +222,16 @@ pub(super) fn place(
                     Ok(by) => (by, unplaced),
                 },
             };
-            let why = match (unplaced, unnamed) {
-                (false, false) => None,
-                (true, false) => Some(UNCONFIRMED.to_owned()),
-                (false, true) => Some(OPEN.to_owned()),
-                (true, true) => Some(format!("{UNCONFIRMED}, and {OPEN}")),
-            };
-            // A cap the step made there settles both: which plane, and where.
-            let why = why.filter(|_| {
-                !plane.by(&by).zip(faces).is_some_and(|(there, faces)| {
-                    faces.show_limit(limit.on_sketch, &there, drawn.as_ref())
-                })
+            let why: Vec<&str> = [(unplaced, UNCONFIRMED), (unowned, UNOWNED), (unnamed, OPEN)]
+                .into_iter()
+                .filter_map(|(held, why)| held.then_some(why))
+                .collect();
+            // A cap the step made there settles all: which plane, and where.
+            let why = Some(why.join(", and ")).filter(|why| {
+                !why.is_empty()
+                    && !plane.by(&by).zip(faces).is_some_and(|(there, faces)| {
+                        faces.show_limit(limit.on_sketch, &there, drawn.as_ref())
+                    })
             });
             Verdict::Moves(by, why)
         })
@@ -275,7 +278,7 @@ fn at_pick(
 }
 
 /// How the component a pick's `context` names lies in the component of the step now.
-fn now(
+pub(super) fn now(
     context: &Value,
     occurrence: &dyn Fn(&str) -> Option<Value>,
 ) -> Result<Placement3x4, &'static str> {
@@ -627,7 +630,7 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         };
-        for doubts in ["end place", "end face"] {
+        for doubts in ["end place", "end face", "end owner"] {
             // `middle` stands at x = 5, `inner` at x = 2.
             assert_eq!(verdict("middle", doubts, Some(&faces)), None, "{doubts}");
             assert!(verdict("inner", doubts, Some(&faces)).is_some(), "{doubts}");

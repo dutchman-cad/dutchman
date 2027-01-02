@@ -131,7 +131,7 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
     ),
     coded(
         "history/profile-position-unusable",
-        "A feature uses a sketch of another component, and Dutchman couldn't confirm where the file says that sketch was; check that the feature is in the right place.",
+        "A feature uses a sketch of another component, and Dutchman couldn't confirm that the sketch is where it was when the feature was made; check that the feature is in the right place.",
         Shown::Yes,
     ),
     coded(

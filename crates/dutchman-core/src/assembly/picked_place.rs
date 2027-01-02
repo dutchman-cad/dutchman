@@ -3,14 +3,17 @@
 //!
 //! Such a step can take its profile from a sketch of another component, and either component can
 //! have moved since. cadmpeg then states the frame of the sketch's component in the step's
-//! component at the pick. It holds for every pick of the profile and takes the place of the
-//! components' current positions.
+//! component at the pick. Where none has moved it only names the occurrences, and
+//! [`super::standing_pick`] states the same frame from them. The frame holds for every pick of the
+//! profile and takes the place of the components' current positions. The sketch curves that split
+//! a body have one of their own.
 //!
 //! The frame ends in the step's component. It places the sketch in the part only when that is
 //! the part's own component, or when the faces the step made show where it was then
 //! ([`proven`]): the part can have moved since as well. A sketch of the part's own component
-//! that a step of another one takes never moved in the part. In every other case the step counts
-//! as one that states no frame.
+//! that a step of another one takes stays where the part draws it. In every other case the step
+//! counts as one that states no frame. The report names each step whose sketch the part then holds
+//! elsewhere than the frame puts it ([`note`]).
 //!
 //! For a revolve the frame holds for the axis too, a line of a sketch in the same component. The
 //! solved axis is in that component's coordinates, with a frame and without one, and nothing
@@ -25,7 +28,7 @@
 
 use std::collections::BTreeSet;
 
-use cadmpeg_ir::design::feature::{Feature, FeatureOperation};
+use cadmpeg_ir::design::feature::{Feature, FeatureDefinition, FeatureOperation};
 use cadmpeg_ir::design::options::NativeOption;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
@@ -37,6 +40,18 @@ use crate::placement::{compose, rigid, Placement3x4, IDENTITY};
 
 /// The name cadmpeg gives the frame.
 pub(super) const OPTION: &str = "f3d:ProfilePlacement";
+
+/// The name cadmpeg gives the same frame for the sketch curves that split a body.
+pub(super) const TOOL_OPTION: &str = "f3d:ToolPlacement";
+
+/// Where the picks of a split name what cuts.
+pub(super) const TOOLS: &str = "/mode/tools/tools";
+
+/// [`TOOLS`] in the definition of a step.
+pub(super) const TOOLS_OF_STEP: &str = "/operation/value/mode/tools/tools";
+
+/// Where [`doubt`] keeps that the reader couldn't show whose coordinates a stated frame is in.
+const DOUBT: &str = "dutchman:profile_place_doubt";
 
 /// The most steps a note names.
 const NAMED: usize = 3;
@@ -61,20 +76,28 @@ pub(super) fn stated(feature: &Feature) -> Option<Result<Placement3x4, &'static 
         }
         FeatureOperation::Revolve(revolve) => {
             let option = revolve.native_options.get(OPTION)?;
-            sketched(serde_json::to_value(&revolve.profile))?;
+            let profile = serde_json::to_value(&revolve.profile).ok()?;
+            takes_sketches(&profile).then_some(())?;
             let axis = serde_json::to_value(&revolve.axis).unwrap_or(Value::Null);
-            Some(if names_component(&axis) {
+            // In a design inserted from an archive neither names one, and the frame is for both.
+            let named = contexts(&[&profile]).iter().any(Option::is_some);
+            Some(if names_component(&axis, named) {
                 read(option)
             } else {
                 Err("it does not hold for the axis")
             })
+        }
+        FeatureOperation::Split(split) => {
+            let option = split.native_options.get(TOOL_OPTION)?;
+            let tools = serde_json::to_value(split).ok()?;
+            takes_sketches(tools.pointer(TOOLS)?).then(|| read(option))
         }
         _ => None,
     }
 }
 
 /// Whether every pick of `profile` names a sketch or a part of one.
-fn takes_sketches(profile: &Value) -> bool {
+pub(super) fn takes_sketches(profile: &Value) -> bool {
     let picks = profile.pointer("/picks/value").and_then(Value::as_array);
     picks.is_some_and(|picks| {
         !picks.is_empty()
@@ -88,13 +111,86 @@ fn takes_sketches(profile: &Value) -> bool {
                             | "sketch_entity"
                             | "feature_result"
                     )
-                )
+                ) || pick
+                    .pointer("/target/value/within/kind")
+                    .and_then(Value::as_str)
+                    == Some("sketch")
             })
     })
 }
 
-/// Whether every pick that `axis` is made from names the component it lies in.
-fn names_component(axis: &Value) -> bool {
+/// What the profile of a step's `operation` and the axis of a revolve are picked by, or the tools
+/// of a split.
+pub(super) fn selections(operation: &Value) -> Vec<&Value> {
+    let inputs = operation.pointer("/axis/inputs").and_then(Value::as_array);
+    let axis = inputs.into_iter().flatten();
+    operation
+        .get("profile")
+        .or_else(|| operation.pointer(TOOLS))
+        .into_iter()
+        .chain(axis.filter_map(|input| input.pointer("/reference/value")))
+        .collect()
+}
+
+/// The component that each pick of `selections` names.
+pub(super) fn contexts<'a>(selections: &[&'a Value]) -> Vec<Option<&'a Value>> {
+    selections
+        .iter()
+        .filter_map(|selection| selection.pointer("/picks/value")?.as_array())
+        .flatten()
+        .map(|pick| pick.get("context").filter(|context| !context.is_null()))
+        .collect()
+}
+
+/// Whether `feature` takes a sketch for its profile, its axis or the lines that split, and says
+/// neither where that lay nor in which component.
+pub(super) fn says_nothing(feature: &Feature) -> bool {
+    let takes = matches!(
+        feature.definition.operation,
+        FeatureOperation::Extrude(_) | FeatureOperation::Revolve(_) | FeatureOperation::Split(_)
+    );
+    if !takes || stated(feature).is_some() {
+        return false;
+    }
+    let definition = serde_json::to_value(&feature.definition).unwrap_or(Value::Null);
+    let Some(operation) = definition.pointer("/operation/value") else {
+        return false;
+    };
+    let selections = selections(operation);
+    selections.iter().any(|picks| takes_sketches(picks))
+        && contexts(&selections).iter().all(Option::is_none)
+}
+
+/// The definition of `feature` with the doubt that its frame is one in its own component. `None`
+/// where it states no usable frame.
+pub(super) fn doubt(feature: &Feature) -> Option<FeatureDefinition> {
+    stated(feature)?.ok()?;
+    let mut definition = serde_json::to_value(&feature.definition).ok()?;
+    let operation = definition
+        .pointer_mut("/operation/value")?
+        .as_object_mut()?;
+    let settings = operation.entry("source_settings").or_insert(json!({}));
+    settings.as_object_mut()?.insert(
+        DOUBT.to_owned(),
+        json!({"kind": "text", "value": {"kind": "literal", "value": "owner"}}),
+    );
+    serde_json::from_value(definition).ok()
+}
+
+/// Whether [`doubt`] marked the step.
+pub(super) fn doubted(feature: &Feature) -> bool {
+    let settings = match &feature.definition.operation {
+        FeatureOperation::Extrude(extrude) => &extrude.source_settings,
+        FeatureOperation::Revolve(revolve) => &revolve.source_settings,
+        FeatureOperation::Split(split) => &split.source_settings,
+        _ => return false,
+    };
+    settings.get(DOUBT).is_some()
+}
+
+/// Whether every pick that `axis` is made from names the component it lies in, or, unless
+/// `named`, none does.
+fn names_component(axis: &Value, named: bool) -> bool {
     let inputs = axis.get("inputs").and_then(Value::as_array);
     inputs.is_some_and(|inputs| {
         !inputs.is_empty()
@@ -104,9 +200,9 @@ fn names_component(axis: &Value) -> bool {
                     .and_then(Value::as_array)
                     .is_some_and(|picks| {
                         !picks.is_empty()
-                            && picks
-                                .iter()
-                                .all(|pick| pick.get("context").is_some_and(|v| !v.is_null()))
+                            && picks.iter().all(|pick| {
+                                pick.get("context").is_some_and(|v| !v.is_null()) == named
+                            })
                     })
             })
     })
@@ -135,14 +231,18 @@ pub(crate) fn forget(definition: &mut Value) {
     let Some(operation) = definition.pointer_mut("/operation/value") else {
         return;
     };
+    if operation.pointer(TOOLS).is_some_and(takes_sketches) {
+        if take_out(operation, TOOL_OPTION) {
+            if let Some(tools) = operation.pointer_mut(TOOLS) {
+                forget_component(tools);
+            }
+        }
+        return;
+    }
     if !operation.get("profile").is_some_and(takes_sketches) {
         return;
     }
-    let stated = operation
-        .get_mut("native_options")
-        .and_then(Value::as_object_mut)
-        .is_some_and(|options| options.remove(OPTION).is_some());
-    if !stated {
+    if !take_out(operation, OPTION) {
         return;
     }
     if let Some(profile) = operation.get_mut("profile") {
@@ -156,6 +256,19 @@ pub(crate) fn forget(definition: &mut Value) {
             forget_component(selection);
         }
     }
+}
+
+/// Takes the frame `option` out of `operation`, and the doubt about it. Whether it was there.
+fn take_out(operation: &mut Value, option: &str) -> bool {
+    let mut remove = |field: &str, key: &str| {
+        let fields = operation.get_mut(field).and_then(Value::as_object_mut);
+        fields.is_some_and(|fields| fields.remove(key).is_some())
+    };
+    let stated = remove("native_options", option);
+    if stated {
+        remove("source_settings", DOUBT);
+    }
+    stated
 }
 
 fn forget_component(selection: &mut Value) {
@@ -254,8 +367,8 @@ pub(super) fn choose<'a>(
     Some((at, stopped))
 }
 
-/// What the report says of the steps of `ir` that state a frame that can't be used: one that is no
-/// placement, or, for the steps `unproven`, one that no part could be shown to share.
+/// What the report says of the steps of `ir` whose sketch isn't certain to be where it was: those
+/// that state a frame that is no placement, and the steps `unproven`.
 pub(super) fn note(ir: &CadIr, unproven: &BTreeSet<String>) -> Option<String> {
     let steps: Vec<&str> = ir
         .design
@@ -280,7 +393,7 @@ pub(super) fn note(ir: &CadIr, unproven: &BTreeSet<String>) -> Option<String> {
         names.push_str(&format!(" and {more} more"));
     }
     Some(format!(
-        "{names}: the file states where the component of the profile's sketch was when the profile was picked, but that position can't be used for the part, so the sketch is placed as if the file didn't state it"
+        "{names}: uses a sketch of another component for its profile, axis, or cutting lines, and Dutchman couldn't confirm that the sketch is where it was when the step was made; check that the step is in the right place"
     ))
 }
 
@@ -306,6 +419,19 @@ mod tests {
         let xyz = design::xyz;
         json!({"kind": "frame", "value": {"origin": xyz([1.0, 2.0, 3.0]),
             "x_axis": xyz(x), "y_axis": xyz(y), "z_axis": xyz(z)}})
+    }
+
+    #[test]
+    fn a_doubt_about_a_frame_goes_with_it() {
+        let frame = frame([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        let mut step = step(&frame);
+        assert!(!doubted(&step));
+        step.definition = doubt(&step).unwrap();
+        assert!(doubted(&step));
+        settle(&mut step, None).unwrap();
+        assert!(!doubted(&step));
+        // Without a frame there is nothing to doubt.
+        assert!(doubt(&step).is_none());
     }
 
     /// An extrude that states `option`, with a component on its pick.
@@ -488,6 +614,14 @@ mod tests {
             stated(&turn(&frame, false)),
             Some(Err("it does not hold for the axis"))
         );
+        // A design from an archive names no component for either.
+        let mut row = serde_json::to_value(turn(&frame, false)).unwrap();
+        row["definition"]["operation"]["value"]["profile"]["picks"]["value"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("context");
+        let neither: Feature = serde_json::from_value(row).unwrap();
+        assert!(matches!(stated(&neither), Some(Ok(_))));
     }
 
     #[test]
