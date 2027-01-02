@@ -145,6 +145,10 @@ pub(crate) trait Host {
     /// ([`Host::assumes_match`]).
     fn assumed_picks(&mut self, _steps: Vec<String>) {}
 
+    /// The source steps with these ids pick the one copy a mirror made, whose name was taken
+    /// without a replay.
+    fn assumed_copies(&mut self, _steps: Vec<String>) {}
+
     /// The bodies SolidCraft rebuilds right after the feature `after` of `prefix`, with their
     /// edges and faces. The replay counts against `_allowed`. `Err` says why there is none.
     fn rebuilt(

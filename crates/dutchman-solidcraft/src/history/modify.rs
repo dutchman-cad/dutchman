@@ -378,12 +378,27 @@ fn made_bodies(
     Some(found)
 }
 
-/// Which selected body is one of several that an earlier step made at once, for the refusal:
-/// nothing then says which of the step's solids it is.
+/// What is known of the selected body that has no name, for the refusal: that another component
+/// made it, that a replay did not show the one body a step made, or that it is one of several an
+/// earlier step made at once, where nothing says which of the step's solids it is.
 fn made_together(source: &Value, selection: &Value, ctx: &Context) -> Option<String> {
     let selected = selection.pointer("/value/bodies")?.as_array()?;
     selected.iter().take(MAX_HELD).find_map(|body| {
         let body = body.as_str()?;
+        // One that has a name isn't what stops the step.
+        if ctx.generated_bodies.iter().any(|((_, id), _)| id == body) {
+            return None;
+        }
+        // This is proven on the states of the whole design. Those of the part alone can only show
+        // the first of its own steps with a state that holds the body, so it comes first.
+        let elsewhere = ctx.source.and_then(|source| {
+            dutchman_core::design_history::made_elsewhere(&source.ir, body)
+        });
+        if let Some(why) = elsewhere {
+            return Some(format!(
+                "it picks a body that no step of this part makes; {why}"
+            ));
+        }
         let step = maker(source, body, ctx)?;
         let made: std::collections::BTreeSet<&str> = ctx
             .arena("feature_result_topologies")
@@ -400,6 +415,12 @@ fn made_together(source: &Value, selection: &Value, ctx: &Context) -> Option<Str
             .filter_map(|member| member.get("id").and_then(Value::as_str))
             .collect();
         let name = ctx.feature_names.get(step)?;
+        if made.len() == 1 {
+            let why = super::made_together::untold_sole(step, ctx)?;
+            return Some(format!(
+                "it picks the body {name} made, and the source does not say what SolidCraft calls it; {why}"
+            ));
+        }
         (made.len() > 1).then(|| {
             format!(
                 "it picks one of the {} bodies {name} made together, and the source does not say which is which; {}",
@@ -1104,6 +1125,110 @@ pub(super) fn mirror(
         ctx.unnamed_bodies = true;
     }
     Ok(mirror_feature(source, ctx, &bodies, &plane, combine, names))
+}
+
+/// The name of the body that the mirror `source` repeats and the id of its copy, when it repeats
+/// one step that made one body, the stored states show that body as that step left it, and a later
+/// step picks the copy.
+///
+/// A mirror of the body makes the same copy as one of the step, and can name it without a replay.
+/// Where a step since then changed the body, the mirror repeats the step, and a replay has to show
+/// the copy before it gets a name ([`super::made_together::tell_apart`]).
+pub(super) fn mirrors_a_made_body(
+    source: &Value,
+    definition: &Value,
+    ctx: &Context,
+) -> Option<(String, String)> {
+    let kind = |value: &Value| value.get("kind").and_then(Value::as_str).map(str::to_owned);
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0
+        || definition.get("pattern").and_then(kind).as_deref() != Some("mirror")
+    {
+        return None;
+    }
+    let [seed] = definition.get("seeds")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let seed = seed
+        .get("value")
+        .filter(|_| kind(seed).as_deref() == Some("feature"))?
+        .as_str()?;
+    let row = ctx.row("features", seed)?;
+    let makes = matches!(
+        super::operation_kind(row),
+        Some("extrude" | "revolve" | "loft" | "sweep")
+    ) && super::operation(row).get("op").and_then(Value::as_str) == Some("new_body");
+    let own = source.get("id")?.as_str()?;
+    if !makes || repeated_later(own, ctx) {
+        return None;
+    }
+    let states = ctx.states()?;
+    let sole = |step: &str| match states.proven_new_bodies(step)?.as_slice() {
+        [body] => Some(body.clone()),
+        _ => None,
+    };
+    let copy = sole(own)?;
+    // The states are compared last: that reads all of their records.
+    if !super::made_together::picked_later(source, &[copy.as_str()].into(), ctx) {
+        return None;
+    }
+    let body = sole(seed)?;
+    if !states.same_until(seed, own, &body) || !states.unchanged_by(own, &body) {
+        return None;
+    }
+    let mut names = ctx
+        .named_bodies
+        .iter()
+        .map(|(id, name)| (id, name))
+        .chain(
+            ctx.generated_bodies
+                .iter()
+                .map(|((_, id), name)| (id, name)),
+        )
+        .filter(|(id, _)| **id == body)
+        .map(|(_, name)| name);
+    let name = names.next()?;
+    (names.all(|other| other == name) && !ctx.body_name_shared(&body, name))
+        .then(|| (name.clone(), copy))
+}
+
+/// Whether a pattern repeats the step `id`. SolidCraft would repeat the step it was written as.
+fn repeated_later(id: &str, ctx: &Context) -> bool {
+    ctx.arena("features").iter().any(|row| {
+        let seeds = super::operation(row).get("seeds").and_then(Value::as_array);
+        seeds.into_iter().flatten().any(|seed| {
+            seed.get("kind").and_then(Value::as_str) == Some("feature")
+                && seed.get("value").and_then(Value::as_str) == Some(id)
+        })
+    })
+}
+
+/// Maps the mirror `source` as a mirror of the body that [`mirrors_a_made_body`] found, and names
+/// its copy.
+pub(super) fn mirror_made_body(
+    source: &Value,
+    definition: &Value,
+    (body, copy): &(String, String),
+    ctx: &mut Context,
+) -> Result<Value, String> {
+    let pattern = definition
+        .get("pattern")
+        .ok_or("its mirror plane is missing")?;
+    let origin =
+        v3(pattern.get("plane_origin")).ok_or("its mirror plane origin is not resolved")?;
+    let normal =
+        v3(pattern.get("plane_normal")).ok_or("its mirror plane normal is not resolved")?;
+    let plane = plane(origin, normal)?;
+    let unnamed = ctx.unnamed_bodies;
+    let name = super::made_together::name_sole(source, copy, unnamed, ctx)
+        .ok_or("no free name was found for its copy")?;
+    Ok(mirror_feature(
+        source,
+        ctx,
+        std::slice::from_ref(body),
+        &plane,
+        false,
+        Some(vec![name]),
+    ))
 }
 
 /// SolidCraft's mirror of `bodies` about `plane`, its copies named `names`.
@@ -4018,6 +4143,104 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_picked_body_without_a_name_says_why_it_has_none() {
+        use crate::history::made_together::tests::{step, LEFT, RIGHT};
+        let model = json!({"features": [
+                {"id": step(1), "ordinal": 1}, {"id": step(2), "ordinal": 2}],
+            "feature_result_topologies": [{"id": "result", "output_of": step(1),
+                "members": [{"kind": "body", "id": RIGHT}]}]});
+        let mut wire = dutchman_core::ir_wire::to_value(&crate::testing::cube().ir).unwrap();
+        let said = json!({RIGHT: "\"Tool\" of another component makes it"}).to_string();
+        wire["source"] = json!({"identity": {"kind": "unclassified", "format": "f3d"},
+            "attributes": {"dutchman.left-out-references": said}});
+        let mut part = crate::testing::cube();
+        *part.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let why = |untold: Option<&str>, source: Option<&dutchman_core::Model>| {
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+            ctx.source = source;
+            ctx.feature_names.insert(step(1), "Cut1".into());
+            if let Some(untold) = untold {
+                ctx.untold.insert(step(1), untold.to_owned());
+            }
+            let held = [LEFT.to_owned(), RIGHT.to_owned()];
+            names_among(&model["features"][1], &held, &held[1..], &ctx).unwrap_err()
+        };
+        // Nothing is known of it.
+        assert!(why(None, None).ends_with("holds several bodies"));
+        // The one body of a step that a replay was to show.
+        let untold = why(Some("no replay showed it"), None);
+        assert!(untold.contains("it picks the body Cut1 made"), "{untold}");
+        assert!(untold.ends_with("; no replay showed it"), "{untold}");
+        // Another component made it, whatever step of the part seems to have.
+        let elsewhere = why(Some("no replay showed it"), Some(&part));
+        assert!(
+            elsewhere.contains("no step of this part makes"),
+            "{elsewhere}"
+        );
+        assert!(
+            elsewhere.ends_with("\"Tool\" of another component makes it"),
+            "{elsewhere}"
+        );
+    }
+
+    #[test]
+    fn a_mirrored_step_whose_copy_is_picked_later_mirrors_its_body() {
+        use crate::history::made_together::tests::{step, stored, LEFT, RIGHT};
+        // Step 1 makes a body, step 3 mirrors step 1, and step 4 picks what `picked` names.
+        let model = |picked: &str, again: bool| {
+            let row = |n: usize, kind: &str, value: Value| {
+                json!({"id": step(n), "ordinal": n, "name": format!("Step {n}"), "outputs": [],
+                    "definition": {"kind": "operation", "value": {"kind": kind, "value": value}}})
+            };
+            let mirror = |seed: usize| {
+                json!({"seeds": [{"kind": "feature", "value": step(seed)}],
+                    "pattern": {"kind": "mirror", "plane_origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                        "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}})
+            };
+            let last = if again {
+                row(4, "pattern", mirror(3))
+            } else {
+                row(4, "combine", json!({"bodies": [picked]}))
+            };
+            json!({"bodies": [], "features": [row(1, "extrude", json!({"op": "new_body"})),
+                row(2, "sketch", json!({})), row(3, "pattern", mirror(1)), last]})
+        };
+        let run = |model: &Value, before: f64, version: crate::SolidCraftVersion| {
+            let after = [("left", 50.0), ("right", -50.0)];
+            let source = stored(&[(1, &[("left", before)]), (2, &after[..1]), (3, &after)]);
+            let mut ctx = Context::testing(model);
+            ctx.set_source(&source);
+            ctx.target_version = version;
+            ctx.generated_bodies
+                .push(((step(1), LEFT.to_owned()), "Block".to_owned()));
+            let feature = &model["features"][2];
+            let definition = super::super::operation(feature);
+            let found = mirrors_a_made_body(feature, definition, &ctx)?;
+            assert_eq!(found, ("Block".to_owned(), RIGHT.to_owned()));
+            let made = mirror_made_body(feature, definition, &found, &mut ctx).unwrap();
+            assert!(!ctx.unnamed_bodies);
+            let named = &ctx.generated_bodies.last().unwrap();
+            assert_eq!(named.0, (step(3), RIGHT.to_owned()));
+            assert_eq!(made["body_names"], json!([named.1]));
+            Some(made)
+        };
+        let now = crate::SolidCraftVersion::V0_69_0;
+        let made = run(&model(RIGHT, false), 50.0, now).unwrap();
+        assert_eq!(made["type"], "mirror");
+        assert_eq!(made["bodies"], json!(["Block"]));
+        assert_eq!(made["features"], json!([]));
+        assert_eq!(made["combine"], false);
+        // The copy isn't picked, a step moved the body in between, a later pattern repeats the
+        // mirror itself, or the target can't name the copy.
+        assert!(run(&model(LEFT, false), 50.0, now).is_none());
+        assert!(run(&model(RIGHT, false), 40.0, now).is_none());
+        assert!(run(&model(RIGHT, true), 50.0, now).is_none());
+        let old = crate::SolidCraftVersion::V0_45_0;
+        assert!(run(&model(RIGHT, false), 50.0, old).is_none());
     }
 
     #[test]

@@ -7614,7 +7614,11 @@ fn map_feature(
                 "Stored result imported because the pattern repeats a step that SolidCraft can't repeat: a stored result was imported for that step or replaced its bodies; later features continue on the retained bodies");
             Ok(Mapped::Feature(mapped))
         }
-        Some("pattern") => pattern::map(feature, definition, ctx, preceding).map(Mapped::Feature),
+        Some("pattern") => match modify::mirrors_a_made_body(feature, definition, ctx) {
+            Some(found) => modify::mirror_made_body(feature, definition, &found, ctx),
+            None => pattern::map(feature, definition, ctx, preceding),
+        }
+        .map(Mapped::Feature),
         Some("fillet" | "chamfer") => {
             blend::map(feature, definition, ctx, report).map(Mapped::Feature)
         }

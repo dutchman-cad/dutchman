@@ -52,6 +52,9 @@ pub(super) struct Index {
     /// The features with two stored states that only they stand between, beside steps that change
     /// no body, so that the difference shows everything they change.
     pub isolated: BTreeSet<String>,
+    /// The step the stored states prove to have made each body: they hold it right after that step
+    /// and not right before. `None` for a body that two steps made.
+    makers: BTreeMap<String, Option<String>>,
     /// The final bodies, or the unresolved identity, each body followed to.
     descendants: BTreeMap<usize, BTreeSet<String>>,
     /// The bodies whose geometry reaches a record, in any state.
@@ -219,6 +222,7 @@ impl Index {
             patterned: BTreeMap::new(),
             pasted: BTreeMap::new(),
             taken: BTreeMap::new(),
+            makers: BTreeMap::new(),
             descendants: BTreeMap::new(),
             bodies_of: Vec::new(),
             reach: BTreeMap::new(),
@@ -273,6 +277,11 @@ impl Index {
         index.current_extents(ir);
         index.attribute_features(ir, doubts);
         Ok(index)
+    }
+
+    /// The one step that the stored states prove to have made `body`.
+    pub fn maker(&self, body: &str) -> Option<&str> {
+        self.makers.get(body)?.as_deref()
     }
 
     /// A stored difference proves ownership only when exactly one shape step lies between
@@ -473,6 +482,10 @@ impl Index {
             .collect();
         for (feature, bodies) in made {
             for body in bodies {
+                self.makers
+                    .entry(body.id.clone())
+                    .and_modify(|step| *step = None)
+                    .or_insert_with(|| Some(feature.to_owned()));
                 let targets = self.ids.get(&body.id).and_then(|id| descendants.get(id));
                 self.feature_bodies
                     .entry(feature.to_owned())

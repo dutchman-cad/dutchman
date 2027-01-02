@@ -159,8 +159,8 @@ replay showed it. Tools that a Combine of all the bodies keeps get their own nam
 only when a replay shows them; otherwise they are numbered, and the Combine stays editable. This
 needs a SolidCraft CLI and verification left on. Each history gets up to 16 such replays, which
 share 240 SolidCraft calls and two minutes; bodies made by later steps stay as they are. The
-pieces of cuts and splits have an allowance of their own, which they share: 8 replays, 120 calls
-and one minute.
+pieces of cuts and splits have an allowance of their own, which they share: 8 replays, 120 calls,
+and one minute. The copies of mirrored steps have another one: 4 replays, 60 calls, and 30 seconds.
 Both pieces of a body split by a plane can be picked too, also one that a later step removes: the
 shapes stored before and after the split show the side each piece is on. Where a split leaves
 several pieces on one side, the same kind of replay has to show every piece when a later step
@@ -267,6 +267,21 @@ the history, such a state proves no body absent and none the only one. A body or
 face it does hold is still used.
 
 A mirror of one body names its single new output for later combines.
+A mirror of one step that made one new body is written as a mirror of that body when a later step
+picks the copy and the stored states show the body unchanged up to the mirror: SolidCraft (0.69 or
+newer) then names the copy without a replay. Any other mirror of steps repeats the steps. When a
+step since then changed that body, such as a join, the mirror still repeats the first step alone,
+in Fusion and in SolidCraft. Its copy gets a name, on SolidCraft 0.69 and newer, when a later step
+can't be written without it, the stored states prove that the body was changed and that the mirror
+adds that one body and changes no other, and SolidCraft's replay up to the mirror makes the copy
+where the file has it, without what the later steps did to the body. Without that proof the copy has
+no name, and the history stops at a step that needs it. A body that was only moved before the
+mirror has the same faces as its copy, so the replay can't tell which of the two states was copied,
+and the copy stays without a name.
+When the model right before a step holds several bodies and the step picks one without a name, the
+reason says why no replay showed the piece a cut left or the copy of a mirrored step, and names the
+step of another component that made the body when the stored states prove it. Other picks of a body
+without a name keep their shorter reason.
 A generated selection can resolve through its earlier producer when that
 producer has one declared result body and one named output. Ambiguous generated
 results, historical selections, and native body references remain blockers.
