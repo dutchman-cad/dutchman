@@ -10437,6 +10437,14 @@ mod tests {
         let model = at_a_face(start, &[json!(TURNED)], &[]);
         assert_plane(&face_of(&model).unwrap(), [25.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
         assert!(!unsure_of_a_plane(&model));
+        // The reader couldn't show that this place is one in Block.
+        let unowned = [(
+            "feature.design-operand-omitted",
+            "the design operation does not state the stored placement of the component of a target of the extent, the component that holds a target of the extent.",
+        )];
+        let model = at_a_face(step.clone(), &[json!(TURNED)], &unowned);
+        assert_plane(&face_of(&model).unwrap(), [25.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        assert!(unsure_of_a_plane(&model));
         // Two sides with places of their own don't say which end is which.
         step["value"]["native_options"]["f3d:Side2TargetPlacement"] = frame;
         let model = at_a_face(step, &[json!(TURNED)], &moved);
