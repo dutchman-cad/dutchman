@@ -162,9 +162,9 @@ pub(super) fn says_nothing(feature: &Feature) -> bool {
 }
 
 /// The definition of `feature` with the doubt that its frame is one in its own component. `None`
-/// where it states no frame.
+/// where it states no usable frame.
 pub(super) fn doubt(feature: &Feature) -> Option<FeatureDefinition> {
-    stated(feature)?;
+    stated(feature)?.ok()?;
     let mut definition = serde_json::to_value(&feature.definition).ok()?;
     let operation = definition
         .pointer_mut("/operation/value")?
