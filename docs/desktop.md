@@ -78,6 +78,9 @@ shows its own.
 
 ## Paste files and links
 
+On Linux, **Open with** > **Dutchman Convert** in your file manager adds the files you picked, to the
+window that is open if there is one. So does `dutchman-gui part.f3d folder`.
+
 With no text field focused, press ⌘V on macOS or Ctrl+V on Windows/Linux anywhere
 in the main window. The line under the buttons that add designs, **Drop, or paste files or links**,
 is the reminder. Dutchman handles these clipboard contents in order:
@@ -305,7 +308,7 @@ Discord (https://discord.gg/yTcseBEdeu)". Both links open in your browser.
 The header’s SolidCraft status pill opens a small panel with **Target SolidCraft** and a
 notice explaining when the installed SolidCraft is newer than Dutchman knows, too old
 (before minor 0.18), or older and the selected target loses editable history. Only the last case suggests newer SolidCraft for more history;
-0.44 patch 1 through 0.79 currently need no such notice. The notice never blocks conversion.
+0.44 patch 1 through 0.80 currently need no such notice. The notice never blocks conversion.
 The pill shows the detected release, or **SolidCraft not found** with a download link in its
 panel. **Advanced > SolidCraft version…** opens the same panel. Narrow windows show only
 the version or **not found**, shorten **Update**, and put theme choices in a menu.
@@ -329,7 +332,7 @@ tool that is too slow to answer, as SolidCraft's can be the first time it runs, 
 `solidcraft-cli` beside it. Without one, the panel says so: on Windows, the single-file SolidCraft
 download leaves it out, and the portable ZIP and the MSI installer include it.
 
-Choose the target with the **Target SolidCraft** selector: it defaults to the found CLI's version, else the built-in default (currently 0.69), even when history checking is off. **Match installed SolidCraft (0.69 if none is found)** follows the detected installation (capped at the built-in default), or uses the default when none is found. The remaining choices, in order, are **SolidCraft 0.79 (newest)**, **SolidCraft 0.69**, and **Opens in SolidCraft 0.25 and newer**. The last choice targets the older compatible format and keeps supported FreeCAD helices as editable coils.
+Choose the target with the **Target SolidCraft** selector: it defaults to the found CLI's version, else the built-in default (currently 0.69), even when history checking is off. **Match installed SolidCraft (0.69 if none is found)** follows the detected installation (capped at the built-in default), or uses the default when none is found. The remaining choices, in order, are **SolidCraft 0.80 (newest)**, **SolidCraft 0.69**, and **Opens in SolidCraft 0.25 and newer**. The last choice targets the older compatible format and keeps supported FreeCAD helices as editable coils.
 
 History checking stays on by default. Before a SolidCraft rebuild, Dutchman compares the
 memory needed for a second build with free memory, using what the design holds after
@@ -379,7 +382,7 @@ the full panel and its three numbered cards at the end of the page; you can also
 yourself. The route is there before a run, while files convert, and after, whatever the cards
 say: Dutchman never
 decides for you that a result has no problem. **Report a problem**, at the top right beside
-the **System / Day / Night** theme switch, brings the same panel into view.
+the **System / Day / Night** theme switch (the filled one is on), brings the same panel into view.
 For a drawing whose sheets are not read yet, the panel's first line names the app from the file's
 format, for example "Dutchman doesn't read Inventor drawings yet. If you can share the file, these steps send it privately; you don't have to:".
 
@@ -435,7 +438,7 @@ own in Dutchy's DM, after joining the server.
 Where no SolidCraft is found, a result also has a **Download SolidCraft** link beside **Open in
 SolidCraft**.
 
-Each result card shows its run's log path as a small "Run log:" line (hover it for the whole path),
+Each result card shows its run's log path as a small "Run log:" line (a long path loses folders from its front; hover it for the whole path),
 then **Show this run's log** and **Copy log to…**, available when
 the run ends. Show selects that file on Windows and macOS, or opens its folder on Linux.
 Copy lets you save it elsewhere,
@@ -534,9 +537,9 @@ is offered the final `X.Y.Z`; a nightly (`X.Y.Z-nightly.<commit>`) is too. Only 
 are ever offered, to anyone: the app, the Electronics module and CAD Lifeboat have no channel
 for candidates.
 SolidCraft opens its releases page. While Dutchman's default SolidCraft (currently 0.69) is
-older than the newest supported release (0.79), the default is the recommended version: a
+older than the newest supported release (0.80), the default is the recommended version: a
 SolidCraft on it, at any patch, shows **Up to date (0.69 is the recommended version)** in
-Settings and gets no update offer, and an older SolidCraft is offered 0.69, not 0.79. A
+Settings and gets no update offer, and an older SolidCraft is offered 0.69, not 0.80. A
 SolidCraft already on the newest release is supported and shows **Up to date**. When the
 default and the newest release match again, any older SolidCraft is offered the newest. Offers wait until conversions, diagnosis, and Fusion exports
 finish. While installation runs, new conversions and exports wait. **Remind me later** waits three days; **Skip these versions** remembers each item and
@@ -668,7 +671,7 @@ never check; only release-workflow builds enable this feature.
 Settings separates **Updates** from **Header buttons**. Each source has the same row: its
 bold name and installed → available versions on the left, the release summary in the middle,
 and its own **Update** and **Skip** buttons on the right, or its installed version and
-**Up to date**. The update window keeps each checkbox level with the first line of the summary.
+**Up to date**. A program whose version can't be read says so instead. The update window keeps each checkbox level with the first line of the summary.
 A summary is the release notes' first sentence, or their whole first paragraph when that is
 short; it is always shown in full over as many lines as it needs, never cut or ellipsized, and
 the complete notes are on hover. A generic message appears only when notes are absent. Rows
@@ -956,7 +959,7 @@ The GUI screenshot workflow covers the Dutchman Sync first-screen explanation an
 post-conversion offer in English and German at 1280×800, in Day and Night themes.
 Its artifacts include side-by-side language comparisons for checking text fit.
 
-Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. The newest known release is 0.79. Where Dutchman finds an older installation it writes for that release; for a SolidCraft it can't find, select the target, for example with `--solidcraft 0.60`. [What an older SolidCraft gets](guide.md#with-a-solidcraft-older-than-069). In the desktop app, choose **Match installed SolidCraft (0.69 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.
+Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. The newest known release is 0.80. Where Dutchman finds an older installation it writes for that release; for a SolidCraft it can't find, select the target, for example with `--solidcraft 0.60`. [What an older SolidCraft gets](guide.md#with-a-solidcraft-older-than-069). In the desktop app, choose **Match installed SolidCraft (0.69 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.
 
 Memory ranges whose lower end rounds to zero say **up to 1.8 GB**
 (**bis zu 1,8 GB** in German), rather than starting at 0.0 GB.

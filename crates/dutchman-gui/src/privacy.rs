@@ -55,7 +55,7 @@ impl Privacy {
     ) -> Self {
         let mut privacy = Self {
             env,
-            locale: Locale::default(),
+            locale: i18n::current_locale(),
             view: View::default(),
             loaded: None,
             notice_hidden: false,
@@ -114,6 +114,11 @@ impl Privacy {
     /// Sharing is on and nothing overrides it.
     pub(crate) fn sharing(&self) -> bool {
         self.view.consent == Some(Consent::Accepted) && self.view.reason.is_none()
+    }
+    /// [`Self::sharing`] as the shared file says now, for a window outside Settings > Privacy.
+    pub(crate) fn sharing_now(&mut self) -> bool {
+        self.refresh();
+        self.sharing()
     }
     fn set(&mut self, consent: Consent) {
         if let Some(env) = (self.env)() {

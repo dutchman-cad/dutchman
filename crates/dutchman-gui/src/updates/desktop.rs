@@ -49,6 +49,19 @@ impl Source for InstalledLifeboat {
     }
 }
 
+/// Reads the installed module's version off the window's thread, since it runs the module.
+fn read_module(
+    current: fn() -> Result<crate::module_update::Installed, String>,
+) -> mpsc::Receiver<crate::module_update::Installed> {
+    let (sent, found) = mpsc::channel();
+    std::thread::spawn(move || {
+        if let Ok(installed) = current() {
+            let _ = sent.send(installed);
+        }
+    });
+    found
+}
+
 pub(crate) struct Desktop {
     pub locale: crate::i18n::Locale,
     pub scheduler: Scheduler,
@@ -58,6 +71,8 @@ pub(crate) struct Desktop {
     worker: Option<(Offer, mpsc::Receiver<Result<(), String>>)>,
     generation: u64,
     directory: Option<std::path::PathBuf>,
+    module: Option<mpsc::Receiver<crate::module_update::Installed>>,
+    found_module: Option<crate::module_update::Installed>,
 }
 impl Desktop {
     pub fn new(legacy: Option<&serde_json::Value>, policy: Option<&serde_json::Value>) -> Self {
@@ -91,7 +106,7 @@ impl Desktop {
             Arc::new(solidcraft::SolidCraft { installed: None }),
         ];
         Self {
-            locale: crate::i18n::Locale::default(),
+            locale: crate::i18n::current_locale(),
             scheduler: Scheduler::new(
                 Context {
                     clock: Arc::new(SystemClock),
@@ -109,6 +124,22 @@ impl Desktop {
             worker: None,
             generation: 0,
             directory,
+            module: crate::update::release_build()
+                .then(|| read_module(crate::module_update::current)),
+            found_module: None,
+        }
+    }
+    /// Shows the module's version as soon as it is read. A check online comes at most once an
+    /// hour, so after a restart it can be a long time before one says which version is here.
+    fn show_module(&mut self) {
+        if let Some(found) = self.module.as_ref().and_then(|found| found.try_recv().ok()) {
+            self.found_module = Some(found);
+            self.module = None;
+        }
+        // A check or an update that ran in this session knows better.
+        let snapshot = &mut self.scheduler.snapshot;
+        if snapshot.electronics.is_none() {
+            snapshot.electronics.clone_from(&self.found_module);
         }
     }
     #[cfg(all(test, feature = "test-support"))]
@@ -187,6 +218,7 @@ impl Desktop {
     }
     pub fn poll(&mut self, ctx: &egui::Context, busy: bool) {
         self.scheduler.poll(false);
+        self.show_module();
         if let Some(offer) = self.scheduler.snapshot.offers.get("app") {
             self.scheduler
                 .preferences
@@ -358,6 +390,8 @@ mod tests {
             worker: None,
             generation: 0,
             directory: None,
+            module: None,
+            found_module: None,
         }
     }
     fn app_offer() -> Offer {
@@ -403,6 +437,32 @@ mod tests {
         assert!(desktop.app.is_none());
         assert!(!desktop.installing());
         assert!(desktop.scheduler.snapshot.errors.contains_key("install"));
+    }
+    #[test]
+    fn the_module_version_shows_without_a_check_online() {
+        use crate::module_update::Installed;
+        let wait = |desktop: &mut Desktop| {
+            for _ in 0..500 {
+                desktop.poll(&egui::Context::default(), false);
+                if desktop.found_module.is_some() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let mut restarted = desktop();
+        assert_eq!(restarted.scheduler.snapshot.installed("electronics"), "—");
+        restarted.module = Some(read_module(|| Ok(Installed::ModulesFolder("0.6.1".into()))));
+        wait(&mut restarted);
+        let shown = &restarted.scheduler.snapshot;
+        assert_eq!(shown.installed("electronics"), "0.6.1");
+        // What a check or an update found in this session stays.
+        let mut updated = desktop();
+        updated.scheduler.snapshot.electronics = Some(Installed::ModulesFolder("0.7.0".into()));
+        updated.module = Some(read_module(|| Ok(Installed::Included("0.6.1".into()))));
+        wait(&mut updated);
+        let shown = &updated.scheduler.snapshot;
+        assert_eq!(shown.installed("electronics"), "0.7.0");
     }
     #[test]
     fn activity_recheck_retains_plan_until_idle() {

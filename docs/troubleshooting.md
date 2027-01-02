@@ -29,6 +29,9 @@ reporting startup trouble. A graphics startup error prints that advice and exits
 status 1, as does a start that stalls for 30 seconds. The command-line `dutchman convert` works without
 a desktop session.
 
+Started from a menu or a shortcut, the app shows a message box with the reason when its window
+can't open. Update the graphics driver first. Over a remote desktop, try it on the computer itself.
+
 Every error is one line on stderr, and the exit code is 1 (2 for a mistake on the command
 line). A failed file creates no design; a batch can still write successful designs, logs,
 and requested reports.

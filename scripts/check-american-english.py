@@ -27,8 +27,21 @@ WORDS = ("grey", "cancelled", "cancelling", "metre", "metres", "programme", "jud
 PATTERN = re.compile(
     r"(?:" + "|".join(STEMS) + r")|\b(?:" + "|".join(WORDS) + r")\b", re.IGNORECASE
 )
+PARTS = tuple(word.partition("(")[0] for word in STEMS + WORDS)
 TEXT_DIRS = ("docs", "release-notes", "changelog.d", "skills")
 TEXT_SUFFIXES = {".md", ".txt", ".toml", ".json", ".yml", ".yaml", ".html", ".sh", ".py", ".rs"}
+
+
+# The start of a raw string, and the characters at which a token or a line can start.
+RAW_STRING = re.compile(r'r(#*)"')
+TOKEN_START = re.compile(r"""["'/r\n]""")
+
+
+def may_have_hits(text: str) -> bool:
+    """False only when neither `text` nor any piece cut out of it has a British spelling. Plain searches
+    for the words, without their borders, are far quicker than splitting a file into its tokens."""
+    text = text.lower()
+    return any(part in text for part in PARTS)
 
 
 def rust_tokens(source: str):
@@ -60,8 +73,8 @@ def rust_tokens(source: str):
                     line += source[i] == "\n"
                     i += 1
             yield "comment", number, start, i
-        elif c == "r" and re.match(r'r#*"', source[i:]) and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] == "_")):
-            hashes = len(re.match(r"r(#*)", source[i:]).group(1))
+        elif c == "r" and RAW_STRING.match(source, i) and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] == "_")):
+            hashes = len(RAW_STRING.match(source, i).group(1))
             start = i + 2 + hashes
             end = source.find('"' + "#" * hashes, start)
             end = n if end < 0 else end
@@ -82,7 +95,9 @@ def rust_tokens(source: str):
                 yield "char", line, i, i + len(m.group(0))
             i += len(m.group(0)) if m else 1
         else:
-            i += 1
+            # Nothing starts before the next of these characters.
+            following = TOKEN_START.search(source, i + 1)
+            i = following.start() if following else n
 
 
 def string_literals(source: str):
@@ -151,10 +166,10 @@ def rust_literals(source: str):
     tests = []
     for match in re.finditer(r"#\s*\[\s*(?:cfg\s*\(\s*test\s*\)|test)\s*\]", code):
         # Attributes belong to the following item (module, function, or import).
-        opening = re.search(r"[;{]", code[match.end():])
+        opening = re.compile(r"[;{]").search(code, match.end())
         if opening is None:
             continue
-        end = match.end() + opening.end()
+        end = opening.end()
         if opening.group() == "{":
             balance = 1
             while end < len(code) and balance:
@@ -213,6 +228,8 @@ def hits():
     for path in sorted((ROOT / "crates").glob("*/**/*.rs")):
         rel = path.relative_to(ROOT).as_posix()
         source = path.read_text(encoding="utf-8")
+        if not may_have_hits(source):
+            continue
         found_here = []
         # Comments and test function names are checked in every Rust file.
         for number, a, b, identifier in rust_text(source):
@@ -221,7 +238,7 @@ def hits():
         # Production string literals follow the message rules; test items are skipped.
         if "src" in path.relative_to(ROOT).parts and not (
             path.stem in {"test", "tests"} or "tests" in path.parts
-        ):
+        ) and any(may_have_hits(source[a:b]) for _, a, b in string_literals(source)):
             found_here += [(n, a, b, False) for n, a, b in rust_literals(source)]
         for number, a, b, identifier in found_here:
             text = source[a:b]

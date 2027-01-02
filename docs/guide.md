@@ -831,6 +831,9 @@ off unless you say yes when the app first asks. Turning it off stops sending at 
 the counts not sent yet; **Show the pending report** shows exactly what would be sent. See
 [Privacy and network traffic](privacy.md).
 
+**About Dutchman**, at the end of Settings, shows the version, the license, the credits, and what
+leaves your computer.
+
 ## Supported formats
 
 Run `dutchman formats --json` for the formats this build knows. **Reads** describes
@@ -2125,7 +2128,7 @@ The report also counts multi-coedge bounds with unstated edge endpoints. Their d
 order is retained: endpoints are not evaluated from the edge curve. These diagnostics
 do not change the STEP geometry or repair the source topology.
 
-Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. When no SolidCraft is found and you picked no version, the report and the end screen say "This file needs SolidCraft 0.69 or newer" and how to pick an older one. The desktop app says it above the results. For a target older than 0.69 they name the first step 0.69 or newer would keep editable, when that is known. The newest known release is 0.79. Where Dutchman finds an older installation it writes for that release; for a SolidCraft it can't find, select the target, for example with `--solidcraft 0.60`. [What an older SolidCraft gets](#with-a-solidcraft-older-than-069). In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.69 if none is found)**, **SolidCraft 0.79 (newest)**, **SolidCraft 0.69**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
+Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. When no SolidCraft is found and you picked no version, the report and the end screen say "This file needs SolidCraft 0.69 or newer" and how to pick an older one. The desktop app says it above the results. For a target older than 0.69 they name the first step 0.69 or newer would keep editable, when that is known. The newest known release is 0.80. Where Dutchman finds an older installation it writes for that release; for a SolidCraft it can't find, select the target, for example with `--solidcraft 0.60`. [What an older SolidCraft gets](#with-a-solidcraft-older-than-069). In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.69 if none is found)**, **SolidCraft 0.80 (newest)**, **SolidCraft 0.69**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
 ### Reading body conversion notes
 
 In the desktop report, browser HTML report, saved text report, and command-line summary,

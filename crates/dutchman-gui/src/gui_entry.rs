@@ -22,7 +22,7 @@ fn graphics_help() -> &'static str {
 
 const HELP: &str = "Convert native CAD designs into SolidCraft designs in a desktop window.
 
-Usage: dutchman-gui [OPTIONS]
+Usage: dutchman-gui [OPTIONS] [FILES OR FOLDERS]...
        dutchman-gui from-solidcraft <file.sc>
 
 Options:
@@ -30,13 +30,16 @@ Options:
   -V, --version  Print version and exit
   --fetch-again <record>  Refresh an Onshape source through the fetch approval flow
 
-Run without options to open the window, then add designs or folders to convert.
+Run without options to open the window, then add designs or folders to convert. Files and folders
+named here are added for you, in the window that is open if there is one.
 Use from-solidcraft to open the source actions for a design sent by SolidCraft.";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Startup {
     Window,
     Design(std::path::PathBuf),
+    /// Designs and folders to add, as "Open with" in a file manager passes them.
+    Add(Vec<std::path::PathBuf>),
     FetchAgain(std::path::PathBuf),
     Help,
     Version,
@@ -70,6 +73,15 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Startup, Strin
             Some("--help" | "-h") => startup = Startup::Help,
             Some("--version" | "-V") if startup != Startup::Help => startup = Startup::Version,
             Some("--version" | "-V") => {}
+            // A file whose name starts with a hyphen comes with its folder from a file manager.
+            _ if !arg.to_string_lossy().starts_with('-') => {
+                let path = std::path::PathBuf::from(&arg);
+                if let Startup::Add(paths) = &mut startup {
+                    paths.push(path);
+                } else if startup == Startup::Window {
+                    startup = Startup::Add(vec![path]);
+                }
+            }
             _ => {
                 return Err(say(
                     Text::StartupUnknownArgument,
@@ -93,6 +105,7 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
     }
     let mut design = None;
     let mut fetch_again = None;
+    let mut added = Vec::new();
     match parse_args(args.into_iter().skip(1)) {
         Ok(Startup::Help) => {
             println!("{HELP}");
@@ -107,6 +120,18 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
             return ExitCode::from(2);
         }
         Ok(Startup::Window) => {}
+        Ok(Startup::Add(paths)) => {
+            for path in paths {
+                match std::path::absolute(path) {
+                    Ok(path) => added.push(path),
+                    Err(why) => {
+                        let why = why.to_string();
+                        eprintln!("{}", say(Text::StartupLocateDesign, &[("reason", &why)]));
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+        }
         Ok(Startup::Design(path)) => match std::path::absolute(path) {
             Ok(path) => design = Some(path),
             Err(why) => {
@@ -134,9 +159,20 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
             design
                 .as_deref()
                 .or(fetch_again.as_deref())
+                .or(added.first().map(std::path::PathBuf::as_path))
                 .unwrap_or(std::path::Path::new("")),
         ) {
-            Ok(dutchman_gui::desktop_instance::Launch::Running) => return ExitCode::SUCCESS,
+            Ok(dutchman_gui::desktop_instance::Launch::Running) => {
+                // The open window took the first path; it takes one for each greeting.
+                for path in added.iter().skip(1) {
+                    if let Err(why) = dutchman_gui::desktop_instance::launch(&dir, path) {
+                        let why = why.to_string();
+                        eprintln!("{}", say(Text::StartupCannotOpen, &[("reason", &why)]));
+                        return ExitCode::FAILURE;
+                    }
+                }
+                return ExitCode::SUCCESS;
+            }
             Ok(dutchman_gui::desktop_instance::Launch::First(guard)) => {
                 if let Err(why) = guard.serve(sent) {
                     let why = why.to_string();
@@ -191,6 +227,9 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
             if let Some(record) = &fetch_again {
                 app.fetch_again(record, &cc.egui_ctx);
             }
+            for path in added {
+                app.open_path(path, &cc.egui_ctx);
+            }
             Ok(Box::new(app))
         }),
     );
@@ -208,11 +247,26 @@ fn window_failed(reason: &str) -> String {
     )
 }
 
+/// Says in a message box why no window came. Started from a menu or a shortcut, nobody sees
+/// what the app prints. In a terminal the printed message is enough.
+fn tell(reason: &str) {
+    if cfg!(test) || std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        return;
+    }
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title(say(Text::StartupWindowFailedTitle, &[]))
+        .set_description(say(Text::StartupWindowFailedBox, &[("reason", reason)]))
+        .show();
+}
+
 fn finish(result: eframe::Result) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("dutchman-gui: {}", window_failed(&err.to_string()));
+            let reason = err.to_string();
+            eprintln!("dutchman-gui: {}", window_failed(&reason));
+            tell(&reason);
             ExitCode::FAILURE
         }
     }
@@ -241,11 +295,14 @@ mod tests {
         for arg in ["--help", "-h"] {
             assert_eq!(parse_args([OsString::from(arg)]), Ok(Startup::Help));
         }
-        for arg in ["--unknown", "part.f3d"] {
-            let message = parse_args([OsString::from(arg)]).unwrap_err();
-            assert!(message.contains(arg));
-            assert!(message.contains("--help"));
-        }
+        let message = parse_args([OsString::from("--unknown")]).unwrap_err();
+        assert!(message.contains("--unknown"));
+        assert!(message.contains("--help"));
+        assert_eq!(
+            parse_args(["part.f3d", "a folder"].map(OsString::from)),
+            Ok(Startup::Add(vec!["part.f3d".into(), "a folder".into()]))
+        );
+        assert!(parse_args(["part.f3d", "--unknown"].map(OsString::from)).is_err());
         assert_eq!(
             parse_args(["--version", "--help"].map(OsString::from)),
             Ok(Startup::Help)

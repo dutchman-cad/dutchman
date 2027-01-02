@@ -81,7 +81,7 @@ them the newest or the default. Published changelog entries are not checked.
 1. Refresh the SolidCraft window alongside the cadmpeg pin. `WINDOW_OLDEST` records the
    exact oldest release from the rolling 14-day window, never below the internal
    `OLDEST_SOLIDCRAFT` floor (0.18.2). `NEWEST_SOLIDCRAFT` names only the newest known
-   minor, currently `[0, 79]`; a patch release requires no Dutchman constant or docs update.
+   minor, currently `[0, 80]`; a patch release requires no Dutchman constant or docs update.
    Choose the oldest release and newest minor from SolidCraft's release dates, then run
    `GITHUB_TOKEN=... scripts/solidcraft-window.sh 0.40.0 0.50` with a read-only GitHub token.
    The script reads the authenticated GitHub releases list, selects the highest published
@@ -308,11 +308,16 @@ tests. The MSI build pins WiX and `WixToolset.UI.wixext` to 4.0.6 together in
 `LICENSE` during packaging. Keep the per-user destination and existing component Guids
 stable when changing the wizard. The desktop shortcut has its own component and HKCU key path.
 
+The macOS job opens the finished disk image in Finder and keeps a picture in light and in dark mode
+as the `macos-installer-pages` artifact. Look at both before a release. A missing picture doesn't
+fail the build.
+
 The Windows installer checks cover quiet installs, saved desktop shortcut choices through
 upgrades, repair, and shortcut removal on uninstall. The interactive check walks Welcome,
 License, options, progress, and finish with UI Automation, including Back and Next. It opens
 the app once from Finish and clears that checkbox once. It needs an interactive Windows
-desktop; every page wait has a deadline. Review the `windows-installer-pages` artifact for
+desktop; every page wait has a deadline. The app opened from Finish has to keep a window, or a
+message that says why it has none, on the screen. Review the `windows-installer-pages` artifact for
 layout and text, alongside `windows-installer-logs`; both are kept even when a check fails.
 Screenshots are under `dist/installer-pages/` before upload. To exercise the installer on
 Windows after building the programs, run:

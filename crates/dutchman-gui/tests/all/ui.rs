@@ -5512,9 +5512,9 @@ fn solidcraft_target_default_screenshots() {
         "Match installed SolidCraft (0.69 if none is found)"
     };
     let newest = if de {
-        "SolidCraft 0.79 (neueste)"
+        "SolidCraft 0.80 (neueste)"
     } else {
-        "SolidCraft 0.79 (newest)"
+        "SolidCraft 0.80 (newest)"
     };
     let default = "SolidCraft 0.69";
     let legacy = if de {
@@ -9858,6 +9858,32 @@ fn settings_panel_height_is_the_same_before_and_after_a_module_check() {
     }
 }
 
+/// "Open with" in a file manager starts the app with the files, or sends them to its window.
+#[test]
+fn files_given_at_the_start_are_added_once() {
+    let work = tempfile::tempdir().unwrap();
+    let design = work.path().join("cube.f3d");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &design).unwrap();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 800.0))
+        .build_eframe(|cc| {
+            let mut app = test_app(cc);
+            app.open_path(design.clone(), &cc.egui_ctx);
+            app
+        });
+    h.run_steps(8);
+    assert_eq!(h.state().inputs_for_test(), std::slice::from_ref(&design));
+    let (sent, inbox) = std::sync::mpsc::channel();
+    h.state_mut().set_design_inbox(inbox);
+    let second = work.path().join("second.f3d");
+    std::fs::copy(&design, &second).unwrap();
+    for path in [&design, &second] {
+        sent.send(path.clone()).unwrap();
+    }
+    h.run_steps(8);
+    assert_eq!(h.state().inputs_for_test(), [design, second]);
+}
+
 #[cfg(feature = "test-support")]
 #[test]
 #[ignore = "renders settings update screenshots"]
@@ -9870,6 +9896,7 @@ fn settings_updates_screenshots() {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--ignored", "--exact", "ui::settings_updates_screenshots"])
                 .env("DUTCHMAN_SETTINGS_SHOTS_CHILD", locale)
+                .env("DUTCHMAN_LANGUAGE", locale)
                 .env("LANG", format!("{locale}.UTF-8"))
                 .env("LC_ALL", format!("{locale}.UTF-8"))
                 .envs(screenshot_state.env())
@@ -9927,7 +9954,11 @@ fn settings_updates_screenshots() {
             h.run_steps(2);
             h.drop_at(egui::pos2(870.0, 118.0));
             h.run_steps(4);
-            h.get_by_label("Electronics module");
+            h.get_by_label(if locale == "de-DE" {
+                "Elektronikmodul"
+            } else {
+                "Electronics module"
+            });
             h.get_by_label(text);
             shot(
                 &mut h,
@@ -11266,4 +11297,168 @@ fn fusion_exporter_screenshots() {
         }
     }
     std::fs::write(dir.join("fusion-exporter-index.md"), index).unwrap();
+}
+
+#[test]
+fn about_window_opens_from_settings_and_closes() {
+    // The smallest window the app allows.
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(520.0, 420.0))
+        .build_eframe(|cc| test_app(cc));
+    h.run_steps(8);
+    h.get_by_label("Settings").click_accesskit();
+    h.run_steps(8);
+    h.get_by_label("About Dutchman").click_accesskit();
+    h.run_steps(8);
+    h.get_by_label(&format!("Version {}", dutchman::BUILD_VERSION));
+    h.get_by_label("Apache License 2.0");
+    h.get_by_label("Read the license");
+    h.get_by_label("Dutchman contributors");
+    h.get_by_label("cadmpeg, which reads the files");
+    h.get_by_label_contains("Copyright 2026 Dutchman contributors");
+    h.get_by_label_contains("Daily conversion counts are");
+    let close = h.get_by_label("Close").rect();
+    assert!(
+        h.ctx.content_rect().contains_rect(close),
+        "Close {close:?} is outside the window"
+    );
+    h.get_by_label("Close").click_accesskit();
+    h.run_steps(8);
+    assert!(h.query_by_label("Apache License 2.0").is_none());
+    // Escape closes it too.
+    h.get_by_label("About Dutchman").click_accesskit();
+    h.run_steps(8);
+    h.get_by_label("Apache License 2.0");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(8);
+    assert!(h.query_by_label("Apache License 2.0").is_none());
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn about_screenshots() {
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::fs::canonicalize(dir).unwrap();
+    let Some(language) = std::env::var_os("DUTCHMAN_ABOUT_SHOT_LANGUAGE") else {
+        for language in ["en", "de"] {
+            let screenshot_state = screenshot_state::State::new();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "ui::about_screenshots"])
+                .env("DUTCHMAN_ABOUT_SHOT_LANGUAGE", language)
+                .env("DUTCHMAN_LANGUAGE", language)
+                .env("DUTCHMAN_GUI_SCREENSHOTS", &dir)
+                .envs(screenshot_state.env())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        return;
+    };
+    let language = language.to_string_lossy().into_owned();
+    let (settings, about) = match language.as_str() {
+        "de" => ("Einstellungen", "Über Dutchman"),
+        _ => ("Settings", "About Dutchman"),
+    };
+    let mut index = String::new();
+    for (theme, preference) in [
+        ("day", ThemePreference::Light),
+        ("night", ThemePreference::Dark),
+    ] {
+        for (state, size) in [
+            ("about", egui::vec2(1280.0, 800.0)),
+            ("about-smallest", egui::vec2(520.0, 420.0)),
+        ] {
+            let mut harness = Harness::builder()
+                .with_size(size)
+                .build_eframe(|cc| test_app(cc));
+            harness.ctx.set_theme(preference);
+            harness.state_mut().preview_solidcraft(Some("0.66.0"));
+            harness.run_steps(8);
+            harness.get_by_label(settings).click_accesskit();
+            harness.run_steps(8);
+            harness.get_by_label(about).click_accesskit();
+            harness.run_steps(8);
+            harness.get_by_label("Apache License 2.0");
+            shot(
+                &mut harness,
+                &dir,
+                &mut index,
+                &format!("{state}-{language}"),
+                theme,
+                "The About Dutchman window.",
+            );
+        }
+    }
+    std::fs::write(dir.join(format!("about-{language}.md")), index).unwrap();
+}
+
+/// The main screen in German, with nothing added and with one design. It runs itself again with
+/// the app's language set, as the other German pictures do.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn german_main_screen_screenshots() {
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::fs::canonicalize(dir).unwrap();
+    if std::env::var_os("DUTCHMAN_MAIN_SHOT_CHILD").is_none() {
+        let screenshot_state = screenshot_state::State::new();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "ui::german_main_screen_screenshots"])
+            .env("DUTCHMAN_MAIN_SHOT_CHILD", "1")
+            .env("DUTCHMAN_LANGUAGE", "de")
+            .env("DUTCHMAN_GUI_SCREENSHOTS", &dir)
+            .envs(screenshot_state.env())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let demo = screenshot_state::demo();
+    let design = demo.join("cube.f3d");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &design).unwrap();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_eframe(|cc| test_app(cc));
+    harness.ctx.set_theme(ThemePreference::Light);
+    harness.state_mut().preview_solidcraft(Some("0.66.0"));
+    harness.run_steps(8);
+    let mut index = String::new();
+    for label in [
+        "Dateien hinzufügen…",
+        "Link hinzufügen",
+        "Konvertieren",
+        "Einstellungen",
+    ] {
+        assert!(
+            harness.query_all_by_label(label).next().is_some(),
+            "{label} is not on the main screen"
+        );
+    }
+    shot(
+        &mut harness,
+        &dir,
+        &mut index,
+        "main-empty-de",
+        "day",
+        "The main screen in German with nothing added.",
+    );
+    harness.state_mut().add_inputs([design]);
+    harness.run_steps(8);
+    assert_eq!(harness.state().inputs_for_test().len(), 1);
+    assert!(harness
+        .query_all_by_label_contains("cube.f3d")
+        .next()
+        .is_some());
+    shot(
+        &mut harness,
+        &dir,
+        &mut index,
+        "main-one-design-de",
+        "day",
+        "The main screen in German with one design added.",
+    );
+    std::fs::write(dir.join("main-de.md"), index).unwrap();
 }

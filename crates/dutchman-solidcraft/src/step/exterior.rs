@@ -30,6 +30,9 @@ use sides::{sides, Side};
 /// How much farther, in millimeters, another shell must reach before a shell is a cavity.
 const FARTHER_MM: f64 = 1e-3;
 
+/// A shell that is thinner than this, in millimeters, along some axis encloses next to nothing.
+const THIN_MM: f64 = 1e-3;
+
 /// A box, by its lowest and highest coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Span {
@@ -104,6 +107,16 @@ impl Extent {
         widen(&mut self.within, span);
     }
 
+    /// Whether all of the shell lies in a box thinner than [`THIN_MM`] along some axis.
+    fn is_thin(&self) -> bool {
+        self.whole().is_some_and(|span| {
+            span.low
+                .iter()
+                .zip(span.high)
+                .any(|(low, high)| high - low < THIN_MM)
+        })
+    }
+
     /// The box that holds all of the shell, when there is one.
     fn whole(&self) -> Option<Span> {
         self.within.filter(|_| !self.unbounded)
@@ -122,7 +135,14 @@ pub(super) fn first(ir: &CadIr) -> Option<CadIr> {
         .flat_map(|(_, shells)| shells)
         .cloned()
         .collect();
-    let sides = sides(ir, &shells);
+    let mut sides = sides(ir, &shells);
+    // Two parts joined with a gap far below a micrometer leave a shell whose edges can miss its
+    // own faces by more than it is thick, so that its volume can't be measured.
+    for (shell, extent) in extents(&ir.geometry, shells.iter()) {
+        if extent.is_thin() {
+            sides.entry(shell.clone()).or_insert(Side::Speck);
+        }
+    }
     moved.retain(|(_, shells)| {
         shells.split_first().is_some_and(|(exterior, cavities)| {
             sides.get(exterior) != Some(&Side::Cavity)
@@ -224,9 +244,15 @@ fn contained(
         {
             return Inside::No;
         }
+        // A thin shell that can't be measured can still be large in two directions, so it has to
+        // pass the same test as a cavity.
+        let hollow = match sides.get(*shell) {
+            Some(side) => *side == Side::Cavity,
+            None => inner.is_thin(),
+        };
         // A face's upper bound alone cannot prove it sticks out. Conversely, containment
         // needs a bound on every part of the cavity, including curved faces and spline poles.
-        if sides.get(*shell) != Some(&Side::Cavity)
+        if !hollow
             || !outer
                 .reached
                 .zip(inner.whole())
@@ -281,7 +307,8 @@ fn misplaced(geometry: &Topology) -> Vec<(usize, Vec<ShellId>)> {
 }
 
 /// The one shell that no other is known to pass. When its own size isn't known in full, the
-/// points it is known to have must reach around all the others.
+/// points it is known to have must reach around all the others. A thin one holds no other shell,
+/// so it is never the exterior, even when its box sticks out.
 fn exterior(shells: &[Extent]) -> Option<usize> {
     let mut all: Option<Span> = None;
     for shell in shells {
@@ -306,7 +333,7 @@ fn exterior(shells: &[Extent]) -> Option<usize> {
         let around = shells
             .iter()
             .enumerate()
-            .filter(|(at, _)| *at != left)
+            .filter(|(at, shell)| *at != left && !shell.is_thin())
             .all(|(_, shell)| shell.whole().is_some_and(|within| !within.passes(&reached)));
         if !around {
             return None;
