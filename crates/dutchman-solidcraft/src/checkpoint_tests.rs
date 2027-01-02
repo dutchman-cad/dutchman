@@ -716,6 +716,153 @@ fn checkpoint_and_prefix_work_stops_do_not_depend_on_host_speed() {
     }
 }
 
+/// Answers for a blend whose tangent chain is on or off: whether each way gives the stored
+/// volume, and how SolidCraft refuses the first.
+#[derive(Debug)]
+struct BlendHost {
+    on: Answer,
+    off: Answer,
+    calls: Mutex<Vec<bool>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Answer {
+    Matches,
+    Differs,
+    /// The whole design does not evaluate.
+    Refused,
+    /// The blend is one failed feature.
+    FailedFeature,
+    NoBox,
+    Stopped,
+}
+
+impl SolidCraftEvaluator for BlendHost {
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(design)).unwrap();
+        let doc: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let off = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["type"] == "fillet" && row["tangent_chain"] == false);
+        self.calls.lock().unwrap().push(off);
+        let body = |volume: f64| {
+            json!({"bodies":[{"volume_mm3":volume,"faces":8,
+                "bbox":{"min":[0,-6,0],"max":[20,12,20]}}],"timeline":[]})
+        };
+        match if off { self.off } else { self.on } {
+            Answer::Matches => Ok(body(1000.0)),
+            Answer::Differs => Ok(body(1100.0)),
+            Answer::Refused => Ok(json!({"evaluation_failed":"synthetic refusal"})),
+            Answer::FailedFeature => {
+                Ok(json!({"bodies":[],"timeline":[{"name":"Round","error":"synthetic refusal"}]}))
+            }
+            Answer::NoBox => Ok(json!({"bodies":[{"volume_mm3":1000.0}],"timeline":[]})),
+            Answer::Stopped => Err("synthetic evaluator stopped".into()),
+        }
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no edge replay is needed here".into())
+    }
+}
+
+/// Settles one open fillet against a stored body, if there is one: what is found, the fillet
+/// afterwards, and whether each evaluated design had its chain off.
+fn settle_chain(
+    on: Answer,
+    off: Answer,
+    stored: Option<Option<u64>>,
+    target: SolidCraftVersion,
+    allowance: usize,
+) -> (history::ChainFit, Value, Vec<bool>) {
+    let (model, step, mut history) = fixture();
+    history.features = vec![
+        json!({"id":4,"type":"fillet","name":"Round","radius":"1 mm","edges":[[0,6,20]],"body":"Prism"}),
+    ];
+    history.stored_bodies.clear();
+    if let Some(faces) = stored {
+        history.stored_bodies.insert(
+            4,
+            vec![verify::StoredBody {
+                center: [10.0, 3.0, 10.0],
+                lengths: Some([20.0, 18.0, 20.0]),
+                exact: true,
+                volume: Some(1000.0),
+                faces,
+            }],
+        );
+    }
+    let host = std::sync::Arc::new(BlendHost {
+        on,
+        off,
+        calls: Mutex::default(),
+    });
+    let writer = SolidCraftWriter::new()
+        .target_version(Some(target))
+        .evaluator(host.clone());
+    let work = work::Budget::new(allowance, "blend chain comparisons");
+    let fit = writer.blend_chain_fit(&model, &mut history, &step, 4, &[4], &work);
+    let calls = host.calls.lock().unwrap().clone();
+    (fit, history.features.remove(0), calls)
+}
+
+#[test]
+fn an_open_blend_chain_takes_the_way_the_stored_body_shows() {
+    use history::ChainFit;
+    let new = SolidCraftVersion::default();
+    let faces = Some(Some(8));
+    // Listed only: the chain differs from the body or is refused, and the listed edges match.
+    for on in [Answer::Differs, Answer::Refused, Answer::FailedFeature] {
+        let (fit, row, calls) = settle_chain(on, Answer::Matches, faces, new, 2);
+        assert_eq!(fit, ChainFit::Listed, "{on:?}");
+        assert_eq!(row["tangent_chain"], false);
+        assert_eq!(calls, [false, true]);
+    }
+    // It runs on: one comparison is enough when the faces are counted.
+    let (fit, row, calls) = settle_chain(Answer::Matches, Answer::Matches, faces, new, 2);
+    assert_eq!(fit, ChainFit::RunsOn);
+    assert!(row.get("tangent_chain").is_none());
+    assert_eq!(calls, [false]);
+    // Without a stored face count, a volume that fits both ways settles nothing.
+    let (fit, _, calls) = settle_chain(Answer::Matches, Answer::Differs, Some(None), new, 2);
+    assert_eq!(fit, ChainFit::RunsOn);
+    assert_eq!(calls, [false, true]);
+    let (fit, row, _) = settle_chain(Answer::Matches, Answer::Matches, Some(None), new, 2);
+    assert!(matches!(fit, ChainFit::Unproven(why) if why.contains("both ways")));
+    assert!(row.get("tangent_chain").is_none());
+}
+
+#[test]
+fn an_open_blend_chain_that_nothing_settles_stays_as_written() {
+    use history::ChainFit;
+    let new = SolidCraftVersion::default();
+    let old: SolidCraftVersion = "0.68.0".parse().unwrap();
+    let faces = Some(Some(8));
+    let (yes, no) = (Answer::Matches, Answer::Differs);
+    for (on, off, stored, target, allowance, launches, said) in [
+        (no, no, faces, new, 2, 2, "neither way matches"),
+        (Answer::NoBox, yes, faces, new, 2, 1, "could not be made"),
+        (Answer::Stopped, yes, faces, new, 2, 1, "could not be made"),
+        (no, Answer::NoBox, faces, new, 2, 2, "could not be made"),
+        (no, Answer::Stopped, faces, new, 2, 2, "could not be made"),
+        // The allowance is spent before the first or the second comparison.
+        (no, yes, faces, new, 0, 0, "could not be made"),
+        (no, yes, faces, new, 1, 1, "could not be made"),
+        (no, yes, None, new, 2, 0, "stores no measured body"),
+        (no, yes, faces, old, 2, 0, "needs SolidCraft 0.69 or newer"),
+    ] {
+        let (fit, row, calls) = settle_chain(on, off, stored, target, allowance);
+        assert!(
+            matches!(&fit, ChainFit::Unproven(why) if why.contains(said)),
+            "{said}: {fit:?}"
+        );
+        assert!(row.get("tangent_chain").is_none());
+        assert_eq!(calls.len(), launches, "{on:?} {off:?} {allowance}");
+    }
+}
+
 /// The fixture with the source's own cube stored after each source row, volume included.
 fn stated_fixture() -> (Model, String, history::History) {
     use dutchman_core::design_history::states::measures::{MeasuredBody, StoredBox, StoredStep};

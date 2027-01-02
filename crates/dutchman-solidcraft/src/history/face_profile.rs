@@ -502,6 +502,7 @@ pub(super) fn map(
         trimmed: false,
         path: false,
         chain: false,
+        tangents: None,
     });
     Ok((key, profiles))
 }
@@ -1602,6 +1603,7 @@ impl EntryFace {
             trimmed: false,
             path: false,
             chain: false,
+            tangents: None,
         }
     }
 }

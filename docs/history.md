@@ -742,11 +742,22 @@ Fusion keeps each fillet and chamfer set's own flags beside its CADIR groups (`f
 `chamfer:sets`). Other sources state the same in CADIR, as a selection rule with propagation off. A
 set whose tangent chain is off becomes a blend of only its listed edges
 (`tangent_chain: false`, SolidCraft 0.40 or newer), since SolidCraft would otherwise run the blend on
-along tangent edges the source leaves sharp; only groups that agree on it fold into one blend. A
+along tangent edges the source leaves sharp; only groups that agree on it fold into one blend. On
+SolidCraft 0.69 or newer, a set that only its own rule turns off also joins a set of its size that
+runs on, when the two share an edge or the other runs on into it. We then check on the rebuilt body
+that the joined blend takes no edge the source leaves sharp; otherwise, and on an older target, the
+history stops there. A
 curvature-continuous fillet set stops the history there instead of becoming a circular fillet, as do
 set records that cannot be read or that disagree and do not pair with the groups. Variable-radius,
 curvature-continuous and weighted fillets that stop the history carry the Degraded loss
 `history/fillet-construction-unresolved`. A chamfer group with a tangency weight is refused.
+
+A selection can also leave open whether the blend runs on: it only lists its edges, its rule doesn't
+say, the rule's parts disagree, or it asks for something SolidCraft's tangent chain is not. The
+blend then runs on, as before. When that could take an edge the file doesn't list, we compare it
+with the body the file stores after that step, by position, volume, and face count (targets 0.69 or
+newer, up to 16 SolidCraft runs per part). If only the listed edges give that body, the blend keeps
+to them. The report has an Info note when that happens, and when the comparison settles nothing.
 
 Solid Edge stores every edge a round or chamfer takes. When SolidCraft refuses such a blend
 because its tangent chains reach past those edges, the blend is tried again with only its listed

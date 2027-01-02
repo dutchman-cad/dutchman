@@ -3322,7 +3322,9 @@ The imported final geometry and existing history stop are unchanged. These are
 additional loss records; no fields or schema versions change.
 
 `history/blend-overlap-unresolved` reports overlapping historical blend edge groups with
-different tangent-chain settings. Their combined selection is not proven equivalent, so
+different tangent-chain settings that could not be joined: one blend of both could add an edge
+that neither asks for, their sizes differ, or the target is older than SolidCraft 0.69. Their
+combined selection is not proven equivalent, so
 Dutchman retains the original final geometry rather than dropping a continuation or
 blending an already replaced edge twice.
 

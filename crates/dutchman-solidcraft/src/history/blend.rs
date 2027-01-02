@@ -126,6 +126,10 @@ const STORED_UNSHOWN: &str = "neither the source's final body nor the chamfer's 
 const STORED_BOTH: &str = "the source's final body has no chamfer face where either face order puts it, and the chamfer's stored result has one both ways round, so which face takes the distance cannot be proven yet";
 /// Set by [`map`] on an edge group whose source set blends only the edges it lists.
 const LISTED: &str = "dutchman_listed_only";
+/// Set by the projection on an edge group whose rule states no usable tangent propagation.
+const UNSPECIFIED: &str = "dutchman_chain_unspecified";
+/// Set by [`map`] on an edge group that only its own rule keeps to its listed edges.
+const STATED_OFF: &str = "dutchman_stated_off";
 const TWO_OFFSET_WEIGHT: &str =
     "two-offset fillets without a tangency weight of 1 are not supported yet";
 const TWO_OFFSET_CURVE: &str = "two-offset fillets on curved edges that do not run on from a straight input edge are not supported yet: which face takes which offset cannot be proven";
@@ -142,7 +146,7 @@ const CURVATURE: &str = "curvature-continuous fillets are not supported yet: Sol
 const CURVATURE_BUILT_FROM: Option<crate::SolidCraftVersion> = None;
 const G2_GEOMETRY: &str = "curvature-continuous fillets require straight edges between planar faces with planar end faces; curved edges or non-planar faces are not supported yet";
 const SETS_UNREAD: &str = "its source set records cannot be read, so whether it runs on along tangent edges cannot be proven yet";
-const OVERLAPPING_CHAINS: &str = "overlapping blend groups with different tangent-chain settings are not supported yet: their combined edge selection cannot be proven equivalent";
+pub(super) const OVERLAPPING_CHAINS: &str = "overlapping blend groups with different tangent-chain settings are not supported yet: their combined edge selection cannot be proven equivalent";
 const SETS_UNMATCHED: &str = "its source sets do not line up with its edge groups, so which of them run on along tangent edges cannot be told yet";
 
 type Segment = (V3, V3);
@@ -184,6 +188,27 @@ pub(crate) struct Pending {
     /// The open tangent chain of a variable fillet, in order from its start: SolidCraft is given
     /// its first edge and runs the radius law along its own tangent chain from it.
     pub(super) chain: bool,
+    /// What SolidCraft's tangent chain may do to it, to be checked on the rebuilt body.
+    pub(super) tangents: Option<Tangents>,
+}
+
+/// A blend written with its tangent chain on though its source does not say so for every edge.
+#[derive(Clone, Debug)]
+pub(crate) struct Tangents {
+    /// The midpoints of the input edges of the sets of its size that do run on in the source:
+    /// what their chains reach is blended there too.
+    on: Vec<V3>,
+    /// One of its sets states that it does not run on, so the blend is refused where the chain
+    /// may add an edge. Otherwise the source leaves it open, and a stored body decides.
+    pub(super) held: bool,
+}
+
+impl Tangents {
+    /// Whether the chains of the picks may take an edge that is neither picked nor reached from
+    /// a set that runs on. An edge whose direction cannot be told counts as one.
+    pub(super) fn may_add(&self, selections: &[Selection], bodies: &ReplayedBodies) -> bool {
+        chain_adds_edges(selections, bodies, &self.on)
+    }
 }
 
 impl Pending {
@@ -437,7 +462,11 @@ pub(super) fn map(
     {
         return Err(CURVATURE.to_owned());
     }
-    let groups: Vec<Value> = groups
+    let resolved_propagation = feature
+        .pointer("/source_properties/tangent_propagation")
+        .and_then(Value::as_str)
+        .is_some();
+    let mut groups: Vec<Value> = groups
         .iter()
         .zip(source_chains(feature, kind, groups.len())?)
         .zip(curvatures)
@@ -454,12 +483,20 @@ pub(super) fn map(
                     .and_then(|chain| chain.as_bool());
                 if chain.or(stated) == Some(false) {
                     fields.insert(LISTED.to_owned(), json!(true));
+                    if chain.is_none() && !resolved_propagation {
+                        fields.insert(STATED_OFF.to_owned(), json!(true));
+                    }
+                }
+                // The source's own set record, or its complete edge list, settles it.
+                if chain.is_some() || resolved_propagation {
+                    fields.remove(UNSPECIFIED);
                 }
             }
             group
         })
         .collect();
-    refuse_mixed_overlaps(&groups)?;
+    let held = hold_off(feature, &mut groups, ctx);
+    refuse_mixed_overlaps(&groups, ctx.target_version)?;
     // SolidCraft blends take one size each: one feature per group, in source order. A later
     // group's edges may be shortened by an earlier one where they meet.
     let mut mapped = Vec::new();
@@ -477,7 +514,9 @@ pub(super) fn map(
         apart |= runs.len() > 1;
         for group in &runs {
             let trimmed = !mapped.is_empty();
-            mapped.push(self::group(feature, kind, group, ctx, report, trimmed)?);
+            let (out, mut pending) = self::group(feature, kind, group, ctx, report, trimmed)?;
+            pending.tangents = tangents(feature, group, &groups, &held, ctx);
+            mapped.push((out, pending));
         }
     }
     let last = mapped.len().saturating_sub(1);
@@ -577,6 +616,7 @@ fn refuse_unmodeled(definition: &Value, kind: &str, groups: &[Value]) -> Result<
                 // The source set's side; each group's order is proven on the source body.
                 "flip_direction",
                 "tangent_chain",
+                UNSPECIFIED,
             ]
             .contains(&key.as_str())
                 && !offset
@@ -703,10 +743,124 @@ pub(crate) fn with_listed_blends<H>(
     }
 }
 
+/// What two groups of one blend must share to be one SolidCraft blend: size, side and input
+/// topology. Whether they run on along tangent edges is left out.
+fn blend_key(group: &Value) -> Value {
+    json!([
+        group.get("radius"),
+        group.get("spec"),
+        group.get("tangency_weight"),
+        group.get("measure"),
+        group.get("dutchman_curvature"),
+        group.get("reference"),
+        group.get("reference_flip"),
+        group.get("flip_direction"),
+        group.pointer("/edges/value/state")
+    ])
+}
+
+/// Whether the source states that `group` runs on along tangent edges, or says nothing at all,
+/// which SolidCraft's blend reads the same way.
+fn runs_on(group: &Value) -> bool {
+    [LISTED, STATED_OFF, UNSPECIFIED]
+        .iter()
+        .all(|key| group.get(*key).is_none())
+}
+
+/// The input edges of `group`, where it picks them from its input topology.
+fn historical_inputs(feature: &Value, group: &Value, ctx: &Context) -> Vec<Input> {
+    group
+        .get("edges")
+        .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
+        .and_then(|selection| historical(feature, selection, ctx).ok())
+        .map(|(inputs, _)| inputs)
+        .unwrap_or_default()
+}
+
+/// Lets a set that only its own rule keeps to its listed edges join the sets of its size that
+/// run on, where it shares an edge with one or follows one that runs on into it: that one's
+/// blend would take the edge. Gives the [`blend_key`]s of the sets joined so, whose blends are
+/// then checked on the rebuilt body ([`Tangents::held`]). Does nothing for a target below
+/// [`crate::VersionGate::BlendChainReplay`].
+fn hold_off(feature: &Value, groups: &mut [Value], ctx: &Context) -> Vec<Value> {
+    fn ids(group: &Value) -> &[Value] {
+        group
+            .pointer("/edges/value/edges")
+            .and_then(Value::as_array)
+            .map_or(&[], Vec::as_slice)
+    }
+    let mut held = Vec::new();
+    if !crate::VersionGate::BlendChainReplay.supported(ctx.target_version) {
+        return held;
+    }
+    let takes = |on: &Value, off: &Value| {
+        let off = historical_inputs(feature, off, ctx);
+        historical_inputs(feature, on, ctx)
+            .iter()
+            .any(|a| off.iter().any(|b| run_on(a, b)))
+    };
+    loop {
+        // A set joined to one that runs on runs on itself, so it can take the next one along.
+        let found = groups.iter().enumerate().find_map(|(index, off)| {
+            if off.get(STATED_OFF).is_none() || off.get(LISTED).is_none() || variable::is(off) {
+                return None;
+            }
+            let key = blend_key(off);
+            groups
+                .iter()
+                .enumerate()
+                .any(|(other, on)| {
+                    on.get(LISTED).is_none()
+                        && on.get(UNSPECIFIED).is_none()
+                        && blend_key(on) == key
+                        && (ids(off).iter().any(|id| ids(on).contains(id))
+                            || (other < index && takes(on, off)))
+                })
+                .then_some((index, key))
+        });
+        let Some((index, key)) = found else {
+            break;
+        };
+        let Some(fields) = groups.get_mut(index).and_then(Value::as_object_mut) else {
+            break;
+        };
+        fields.remove(LISTED);
+        held.push(key);
+    }
+    held
+}
+
+/// What to check of the tangent chain of `group`, one of the blends written for `groups`, whose
+/// [`hold_off`] gave `held`. `None` where the source states it for each of its edges.
+fn tangents(
+    feature: &Value,
+    group: &Value,
+    groups: &[Value],
+    held: &[Value],
+    ctx: &Context,
+) -> Option<Tangents> {
+    // A variable fillet's picks are proven to be SolidCraft's whole chain.
+    if variable::is(group) || group.get(LISTED).is_some() {
+        return None;
+    }
+    let key = blend_key(group);
+    let held = held.contains(&key);
+    if !held && group.get(UNSPECIFIED).is_none() {
+        return None;
+    }
+    let on = groups
+        .iter()
+        .filter(|other| runs_on(other) && !variable::is(other) && blend_key(other) == key)
+        .flat_map(|other| historical_inputs(feature, other, ctx))
+        .map(|input| input.point)
+        .collect();
+    Some(Tangents { on, held })
+}
+
 /// Check before mapping any group: deduplication must not discard a tangent continuation,
 /// and retaining both groups would blend an edge the first group has already replaced.
 /// Equal propagation settings keep the existing folding and deduplication behavior.
-fn refuse_mixed_overlaps(groups: &[Value]) -> Result<(), String> {
+fn refuse_mixed_overlaps(groups: &[Value], target: crate::SolidCraftVersion) -> Result<(), String> {
     fn selection(group: &Value) -> Option<(&str, &Vec<Value>)> {
         let selection = group.get("edges")?;
         if selection.get("kind").and_then(Value::as_str) != Some("historical") {
@@ -729,7 +883,20 @@ fn refuse_mixed_overlaps(groups: &[Value]) -> Result<(), String> {
             }
             if let Some((other_state, other_edges)) = selection(earlier) {
                 if state == other_state && edges.iter().any(|edge| other_edges.contains(edge)) {
-                    return Err(OVERLAPPING_CHAINS.to_owned());
+                    let newer = !crate::VersionGate::BlendChainReplay.supported(target)
+                        && (runs_on(group) || runs_on(earlier))
+                        && [group, earlier].iter().any(|g| g.get(STATED_OFF).is_some())
+                        && ![group, earlier].iter().any(|g| variable::is(g))
+                        && blend_key(group) == blend_key(earlier);
+                    return Err(if newer {
+                        format!(
+                            "{OVERLAPPING_CHAINS}; checking whether both blend the same edges \
+                             needs SolidCraft 0.69 or newer (target {})",
+                            target.minor()
+                        )
+                    } else {
+                        OVERLAPPING_CHAINS.to_owned()
+                    });
                 }
             }
         }
@@ -816,6 +983,9 @@ fn folded(feature: &Value, groups: &[Value], ctx: &Context) -> Vec<Value> {
         }
         if let Some(last) = out.last_mut() {
             if let Some(ids) = smooth_continuation(feature, last, group, ctx) {
+                if let (Some(open), Some(fields)) = (group.get(UNSPECIFIED), last.as_object_mut()) {
+                    fields.insert(UNSPECIFIED.to_owned(), open.clone());
+                }
                 if let Some(list) = last
                     .pointer_mut("/edges/value/edges")
                     .and_then(Value::as_array_mut)
@@ -1361,6 +1531,7 @@ fn group(
         trimmed: trimmed && !chain,
         path: false,
         chain,
+        tangents: None,
     };
     if weighted && !curvature && !two_offsets {
         report.push(
@@ -3604,6 +3775,24 @@ const TRANSVERSE: f64 = 0.985;
 /// must be proven, and one whose direction cannot be told stops the proof, as does a chain
 /// longer than the blend limit. `faces` are those of the body.
 fn chain_square(edge: &ReplayedEdge, edges: &[ReplayedEdge], faces: &[ReplayedFace]) -> bool {
+    walk_chain(edge, edges, |other| {
+        if straight(other) {
+            square_planes(other, faces)
+        } else {
+            edge_circle(other)
+                .is_some_and(|circle| circle_sides(circle, other.mid, other, faces).is_some())
+        }
+    })
+}
+
+/// Visits every edge the tangent chain of `edge` may carry a blend on to, among its body's
+/// `edges`. False where `visit` says to stop, a direction cannot be told, or the chain is longer
+/// than the blend limit.
+fn walk_chain<'a>(
+    edge: &'a ReplayedEdge,
+    edges: &'a [ReplayedEdge],
+    mut visit: impl FnMut(&'a ReplayedEdge) -> bool,
+) -> bool {
     let is = |a: &ReplayedEdge, b: &ReplayedEdge| {
         same((a.start, a.end), (b.start, b.end)) && near(a.mid, b.mid)
     };
@@ -3626,14 +3815,7 @@ fn chain_square(edge: &ReplayedEdge, edges: &[ReplayedEdge], faces: &[ReplayedFa
                 if dot(direction, along).abs() <= TRANSVERSE {
                     continue;
                 }
-                let proven = if straight(other) {
-                    square_planes(other, faces)
-                } else {
-                    edge_circle(other).is_some_and(|circle| {
-                        circle_sides(circle, other.mid, other, faces).is_some()
-                    })
-                };
-                if !proven || seen.len() >= LIMIT {
+                if !visit(other) || seen.len() >= LIMIT {
                     return false;
                 }
                 seen.push(other);
@@ -3642,6 +3824,52 @@ fn chain_square(edge: &ReplayedEdge, edges: &[ReplayedEdge], faces: &[ReplayedFa
         }
     }
     true
+}
+
+/// Whether the tangent chains of `selections` may reach an edge that is not picked and that no
+/// chain from `on`, the midpoints of edges that run on anyway, reaches. Also true where a chain
+/// cannot be followed to its end.
+fn chain_adds_edges(selections: &[Selection], bodies: &ReplayedBodies, on: &[V3]) -> bool {
+    let among = |points: &[V3], edge: &ReplayedEdge| {
+        points.iter().any(|&point| {
+            if straight(edge) {
+                on_segment(point, (edge.start, edge.end))
+            } else {
+                near(point, edge.mid) || measured_open_arc_point(point, edge)
+            }
+        })
+    };
+    selections.iter().any(|selection| {
+        let Some((_, edges)) = bodies.iter().find(|(name, _)| *name == selection.body) else {
+            return true;
+        };
+        let picked: Vec<&ReplayedEdge> = edges
+            .iter()
+            .filter(|edge| among(&selection.points, edge))
+            .collect();
+        // Every pick must be found, or an edge it runs on to would go unseen.
+        if selection.points.iter().any(|&point| {
+            !picked
+                .iter()
+                .any(|edge| among(std::slice::from_ref(&point), edge))
+        }) {
+            return true;
+        }
+        let mut covered = picked.clone();
+        for edge in edges.iter().filter(|edge| !closed(edge) && among(on, edge)) {
+            covered.push(edge);
+            walk_chain(edge, edges, |other| {
+                covered.push(other);
+                true
+            });
+        }
+        // A closed edge has no end to run on from.
+        picked.iter().filter(|edge| !closed(edge)).any(|edge| {
+            !walk_chain(edge, edges, |other| {
+                covered.iter().any(|known| std::ptr::eq(*known, other))
+            })
+        })
+    })
 }
 
 /// The directions, square to a straight `edge`, in which its two faces run away from it: those
@@ -4654,6 +4882,7 @@ mod tests {
             trimmed: false,
             path: false,
             chain: false,
+            tangents: None,
         }
     }
 
@@ -7215,6 +7444,212 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A straight replayed edge in the plane z = 0.
+    fn flat_edge(start: [f64; 2], end: [f64; 2]) -> crate::verify::ReplayedEdge {
+        crate::verify::ReplayedEdge {
+            start: [start[0], start[1], 0.0],
+            end: [end[0], end[1], 0.0],
+            mid: [(start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0, 0.0],
+            length: (end[0] - start[0]).hypot(end[1] - start[1]),
+            name: String::new(),
+            index: None,
+            circle: None,
+        }
+    }
+
+    /// Maps a fillet of `groups` against [`blend_edges`] and proves it on those same edges, each
+    /// blend whose chain is open settled as `fit`: its features and what the report says, or
+    /// why it is refused.
+    fn proven_blend(
+        groups: Value,
+        target: crate::SolidCraftVersion,
+        fit: &super::super::ChainFit,
+    ) -> Result<(Vec<Value>, Vec<String>), String> {
+        let model = blend_edges();
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = target;
+        let feature = json!({"id": "f", "name": "Treatment", "definition": {"kind": "operation",
+            "value": {"kind": "fillet", "value": {"groups": groups}}}, "dependencies": [],
+            "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 0});
+        let main = super::map(
+            &feature,
+            super::super::operation(&feature),
+            &mut ctx,
+            &mut dutchman_core::Report::default(),
+        )?;
+        let mut features = vec![json!({"id": 100, "name": "Block", "type": "extrude"})];
+        features.extend(ctx.extra.clone());
+        features.push(main);
+        for (index, pending) in ctx.blends.iter_mut().enumerate() {
+            pending.feature = index + 1;
+            pending.outcome = 1;
+        }
+        let sources = features
+            .iter()
+            .enumerate()
+            .map(|(index, row)| (row["id"].as_u64().unwrap(), index.min(1)))
+            .collect();
+        let edges = [
+            flat_edge([0.0, 0.0], [10.0, 0.0]),
+            flat_edge([10.0, 0.0], [10.0, 10.0]),
+            flat_edge([0.0, 20.0], [5.0, 20.0]),
+            flat_edge([5.0, 20.0], [10.0, 20.0]),
+        ];
+        let mut mapping = super::super::Mapping {
+            notes: Default::default(),
+            result: Ok(super::super::History {
+                features,
+                sources,
+                blends: ctx.blends.clone(),
+                next_id: 200,
+                ..Default::default()
+            }),
+            features: Vec::new(),
+            references: Default::default(),
+            keep_sketches: false,
+            withdrawn: Vec::new(),
+        };
+        super::super::prove_blends_and_chains(
+            &mut mapping,
+            |_, after, _| {
+                let step = || {
+                    Ok(crate::verify::Replay {
+                        bodies: vec![("Body".to_owned(), edges.to_vec())],
+                        faces: Vec::new(),
+                    })
+                };
+                Ok(after.iter().map(|_| step()).collect())
+            },
+            |_, _| super::super::infer::Fit::Unknown,
+            |_, _, _, _| Ok(super::super::infer::Fit::Unknown),
+            |_, _, _| Ok(super::super::infer::Fit::Unknown),
+            |_, _| Err("no emboss is named here".to_owned()),
+            |_| None,
+            |_, _, _| fit.clone(),
+        );
+        let notes: Vec<String> = mapping
+            .notes
+            .losses()
+            .iter()
+            .map(|loss| loss.detail.clone())
+            .collect();
+        let history = mapping.result?;
+        if let Some(stop) = history.stop {
+            return Err(stop);
+        }
+        Ok((history.features.into_iter().skip(1).collect(), notes))
+    }
+
+    #[test]
+    fn sets_that_disagree_on_running_on_join_only_where_the_chain_adds_no_edge() {
+        let set = |edges: &[&str], off: bool| {
+            let mut group = rounded(edges, 1.0);
+            if off {
+                group["tangent_chain"] = json!(false);
+            }
+            group
+        };
+        let new = crate::SolidCraftVersion::default();
+        let unused = super::super::ChainFit::RunsOn;
+        // Sets that share an edge, or follow one that runs on into them, are one blend.
+        for groups in [
+            json!([set(&["a"], true), set(&["a"], false)]),
+            json!([set(&["p"], true), set(&["p"], false)]),
+            json!([set(&["q"], false), set(&["p"], true)]),
+        ] {
+            let (features, notes) = proven_blend(groups, new, &unused).unwrap();
+            assert_eq!(features.len(), 1, "{features:?}");
+            assert!(features[0].get("tangent_chain").is_none());
+            assert!(notes.is_empty(), "{notes:?}");
+        }
+        // `p` would run on to `q`, which no set takes: the settings conflict.
+        let conflict = json!([set(&["a", "p"], true), set(&["a"], false)]);
+        let error = proven_blend(conflict, new, &unused).unwrap_err();
+        assert!(error.contains(super::OVERLAPPING_CHAINS), "{error}");
+        // A set that meets none keeps only its listed edges.
+        let (features, _) = proven_blend(json!([set(&["p"], true)]), new, &unused).unwrap();
+        assert_eq!(features[0]["tangent_chain"], false);
+        // An older target keeps the original geometry and names the release.
+        let shared = json!([set(&["a"], true), set(&["a"], false)]);
+        let older = "0.68.0".parse().unwrap();
+        let error = proven_blend(shared, older, &unused).unwrap_err();
+        assert!(
+            error.starts_with(super::OVERLAPPING_CHAINS)
+                && error.contains("needs SolidCraft 0.69 or newer"),
+            "{error}"
+        );
+        assert_eq!(
+            code(&error).as_deref(),
+            Some("history/blend-overlap-unresolved")
+        );
+    }
+
+    #[test]
+    fn a_blend_that_leaves_its_chain_open_says_so_unless_a_stored_body_settles_it() {
+        use super::super::ChainFit;
+        let open = |edges: &[&str]| {
+            let mut group = rounded(edges, 1.0);
+            group["dutchman_chain_unspecified"] = json!(true);
+            group
+        };
+        let new = crate::SolidCraftVersion::default();
+        let unproven = ChainFit::Unproven("synthetic".to_owned());
+        // `a` has nothing to run on to, `p` and `q` are the whole chain, and a set that runs on
+        // from `q` takes `p` anyway.
+        for groups in [
+            json!([open(&["a"])]),
+            json!([open(&["p", "q"])]),
+            json!([open(&["p"]), rounded(&["q"], 1.0)]),
+            json!([rounded(&["q"], 1.0), open(&["p"])]),
+        ] {
+            let (features, notes) = proven_blend(groups, new, &unproven).unwrap();
+            assert_eq!(features.len(), 1, "{features:?}");
+            assert!(features[0].get("tangent_chain").is_none());
+            assert!(notes.is_empty(), "{notes:?}");
+        }
+        // `p` runs on to `q`, which the source does not list.
+        for (fit, said) in [
+            (ChainFit::RunsOn, None),
+            (ChainFit::Listed, Some("only its listed edges are blended")),
+            (
+                unproven,
+                Some("may blend edges the file does not list (synthetic)"),
+            ),
+        ] {
+            let (features, notes) = proven_blend(json!([open(&["p"])]), new, &fit).unwrap();
+            assert_eq!(features.len(), 1);
+            assert_eq!(notes.len(), usize::from(said.is_some()), "{notes:?}");
+            assert!(said.is_none_or(|said| notes[0].contains(said)), "{notes:?}");
+        }
+        // The source's own set record settles it.
+        let sets = set_records("fillet:sets", &[(Some(false), None)]);
+        let (main, _) = blend("fillet", json!([open(&["p"])]), sets, None).unwrap();
+        assert_eq!(main["tangent_chain"], false);
+    }
+
+    #[test]
+    fn a_chain_that_cannot_be_followed_counts_as_adding_an_edge() {
+        let pick = |point: [f64; 3]| {
+            vec![super::Selection {
+                body: "Body".to_owned(),
+                points: vec![point],
+            }]
+        };
+        let straight = flat_edge([0.0, 0.0], [10.0, 0.0]);
+        let bodies = |edges: Vec<crate::verify::ReplayedEdge>| vec![("Body".to_owned(), edges)];
+        let picked = pick(straight.mid);
+        let alone = bodies(vec![straight.clone()]);
+        assert!(!super::chain_adds_edges(&picked, &alone, &[]));
+        // A curve with no circle at its end has no known direction.
+        let mut curve = flat_edge([10.0, 0.0], [20.0, 0.0]);
+        curve.length = 12.0;
+        let beside = bodies(vec![straight.clone(), curve]);
+        assert!(super::chain_adds_edges(&picked, &beside, &[]));
+        // Nor is a pick that is on no edge, or a body that is not there, taken as settled.
+        assert!(super::chain_adds_edges(&pick([0.0, 5.0, 0.0]), &alone, &[]));
+        assert!(super::chain_adds_edges(&picked, &Vec::new(), &[]));
     }
 
     #[test]

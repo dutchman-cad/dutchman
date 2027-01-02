@@ -761,12 +761,19 @@ pub enum VersionGate {
     /// A tapped hole's tolerance class (`thread_class`), first stored by SolidCraft 0.43.0.
     HoleThreadClass,
     /// Fillets and chamfers that blend only their listed edges (`tangent_chain: false`). Only
-    /// Onshape and refused Solid Edge blends need it, so it does not count towards an installed release's history notice.
+    /// some Fusion and Onshape blends and refused Solid Edge ones need it, so it does not count towards an installed release's history notice.
     BlendListedEdges,
     /// What a fillet does at the far edge of a face narrower than its round (`overflow`).
     /// SolidCraft has had the field since 0.62.0; the gate starts at the default target, which is
     /// inside the support window. Older targets leave it out, as before.
     FilletOverflow,
+    /// Blends whose tangent chain is settled on the rebuilt body: a set that states no usable
+    /// propagation, tried with only its listed edges against a stored source body, and sets of
+    /// one size that share edges but not the setting, written as one blend where both blend the
+    /// same edges. New work, so it starts at the default target, inside the support window; older
+    /// targets keep the original geometry of such sets, and say that an unstated setting was not
+    /// checked.
+    BlendChainReplay,
     /// Fillets with a setback on each face (`type: two_distance`). New work targets SolidCraft 0.68
     /// and newer; older targets retain the original geometry.
     TwoDistanceFillet,
@@ -956,6 +963,7 @@ impl VersionGate {
             | Self::ThinLoft
             | Self::SlantedPlaneExtent
             | Self::DatumPointedHoleEnd
+            | Self::BlendChainReplay
             | Self::FlangeMaterialOutside
             | Self::PatternSkip
             | Self::ApproximateSplineWitness
@@ -2036,6 +2044,9 @@ pub(crate) fn replay_named(
     }
 }
 
+/// Why [`source_checkpoint`] has no bodies when SolidCraft refused the whole design.
+pub(crate) const CHECKPOINT_FAILED: &str = "checkpoint evaluation failed";
+
 /// A stored base body's import is source evidence, rather than a rebuilt body.
 /// Only explicit errors naming that import may leave source centers unchecked.
 pub(crate) fn source_checkpoint(
@@ -2081,7 +2092,7 @@ pub(crate) fn source_checkpoint(
     }
     if value.get("evaluation_failed").is_some() {
         return (
-            Outcome::Unverified("checkpoint evaluation failed".to_owned()),
+            Outcome::Unverified(CHECKPOINT_FAILED.to_owned()),
             None,
             notes,
         );
@@ -8398,6 +8409,7 @@ mod version_tests {
             VersionGate::FlangeMaterialOutside,
             VersionGate::DatumPointedHoleEnd,
             VersionGate::FilletOverflow,
+            VersionGate::BlendChainReplay,
         ] {
             assert!(!gate.supported(older));
             assert!(gate.supported(SolidCraftVersion::V0_69_0));

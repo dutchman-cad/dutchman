@@ -118,6 +118,10 @@ pub(crate) const AFTER_BLOCKER: &str =
 /// Why a step that is switched off in the source is left out.
 pub(crate) const SUPPRESSED: &str = "suppressed in the source";
 
+/// Said of a blend kept to its listed edges by [`ChainFit::Listed`].
+const CHAIN_LISTED: &str = "the file does not say whether it runs on along tangent edges; only its listed edges are blended, which matches the body the file stores after it";
+/// Said of a blend left running on by [`ChainFit::Unproven`]; the reason follows.
+const CHAIN_OPEN: &str = "the file does not say whether it runs on along tangent edges; SolidCraft runs it on, which may blend edges the file does not list";
 /// Where a history cut short on request stops, read as "history stopped at ...".
 const CUT_STOP: &str = "the feature where its history was cut on request";
 
@@ -4694,6 +4698,7 @@ fn map_into(
                         trimmed: false,
                         path: false,
                         chain: false,
+                        tangents: None,
                     });
                 }
 
@@ -4892,15 +4897,15 @@ fn map_into(
                         stored_body_faces(feature, &ctx, &mut centers);
                         history.stored_bodies.insert(id, centers);
                     }
-                    // An outside cut and a face proof compare a result before the whole history
-                    // is known. Every other step is compared later.
-                    let early = emitted.get(extrude::OUTSIDE_RESULT).is_some()
-                        || emitted.get(extrude::CURVED_OFFSET_RESULT).is_some()
-                        || ctx
-                            .blends
-                            .iter()
-                            .skip(blends)
-                            .any(|pending| pending.face.is_some());
+                    // An outside cut, a face proof and a blend that leaves its tangent chain open
+                    // compare a result before the whole history is known. Every other step is
+                    // compared later.
+                    let early =
+                        emitted.get(extrude::OUTSIDE_RESULT).is_some()
+                            || emitted.get(extrude::CURVED_OFFSET_RESULT).is_some()
+                            || ctx.blends.iter().skip(blends).any(|pending| {
+                                pending.face.is_some() || pending.tangents.is_some()
+                            });
                     if early && out.last().is_some_and(|outcome| !outcome.final_body) {
                         if let Some(bodies) = feature
                             .get("id")
@@ -5671,6 +5676,39 @@ fn name_embosses(
 /// sides of a hole that drills both ways are settled first, since later proofs replay it.
 pub(crate) fn prove_blends(
     mapping: &mut Mapping,
+    replay: impl FnMut(&History, &[u64], bool) -> Replayed,
+    measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
+    result: impl FnMut(&mut History, u64, bool, ResultCheck) -> Result<infer::Fit, String>,
+    checkpoint: impl FnMut(&History, u64, &str) -> Result<infer::Fit, String>,
+    name_face: impl FnMut(&History, u64) -> Result<String, String>,
+    own: impl FnMut(&str) -> Option<blend::OwnResult>,
+) {
+    let unchecked = |_: &mut History, _: u64, _: &[u64]| {
+        ChainFit::Unproven("no comparison is available".to_owned())
+    };
+    prove_blends_and_chains(
+        mapping, replay, measure, result, checkpoint, name_face, own, unchecked,
+    );
+}
+
+/// What a blend that leaves open whether it runs on along tangent edges is shown to do by the
+/// body the source stores after it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ChainFit {
+    /// It runs on, as written.
+    RunsOn,
+    /// It blends only its listed edges, and its rows now say so.
+    Listed,
+    /// Neither, and why. It stays as written.
+    Unproven(String),
+}
+
+/// [`prove_blends`], with `chain(history, last, rows)` to settle the blends in `rows`, whose
+/// tangent chains may take edges their source does not list; `last` is the feature after which
+/// the source stores a body.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prove_blends_and_chains(
+    mapping: &mut Mapping,
     mut replay: impl FnMut(&History, &[u64], bool) -> Replayed,
     measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
     mut result: impl FnMut(&mut History, u64, bool, ResultCheck) -> Result<infer::Fit, String>,
@@ -5678,6 +5716,7 @@ pub(crate) fn prove_blends(
     mut name_face: impl FnMut(&History, u64) -> Result<String, String>,
     // The state the source stores after a feature, asked for only when a chamfer needs it.
     mut own: impl FnMut(&str) -> Option<blend::OwnResult>,
+    chain: impl FnMut(&mut History, u64, &[u64]) -> ChainFit,
 ) {
     // Strip private source geometry before any render or replay. It is kept only for the
     // proofs, paired with the exact emitted result checkpoint.
@@ -5697,6 +5736,7 @@ pub(crate) fn prove_blends(
         checkpoint,
         &mut name_face,
         &mut own,
+        chain,
     );
     // An earlier step may have had no edges to replay with until its proof.
     refused.extend(hole_sides::settle_ends(mapping, &mut replay));
@@ -5767,6 +5807,7 @@ fn prove_inputs(
     checkpoint: impl FnMut(&History, u64, &str) -> Result<infer::Fit, String>,
     name_face: &mut impl FnMut(&History, u64) -> Result<String, String>,
     own: &mut impl FnMut(&str) -> Option<blend::OwnResult>,
+    chain: impl FnMut(&mut History, u64, &[u64]) -> ChainFit,
 ) {
     prove_blend_inputs(
         mapping,
@@ -5776,6 +5817,7 @@ fn prove_inputs(
         checkpoint,
         name_face,
         own,
+        chain,
     );
     let Ok(history) = &mapping.result else {
         return;
@@ -5818,6 +5860,7 @@ fn prove_inputs(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prove_blend_inputs(
     mapping: &mut Mapping,
     mut replay: impl FnMut(&History, &[u64], bool) -> Replayed,
@@ -5826,6 +5869,7 @@ fn prove_blend_inputs(
     mut checkpoint: impl FnMut(&History, u64, &str) -> Result<infer::Fit, String>,
     name_face: &mut impl FnMut(&History, u64) -> Result<String, String>,
     own: &mut impl FnMut(&str) -> Option<blend::OwnResult>,
+    mut chain: impl FnMut(&mut History, u64, &[u64]) -> ChainFit,
 ) {
     let Ok(history) = &mut mapping.result else {
         return;
@@ -5872,6 +5916,8 @@ fn prove_blend_inputs(
     let mut own_results: BTreeMap<String, Option<std::sync::Arc<blend::OwnResult>>> =
         BTreeMap::new();
     let mut unproven = Vec::new();
+    // The rows of one source blend whose tangent chains may take edges it does not list.
+    let mut open_chains: Vec<u64> = Vec::new();
     // Face extrudes on an imported base before the last feature that builds, with no source
     // result after them: each is judged with the last one's check.
     let mut deferred: Vec<(usize, String)> = Vec::new();
@@ -5910,6 +5956,7 @@ fn prove_blend_inputs(
             .filter(|_| result_only)
             .and_then(|feature| feature.get(extrude::CURVED_OFFSET_RESULT))
             .map(extrude::curved_offset_refusal);
+        let mut chain_open = false;
         let proven = if result_only {
             if marker.is_some() {
                 step = step.saturating_add(1);
@@ -5986,6 +6033,12 @@ fn prove_blend_inputs(
                                         )
                                     })
                                     .transpose()?;
+                                if let Some(tangents) = &pending.tangents {
+                                    chain_open = tangents.may_add(&selections, &before.bodies);
+                                    if chain_open && tangents.held {
+                                        return Err(blend::OVERLAPPING_CHAINS.to_owned());
+                                    }
+                                }
                                 let added = selections.len().saturating_sub(1);
                                 let at = pending.feature.saturating_add(inserted);
                                 // A pick known only by its curve gives no point to write before
@@ -6090,6 +6143,15 @@ fn prove_blend_inputs(
                 match bodies.and_then(|bodies| {
                     infer::edges(history, at, pending.outcome, pending, bodies, &mut measure)
                 }) {
+                    Some(Ok((selections, _)))
+                        if pending.tangents.as_ref().zip(bodies).is_some_and(
+                            |(tangents, bodies)| {
+                                tangents.held && tangents.may_add(&selections, bodies)
+                            },
+                        ) =>
+                    {
+                        Err(blend::OVERLAPPING_CHAINS.to_owned())
+                    }
                     Some(Ok((selections, inferred))) => {
                         let added = selections.len().saturating_sub(1);
                         split_blend(history, at, pending.outcome, selections).map(|()| {
@@ -6175,10 +6237,41 @@ fn prove_blend_inputs(
         }
         match proven {
             Ok(proven @ (Proven::Bodies { .. } | Proven::Path)) => {
-                let (added, changed) = match proven {
+                let (added, mut changed) = match proven {
                     Proven::Bodies { added, changed } => (added, changed),
                     _ => (0, true),
                 };
+                let rows = history
+                    .features
+                    .iter()
+                    .skip(pending.feature.saturating_add(inserted))
+                    .take(added.saturating_add(1))
+                    .filter_map(|row| row.get("id").and_then(Value::as_u64));
+                let ids: Vec<u64> = rows.collect();
+                if chain_open {
+                    open_chains.extend(&ids);
+                }
+                // The source stores a body after the whole feature, not after each of its sets.
+                let last_set = blends
+                    .get(index.saturating_add(1))
+                    .is_none_or(|next| next.outcome != pending.outcome);
+                if last_set {
+                    let open = std::mem::take(&mut open_chains);
+                    // After a step that failed, the history is cut before this one.
+                    if let Some(last) = ids.last().filter(|_| !open.is_empty() && first.is_none()) {
+                        let note = match chain(history, *last, &open) {
+                            ChainFit::RunsOn => None,
+                            ChainFit::Listed => {
+                                changed = true;
+                                Some(CHAIN_LISTED.to_owned())
+                            }
+                            ChainFit::Unproven(why) => Some(format!("{CHAIN_OPEN} ({why})")),
+                        };
+                        if let Some(note) = note {
+                            mapping.notes.push(Severity::Info, &pending.subject, note);
+                        }
+                    }
+                }
                 inserted = inserted.saturating_add(added);
                 if (added > 0 || changed) && index.saturating_add(1) < blends.len() {
                     // Later blends must see all per-body operations, including earlier
@@ -6329,6 +6422,10 @@ fn prove_blend_inputs(
                 }
             }
             Err(reason) => {
+                open_chains.clear();
+                if reason == blend::OVERLAPPING_CHAINS {
+                    refusal::report_subject(&pending.subject, &reason, &mut mapping.notes);
+                }
                 if let Some(outcome) = mapping.features.get_mut(pending.outcome) {
                     outcome.status = FeatureStatus::Blocked;
                     outcome.reason = Some(reason.clone());
@@ -9336,6 +9433,7 @@ mod tests {
                         trimmed: false,
                         path: false,
                         chain: false,
+                        tangents: None,
                     }],
                     mapped: 2,
                     total: 2,
@@ -11904,6 +12002,7 @@ mod tests {
                 trimmed: false,
                 path: false,
                 chain: false,
+                tangents: None,
             }
         };
         let outcome = |kind: &str| FeatureOutcome {
@@ -12290,6 +12389,7 @@ mod end_face_chain_tests {
             trimmed: false,
             path: false,
             chain: false,
+            tangents: None,
         };
         let first = face_profile::testing_disc(0.0, 2);
         let second = face_profile::testing_disc(95.0, 4);

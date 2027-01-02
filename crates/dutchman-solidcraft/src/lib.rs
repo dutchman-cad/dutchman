@@ -1179,7 +1179,8 @@ impl SolidCraftWriter {
                 )
             }
         };
-        history::prove_blends(
+        let chains = work::Budget::new(BLEND_CHAIN_CHECKS, "blend chain comparisons");
+        history::prove_blends_and_chains(
             mapping,
             |history, after, faces| {
                 circles |= after.iter().any(|id| {
@@ -1264,6 +1265,7 @@ impl SolidCraftWriter {
                 history::picked_name(&results)
             },
             |feature| history::stored_result(stored, model, feature),
+            |history, last, rows| self.blend_chain_fit(model, history, step, last, rows, &chains),
         );
         if let Ok(history) = &mapping.result {
             keep_listed_references(&history.features, &mut mapping.references, &listed);
@@ -1675,6 +1677,118 @@ impl SolidCraftWriter {
                 deviation: None,
             }),
         })
+    }
+
+    /// Settles the blends in `rows`, which leave open whether they run on along tangent edges, on
+    /// the body the source stores after the feature `last`: as written, and then with only their
+    /// listed edges, which is kept when it alone matches.
+    fn blend_chain_fit(
+        &self,
+        model: &Model,
+        history: &mut history::History,
+        step: &str,
+        last: u64,
+        rows: &[u64],
+        work: &work::Budget,
+    ) -> history::ChainFit {
+        use history::ChainFit;
+        let unproven = |why: &str| ChainFit::Unproven(why.to_owned());
+        if !VersionGate::BlendChainReplay.supported(self.resolved_version()) {
+            return ChainFit::Unproven(format!(
+                "comparing it with only its listed edges needs SolidCraft 0.69 or newer (target {})",
+                self.resolved_version().minor()
+            ));
+        }
+        let stored = [&history.stored_bodies, &history.stored_results]
+            .into_iter()
+            .filter_map(|bodies| bodies.get(&last))
+            .find(|bodies| {
+                !bodies.is_empty()
+                    && bodies
+                        .iter()
+                        .all(|body| body.lengths.is_some() && body.volume.is_some())
+            })
+            .cloned();
+        let Some(stored) = stored else {
+            return unproven("the file stores no measured body after it to compare with");
+        };
+        if let Some(why) = self.memory_refusal() {
+            return ChainFit::Unproven(why);
+        }
+        let cli = match self.selected_evaluator(&self.replay) {
+            Ok(cli) => cli,
+            Err(why) => return ChainFit::Unproven(why.to_string()),
+        };
+        let cli = evaluator::Counted {
+            evaluator: cli.as_ref(),
+            work,
+        };
+        let listed_only = |history: &mut history::History| {
+            for fields in history.features.iter_mut().filter_map(Value::as_object_mut) {
+                let id = fields.get("id").and_then(Value::as_u64);
+                if id.is_some_and(|id| rows.contains(&id)) {
+                    fields.insert("tangent_chain".to_owned(), Value::Bool(false));
+                }
+            }
+        };
+        let prefix = through_last(history, &[last]).unwrap_or_else(|| history.clone());
+        let unmeasured = "the comparison with the body the file stores after it could not be made";
+        let Some(on) = self.matches_stored(model, &prefix, step, &cli, &stored) else {
+            return unproven(unmeasured);
+        };
+        // A blend of one more edge can change the volume by less than the tolerance, but not
+        // without another face.
+        if on && stored.iter().all(|body| body.faces.is_some()) {
+            return ChainFit::RunsOn;
+        }
+        let mut listed = prefix;
+        listed_only(&mut listed);
+        match self.matches_stored(model, &listed, step, &cli, &stored) {
+            None => unproven(unmeasured),
+            Some(true) if on => unproven("both ways match the body the file stores after it"),
+            Some(true) => {
+                listed_only(history);
+                ChainFit::Listed
+            }
+            Some(false) if on => ChainFit::RunsOn,
+            Some(false) => unproven("neither way matches the body the file stores after it"),
+        }
+    }
+
+    /// Whether the replay of `prefix` holds the bodies `stored` in place, volume and face count.
+    /// A step SolidCraft refuses does not match. `None` when nothing was measured.
+    fn matches_stored(
+        &self,
+        model: &Model,
+        prefix: &history::History,
+        step: &str,
+        cli: &(impl SolidCraftEvaluator + ?Sized),
+        stored: &[verify::StoredBody],
+    ) -> Option<bool> {
+        let design = self
+            .history_design(model, prefix, step, Live::History, false)
+            .ok()?;
+        let (outcome, bodies, _) =
+            verify::source_checkpoint(cli, self.timeout, &design, &[], stored);
+        match outcome {
+            // SolidCraft refuses a blend as one failed feature or as the whole evaluation.
+            verify::Outcome::Differs(_) => Some(false),
+            verify::Outcome::Unverified(why) => (why == verify::CHECKPOINT_FAILED).then_some(false),
+            verify::Outcome::Matches => {
+                let bodies = bodies?;
+                if bodies
+                    .iter()
+                    .any(|body| body.lengths.is_none() || body.volume.is_none())
+                {
+                    return None;
+                }
+                Some(
+                    verify::bodies_match(Some(stored), Some(&bodies))
+                        // A box center does not move with the chain: volumes and faces do.
+                        && verify::profile_bodies_differ(Some(stored), Some(&bodies)).is_none(),
+                )
+            }
+        }
     }
 
     /// The volume of each body `prefix` rebuilds, or why one of its steps fails.
@@ -5268,6 +5382,10 @@ fn through_last(history: &history::History, after: &[u64]) -> Option<history::Hi
     prefix.features.truncate(last.saturating_add(1));
     Some(prefix)
 }
+
+/// The most launches of SolidCraft that compare blends which leave their tangent chain open, two
+/// for each.
+const BLEND_CHAIN_CHECKS: usize = 16;
 
 /// `history` up to the last step in `after`, for a question about those steps. The ids of what the
 /// design adds to it follow its own last one, so that the later steps, which can change between

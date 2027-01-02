@@ -1946,6 +1946,7 @@ pub(super) fn result_only() -> super::blend::Pending {
         trimmed: false,
         path: false,
         chain: false,
+        tangents: None,
     }
 }
 
