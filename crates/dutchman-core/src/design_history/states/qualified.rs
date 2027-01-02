@@ -87,10 +87,12 @@ fn reading(code: &str) -> Option<Reading> {
     use Names::{Bodies, BodiesOfStream, Held, Inferred, Missing, NoStates, Short, TooFew, Unborn};
     const HELD: &str = "the states after its timeline items hold the current bodies ";
     Some(match code {
-        // Only names of entities, which nothing here reads.
+        // Only names of entities, which are the current ones in every state. Where a name is read,
+        // another one speaks against an idle step (`StateIndex::idle`); an equal one proves nothing.
         "f3d/history.state-name-inherited" => Reading::Harmless,
-        // Only occurrence poses and membership, which nothing here reads: a body is measured in
-        // its own records. The states also give each body its final owner, and an item that
+        // Only occurrence poses and membership, which are the current ones in such a state. They
+        // are read as the names are: a difference speaks against an idle step, and no step that
+        // can move an occurrence passes for having none. A body is measured in its own records. The states also give each body its final owner, and an item that
         // could have moved a body to another component is found in the timeline itself, whether
         // or not this loss is there (`measures::gives_bodies`).
         "f3d/history.state-poses-assumed" => Reading::Harmless,
@@ -285,6 +287,12 @@ pub(crate) struct Doubts {
     /// Where a timeline's rollback marker stands is not known, nor then which of its last steps
     /// the current state holds. The state stored after a step is that step's all the same.
     marker_unread: bool,
+    /// The steps that store no state, so that the one after each is the one before it.
+    held: BTreeSet<String>,
+    /// The scopes whose states leave out bodies, also single ones that no state holds.
+    too_few: BTreeSet<String>,
+    /// A loss about such steps or bodies did not read: any can be meant.
+    gaps_unread: bool,
     /// What else is not certain of the design itself, and of the designs merged into it.
     own: Unproven,
     merged: Unproven,
@@ -404,6 +412,7 @@ impl Doubts {
                 continue;
             };
             let (from, text) = addressed(&loss.detail);
+            read.take_gaps(code, text, ir);
             let unproven = if from.is_some() {
                 &mut read.merged
             } else {
@@ -463,6 +472,70 @@ impl Doubts {
         self.unusable.extend(other.unusable);
         self.nothing_usable |= other.nothing_usable;
         self.marker_unread |= other.marker_unread;
+        self.held.extend(other.held);
+        self.too_few.extend(other.too_few);
+        self.gaps_unread |= other.gaps_unread;
+    }
+
+    /// Notes what a loss with this code and text says of steps without a state and of bodies that
+    /// no state holds. cadmpeg names the scope and the steps of a merged design by the ids they
+    /// have in `ir`, so such a loss counts for that scope only. One whose scope `ir` doesn't have
+    /// can mean any.
+    fn take_gaps(&mut self, code: &str, text: &str, ir: &CadIr) {
+        if !matches!(
+            code,
+            "f3d/history.state-held"
+                | "f3d/history.state-body-omitted"
+                | "f3d/history.states-unread"
+        ) {
+            return;
+        }
+        let scope = text
+            .strip_prefix("scope ")
+            .and_then(|text| text.split_once(": "))
+            .filter(|(id, _)| {
+                let mut scopes = ir.design.scopes.iter();
+                scopes.any(|scope| scope.definition.as_str() == *id)
+            });
+        let Some((scope, text)) = scope else {
+            self.gaps_unread = true;
+            return;
+        };
+        let held = match reading(code) {
+            Some(Reading::Named(forms)) if code == "f3d/history.state-held" => {
+                forms.iter().find_map(|form| named(form, text))
+            }
+            _ => None,
+        };
+        let held = held.map(|(_, steps)| steps).filter(|steps| {
+            let known = |step: &&str| {
+                let mut features = ir.design.features.iter();
+                features.any(|feature| feature.id.as_str() == *step)
+            };
+            steps.iter().all(known)
+        });
+        match held {
+            Some(steps) => self.held.extend(steps.into_iter().map(str::to_owned)),
+            // What the other codes say, and what a text that doesn't read can say.
+            None => {
+                self.too_few.insert(scope.to_owned());
+            }
+        }
+    }
+
+    /// Whether the states around `step`, of the scope `scope`, can be equal although it changed a
+    /// body: the state after it is not known, the one before it holds a body no step accounts for,
+    /// or a body is in no state.
+    pub(super) fn may_hide_change(&self, step: &str, scope: &str) -> bool {
+        self.gaps_unread
+            || self.too_few.contains(scope)
+            || self.unread_steps.contains(step)
+            || self.unborn.iter().any(|(at, _)| at == step)
+    }
+
+    /// Whether the file stores no state for `step`, which the reader takes to change no history.
+    pub(super) fn stores_no_state(&self, step: &str) -> bool {
+        self.held.contains(step)
     }
 
     /// What is not certain of the states around `feature`, for a use that needs them proven.

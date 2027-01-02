@@ -32,6 +32,7 @@ use super::omitted::OmittedBodies;
 
 mod chains;
 mod hole_change;
+mod idle;
 pub mod measures;
 mod motion;
 mod pasted;
@@ -208,7 +209,8 @@ pub(super) struct Touched {
     pub(super) made: Vec<String>,
 }
 
-/// The most bodies, faces, and edges a state may hold for [`StateIndex::rewritten`].
+/// The most bodies, faces, and edges a state may hold for [`StateIndex::rewritten`] and
+/// [`StateIndex::idle`].
 const REWRITTEN_BODIES: usize = 10_000;
 const REWRITTEN_FACES: usize = 100_000;
 const REWRITTEN_EDGES: usize = 1_000_000;
@@ -2099,9 +2101,41 @@ impl<'a> StateIndex<'a> {
     /// Exact equality of two uniquely stored, current states, including topology,
     /// names, ownership, membership, and placements. Missing content is no proof.
     pub(super) fn unchanged(&self, feature: &str) -> bool {
-        let Some(place) = self.outputs.places.get(feature) else {
-            return false;
-        };
+        self.outputs
+            .places
+            .get(feature)
+            .is_some_and(|place| self.equal_around(place, &place.before))
+    }
+
+    /// The position before the sketches directly before `place`, up to the first position with a
+    /// stored state. Any other step ends the walk.
+    fn before_sketches<'p>(&'p self, place: &'p Place<'a>) -> &'p Position {
+        let mut at = &place.before;
+        for _ in 0..=self.outputs.places.len() {
+            if self.evaluations.states_at(place.scope, at).next().is_some() {
+                break;
+            }
+            let Position::After(Member::Feature(id)) = at else {
+                break;
+            };
+            let sketch = self.outputs.bodyless.contains(id.as_str())
+                && self.ir.design.features.iter().any(|feature| {
+                    feature.id == *id
+                        && matches!(feature.definition.operation, FeatureOperation::Sketch(_))
+                });
+            let earlier = self.outputs.places.get(id.as_str()).filter(|earlier| {
+                sketch && earlier.scope.definition == place.scope.definition && earlier.after == *at
+            });
+            let Some(earlier) = earlier else {
+                break;
+            };
+            at = &earlier.before;
+        }
+        at
+    }
+
+    /// Whether the states stored at `before` and after `place` are equal.
+    fn equal_around(&self, place: &Place<'a>, before: &Position) -> bool {
         // A stale base is not evidence, even if the endpoint claims to be current.
         if self.evaluations.any_stale(place.scope) {
             return false;
@@ -2111,10 +2145,10 @@ impl<'a> StateIndex<'a> {
                 .only(place.scope, position)
                 .and_then(|evaluation| self.resolve(evaluation))
         };
-        if self.omits_around(place) {
+        if self.omits_at(place.scope, before) || self.omits_at(place.scope, &place.after) {
             return false;
         }
-        match (unique(&place.before), unique(&place.after)) {
+        match (unique(before), unique(&place.after)) {
             (Some(before), Some(after)) => before.state == after.state,
             _ => false,
         }
@@ -2138,11 +2172,7 @@ impl<'a> StateIndex<'a> {
         let before = self.step_state(place, false)?;
         let records = self.step_state(place, true)?.records().clone();
         // Counted before the two states are compared record by record.
-        if [before.records(), &records].into_iter().any(|held| {
-            held.bodies.len() > REWRITTEN_BODIES
-                || held.faces.len() > REWRITTEN_FACES
-                || held.edges.len() > REWRITTEN_EDGES
-        }) {
+        if [before.records(), &records].into_iter().any(too_large) {
             return Err(
                 "the states around it hold too many bodies, faces, or edges to compare".into(),
             );
@@ -3534,6 +3564,13 @@ fn bodies(index: &StateIndex<'_>, scope: &DesignScope, position: &Position) -> O
     Some((evaluation.id.as_str().to_owned(), named, state))
 }
 
+/// Whether a state holds too much to be compared with another record by record.
+fn too_large(held: &Topology) -> bool {
+    held.bodies.len() > REWRITTEN_BODIES
+        || held.faces.len() > REWRITTEN_FACES
+        || held.edges.len() > REWRITTEN_EDGES
+}
+
 /// Whether two readings of one body have the same shape: the same records, whatever name, color,
 /// visibility and source object they carry.
 fn same_shape(one: &BTreeMap<String, Value>, other: &BTreeMap<String, Value>) -> bool {
@@ -4733,4 +4770,4 @@ fn by_id<T: serde::Serialize, R>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

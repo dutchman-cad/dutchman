@@ -1215,6 +1215,10 @@ All of these must hold, and otherwise the history stops at the step as described
 Only one step per part is frozen. The part counts as partly converted: the frozen step is not
 counted as rebuilt.
 
+A Fusion step that changes no body in the file is left out instead of frozen (see
+[Fusion](fusion.md)). The body before it is the same, so the steps before it stay live and keep
+changing the shape after it, and the one frozen shape is left for a step that needs it.
+
 Custom Onshape features are not supported yet. The history stops at one and the original shape
 is kept. See [Onshape](onshape.md).
 

@@ -220,6 +220,7 @@ pub(super) fn read(
     let mut target_windows = BTreeMap::new();
     let mut step_changes = BTreeMap::new();
     let mut datum_inputs = BTreeSet::new();
+    let mut idle_steps = BTreeMap::new();
     let mut imports = imported::Answers::default();
     for (_, read) in reads {
         match read {
@@ -434,7 +435,20 @@ pub(super) fn read(
                 if plan.named_targets(id).next().is_some() {
                     step_changes.insert(id.clone(), index.changed_bodies(id));
                 }
-                let (step, bodies) = step(index, id, may_be_empty.contains(id));
+                if !plan.is_part() {
+                    let added = if plan.removes_component(id) {
+                        index.removes_nothing(id).then(BTreeSet::new)
+                    } else if plan.only_works_on_bodies(id) {
+                        index.idle(id)
+                    } else {
+                        None
+                    };
+                    idle_steps.extend(added.map(|added| (id.clone(), added)));
+                }
+                // The Remove of a component needs more than equal states.
+                let unchanged =
+                    may_be_empty.contains(id) && !plan.removes_component(id) && index.unchanged(id);
+                let (step, bodies) = step(index, id, unchanged);
                 result_bodies.insert(at, bodies);
                 steps.insert(id.clone(), step);
             }
@@ -522,6 +536,7 @@ pub(super) fn read(
     plan.target_producers = target_producers;
     plan.target_windows = target_windows;
     plan.datum_inputs = datum_inputs;
+    plan.idle_steps = plan.unused_steps(&idle_steps);
     step_changes.retain(|id, _| plan.targets_one_of_several(id));
     plan.step_changes = step_changes;
     plan.collect_pinned_faces(&extents, extent_faces);
@@ -826,8 +841,7 @@ fn pinned_rows(
 }
 
 /// What the states say of the step `id`, and the bodies of its result.
-fn step(index: &StateIndex<'_>, id: &str, may_be_empty: bool) -> (Step, Vec<String>) {
-    let unchanged = may_be_empty && index.unchanged(id);
+fn step(index: &StateIndex<'_>, id: &str, unchanged: bool) -> (Step, Vec<String>) {
     let final_outputs = index.final_outputs(id);
     let named_outputs = if final_outputs.is_empty() {
         index.named_outputs(id)
