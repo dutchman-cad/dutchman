@@ -300,6 +300,8 @@ fn walk(
 pub(super) struct OutputIndex<'a> {
     places: BTreeMap<String, Place<'a>>,
     bodyless: BTreeSet<&'a str>,
+    /// The other steps that are suppressed where they stand, and that no name says made a body.
+    suppressed: BTreeSet<&'a str>,
     named: BTreeMap<&'a str, Vec<String>>,
     positions: BTreeMap<Position, usize>,
     new_body_births: BTreeMap<String, (String, usize)>,
@@ -394,6 +396,26 @@ impl<'a> OutputIndex<'a> {
                 });
             }
         }
+        let suppressed: BTreeSet<&str> = ir
+            .design
+            .features
+            .iter()
+            // Few steps get past these, and each answer reads the features again.
+            .filter(|feature| {
+                feature.suppressed.as_ref().is_some_and(|stated| {
+                    serde_json::to_value(stated)
+                        .is_ok_and(|stated| stated != json!({"kind": "literal", "value": false}))
+                }) && !producers.contains(feature.id.as_str())
+                    && !feature.definition.operation.cannot_change_state()
+            })
+            .filter(|feature| {
+                places.get(feature.id.as_str()).is_some_and(|place| {
+                    let configuration = place.scope.active_configuration.as_ref();
+                    ir.is_stateless(&feature.id, configuration).unwrap_or(false)
+                })
+            })
+            .map(|feature| feature.id.as_str())
+            .collect();
         let new_bodies: BTreeSet<&str> = ir
             .design
             .features
@@ -427,6 +449,7 @@ impl<'a> OutputIndex<'a> {
         }
         Self {
             bodyless,
+            suppressed,
             places,
             named,
             positions,
@@ -1950,24 +1973,46 @@ impl<'a> StateIndex<'a> {
         let rank = |position: &Position| self.outputs.positions.get(position).copied();
         let after = |step: &String| rank(&self.outputs.places.get(step)?.after);
         let here = rank(&place.after);
-        if unproven
-            .short
-            .iter()
-            .any(|step| after(step).is_none_or(|short| here.is_none_or(|here| here >= short)))
-        {
+        if unproven.short.is_empty() && unproven.inferred.is_empty() {
+            return false;
+        }
+        let order = self.doubts.order();
+        // The state on one side: its place here, and the evaluation it comes from.
+        let beside = |after: bool| {
+            let (_, at) = self.step_state_from(place, after).ok()?;
+            Some(at.and_then(|at| {
+                let evaluation = self.evaluations.at(place.scope, &at)?;
+                Some((rank(&at), evaluation.id.as_str()))
+            }))
+        };
+        let sides = [beside(false), beside(true)];
+        // A part cut out of a design may not have the step, and can hold the state after it as
+        // the state after a step of its own. The design then says whether this step and the
+        // states beside it come before that one.
+        let before = |step: &str| {
+            order.is_some_and(|order| {
+                order.precedes(feature, step)
+                    && sides.iter().all(|side| match side {
+                        // The caller finds that it is missing.
+                        None => true,
+                        // The current geometry comes last.
+                        Some(None) => false,
+                        Some(Some((_, state))) => order.state_precedes(state, step),
+                    })
+            })
+        };
+        if unproven.short.iter().any(|step| match after(step) {
+            Some(short) => here.is_none_or(|here| here >= short),
+            None => !before(step),
+        }) {
             return true;
         }
-        !unproven.inferred.is_empty()
-            && [false, true].into_iter().any(|side| {
-                let Ok((_, Some(at))) = self.step_state_from(place, side) else {
-                    return false;
-                };
-                let at = rank(&at);
-                unproven
-                    .inferred
-                    .iter()
-                    .any(|step| after(step).is_some_and(|inferred| Some(inferred) == at))
+        sides.iter().flatten().flatten().any(|(at, state)| {
+            unproven.inferred.iter().any(|step| {
+                after(step).is_some_and(|inferred| Some(inferred) == *at)
+                    || order.is_some_and(|order| order.state_follows(state, step))
             })
+        })
     }
 
     /// What a step did to the bodies of its input, read from the stored states on each side.
@@ -2055,7 +2100,9 @@ impl<'a> StateIndex<'a> {
                 .iter()
                 .find(|(id, other)| {
                     other.scope.definition == scope.definition
-                        && self.outputs.bodyless.contains(id.as_str())
+                        && (self.outputs.bodyless.contains(id.as_str())
+                            || self.outputs.suppressed.contains(id.as_str())
+                                && !self.doubts.step_unread(id))
                         && if after {
                             other.before == *at
                         } else {

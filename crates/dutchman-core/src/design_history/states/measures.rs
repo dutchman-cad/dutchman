@@ -661,6 +661,16 @@ fn mirrors_component(kind: &str) -> bool {
         .is_some_and(|kind| kind.eq_ignore_ascii_case(COMPONENT_MIRROR))
 }
 
+/// The type of a PCB, which cadmpeg gives as the kind of the item.
+const PCB: &str = "B0EEF272-DF39-419E-905C-38FDB5032817";
+
+/// Whether a native timeline item of this kind is a PCB. It makes components with bodies of their
+/// own, in histories of their own, and gives no existing body to another one.
+fn makes_board(kind: &str) -> bool {
+    kind.strip_prefix("f3d:")
+        .is_some_and(|kind| kind.eq_ignore_ascii_case(PCB))
+}
+
 /// Whether an operation may move an existing body to another component. Such an item stores no
 /// state of its own, and cadmpeg then gives the body its final owner at every earlier step
 /// without saying so. Only native items can: a body-to-component item, or one whose kind isn't
@@ -672,6 +682,7 @@ pub(super) fn gives_bodies(operation: &FeatureOperation) -> bool {
                 && !BODY_ITEMS.contains(&kind.as_str())
                 && !removes_component(kind.as_str())
                 && !mirrors_component(kind.as_str())
+                && !makes_board(kind.as_str())
         }
         _ => false,
     }

@@ -9,7 +9,10 @@
 //! unusable rather than trusted.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
+use cadmpeg_ir::design::container::Container;
+use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
 use cadmpeg_ir::CadIr;
 
 use crate::Loss;
@@ -288,6 +291,8 @@ pub(crate) struct Doubts {
     /// What else is not certain of the design itself, and of the designs merged into it.
     own: Unproven,
     merged: Unproven,
+    /// The order of the design these doubts were read with, where one of them needs it.
+    order: Option<Arc<Order>>,
 }
 
 /// What the reader says of the states of a design as a whole. The steps are told apart by their
@@ -350,6 +355,82 @@ impl Unproven {
         self.inferred.extend(other.inferred);
         self.short.extend(other.short);
         self.owners_unsure |= other.owners_unsure;
+    }
+}
+
+/// A place in a container that states an order: the container, and how many of its members stand
+/// before it.
+type Rank = (String, usize);
+
+/// Where the design has its steps and its stored states. A part cut out of it may lack a step, and
+/// can hold the state stored after a step of another part as the one after a step of its own.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Order {
+    /// The place right after each feature.
+    steps: BTreeMap<String, Rank>,
+    /// The place of each stored state, by the id of its evaluation. `None` where several states
+    /// have one id.
+    states: BTreeMap<String, Option<Rank>>,
+}
+
+impl Order {
+    fn of(ir: &CadIr) -> Self {
+        let mut steps = BTreeMap::new();
+        for container in &ir.design.containers {
+            let Container::Ordered { id, members, .. } = container else {
+                continue;
+            };
+            for (at, member) in members.iter().enumerate() {
+                if let Member::Feature(feature) = member {
+                    let rank = (id.as_str().to_owned(), at.saturating_add(1));
+                    steps.insert(feature.as_str().to_owned(), rank);
+                }
+            }
+        }
+        let mut states = BTreeMap::new();
+        for evaluation in &ir.design.evaluations {
+            let Evaluated::State(position) = &evaluation.of else {
+                continue;
+            };
+            let rank = match position {
+                Position::Start(container) => Some((container.as_str().to_owned(), 0)),
+                Position::After(Member::Feature(feature)) => steps.get(feature.as_str()).cloned(),
+                Position::After(Member::Container(_)) => None,
+            };
+            states
+                .entry(evaluation.id.as_str().to_owned())
+                .and_modify(|known| *known = None)
+                .or_insert(rank);
+        }
+        Self { steps, states }
+    }
+
+    /// Whether the design has the step `first` before the step `then` for certain: in one
+    /// container that states an order.
+    pub(super) fn precedes(&self, first: &str, then: &str) -> bool {
+        before(self.steps.get(first), self.steps.get(then))
+    }
+
+    /// Whether the state `evaluation` stands before the end of `step` for certain.
+    pub(super) fn state_precedes(&self, evaluation: &str, step: &str) -> bool {
+        before(
+            self.states.get(evaluation).and_then(Option::as_ref),
+            self.steps.get(step),
+        )
+    }
+
+    /// Whether the state `evaluation` is the one stored after `step`.
+    pub(super) fn state_follows(&self, evaluation: &str, step: &str) -> bool {
+        let state = self.states.get(evaluation).and_then(Option::as_ref);
+        state.is_some() && state == self.steps.get(step)
+    }
+}
+
+/// Whether `first` is before `then` in one container.
+fn before(first: Option<&Rank>, then: Option<&Rank>) -> bool {
+    match (first, then) {
+        (Some((held, first)), Some((same, then))) => held == same && first < then,
+        _ => false,
     }
 }
 
@@ -447,6 +528,12 @@ impl Doubts {
                 None => read.unread = true,
             }
         }
+        if [&read.own, &read.merged]
+            .into_iter()
+            .any(|unproven| !(unproven.short.is_empty() && unproven.inferred.is_empty()))
+        {
+            read.order = Some(Arc::new(Order::of(ir)));
+        }
         read
     }
 
@@ -457,6 +544,8 @@ impl Doubts {
         self.owners.extend(other.owners);
         self.own.add(other.own);
         self.merged.add(other.merged);
+        // That of the whole design is read first, and a part has less of it.
+        self.order = self.order.take().or(other.order);
         self.unread_steps.extend(other.unread_steps);
         self.filled.extend(other.filled);
         self.unborn.extend(other.unborn);
@@ -473,6 +562,11 @@ impl Doubts {
         } else {
             &self.own
         }
+    }
+
+    /// The order of the whole design, where [`Self::unproven`] names a step.
+    pub(super) fn order(&self) -> Option<&Order> {
+        self.order.as_deref()
     }
 
     /// Whether the reader only assumed which component owns `body` around `feature`.
