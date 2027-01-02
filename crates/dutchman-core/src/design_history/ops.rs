@@ -4720,7 +4720,10 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
         };
         let curves = pick.pointer("/witness/curves")?.as_array()?;
         let mut edge = match curves.as_slice() {
-            [] => json!({"segment": segment_witness(pick)?}),
+            [] => match segment_witness(pick) {
+                Some(segment) => json!({"segment": segment}),
+                None => arc_witness(pick)?,
+            },
             [curve] if kind(curve) == Some("circle") => {
                 let mut edge = json!({"curve":curve});
                 // An arc's ends tell it from another arc of the same circle.
@@ -4829,6 +4832,70 @@ fn segment_witness(pick: &Value) -> Option<Value> {
         }
     }
     Some(json!({"start":start,"end":end}))
+}
+
+/// The circular edge an empty curve list still states: two ends and the edge's middle, off
+/// their chord, with the tangent there parallel to the chord. Three points fix one circle, and
+/// the writer takes only a rebuilt edge that lies on it between the same ends.
+fn arc_witness(pick: &Value) -> Option<Value> {
+    const NEAR: f64 = 1e-6;
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let ends = arc_ends(pick)?;
+    let start = vector(ends.get(0)?)?;
+    let end = vector(ends.get(1)?)?;
+    let middle = vector(pick.pointer("/witness/point")?)?;
+    let tangent = vector(pick.pointer("/witness/direction")?)?;
+    if !middle.iter().chain(&tangent).all(|v| v.is_finite()) {
+        return None;
+    }
+    let chord = sub(end, start);
+    let length = dot(chord, chord).sqrt();
+    let norm = dot(tangent, tangent).sqrt();
+    if !length.is_finite() || !norm.is_finite() || length <= NEAR || norm <= NEAR {
+        return None;
+    }
+    let first = sub(middle, start);
+    let second = sub(middle, end);
+    let (a, b) = (dot(first, first).sqrt(), dot(second, second).sqrt());
+    let bow = cross(chord, first).map(|v| v / length);
+    let rise = dot(bow, bow).sqrt();
+    let turned = (dot(chord, tangent) / (length * norm)).abs();
+    if !a.is_finite() || !b.is_finite() || (a - b).abs() > NEAR || rise <= NEAR {
+        return None;
+    }
+    if 1.0 - turned > NEAR {
+        return None;
+    }
+    // The middle is `rise` above the chord, so the center lies `radius` below it.
+    let radius = (length * length / 4.0 + rise * rise) / (2.0 * rise);
+    let foot = [
+        start[0] + chord[0] / 2.0,
+        start[1] + chord[1] / 2.0,
+        start[2] + chord[2] / 2.0,
+    ];
+    let up = sub(middle, foot).map(|v| v / rise);
+    let center = [
+        middle[0] - up[0] * radius,
+        middle[1] - up[1] * radius,
+        middle[2] - up[2] * radius,
+    ];
+    let axis = bow.map(|v| v / rise);
+    if !radius.is_finite() || !center.iter().chain(&axis).all(|v| v.is_finite()) {
+        return None;
+    }
+    let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+    Some(json!({
+        "curve": {"kind": "circle", "center": point(center), "axis": point(axis), "radius": radius},
+        "ends": ends,
+    }))
 }
 
 /// Whether each name, given by the ids of what bears it, is borne by one of `ids`.
@@ -5301,6 +5368,47 @@ mod blend_tests {
                 "{x} {y}"
             );
         }
+    }
+
+    #[test]
+    fn an_arc_without_a_stated_curve_is_named_by_its_ends_and_middle() {
+        // A quarter of the circle of radius 5 about (1, 2, 3), in the plane z = 3.
+        let half = 5.0 * std::f64::consts::FRAC_1_SQRT_2;
+        let pick = |middle: [f64; 3], direction: [f64; 3]| {
+            json!({"target":{"kind":"native","value":{}},"witness":{"curves":[],
+                "point":{"x":middle[0],"y":middle[1],"z":middle[2]},
+                "direction":{"x":direction[0],"y":direction[1],"z":direction[2]},
+                "endpoints":[{"x":6.0,"y":2.0,"z":3.0},{"x":1.0,"y":7.0,"z":3.0}]}})
+        };
+        let edges = |pick: Value| {
+            carrier_edges(&json!({"at":{"kind":"input"},
+                "picks":{"kind":"named","value":[pick]}}))
+            .map(|mapped| mapped.unwrap()["value"]["edges"][0].clone())
+        };
+        let middle = [1.0 + half, 2.0 + half, 3.0];
+        let edge = edges(pick(middle, [-1.0, 1.0, 0.0])).unwrap();
+        for (path, value) in [
+            ("/curve/center/x", 1.0),
+            ("/curve/center/y", 2.0),
+            ("/curve/center/z", 3.0),
+            ("/curve/radius", 5.0),
+            ("/ends/0/x", 6.0),
+            ("/ends/1/y", 7.0),
+        ] {
+            let found = edge.pointer(path).and_then(Value::as_f64).unwrap();
+            assert!((found - value).abs() < 1e-9, "{path} {found}");
+        }
+        assert!(
+            edge.pointer("/curve/axis/z")
+                .unwrap()
+                .as_f64()
+                .unwrap()
+                .abs()
+                > 1.0 - 1e-9
+        );
+        // Off the middle, or with a tangent that is not the circle's: the curve is not known.
+        assert!(edges(pick([5.0, 5.0, 3.0], [-1.0, 1.0, 0.0])).is_none());
+        assert!(edges(pick(middle, [1.0, 1.0, 0.0])).is_none());
     }
 
     #[test]
