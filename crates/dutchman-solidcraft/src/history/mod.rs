@@ -238,6 +238,9 @@ pub(crate) struct History {
     /// The row of the last source feature that builds the geometry the source ends with, whose
     /// result is therefore the source's final shape. `None` when no feature is known to be it.
     pub(crate) last_builder: Option<usize>,
+    /// The rows of the source features that change no body in the file, mapped or not. Kept in
+    /// [`Mapping::references`].
+    pub(crate) idle_rows: BTreeSet<usize>,
 }
 
 /// What a source feature can do to the extent of the bodies before it.
@@ -3449,7 +3452,7 @@ fn map_into(
     // What the stored geometry left out held, by identity, with the step that held it.
     let mut unheld: BTreeMap<String, String> = BTreeMap::new();
     let timeline = progress.map(|p| p.features(features.len() as u64));
-    let growth: Vec<Growth> = features
+    let mut growth: Vec<Growth> = features
         .iter()
         .enumerate()
         .map(|(position, feature)| {
@@ -3583,10 +3586,7 @@ fn map_into(
                 describe(feature),
                 "changes no geometry in the source; left out",
             );
-            out.push(outcome(
-                FeatureStatus::LeftOut,
-                Some("changes no geometry in the source".to_owned()),
-            ));
+            out.push(outcome(FeatureStatus::LeftOut, Some(NO_CHANGE.to_owned())));
             continue;
         }
         if !keep_sketches && blocked.is_some() && is_sketch(feature) {
@@ -3693,10 +3693,23 @@ fn map_into(
             let why = face_profile::settled::check(feature, &ctx).err()?;
             Some(format!("{reason}: {why}"))
         });
+        let idle = changes_no_body(feature);
+        let noted = report.losses().len();
+        // Mapping can change the context and the sketches before the step in place.
+        let mut untouched = idle.then(|| (ctx.clone(), history.features.clone()));
+        if idle {
+            references.idle_rows.insert(out.len());
+        }
+        let given_up = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|_| idle)
+            .and_then(|id| check.given_up(id));
         let judged = operation_kind(feature) == Some("extrude");
         let split = several_sketches::one_sweep_per_part(feature, &ctx);
         let feature = split.as_ref().unwrap_or(feature);
-        let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
+        let mapped = if let Some(reason) = given_up
+            .or_else(|| base::undecoded_wall(feature, source_losses))
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
             .or_else(|| assumed.clone().filter(|_| !judged))
         {
@@ -3839,7 +3852,7 @@ fn map_into(
             .is_some_and(|id| customs.contains(id));
         let mut frozen = None;
         let mapped = mapped.or_else(|reason| {
-            if blocked.is_some() || operation_kind(feature) == Some("split_face") {
+            if blocked.is_some() || idle || operation_kind(feature) == Some("split_face") {
                 return Err(reason);
             }
             let no_body = |why: String| {
@@ -4260,6 +4273,33 @@ fn map_into(
                         check,
                     );
                 }
+            }
+            // The step changes no body in the file, so the later ones stand on the same bodies
+            // without it.
+            Err(reason) if idle => {
+                // What was noted while mapping it is about a step that isn't written.
+                let notes = report.losses().get(noted..).unwrap_or_default().to_vec();
+                for note in notes {
+                    report.withdraw(&note.subject, &note.detail);
+                }
+                report.push_coded(
+                    Severity::Degraded,
+                    describe(feature),
+                    IDLE_STEP,
+                    format!(
+                        "Left out, because it can't be rebuilt ({reason}) and changes no shape in the file. Later steps go on without it. If you edit an earlier step so that this one would change the shape, SolidCraft won't bring it back; add it there yourself"
+                    ),
+                );
+                if let Some((before_it, preceding)) = untouched.take() {
+                    ctx = before_it;
+                    history.features = preceding;
+                }
+                // It is no step that needs a SolidCraft feature, and does nothing to a body.
+                history.total = history.total.saturating_sub(1);
+                if let Some(growth) = growth.get_mut(position) {
+                    *growth = Growth::Inert;
+                }
+                out.push(outcome(FeatureStatus::LeftOut, Some(NO_CHANGE.to_owned())));
             }
             // A Split Face only partitions faces; the body's shape is unchanged. When its
             // tool can't be mapped, the step is left out and later features continue on the
@@ -6350,6 +6390,21 @@ pub(crate) fn leave_out(mapping: &mut Mapping, dropped: &BTreeSet<usize>, reason
     discard_reference_sketches(mapping);
 }
 
+/// The step that stops the history after it was mapped, by its source id, and why, when it
+/// changes no body in the file. The history can do without it, but what follows it then has to
+/// be mapped and checked again.
+pub(crate) fn failed_idle_step(mapping: &Mapping) -> Option<(String, String)> {
+    let (row, step) = mapping
+        .features
+        .iter()
+        .enumerate()
+        .find(|(_, step)| step.status == FeatureStatus::Blocked)?;
+    if !mapping.references.idle_rows.contains(&row) {
+        return None;
+    }
+    Some((step.source_id.clone()?, step.reason.clone()?))
+}
+
 /// Keeps the prefix before a failed source feature, plus independently placed sketches, each
 /// before the first step that uses it.
 pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
@@ -7270,6 +7325,25 @@ fn construction_only(feature: &Value) -> bool {
     property("projected_from") == Some("design") && property("construction_only") == Some("true")
 }
 
+/// Why a step that changes no body in the source is left out.
+pub(crate) const NO_CHANGE: &str = "changes no geometry in the source";
+
+/// The loss code of a step that is left out because it can't be rebuilt and changes no body.
+const IDLE_STEP: &str = "history/idle-step-left-out";
+
+/// Whether the stored states around the step prove that it changes no body. It is still mapped
+/// where that works, because it can change one once an earlier step is edited.
+fn changes_no_body(feature: &Value) -> bool {
+    let property = |key: &str| {
+        feature
+            .get("source_properties")
+            .and_then(|properties| properties.get(key))
+            .and_then(Value::as_str)
+    };
+    property("projected_from") == Some("design")
+        && property(dutchman_core::design_history::CHANGES_NO_BODY) == Some("true")
+}
+
 /// Only body-building features can be omitted for an unchanged stored transition.
 fn unchanged_geometry(feature: &Value) -> bool {
     if feature
@@ -7723,7 +7797,7 @@ pub(crate) fn shapeless(feature: &Value) -> Option<(FeatureStatus, &'static str)
         return Some((FeatureStatus::LeftOut, "suppressed in the source"));
     }
     if unchanged_geometry(feature) {
-        return Some((FeatureStatus::LeftOut, "changes no geometry in the source"));
+        return Some((FeatureStatus::LeftOut, NO_CHANGE));
     }
     let definition = operation(feature);
     let nothing = match operation_kind(feature) {
@@ -7784,13 +7858,18 @@ fn is_assembly_feature(feature: &Value) -> bool {
     }
 }
 
-/// A native timeline item that works on component occurrences only, as cadmpeg names it.
+/// A native timeline item that works on component occurrences only, as cadmpeg names it, or as
+/// the states around it show.
 fn is_occurrence_item(feature: &Value) -> bool {
     operation_kind(feature) == Some("native")
-        && operation(feature)
-            .get("kind")
+        && (feature
+            .pointer("/source_properties/occurrence_only")
             .and_then(Value::as_str)
-            .is_some_and(dutchman_core::is_native_occurrence_item)
+            == Some("true")
+            || operation(feature)
+                .get("kind")
+                .and_then(Value::as_str)
+                .is_some_and(dutchman_core::is_native_occurrence_item))
 }
 
 /// The tagged operation enum, looking through the definition wrapper.
@@ -9997,9 +10076,17 @@ mod tests {
                 "{kind}"
             );
         }
-        for kind in ["f3d:CutPasteBodies", "other:Ground"] {
+        let remove = "f3d:D3DC9613-9714-4DBE-99C4-0A76DB3327F1";
+        for kind in ["f3d:CutPasteBodies", "other:Ground", remove] {
             assert_eq!(shapeless(&row(kind)), None, "{kind}");
         }
+        // The Remove of a component, where its stored states show that it changed no body.
+        let mut shown = row(remove);
+        shown["source_properties"] = json!({"occurrence_only": "true"});
+        assert_eq!(
+            shapeless(&shown),
+            Some((FeatureStatus::NotNeeded, "changes no shape"))
+        );
     }
 
     #[test]

@@ -1921,6 +1921,57 @@ The removal of a component gives no body to another component, so it leaves no d
 the bodies of the earlier steps belong to. That doesn't show that it changes no body. Between two
 stored states it counts as a step that may have.
 
+Dutchman reports the removal as not needed, and the history goes on, only when the states before and
+after it are equal and cadmpeg reports nothing that could hide a change: a state it only inferred, a
+body it read in part, or one that no state holds, which can be the removed component's own. Only
+sketches may stand between it and the state before it, because a sketch changes no body. The file
+stores no state for such a step. cadmpeg from #4727 on takes the state after it to be the one before
+it, unless a stored state is left over that only the removal can account for. If that state changes
+a body, the history stops at the removal. A removal with no state at all is skipped as an
+unidentified operation, and later history goes on.
+
+A cut can miss every body after an earlier step was edited, and a step can fail in Fusion. Dutchman
+rebuilds such a step like any other when it can. When it can't, it leaves the step out and the
+history goes on, if the file proves that the step changes no body: the states before and after it
+hold the same bodies with the same faces, edges, names, owners, and placements. Only sketches and
+construction geometry may stand between the step and the state before it. Single edges that Fusion
+saves for a sketch may differ. A wire of several edges may not, because someone can have drawn it.
+
+A state that is missing, out of date, stored twice, or only inferred by cadmpeg proves nothing, and
+neither do states that leave bodies out or hold a body that was read only in part. Occurrence poses
+are the current ones in many states, so equal ones prove nothing by themselves. The history also
+stops as before when anything else in the design refers to the step or to an edge saved with it.
+
+One inferred state does count: that of a step that stores none, or none in the history that
+changes there, when the next step stores it as the state before itself. cadmpeg then says that no
+timeline item joins the states between the two steps around it. That proves the step idle only when
+all of this holds:
+
+- The step is a kind that can only shape bodies, such as an extrude, a hole, or a fillet. A Move
+  that stores no state moves a component, and the two states can be equal all the same. A Move, a
+  pattern, or the removal of a body never counts this way.
+- The loss names this step alone, and the two steps it names around it are the ones directly before
+  and after it in the same timeline, with nothing in between, not even a sketch.
+- Neither of those two is suppressed or rolled back. Such a step can hold a state from before a
+  later edit.
+- Every body in both states belongs to the one stored history that the loss is about. The loss says
+  nothing of a change in another history.
+- No other loss puts one of the three steps, the timeline, or the owner of an unnamed body in doubt.
+
+A loss in any other wording proves nothing. Dutchman then still rebuilds the step when it can, and
+the history stops there when it can't. cadmpeg versions before #6669 use the same wording where the
+next step stores no state before itself and cadmpeg took the nearest one. Dutchman can't tell the
+two apart there.
+
+A step that was rebuilt and then fails a check against SolidCraft is left out the same way. The
+history is then built and checked again from the start, and the first result stands if that gets no
+further. For a part of an assembly, the states of the whole design decide. The report doesn't count
+the step as rebuilt, and says that SolidCraft won't bring it back when you edit an earlier step.
+This holds for every step that works on bodies only. A thread isn't one: it can state a thread on a
+face that stays the same. Nor is the placement of a component: the component would be missing
+without a word. A Move isn't one either: it can move a component, and the stored states can be equal
+all the same.
+
 A box, cylinder, cone, sphere, or torus can also go to a part that sits elsewhere or is placed
 several times. Every face of the one body it made must then lie exactly where the step's own
 position puts it. A cone that ends in a point states no direction this way and isn't given to

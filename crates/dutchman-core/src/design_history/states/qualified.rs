@@ -81,16 +81,21 @@ const FAMILIES: [&str; 4] = [
 /// another history's. The loss names the step by its source record and no design scope.
 const DERIVED_BASE: &str = "f3d/history.derived-base-history-assumed";
 
+/// A timeline has an empty slot between its items, which cadmpeg takes to stand for none.
+const NULL_SLOT: &str = "f3d/feature.timeline-null-slot-assumed";
+
 /// Every code of those families that cadmpeg 0.7.11 has (`cadmpeg-codec-f3d`, `loss.rs`; the
 /// texts are in `design_v11/states.rs`, `design_v11/mod.rs` and `f3z.rs`).
 fn reading(code: &str) -> Option<Reading> {
     use Names::{Bodies, BodiesOfStream, Held, Inferred, Missing, NoStates, Short, TooFew, Unborn};
     const HELD: &str = "the states after its timeline items hold the current bodies ";
     Some(match code {
-        // Only names of entities, which nothing here reads.
+        // Only names of entities, which are the current ones in every state. Where a name is read,
+        // another one speaks against an idle step (`StateIndex::idle`); an equal one proves nothing.
         "f3d/history.state-name-inherited" => Reading::Harmless,
-        // Only occurrence poses and membership, which nothing here reads: a body is measured in
-        // its own records. The states also give each body its final owner, and an item that
+        // Only occurrence poses and membership, which are the current ones in such a state. They
+        // are read as the names are: a difference speaks against an idle step, and no step that
+        // can move an occurrence passes for having none. A body is measured in its own records. The states also give each body its final owner, and an item that
         // could have moved a body to another component is found in the timeline itself, whether
         // or not this loss is there (`measures::gives_bodies`).
         "f3d/history.state-poses-assumed" => Reading::Harmless,
@@ -234,6 +239,77 @@ fn inferred_history(text: &str) -> Option<String> {
     })
 }
 
+/// The one step between two others of a stored history. cadmpeg only infers its state, but says
+/// that the step after it stores that state as the one before itself. cadmpeg before #6669 says so
+/// also where the step after it stores none and cadmpeg took the nearest one.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Bridge {
+    pub(super) scope: String,
+    pub(super) step: String,
+    /// The step before it, whose own state the file stores.
+    pub(super) base: String,
+    /// The step after it, which stores the state before itself.
+    pub(super) next: String,
+    /// The stored history, as [`history_of`] gives it.
+    history: String,
+}
+
+impl Bridge {
+    /// Reads the whole text of a `f3d/history.state-inferred` loss. `None` for every other
+    /// wording, and for one that names several steps.
+    fn read(text: &str) -> Option<Self> {
+        let (scope, text) = text.strip_prefix("scope ")?.split_once(": ")?;
+        let (step, text) = text
+            .strip_prefix("the states after features ")?
+            .split_once(" are inferred: no timeline item joins the states of ")?;
+        let (stream, text) = text.split_once(" after state ")?;
+        let (from, text) = text.split_once(" of feature ")?;
+        let (base, text) = text.split_once(" up to state ")?;
+        let (to, text) = text.split_once(", which feature ")?;
+        let (next, text) =
+            text.split_once(" stores as the state before it; the first item after feature ")?;
+        let again = text.strip_suffix(" is taken to hold the change of those states.")?;
+        let history = stream.rsplit_once('/')?.1.strip_prefix("BREP.")?;
+        let ids = [scope, step, base, next, history];
+        let reads = from.parse::<i64>().ok()? < to.parse::<i64>().ok()?
+            && again == base
+            && ids.iter().all(|id| !id.is_empty() && !id.contains(", "));
+        reads.then(|| Self {
+            scope: scope.to_owned(),
+            step: step.to_owned(),
+            base: base.to_owned(),
+            next: next.to_owned(),
+            history: history.to_owned(),
+        })
+    }
+
+    /// Whether `bodies`, those of the states around the step, are all of the history the loss is
+    /// about. It says nothing of a change in another one. cadmpeg names the history in the ids of
+    /// either all bodies of a design or none, and in none only where it reads a single history. A
+    /// history of consumed bodies alone counts as one too.
+    pub(super) fn covers<'b>(&self, bodies: impl IntoIterator<Item = &'b str>) -> bool {
+        let design = merged_place(&self.step);
+        let mut any = false;
+        for body in bodies {
+            if merged_place(body) != design {
+                return false;
+            }
+            let own = match design {
+                Some(place) => body
+                    .strip_prefix("f3d:")
+                    .and_then(|rest| rest.strip_prefix(place)?.strip_prefix("@brep/")),
+                None => body.strip_prefix("f3d:brep/"),
+            };
+            let history = own.and_then(|rest| Some(rest.split_once('/')?.0));
+            if history.is_some_and(|history| history != self.history) {
+                return false;
+            }
+            any = true;
+        }
+        any
+    }
+}
+
 /// What is assumed about the states of one scope.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Assumed {
@@ -285,6 +361,12 @@ pub(crate) struct Doubts {
     /// Where a timeline's rollback marker stands is not known, nor then which of its last steps
     /// the current state holds. The state stored after a step is that step's all the same.
     marker_unread: bool,
+    /// The steps that store no state, so that the one after each is the one before it.
+    held: BTreeSet<String>,
+    /// The scopes whose states leave out bodies, also single ones that no state holds.
+    too_few: BTreeSet<String>,
+    /// A loss about such steps or bodies did not read: any can be meant.
+    gaps_unread: bool,
     /// What else is not certain of the design itself, and of the designs merged into it.
     own: Unproven,
     merged: Unproven,
@@ -298,12 +380,16 @@ pub(super) struct Unproven {
     pub(super) all: bool,
     /// The timelines none of whose states is certain.
     pub(super) timelines: BTreeSet<String>,
-    /// The features after which the state is only inferred.
+    /// The features after which the state is only inferred, without those of `bridged`.
     pub(super) inferred: BTreeSet<String>,
+    /// The features after which it is inferred, though the next one may store it.
+    pub(super) bridged: BTreeSet<Bridge>,
     /// The features from which on the states can lack changes that no step accounts for.
     pub(super) short: BTreeSet<String>,
     /// Any body can be one whose component is only assumed.
     owners_unsure: bool,
+    /// A timeline can have an item that was not read and that no step stands for.
+    items_unsure: bool,
 }
 
 impl Unproven {
@@ -311,6 +397,15 @@ impl Unproven {
     /// that stores no state (`f3d/history.state-held`) changes no body, so the state it is given
     /// is no assumption about one.
     fn take(&mut self, code: &str, text: &str) {
+        if code == NULL_SLOT {
+            self.items_unsure = true;
+        }
+        if code == "f3d/history.state-inferred" {
+            if let Some(bridge) = Bridge::read(text) {
+                self.bridged.insert(bridge);
+                return;
+            }
+        }
         match reading(code) {
             Some(Reading::Document) => self.all = true,
             Some(Reading::Timeline) => {
@@ -348,8 +443,10 @@ impl Unproven {
         self.all |= other.all;
         self.timelines.extend(other.timelines);
         self.inferred.extend(other.inferred);
+        self.bridged.extend(other.bridged);
         self.short.extend(other.short);
         self.owners_unsure |= other.owners_unsure;
+        self.items_unsure |= other.items_unsure;
     }
 }
 
@@ -381,9 +478,22 @@ fn derived_base_step<'a>(
 /// Whether the record `id` came from a design that was merged into another: cadmpeg then writes
 /// `f3d:<its place>@` before the rest of the id.
 fn of_merged_design(id: &str) -> bool {
-    id.strip_prefix("f3d:")
-        .and_then(|rest| rest.split(':').next())
-        .is_some_and(|scope| scope.contains('@'))
+    merged_place(id).is_some()
+}
+
+/// The place of the merged design that the record `id` came from.
+fn merged_place(id: &str) -> Option<&str> {
+    let scope = id.strip_prefix("f3d:")?.split(':').next()?;
+    scope.split_once('@').map(|(place, _)| place)
+}
+
+/// Whether the scope or the timeline that the loss `text` is about came from a merged design. Such
+/// a loss names it by the id it has here, and is not always addressed to that design.
+fn about_merged_design(text: &str) -> bool {
+    text.strip_prefix("scope ")
+        .or_else(|| text.strip_prefix("timeline "))
+        .and_then(|text| text.split_once(": "))
+        .is_some_and(|(id, _)| id.starts_with("f3d:xref:") || of_merged_design(id))
 }
 
 impl Doubts {
@@ -404,14 +514,15 @@ impl Doubts {
                 continue;
             };
             let (from, text) = addressed(&loss.detail);
-            let unproven = if from.is_some() {
+            read.take_gaps(code, text, ir);
+            let merged = from.is_some() || about_merged_design(text);
+            let unproven = if merged {
                 &mut read.merged
             } else {
                 &mut read.own
             };
             unproven.take(code, text);
             if code == DERIVED_BASE {
-                let merged = from.is_some();
                 match derived_base_step(text, ir, |step| of_merged_design(step) == merged) {
                     Some(step) => {
                         unproven.inferred.insert(step.to_owned());
@@ -463,6 +574,90 @@ impl Doubts {
         self.unusable.extend(other.unusable);
         self.nothing_usable |= other.nothing_usable;
         self.marker_unread |= other.marker_unread;
+        self.held.extend(other.held);
+        self.too_few.extend(other.too_few);
+        self.gaps_unread |= other.gaps_unread;
+    }
+
+    /// Notes what a loss with this code and text says of steps without a state and of bodies that
+    /// no state holds. cadmpeg names the scope and the steps of a merged design by the ids they
+    /// have in `ir`, so such a loss counts for that scope only. One whose scope `ir` doesn't have
+    /// can mean any.
+    fn take_gaps(&mut self, code: &str, text: &str, ir: &CadIr) {
+        if !matches!(
+            code,
+            "f3d/history.state-held"
+                | "f3d/history.state-body-omitted"
+                | "f3d/history.states-unread"
+        ) {
+            return;
+        }
+        let scope = text
+            .strip_prefix("scope ")
+            .and_then(|text| text.split_once(": "))
+            .filter(|(id, _)| {
+                let mut scopes = ir.design.scopes.iter();
+                scopes.any(|scope| scope.definition.as_str() == *id)
+            });
+        let Some((scope, text)) = scope else {
+            self.gaps_unread = true;
+            return;
+        };
+        let held = match reading(code) {
+            Some(Reading::Named(forms)) if code == "f3d/history.state-held" => {
+                forms.iter().find_map(|form| named(form, text))
+            }
+            _ => None,
+        };
+        let held = held.map(|(_, steps)| steps).filter(|steps| {
+            let known = |step: &&str| {
+                let mut features = ir.design.features.iter();
+                features.any(|feature| feature.id.as_str() == *step)
+            };
+            steps.iter().all(known)
+        });
+        match held {
+            Some(steps) => self.held.extend(steps.into_iter().map(str::to_owned)),
+            // What the other codes say, and what a text that doesn't read can say.
+            None => {
+                self.too_few.insert(scope.to_owned());
+            }
+        }
+    }
+
+    /// Whether the states around `step`, of the scope `scope`, can be equal although it changed a
+    /// body: the state after it is not known, the one before it holds a body no step accounts for,
+    /// or a body is in no state.
+    pub(super) fn may_hide_change(&self, step: &str, scope: &str) -> bool {
+        self.gaps_unread
+            || self.too_few.contains(scope)
+            || self.unread_steps.contains(step)
+            || self.unborn.iter().any(|(at, _)| at == step)
+    }
+
+    /// Whether the file stores no state for `step`, which the reader takes to change no history.
+    pub(super) fn stores_no_state(&self, step: &str) -> bool {
+        self.held.contains(step)
+    }
+
+    /// What the reader says of `step` when it inferred its state only across the gap of one
+    /// history, and nothing else it says puts the steps on both sides or the timeline in doubt.
+    /// Where those steps stand is for the caller to check, and whether the reader says more of
+    /// `step` itself.
+    pub(super) fn bridge(&self, step: &str) -> Option<&Bridge> {
+        let unproven = self.unproven(step);
+        let bridge = unproven.bridged.iter().find(|other| other.step == step)?;
+        if unproven.items_unsure || unproven.owners_unsure {
+            return None;
+        }
+        let doubted = |beside: &String| {
+            self.unread_steps.contains(beside)
+                || self.held.contains(beside)
+                || unproven.inferred.contains(beside)
+                || unproven.bridged.iter().any(|other| other.step == *beside)
+        };
+        let begins = self.unborn.iter().any(|(at, _)| *at == bridge.next);
+        (!doubted(&bridge.base) && !doubted(&bridge.next) && !begins).then_some(bridge)
     }
 
     /// What is not certain of the states around `feature`, for a use that needs them proven.

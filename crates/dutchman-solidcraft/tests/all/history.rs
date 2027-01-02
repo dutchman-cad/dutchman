@@ -2990,6 +2990,14 @@ fn types(document: &Value) -> Vec<(String, bool)> {
 }
 
 fn transition_geometry_history(property: Option<&str>) -> Model {
+    let missing = json!({
+        "kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [99]}
+    });
+    two_cuts_history(missing, property)
+}
+
+/// A block, a cut of `profile`, and a later cut.
+fn two_cuts_history(profile: Value, property: Option<&str>) -> Model {
     let mut model = cube_with_history(10.0, first_profile(), None);
     let mut wire = unshared_value(&model.ir).unwrap();
     let features = wire["model"]["features"].as_array_mut().unwrap();
@@ -2998,9 +3006,7 @@ fn transition_geometry_history(property: Option<&str>) -> Model {
     cut["ordinal"] = json!(2);
     cut["name"] = json!("Missed cut");
     cut["definition"]["value"]["value"]["op"] = json!("cut");
-    cut["definition"]["value"]["value"]["profile"]["value"] = json!({
-        "kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [99]}
-    });
+    cut["definition"]["value"]["value"]["profile"]["value"] = profile;
     if let Some(property) = property {
         cut["source_properties"] = json!({"transition_geometry": property});
     }
@@ -3083,6 +3089,161 @@ fn assert_transition_geometry_blocks(property: Option<&str>) {
         outcome.features[2].reason.as_deref(),
         Some("Sketch \"Base\": it selects a sketch profile that does not exist")
     );
+}
+
+/// A block, a cut, and a later cut. The file stores the same cube after the block and after the
+/// first cut, or with `moved` another one. That cut takes a sketch profile that doesn't exist,
+/// unless it is `mappable`.
+fn idle_cut_history(mappable: bool, moved: bool) -> Model {
+    let mut model = if mappable {
+        two_cuts_history(first_profile(), None)
+    } else {
+        transition_geometry_history(None)
+    };
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let after = |n: u32| {
+        json!({"kind": "state", "value": {"kind": "after",
+            "value": {"kind": "feature", "value": format!("f3d:model:feature#{n}")}}})
+    };
+    let evaluations = wire["design"]["evaluations"].as_array_mut().unwrap();
+    evaluations.retain(|row| row["of"] == after(2));
+    assert_eq!(evaluations.len(), 1);
+    let mut second = evaluations[0].clone();
+    // The rows stay in the order of their ids.
+    second["id"] = json!(format!("{}-cut", second["id"].as_str().unwrap()));
+    second["of"] = after(3);
+    if moved {
+        second["content"]["delta"]["records"]["bodies"][0]["transform"] = json!([
+            [1.0, 0.0, 0.0, 5.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0]
+        ]);
+    }
+    evaluations.push(second);
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn a_cut_that_changes_no_body_is_left_out_only_where_it_cannot_be_rebuilt() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::FeatureStatus::{Blocked, LeftOut, Mapped};
+
+    const CODE: &str = "history/idle-step-left-out";
+    for (mappable, moved, expected) in [
+        (false, false, [Mapped, Mapped, LeftOut, Mapped]),
+        (false, true, [Mapped, Mapped, Blocked, Blocked]),
+        (true, false, [Mapped, Mapped, Mapped, Mapped]),
+    ] {
+        let (_, report) = convert(
+            &idle_cut_history(mappable, moved),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let outcome = report.outcome().unwrap();
+        let found: Vec<_> = outcome.features.iter().map(|f| f.status).collect();
+        assert_eq!(found, expected, "mappable {mappable}, moved {moved}");
+        let notes: Vec<_> = report
+            .losses()
+            .iter()
+            .filter(|loss| loss.code.as_deref() == Some(CODE))
+            .collect();
+        if expected[2] != LeftOut {
+            assert!(notes.is_empty(), "{notes:?}");
+            continue;
+        }
+        // It isn't counted as rebuilt, and the report says what is lost.
+        assert_eq!(
+            outcome.features[2].reason.as_deref(),
+            Some("changes no geometry in the source")
+        );
+        assert!(history_line(&report).starts_with("3 of 3 features rebuilt"));
+        let [note] = notes.as_slice() else {
+            panic!("{notes:?}");
+        };
+        assert!(note.subject.contains("Missed cut"), "{note:?}");
+        for part in [
+            "it selects a sketch profile that does not exist",
+            "changes no shape in the file",
+            "SolidCraft won't bring it back",
+        ] {
+            assert!(note.detail.contains(part), "{note:?}");
+        }
+    }
+}
+
+/// A coil moves its tilted profile sketch in place before it is refused. Where the step is left
+/// out, the sketch has to be back where the file has it.
+#[test]
+fn a_step_left_out_leaves_the_sketches_before_it_as_they_were() {
+    let _integration_test = crate::parallel_test();
+    let mut model = helical_history(|coil| coil["op"] = json!("cut"));
+    let mut wire = unshared_value(&model.ir).unwrap();
+    wire["model"]["features"][1]["outputs"] = json!([]);
+    // A block of a sketch of its own after the coil, which had nothing to cut.
+    let block: Value = serde_json::from_str(
+        &cube_wire_with_history(10.0, first_profile(), None)["model"]
+            .to_string()
+            .replace("sketch-entity#", "sketch-entity#9")
+            .replace(SKETCH, "f3d:model:sketch#9")
+            .replace("f3d:model:feature#1", "f3d:model:feature#8")
+            .replace("f3d:model:feature#2", "f3d:model:feature#9"),
+    )
+    .unwrap();
+    for arena in ["sketches", "sketch_entities", "features"] {
+        let mut rows = block[arena].as_array().unwrap().clone();
+        for row in &mut rows {
+            if let Some(ordinal) = row.get("ordinal").and_then(Value::as_u64) {
+                row["ordinal"] = json!(ordinal + 2);
+            }
+        }
+        wire["model"][arena].as_array_mut().unwrap().extend(rows);
+    }
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    // No body before the coil and none after it.
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    let timeline = wire["design"]["scopes"][0]["roots"][0].clone();
+    let nothing = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+    let state = |n: u32, at: Value| {
+        json!({"id": format!("test:design:evaluation#{n}"), "scope": scope, "status": "current",
+            "of": {"kind": "state", "value": at},
+            "content": {"base": {"kind": "empty"}, "delta": {"records": nothing, "removed": [],
+                "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
+    };
+    wire["design"]["evaluations"] = json!([
+        state(1, json!({"kind": "start", "value": timeline})),
+        state(
+            2,
+            json!({"kind": "after", "value": {"kind": "feature", "value": "f3d:model:feature#2"}})
+        ),
+    ]);
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_25_1));
+    let (document, report) = convert(&model, &writer);
+    let coil = &report.outcome().unwrap().features[1];
+    assert_eq!(
+        coil.status,
+        dutchman_core::FeatureStatus::LeftOut,
+        "{report:?}"
+    );
+    let note = report
+        .losses()
+        .iter()
+        .find(|loss| loss.code.as_deref() == Some("history/idle-step-left-out"))
+        .unwrap();
+    assert!(
+        note.detail
+            .contains("no earlier feature in the history builds one"),
+        "{note:?}"
+    );
+    // Nothing is said of a profile that was not moved after all.
+    assert_eq!(coil_profile_notes(&report), 0, "{report:?}");
+    let plane = &document["features"][0]["plane"]["plane"];
+    let across = plane["y_dir"][1].as_f64().unwrap();
+    assert!((across.abs() - 0.0793266968436579).abs() < 1e-9, "{plane}");
 }
 
 #[test]

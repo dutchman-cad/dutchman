@@ -100,10 +100,29 @@ pub(super) fn saved_edges(records: &Topology) -> BTreeSet<&str> {
     saved
 }
 
+/// The bodies that hold one edge each that the source saves on its own, see [`saved_edges`].
+pub(super) fn saved_wires(records: &Topology) -> BTreeSet<&str> {
+    let saved = saved_edges(records);
+    let bodies: BTreeMap<&str, &str> = records
+        .regions
+        .iter()
+        .map(|region| (region.id.as_str(), region.body.as_str()))
+        .collect();
+    records
+        .shells
+        .iter()
+        .filter(|shell| {
+            matches!(shell.members.as_slice(),
+                [ShellMember::WireEdge { id }] if saved.contains(id.as_str()))
+        })
+        .filter_map(|shell| bodies.get(shell.region.as_str()).copied())
+        .collect()
+}
+
 /// Whether the records say, or show, that a part of a body could not be read: one that is marked
 /// as not stated, a face without its whole boundary or without a body, or a body that holds
 /// nothing.
-fn lacks_records(records: &Topology) -> bool {
+pub(super) fn lacks_records(records: &Topology) -> bool {
     if records.bodies.iter().any(|body| body.unstated.is_some())
         || records
             .regions

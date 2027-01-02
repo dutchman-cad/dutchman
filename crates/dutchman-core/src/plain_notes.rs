@@ -125,6 +125,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "history/idle-step-left-out",
+        "A step that changes nothing in this file couldn't be rebuilt, so it was left out. If you edit an earlier step so that it would matter, add it again in SolidCraft.",
+        Shown::Yes,
+    ),
+    coded(
         "history/modeled-thread-retained",
         "A modeled thread was kept in the shape but is not an editable thread feature yet.",
         Shown::Yes,
