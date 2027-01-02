@@ -55,16 +55,21 @@ pub(in super::super) fn check(feature: &Value, ctx: &Context) -> Result<(), Stri
 
 /// The faces the step picks, as faces of its own input state.
 fn picked<'v>(kind: &str, definition: &'v Value) -> Result<BTreeSet<&'v str>, String> {
-    let (selection, stated) = if kind == "extrude" {
+    // The design projection calls faces of the input state `historical`, for a profile too. The
+    // extrude mapper renames those to `historical_faces`, but only after this check.
+    let (selection, stated): (_, &[&str]) = if kind == "extrude" {
         (
             definition.get("profile").map(super::super::profile::planar),
-            "historical_faces",
+            &["historical", "historical_faces"],
         )
     } else {
-        (definition.get("faces"), "historical")
+        (definition.get("faces"), &["historical"])
     };
     selection
-        .filter(|selection| selection.get("kind").and_then(Value::as_str) == Some(stated))
+        .filter(|selection| {
+            (selection.get("kind").and_then(Value::as_str))
+                .is_some_and(|kind| stated.contains(&kind))
+        })
         .and_then(|selection| selection.pointer("/value/faces"))
         .and_then(Value::as_array)
         .filter(|faces| !faces.is_empty() && faces.len() <= FACES)

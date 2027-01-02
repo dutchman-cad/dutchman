@@ -31,10 +31,12 @@ A Move/Copy Body pick binds the same way, to a body its own input holds. Shell, 
 Offset Face picks that carry the name are still refused. The
 rule is not only Fusion's: cadmpeg's SolidWorks and FreeCAD readers also state picks this way.
 A pick with no resolved identity, or whose cached surface differs from the face's, stays a named
-loss, and so does a step whose pick cadmpeg reports as assumed, with two exceptions. An extrude of
-a face of an imported base is kept when its result matches the source's. An extrude, Delete Face,
-or Move Face is mapped like any other when the shapes the file stores right before and right after
-it confirm the assumed faces:
+loss, and so does a step whose pick cadmpeg reports as assumed, with two exceptions. cadmpeg names
+the assumed face, not the step: only the steps that pick that face count as assumed. A report that
+names no single face, or a face that no step picks, counts for every step with such a pick. The
+exceptions: an extrude of a face of an imported base is kept when its result matches the source's.
+An extrude, Delete Face, or Move Face is mapped like any other when the shapes the file stores
+right before and right after it confirm the assumed faces:
 
 - For an extrude, the shape after it has a new flat face with the picked face's outline, at the
   distance the extrude states. After a join or a cut the picked face itself is gone.
@@ -45,6 +47,11 @@ fits. The refusal says whether the shapes point to another face, fit several, or
 face, or which of the two shapes is not stored whole. Drafted extrudes, extrudes that start away
 from the face, and outlines with curves other than lines, arcs, and circles can't be confirmed
 this way.
+An extrude of several flat faces that share edges, such as triangles of a converted mesh, is
+written with one sketch of the outline they have together. SolidCraft's replay must still have
+each picked face with its own edges. At most 64 faces can be picked for one profile. Connected
+faces around an opening or with an outline that meets itself at a point, and drafted extrudes of
+connected faces, are not supported yet.
 Newer cadmpeg versions read more kinds of steps, and say where they only assumed how: which region
 of its sketch a step uses, which way an extrude or revolve runs, where it ends or how it tapers,
 the side of a rib, the settings of a loft or of a pattern along a path, or the bend values of a
@@ -747,8 +754,9 @@ not a line or circular arc, a boundary that does not close or is not flat, an in
 without edge geometry for the face, a direction of its own, unresolved object ends or starts, and
 an extrude that re-applies to a base body cadmpeg gives only as the design ends (where the face's
 outward side is not the one it had) leave the extrude unmapped with the reason. Faces that share an
-edge are refused. Without a SolidCraft CLI to replay the history, the extrude waits for one like a
-blend does.
+edge are extruded by the outline they have together; a drafted extrude of them is refused. A profile
+can have up to 64 faces. Without a SolidCraft CLI to replay the history, the extrude waits for one
+like a blend does.
 
 An extrude profile can also be picked by a rule, such as a group of faces. Dutchman takes the faces
 cadmpeg says the rule came to. Where cadmpeg notes that it inferred or assumed them, the shapes

@@ -989,6 +989,119 @@ impl SolidCraftEvaluator for Cuts {
     }
 }
 
+/// [`BAR`], and what a 5 mm cut into its side at x = 40 leaves.
+const SHORTER: &[[f64; 2]] = &[[0.0, 0.0], [35.0, 0.0], [35.0, 10.0], [0.0, 10.0]];
+
+/// Answers as SolidCraft does for a [`BAR`] cut to [`SHORTER`] from its side: with the bodies, and
+/// with the edges and faces of the bar, which is the body before the cut.
+#[derive(Debug)]
+struct SideCut;
+
+impl SolidCraftEvaluator for SideCut {
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        Cuts(vec![SHORTER, BAR, SHORTER]).evaluate(design, timeout, label)
+    }
+
+    fn run(
+        &self,
+        _: &[u8],
+        commands: &[Value],
+        _: Duration,
+        _: &str,
+    ) -> Result<Vec<Value>, String> {
+        let edge = |name: String, a: [f64; 3], b: [f64; 3]| {
+            let mid = [0, 1, 2].map(|k| (a[k] + b[k]) / 2.0);
+            let length = [0, 1, 2].map(|k| (b[k] - a[k]).abs()).iter().sum::<f64>();
+            json!({"name": name, "start": a, "end": b, "mid": mid, "length": length})
+        };
+        let (mut edges, mut faces) = (Vec::new(), Vec::new());
+        for (n, [x, y]) in BAR.iter().copied().enumerate() {
+            let [to_x, to_y] = BAR[(n + 1) % 4];
+            let (low, high) = ([x, y, 0.0], [x, y, 10.0]);
+            edges.push(edge(format!("side{n}|bottom"), low, [to_x, to_y, 0.0]));
+            edges.push(edge(format!("side{n}|top"), high, [to_x, to_y, 10.0]));
+            edges.push(edge(format!("side{n}|side{}", (n + 3) % 4), low, high));
+            let length = (to_x - x).hypot(to_y - y);
+            faces.push(json!({"name": format!("side{n}"), "area": length * 10.0,
+                "plane_normal": [(to_y - y) / length, (x - to_x) / length, 0.0],
+                "point": [(x + to_x) / 2.0, (y + to_y) / 2.0, 5.0]}));
+        }
+        for (name, side, z) in [("bottom", -1.0, 0.0), ("top", 1.0, 10.0)] {
+            faces.push(
+                json!({"name": name, "area": 400.0, "plane_normal": [0.0, 0.0, side],
+                "point": [20.0, 5.0, z]}),
+            );
+        }
+        commands
+            .iter()
+            .map(|command| match command["command"].as_str().unwrap() {
+                "timeline.roll_to" => Ok(json!({})),
+                "document.inspect" => Ok(json!({"bodies": [{"name": "Plate"}], "timeline": []})),
+                "model.edges" => Ok(json!({"body": "Plate", "edges": edges})),
+                "model.faces" => Ok(json!({"faces": faces})),
+                other => Err(format!("scripted host without {other}")),
+            })
+            .collect()
+    }
+}
+
+/// A 5 mm cut from side `face` of a [`BAR`], in a design that stores the bar cut at x = 40. The
+/// decoder says that it assumed the face.
+fn cut_from_an_assumed_side(face: usize) -> dutchman_core::FeatureOutcome {
+    const BODY: &str = "synthetic:plate:body#0";
+    let mut cut = extrude(2);
+    let fields = &mut cut["value"];
+    fields["profile"]["picks"]["value"] = json!([{
+        "target": {"kind": "native", "value": {}},
+        "native": {"codec": "f3d", "value": {"kind": "integers", "value": [7]}},
+        "resolved": [{"kind": "face", "value": format!("synthetic:whole:face#{face}")}]}]);
+    fields["direction"]["reversed"] = json!({"kind": "literal", "value": true});
+    fields["span"]["end"]["value"]["value"] = json!(5.0);
+    fields["output"]["boolean"] =
+        json!({"kind": "apply", "op": {"kind": "cut"}, "targets": {"kind": "all"}});
+    let model = design_of_plates(
+        &[("Plate", extrude(1)), ("Cut", cut)],
+        &[BAR],
+        (&[BODY], plate("end", BODY, "Plate", SHORTER)),
+        &[(1, plate("whole", BODY, "Plate", BAR))],
+        (2, &[1, 2]),
+    );
+    let mut report = Report::default();
+    report.push_coded(
+        dutchman_core::Severity::Degraded,
+        "source",
+        "f3d/feature.face-recipe-prior-feature-assumed",
+        format!(
+            "Face operand synthetic:operand#7 selects preceding face {face} by a complete \
+             counted boundary whose references name one earlier feature."
+        ),
+    );
+    SolidCraftWriter::new()
+        .evaluator(Arc::new(SideCut))
+        .write(&model, &mut Vec::new(), &mut report)
+        .unwrap();
+    let features = &report.outcome().unwrap().features;
+    let mut cuts = features
+        .iter()
+        .filter(|feature| feature.name.as_deref() == Some("Cut"));
+    cuts.next().unwrap().clone()
+}
+
+#[test]
+fn an_extrude_of_an_assumed_face_is_kept_when_the_stored_bodies_confirm_the_face() {
+    let _integration_test = crate::parallel_test();
+    let cut = cut_from_an_assumed_side(1);
+    assert_eq!(cut.status, FeatureStatus::Mapped, "{:?}", cut.reason);
+    // The side across from it gives a body of the same size in another place.
+    let cut = cut_from_an_assumed_side(3);
+    assert_eq!(cut.status, FeatureStatus::Blocked);
+    let why = cut.reason.unwrap();
+    assert!(
+        why.contains("assumed which face or body") && why.contains("point to another face"),
+        "{why}"
+    );
+}
+
 fn assert_an_assumed_cut_is_judged_by_its_own_state(
     writer: impl Fn(&AssumedCut) -> SolidCraftWriter,
 ) {
