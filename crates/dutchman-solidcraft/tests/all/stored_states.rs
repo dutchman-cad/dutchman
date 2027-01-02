@@ -1102,6 +1102,101 @@ fn an_extrude_of_an_assumed_face_is_kept_when_the_stored_bodies_confirm_the_face
     );
 }
 
+/// A [`BAR`] with a small bevel beside its side at x = 40. Moving that side 5 mm in leaves
+/// [`SHORTER`], without the bevel.
+const BEVELED: &[[f64; 2]] = &[
+    [0.0, 0.0],
+    [40.0, 0.0],
+    [40.0, 9.0],
+    [39.0, 10.0],
+    [0.0, 10.0],
+];
+
+/// Answers as SolidCraft does for [`BEVELED`], and for what moving its side leaves of it.
+#[derive(Debug)]
+struct SideMoved(Outline);
+
+impl SolidCraftEvaluator for SideMoved {
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let live = |kind: &str| {
+            let features = document["features"].as_array().unwrap();
+            let mut live = features.iter().filter(|row| row["suppressed"] != true);
+            live.any(|row| row["type"] == kind)
+        };
+        let body = measured(match (live("extrude"), live("offset_face")) {
+            (true, true) => self.0,
+            (true, false) => BEVELED,
+            (false, _) => SHORTER,
+        });
+        let faces = body["faces"].clone();
+        Ok(json!({"bodies": [body], "timeline": [], "total": {"faces": faces}}))
+    }
+
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("scripted host without commands".to_owned())
+    }
+}
+
+#[test]
+fn a_moved_face_beside_one_that_vanishes_is_kept_when_the_result_confirms_it() {
+    const BODY: &str = "synthetic:plate:body#0";
+    let _integration_test = crate::parallel_test();
+    let converted = |face: usize, writer: SolidCraftWriter| {
+        let moved = json!({"kind": "offset", "value": {
+            "sets": [{"faces": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+                "target": {"kind": "native", "value": {}},
+                "native": {"codec": "f3d", "value": {"kind": "integers", "value": [7]}},
+                "resolved": [{"kind": "face",
+                    "value": format!("synthetic:whole:face#{face}")}]}]}},
+                "distance": {"kind": "literal", "value": -5.0}}],
+            "result": {"kind": "move"}, "native_options": {}, "source_settings": {}}});
+        let model = design_of_plates(
+            &[("Plate", extrude(1)), ("Move", moved)],
+            &[BEVELED],
+            (&[BODY], plate("end", BODY, "Plate", SHORTER)),
+            &[(1, plate("whole", BODY, "Plate", BEVELED))],
+            (2, &[1, 2]),
+        );
+        let mut report = Report::default();
+        report.push_coded(
+            dutchman_core::Severity::Degraded,
+            "source",
+            "f3d/feature.face-recipe-prior-feature-assumed",
+            format!(
+                "Face operand synthetic:operand#7 selects preceding face {face} by a complete \
+                 counted boundary whose references name one earlier feature."
+            ),
+        );
+        writer.write(&model, &mut Vec::new(), &mut report).unwrap();
+        let features = &report.outcome().unwrap().features;
+        let mut moves = features
+            .iter()
+            .filter(|feature| feature.name.as_deref() == Some("Move"));
+        moves.next().unwrap().clone()
+    };
+    let replay = |left| SolidCraftWriter::new().evaluator(Arc::new(SideMoved(left)));
+    let kept = converted(1, replay(SHORTER));
+    assert_eq!(kept.status, FeatureStatus::Mapped, "{:?}", kept.reason);
+    // The stored shapes alone leave open whether the side or the bevel is the picked face.
+    for writer in [
+        replay(NOTCHED),
+        SolidCraftWriter::new().verification(Verification::Off),
+    ] {
+        let stopped = converted(1, writer);
+        assert_eq!(stopped.status, FeatureStatus::Blocked);
+        let reason = stopped.reason.unwrap();
+        assert!(reason.contains("which face it picks"), "{reason}");
+    }
+    // The bottom stays where it is, so no replay is asked.
+    let stopped = converted(0, replay(SHORTER));
+    assert_eq!(stopped.status, FeatureStatus::Blocked);
+    let reason = stopped.reason.unwrap();
+    assert!(reason.contains("point to another face"), "{reason}");
+}
+
 fn assert_an_assumed_cut_is_judged_by_its_own_state(
     writer: impl Fn(&AssumedCut) -> SolidCraftWriter,
 ) {
