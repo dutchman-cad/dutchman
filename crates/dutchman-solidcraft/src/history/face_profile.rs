@@ -1601,6 +1601,26 @@ impl EntryFace {
             })
     }
 
+    /// Whether a circle of `radius` around `center` lies on the face with every edge of the face
+    /// clear of it: wholly inside the circle, as an opening that it widens, or wholly outside.
+    pub(super) fn holds_circle(&self, center: V3, radius: f64) -> bool {
+        let d = sub(center, self.proof.origin);
+        let p = [dot(d, self.proof.x), dot(d, self.proof.y)];
+        // The exact boundary lies within the sagitta of its chords.
+        let clear = self.sagitta + NEAR;
+        let apart = self.rings.iter().all(|ring| {
+            let ends = ring.iter().zip(ring.iter().cycle().skip(1));
+            let (near, far) = ends.fold((f64::INFINITY, 0.0_f64), |(near, far), (a, b)| {
+                (
+                    near.min(segment_distance(p, *a, *b)),
+                    far.max((a[0] - p[0]).hypot(a[1] - p[1])),
+                )
+            });
+            far + clear < radius || near - clear > radius
+        });
+        apart && self.contains(add(center, scale(self.proof.x, radius)))
+    }
+
     pub(super) fn pending_at(
         mut self,
         direction: V3,
@@ -5584,6 +5604,25 @@ mod tests {
         let at = std::f64::consts::PI / 64.0;
         assert!(!face.contains([3.999 * at.cos(), 3.999 * at.sin(), 0.0]));
         assert!(!face.contains([4.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn a_circle_around_an_opening_lies_on_the_face_only_clear_of_every_rim() {
+        let face = entry_from_rows(vec![
+            row((10.0, 0.0), (-10.0, 0.0), (10.0, 0.0), (0.0, 1.0)),
+            row((4.0, 0.0), (-4.0, 0.0), (4.0, 0.0), (0.0, 1.0)),
+        ])
+        .unwrap()
+        .unwrap();
+        // Widened all round, also where the centers differ.
+        assert!(face.holds_circle([0.0; 3], 5.0));
+        assert!(face.holds_circle([0.5, 0.0, 0.0], 5.0));
+        // Inside the opening, along its rim, across it, along the outer rim and past it.
+        for (x, radius) in [(0.0, 3.0), (0.0, 4.0), (2.0, 5.0), (0.0, 10.0), (0.0, 11.0)] {
+            assert!(!face.holds_circle([x, 0.0, 0.0], radius), "{x} {radius}");
+        }
+        // Beside the opening, as any hole.
+        assert!(face.holds_circle([7.0, 0.0, 0.0], 2.0));
     }
 
     #[test]

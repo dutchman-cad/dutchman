@@ -940,8 +940,9 @@ For holes, a blocked feature's `reason` names the unsupported entry form, placem
 maps with an ISO metric thread label; thread details it can't keep are a `Degraded` loss on
 that feature. The wording is text for people, not a stable code.
 Planar historical hole entries with circular boundaries report `mapped` only after their
-source boundary and SolidCraft replay prove the face before the hole. Existing holes are
-excluded from valid placement locations. Missing replay, an unproven boundary, or outward
+source boundary and SolidCraft replay prove the face before the hole. A
+placement over an existing hole is valid only where the new hole widens it, on SolidCraft 0.69 and
+newer; see [Fusion](fusion.md). Missing replay, an unproven boundary, or outward
 drilling reports `blocked` with its specific `reason`. This adds no report fields.
 This extension requires a target of SolidCraft 0.40.0 or newer; older targets retain the
 original geometry with a named reason.

@@ -739,8 +739,9 @@ placements, and ends appear in `history.features[].reason`, and conversion keeps
 geometry when the history can't map.
 Planar historical hole-entry faces may have circular arcs or circles in their boundaries.
 The source boundary establishes the plane, and SolidCraft replay must confirm the complete
-face before drilling, including existing holes. Unproven faces, placements outside the
-filled face, and outward drilling use the existing blocked feature reason; the original
+face before drilling, including existing holes. On SolidCraft 0.69 and newer, a hole may start over
+an existing hole that it widens; see [Fusion](fusion.md). Unproven faces, other placements outside
+the filled face, and outward drilling use the existing blocked feature reason; the original
 geometry remains available.
 This extension requires a target of SolidCraft 0.40.0 or newer; older targets retain the
 original geometry with a named reason.

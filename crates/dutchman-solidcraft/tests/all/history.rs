@@ -6861,6 +6861,93 @@ fn curved_hole_placements_outside_the_face_or_inside_its_existing_hole_are_refus
     }
 }
 
+/// [`curved_hole`] with its second hole, `diameter` wide, at the center of the first one's 2 mm
+/// opening.
+fn widening_hole(diameter: f64) -> Model {
+    widening_holes(diameter, &[3.0])
+}
+
+/// [`widening_hole`] with one hole for each x in `places`, in line with the opening at x = 3.
+fn widening_holes(diameter: f64, places: &[f64]) -> Model {
+    let model = curved_hole(false, directed([3.0, 5.0, 10.0], [0.0, 0.0, -1.0]));
+    let mut wire = unshared_value(&model.ir).unwrap();
+    wire["model"]["features"][3]["definition"]["value"]["value"]["shape"]["diameter"] =
+        json!(diameter);
+    wire["model"]["features"][3]["definition"]["value"]["value"]["placements"] = json!(places
+        .iter()
+        .map(|x| directed([*x, 5.0, 10.0], [0.0, 0.0, -1.0]))
+        .collect::<Vec<_>>());
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+        ..model
+    }
+}
+
+/// SolidCraft picks the side that holes at sketch points drill by the material at the points.
+#[test]
+fn several_holes_over_openings_need_one_center_on_the_entry_face() {
+    let _integration_test = crate::parallel_test();
+    for (places, expected) in [
+        ([3.0, 7.5], "SolidCraft's replay"),
+        ([7.5, 3.0], "SolidCraft's replay"),
+        ([3.0, 3.2], "each start over an opening of their entry face"),
+    ] {
+        let (_, report) = convert(
+            &widening_holes(4.0, &places),
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .replay(Verification::Off)
+                .target_version(Some("0.69.0".parse().unwrap())),
+        );
+        let reason = hole_reason(&report).unwrap_or_else(|| panic!("{report:?}"));
+        assert!(reason.contains(expected), "{places:?}: {reason}");
+    }
+}
+
+#[test]
+fn a_hole_that_widens_an_opening_of_its_entry_face_waits_for_replay_to_prove_the_face() {
+    let _integration_test = crate::parallel_test();
+    for (diameter, target, expected) in [
+        (4.0, "0.69.0", "SolidCraft's replay"),
+        // Narrower than the opening it cuts nothing of the face; wider than the face, past it.
+        (1.5, "0.69.0", "does not drill into its entry face"),
+        (7.0, "0.69.0", "does not drill into its entry face"),
+        (4.0, "0.68.0", "does not drill into its entry face"),
+    ] {
+        let (_, report) = convert(
+            &widening_hole(diameter),
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .replay(Verification::Off)
+                .target_version(Some(target.parse().unwrap())),
+        );
+        let reason = hole_reason(&report).unwrap_or_else(|| panic!("{report:?}"));
+        assert!(reason.contains(expected), "{diameter} {target}: {reason}");
+    }
+}
+
+#[test]
+fn solidcraft_widens_an_opening_of_the_entry_face() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = scoped_bodies_cli() else {
+        return;
+    };
+    let writer = replaying(&cli).target_version(Some("0.69.0".parse().unwrap()));
+    // Alone, and beside a hole whose center lies on the face.
+    for places in [&[3.0][..], &[3.0, 7.5]] {
+        let (bytes, report) = written_with(&widening_holes(4.0, places), &writer);
+        assert!(
+            history_line(&report).starts_with("4 of 4 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        let got = volumes(&cli, &bytes);
+        let want = 1000.0 - 40.0 * std::f64::consts::PI * places.len() as f64;
+        assert_eq!(got.len(), 1);
+        assert!((got[0] - want).abs() < 1e-3, "{got:?} vs {want}");
+    }
+}
+
 #[test]
 fn curved_hole_entries_keep_older_targets_open_with_a_named_blocker() {
     let _integration_test = crate::parallel_test();
