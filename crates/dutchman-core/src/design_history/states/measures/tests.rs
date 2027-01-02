@@ -2,12 +2,14 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
+use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
-use super::{DesignStates, Limits, MeasuredBody, StoredStep, LIMITS};
+use super::{Carrier, DesignStates, Limits, MeasuredBody, Meeting, StoredStep, LIMITS};
 use crate::design_history::tests::{
     blind, cut, design_only, extrude, feature, feature_id, native, new_body, square_sketch,
 };
@@ -871,10 +873,62 @@ fn a_design_past_the_limits_leaves_its_earliest_states_unmeasured() {
     assert_eq!(known(all), [false, true, true]);
 }
 
+fn face_counts(records: &Topology) -> BTreeMap<String, (u64, u64)> {
+    super::face_counts(&Meeting::of(records))
+}
+
+fn joined_counts(records: &Topology) -> BTreeMap<String, u64> {
+    super::joined_counts(records, &Meeting::of(records))
+}
+
+#[test]
+fn a_body_is_as_large_as_its_edges_reach() {
+    let cube = design(|_, _| Vec::new());
+    let size = |records: &Topology| super::sizes(records, &Meeting::of(records))[CUBE];
+    let whole = 300.0_f64.sqrt();
+    assert!((size(&cube.geometry) - whole).abs() < 1e-6);
+    // A closed circle of 50 mm has no vertex, and its quarter points show how far it reaches.
+    let mut wire = serde_json::to_value(&cube.geometry).unwrap();
+    let curve = wire["edges"][0]["carrier"]["curve"].clone();
+    let rows = wire["curves"].as_array_mut().unwrap();
+    let row = rows.iter_mut().find(|row| row["id"] == curve).unwrap();
+    row["geometry"] = json!({"kind": "solved", "value": {"kind": "circle",
+        "center": {"x": 0.0, "y": 0.0, "z": 0.0}, "axis": {"x": 0.0, "y": 0.0, "z": 1.0},
+        "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "radius": 50.0}});
+    let edge = wire["edges"][0].as_object_mut().unwrap();
+    edge.remove("ends");
+    edge["carrier"]["param_range"] = json!([0.0, std::f64::consts::TAU]);
+    let round = serde_json::from_value(wire).unwrap();
+    let reach = (60.0_f64.powi(2) + 100.0_f64.powi(2) + 10.0_f64.powi(2)).sqrt();
+    assert!((size(&round) - reach).abs() < 1e-6, "{}", size(&round));
+}
+
+#[test]
+fn round_faces_a_little_apart_join_when_they_look_the_same_way() {
+    let (z, at) = ([0.0, 0.0, 1.0], [1.0, 2.0, 0.0]);
+    let moved = [1.0, 2.05, 0.0];
+    let same = (false, false);
+    let cylinder = Carrier::Cylinder(z, at, 5.0);
+    // The axis of a cylinder may run either way.
+    let near = Carrier::Cylinder([0.0, 0.0, -1.0], moved, 5.05);
+    assert!(cylinder.joins(&near, same, 0.1) && !cylinder.joins(&near, same, 0.04));
+    assert!(!cylinder.joins(&near, (false, true), 0.1));
+    let cone = Carrier::Cone(z, at, 0.5);
+    assert!(cone.joins(&Carrier::Cone(z, moved, 0.5), same, 0.1));
+    assert!(!cone.joins(&Carrier::Cone(z, moved, 0.5001), same, 0.1));
+    assert!(!cone.joins(&Carrier::Cone([0.0, 0.0, -1.0], at, 0.5), same, 0.1));
+    assert!(!cone.joins(&cylinder, same, 0.1));
+    let ball = Carrier::Sphere(at, 5.0);
+    assert!(ball.joins(&Carrier::Sphere(moved, 5.05), same, 0.1));
+    // A negative radius turns the surface's own direction around.
+    let inward = Carrier::Sphere(moved, -5.0);
+    assert!(!ball.joins(&inward, same, 0.1) && ball.joins(&inward, (true, false), 0.1));
+}
+
 #[test]
 fn adjacent_faces_of_one_surface_count_once() {
     let ir = design(|_, _| Vec::new());
-    assert_eq!(super::face_counts(&ir.geometry)[CUBE], (6, 6));
+    assert_eq!(face_counts(&ir.geometry)[CUBE], (6, 6));
     // Put another face on the first one's plane: where the two meet at an edge they are pieces
     // of one surface, as a Split Face leaves them.
     let shared = ir.geometry.faces[0].surface.clone();
@@ -897,14 +951,113 @@ fn adjacent_faces_of_one_surface_count_once() {
     let on = |at: usize| {
         let mut records = ir.geometry.clone();
         records.faces[at].surface = shared.clone();
-        super::face_counts(&records)[CUBE]
+        face_counts(&records)[CUBE]
     };
     assert_eq!(on((1..6).find(|at| meets(*at)).unwrap()), (5, 6));
     // The opposite face shares no edge with it, so it stays a face of its own.
     assert_eq!(on((1..6).find(|at| !meets(*at)).unwrap()), (6, 6));
     let mut unread = ir.geometry.clone();
     unread.surfaces.retain(|surface| surface.id != shared);
-    assert!(super::face_counts(&unread).is_empty());
+    assert!(face_counts(&unread).is_empty());
+
+    // The cube's size is 17.3 mm. A neighbor a thousandth of that apart still joins.
+    let at = (1..6).find(|at| meets(*at)).unwrap();
+    let turned = |faces: &[(usize, f64)], opposite: bool| -> Topology {
+        let mut wire = serde_json::to_value(&ir.geometry).unwrap();
+        for (face, off) in faces {
+            let id = format!("test:moved:surface#{face}");
+            let rows = wire["surfaces"].as_array_mut().unwrap();
+            let own = rows.iter().find(|row| row["id"] == shared.as_str());
+            let mut moved = own.unwrap().clone();
+            moved["id"] = json!(id);
+            let plane = &mut moved["geometry"]["value"];
+            for axis in ["x", "y", "z"] {
+                let to = plane["origin"][axis].as_f64().unwrap()
+                    + off * plane["normal"][axis].as_f64().unwrap();
+                plane["origin"][axis] = json!(to);
+            }
+            rows.push(moved);
+            let sense = match (wire["faces"][0]["sense"] == "forward", opposite) {
+                (true, false) | (false, true) => "forward",
+                _ => "reversed",
+            };
+            wire["faces"][*face]["surface"] = json!(id);
+            wire["faces"][*face]["sense"] = json!(sense);
+        }
+        serde_json::from_value(wire).unwrap()
+    };
+    let placed = |faces: &[(usize, f64)]| turned(faces, false);
+    let beside = |off: f64, opposite: bool| {
+        let records = turned(&[(at, off)], opposite);
+        (face_counts(&records)[CUBE], joined_counts(&records)[CUBE])
+    };
+    assert_eq!(joined_counts(&ir.geometry)[CUBE], 6);
+    assert_eq!(beside(0.0, false), ((5, 6), 5));
+    assert_eq!(beside(0.017, false), ((6, 6), 5));
+    assert_eq!(beside(0.018, false), ((6, 6), 6));
+    // The measured body states that count.
+    let mut near = ir.clone();
+    near.geometry = placed(&[(at, 0.017)]);
+    let measured = super::measure(&near, near.geometry.clone());
+    assert_eq!(measured[0].joined_faces, Some(5));
+    // Faces join in a chain: the last lies too far from the first, but not from the one between.
+    let far = (1..6).find(|at| !meets(*at)).unwrap();
+    let chain = [(at, 0.012), (far, 0.024)];
+    assert_eq!(joined_counts(&placed(&chain))[CUBE], 4);
+    assert_eq!(joined_counts(&placed(&[(at, 0.0), (far, 0.024)]))[CUBE], 5);
+    // Two faces that look opposite ways bound a slit, however thin.
+    assert_eq!(beside(0.017, true), ((6, 6), 6));
+    // So do two that lie on one plane: the body touches itself along their edge.
+    assert_eq!(beside(0.0, true), ((6, 6), 6));
+}
+
+#[test]
+fn adjacent_round_faces_count_once_only_when_they_look_the_same_way() {
+    let ir = design(|_, _| Vec::new());
+    let wire = serde_json::to_value(&ir.geometry).unwrap();
+    let edges = |face: &Value| -> Vec<Value> {
+        let rows = |key: &str| wire[key].as_array().unwrap().iter();
+        let loops: Vec<&Value> = rows("loops")
+            .filter(|row| row["face"] == face["id"])
+            .map(|row| &row["id"])
+            .collect();
+        rows("coedges")
+            .filter(|row| loops.contains(&&row["owner_loop"]))
+            .map(|row| row["edge"].clone())
+            .collect()
+    };
+    let first = edges(&wire["faces"][0]);
+    let meets = |at: &usize| {
+        let other = edges(&wire["faces"][*at]);
+        other.iter().any(|edge| first.contains(edge))
+    };
+    let at = (1..6).find(meets).unwrap();
+    let xyz = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+    let (axis, side) = (xyz(0.0, 0.0, 1.0), xyz(1.0, 0.0, 0.0));
+    for surface in [
+        json!({"kind": "cylinder", "origin": xyz(1.0, 2.0, 0.0), "axis": axis,
+            "ref_direction": side, "radius": 5.0}),
+        json!({"kind": "cone", "origin": xyz(1.0, 2.0, 0.0), "axis": axis,
+            "ref_direction": side, "radius": 5.0, "ratio": 1.0, "half_angle": 0.5}),
+        json!({"kind": "sphere", "center": xyz(1.0, 2.0, 0.0), "axis": axis,
+            "ref_direction": side, "radius": 5.0}),
+    ] {
+        let count = |senses: [&str; 2]| {
+            let mut wire = wire.clone();
+            let id = "test:round:surface#0";
+            let row = json!({"id": id, "geometry": {"kind": "solved", "value": surface}});
+            wire["surfaces"].as_array_mut().unwrap().push(row);
+            for (face, sense) in [0, at].into_iter().zip(senses) {
+                wire["faces"][face]["surface"] = json!(id);
+                wire["faces"][face]["sense"] = json!(sense);
+            }
+            face_counts(&serde_json::from_value(wire).unwrap())[CUBE]
+        };
+        assert_eq!(count(["forward", "forward"]), (5, 6), "{surface}");
+        assert_eq!(count(["reversed", "reversed"]), (5, 6), "{surface}");
+        // The inside and the outside of one wall, which touch along an edge.
+        assert_eq!(count(["forward", "reversed"]), (6, 6), "{surface}");
+    }
 }
 
 /// Fails when a new pin words a loss about the states in a way that isn't understood here, or has

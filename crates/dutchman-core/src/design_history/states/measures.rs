@@ -52,6 +52,19 @@ const LIMITS: Limits = Limits {
 /// be stored for the faces on them to count as one.
 const SAME_SURFACE: f64 = 1e-6;
 
+/// The share of a body's size, the diagonal of the box around its vertices and three points along
+/// each of its edges, that two adjacent faces may lie apart and still count as one in [`MeasuredBody::joined_faces`]. A replay's own face count
+/// joins them by this share, so a finer one counts the small facets of a converted mesh differently.
+const JOINED_SHARE: f64 = 1e-3;
+
+/// How far the cosine between the directions of two such faces may be from one, and their cone
+/// half-angles from each other.
+const JOINED_ANGLE: f64 = 1e-9;
+
+/// The most faces at one edge that are compared pair by pair for [`MeasuredBody::joined_faces`].
+/// Four meet where two holes touch along a line, two on the surface of each.
+const JOINED_FACES_AT_EDGE: usize = 8;
+
 /// The lowest and the highest corner of a box, in millimeters.
 pub type Corners = ([f64; 3], [f64; 3]);
 
@@ -74,6 +87,9 @@ pub struct MeasuredBody {
     /// The number of its faces with adjacent pieces of one surface counted once, and as stored.
     /// Known only for a body with nothing but planes, cylinders, cones and spheres.
     pub faces: Option<(u64, u64)>,
+    /// The number of its faces with adjacent pieces counted once that lie within [`JOINED_SHARE`]
+    /// of the body's size of one surface. Known when `faces` is.
+    pub joined_faces: Option<u64>,
     /// The volume of a solid and the error stated for it, in cubic millimeters.
     pub volume: Option<(f64, f64)>,
     /// The center of mass of a solid and the error stated for it, in millimeters.
@@ -1078,7 +1094,9 @@ fn state_document(ir: &CadIr, records: Topology) -> CadIr {
 
 /// The measures of every body of `records`; each is unknown when cadmpeg can't make the pass.
 fn measure(ir: &CadIr, records: Topology) -> Vec<MeasuredBody> {
-    let faces = face_counts(&records);
+    let meeting = Meeting::of(&records);
+    let faces = face_counts(&meeting);
+    let joined = joined_counts(&records, &meeting);
     let whole = fully_stated(&records);
     let mut pieces: BTreeMap<String, usize> = BTreeMap::new();
     for region in &records.regions {
@@ -1100,6 +1118,7 @@ fn measure(ir: &CadIr, records: Topology) -> Vec<MeasuredBody> {
                 id: id.to_owned(),
                 bounds: row.bounds,
                 faces: faces.get(id).copied().filter(|_| known),
+                joined_faces: joined.get(id).copied().filter(|_| known),
                 volume: row.volume.filter(|_| solid),
                 centroid: row.centroid.filter(|_| solid),
                 volume_computing: row.volume_computing,
@@ -1235,7 +1254,7 @@ enum Carrier {
     Cylinder([f64; 3], [f64; 3], f64),
     /// The axis direction toward the opening, the apex and the half-angle.
     Cone([f64; 3], [f64; 3], f64),
-    /// A center and a radius.
+    /// A center and a radius, negative when the surface's own direction is toward the center.
     Sphere([f64; 3], f64),
 }
 
@@ -1298,9 +1317,7 @@ impl Carrier {
                 let opening = if angle < 0.0 { axis.map(|v| -v) } else { axis };
                 Self::Cone(opening, apex, angle.abs())
             }
-            SolvedSurfaceGeometry::Sphere(_) => {
-                Self::Sphere(triple("center")?, number("radius")?.abs())
-            }
+            SolvedSurfaceGeometry::Sphere(_) => Self::Sphere(triple("center")?, number("radius")?),
             _ => return None,
         })
     }
@@ -1317,104 +1334,275 @@ impl Carrier {
             (Self::Cone(a, at, angle), Self::Cone(b, to, other)) => {
                 near(*a, *b) && near(*at, *to) && close(*angle, *other)
             }
-            (Self::Sphere(at, r), Self::Sphere(to, s)) => near(*at, *to) && close(*r, *s),
+            (Self::Sphere(at, r), Self::Sphere(to, s)) => near(*at, *to) && close(r.abs(), s.abs()),
+            _ => false,
+        }
+    }
+
+    /// Whether the two lie on one surface within `reach`, each given with whether its face looks
+    /// against the surface's own direction. Two faces that look opposite ways are never one.
+    fn joins(&self, other: &Self, reversed: (bool, bool), reach: f64) -> bool {
+        let apart = |a: [f64; 3], b: [f64; 3]| {
+            let [x, y, z] = [0, 1, 2].map(|at| {
+                a.get(at).copied().unwrap_or(f64::NAN) - b.get(at).copied().unwrap_or(f64::NAN)
+            });
+            (x * x + y * y + z * z).sqrt()
+        };
+        let one_way = reversed.0 == reversed.1;
+        let turn = if one_way { 1.0 } else { -1.0 };
+        match (self, other) {
+            (Self::Plane(a, at), Self::Plane(b, to)) => {
+                turn * dot(*a, *b) > 1.0 - JOINED_ANGLE && (at - turn * to).abs() < reach
+            }
+            (Self::Cylinder(a, at, r), Self::Cylinder(b, to, s)) => {
+                one_way
+                    && dot(*a, *b).abs() > 1.0 - JOINED_ANGLE
+                    && apart(*at, *to) < reach
+                    && (r - s).abs() < reach
+            }
+            (Self::Cone(a, at, angle), Self::Cone(b, to, other)) => {
+                one_way
+                    && dot(*a, *b) > 1.0 - JOINED_ANGLE
+                    && apart(*at, *to) < reach
+                    && (angle - other).abs() < JOINED_ANGLE
+            }
+            (Self::Sphere(at, r), Self::Sphere(to, s)) => {
+                one_way == ((*r < 0.0) == (*s < 0.0))
+                    && apart(*at, *to) < reach
+                    && (r.abs() - s.abs()).abs() < reach
+            }
             _ => false,
         }
     }
 }
 
+/// The faces of some records, ready to be joined where two of them meet at an edge.
+struct Meeting<'t> {
+    /// Each face's body, its surface when [`Carrier::of`] reads it, and whether it looks against
+    /// that surface's own direction.
+    rows: Vec<(&'t str, Option<Carrier>, bool)>,
+    /// The rows of the faces at each edge.
+    edges: BTreeMap<&'t str, Vec<usize>>,
+}
+
+impl<'t> Meeting<'t> {
+    fn of(records: &'t Topology) -> Self {
+        let regions: BTreeMap<&str, &str> = records
+            .regions
+            .iter()
+            .map(|region| (region.id.as_str(), region.body.as_str()))
+            .collect();
+        let shells: BTreeMap<&str, &str> = records
+            .shells
+            .iter()
+            .filter_map(|shell| Some((shell.id.as_str(), *regions.get(shell.region.as_str())?)))
+            .collect();
+        let surfaces: BTreeMap<&str, &SolvedSurfaceGeometry> = records
+            .surfaces
+            .iter()
+            .filter_map(|surface| Some((surface.id.as_str(), surface.geometry.solved()?)))
+            .collect();
+        let rows = records
+            .faces
+            .iter()
+            .map(|face| {
+                (
+                    shells.get(face.shell.as_str()).copied().unwrap_or(""),
+                    surfaces
+                        .get(face.surface.as_str())
+                        .and_then(|geometry| Carrier::of(geometry)),
+                    face.sense == cadmpeg_ir::topology::Sense::Reversed,
+                )
+            })
+            .collect();
+        let slots: BTreeMap<&str, usize> = records
+            .faces
+            .iter()
+            .enumerate()
+            .map(|(slot, face)| (face.id.as_str(), slot))
+            .collect();
+        let loops: BTreeMap<&str, usize> = records
+            .loops
+            .iter()
+            .filter_map(|row| Some((row.id.as_str(), *slots.get(row.face.as_str())?)))
+            .collect();
+        let mut edges: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for coedge in &records.coedges {
+            if let Some(slot) = loops.get(coedge.owner_loop.as_str()) {
+                edges.entry(coedge.edge.as_str()).or_default().push(*slot);
+            }
+        }
+        Self { rows, edges }
+    }
+
+    /// Each body's face count, with faces that `pairs` picks from those at an edge counted once
+    /// where `one` says that they are, and as stored. A body with any surface [`Carrier::of`]
+    /// doesn't read has none.
+    fn counts(
+        &self,
+        pairs: impl Fn(&[usize]) -> Vec<(usize, usize)>,
+        one: impl Fn(&str, (&Carrier, bool), (&Carrier, bool)) -> bool,
+    ) -> BTreeMap<String, (u64, u64)> {
+        let mut parent: Vec<usize> = (0..self.rows.len()).collect();
+        // Each look shortens its path by half, so a long chain of faces stays cheap.
+        fn root(parent: &mut [usize], mut at: usize) -> usize {
+            while let Some(up) = parent.get(at).copied().filter(|up| *up != at) {
+                let above = parent.get(up).copied().unwrap_or(up);
+                if let Some(entry) = parent.get_mut(at) {
+                    *entry = above;
+                }
+                at = above;
+            }
+            at
+        }
+        for slots in self.edges.values() {
+            for (a, b) in pairs(slots) {
+                let together = match (self.rows.get(a), self.rows.get(b)) {
+                    (Some((body, Some(first), from)), Some((other, Some(second), to))) => {
+                        body == other && one(body, (first, *from), (second, *to))
+                    }
+                    _ => false,
+                };
+                if together {
+                    let (a, b) = (root(&mut parent, a), root(&mut parent, b));
+                    // The lower slot leads, so a chain never loops.
+                    if let Some(up) = parent.get_mut(a.max(b)) {
+                        *up = a.min(b);
+                    }
+                }
+            }
+        }
+        let mut counts: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+        let mut unread: BTreeSet<&str> = BTreeSet::new();
+        for (slot, (body, carrier, _)) in self.rows.iter().enumerate() {
+            if carrier.is_none() {
+                unread.insert(*body);
+            }
+            let count = counts.entry((*body).to_owned()).or_default();
+            count.1 = count.1.saturating_add(1);
+            if parent.get(slot) == Some(&slot) {
+                count.0 = count.0.saturating_add(1);
+            }
+        }
+        counts.retain(|body, _| !unread.contains(body.as_str()));
+        counts
+    }
+}
+
 /// Each body's face count, with adjacent faces of one surface counted once, and as stored. A
 /// body with any surface [`Carrier::of`] doesn't read has none.
-fn face_counts(records: &Topology) -> BTreeMap<String, (u64, u64)> {
-    let regions: BTreeMap<&str, &str> = records
-        .regions
+fn face_counts(meeting: &Meeting<'_>) -> BTreeMap<String, (u64, u64)> {
+    let next = |slots: &[usize]| {
+        slots
+            .iter()
+            .copied()
+            .zip(slots.iter().copied().skip(1))
+            .collect()
+    };
+    // Two faces of one surface that look opposite ways are never one, as where a body touches
+    // itself along an edge.
+    meeting.counts(next, |_, (first, from), (second, to)| {
+        first.same(second) && first.joins(second, (from, to), f64::INFINITY)
+    })
+}
+
+/// Each body's size, as [`JOINED_SHARE`] takes it.
+fn sizes<'t>(records: &'t Topology, meeting: &Meeting<'t>) -> BTreeMap<&'t str, f64> {
+    let points: HashMap<&str, [f64; 3]> = records
+        .points
         .iter()
-        .map(|region| (region.id.as_str(), region.body.as_str()))
-        .collect();
-    let shells: BTreeMap<&str, &str> = records
-        .shells
-        .iter()
-        .filter_map(|shell| Some((shell.id.as_str(), *regions.get(shell.region.as_str())?)))
-        .collect();
-    let surfaces: BTreeMap<&str, &SolvedSurfaceGeometry> = records
-        .surfaces
-        .iter()
-        .filter_map(|surface| Some((surface.id.as_str(), surface.geometry.solved()?)))
-        .collect();
-    let rows: Vec<(&str, Option<Carrier>)> = records
-        .faces
-        .iter()
-        .map(|face| {
-            (
-                shells.get(face.shell.as_str()).copied().unwrap_or(""),
-                surfaces
-                    .get(face.surface.as_str())
-                    .and_then(|geometry| Carrier::of(geometry)),
-            )
+        .map(|point| {
+            let at = point.position().get();
+            (point.id.as_str(), [at.x, at.y, at.z])
         })
         .collect();
-    let slots: BTreeMap<&str, usize> = records
-        .faces
+    let vertices: HashMap<&str, [f64; 3]> = records
+        .vertices
         .iter()
-        .enumerate()
-        .map(|(slot, face)| (face.id.as_str(), slot))
+        .filter_map(|vertex| Some((vertex.id.as_str(), *points.get(vertex.point.as_str())?)))
         .collect();
-    let loops: BTreeMap<&str, usize> = records
-        .loops
+    let curves: HashMap<&str, _> = records
+        .curves
         .iter()
-        .filter_map(|row| Some((row.id.as_str(), *slots.get(row.face.as_str())?)))
+        .map(|curve| (curve.id.as_str(), &curve.geometry))
         .collect();
-    let mut edges: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-    for coedge in &records.coedges {
-        if let Some(slot) = loops.get(coedge.owner_loop.as_str()) {
-            edges.entry(coedge.edge.as_str()).or_default().push(*slot);
-        }
-    }
-    // Union of the faces that meet at an edge on one surface.
-    let mut parent: Vec<usize> = (0..rows.len()).collect();
-    // Each look shortens its path by half, so a long chain of faces stays cheap.
-    fn root(parent: &mut [usize], mut at: usize) -> usize {
-        while let Some(up) = parent.get(at).copied().filter(|up| *up != at) {
-            let above = parent.get(up).copied().unwrap_or(up);
-            if let Some(entry) = parent.get_mut(at) {
-                *entry = above;
+    let arena = DecodeArena::new();
+    let context = DecodeContext::for_loaded_input(&arena, &DecodePolicy::service(), 0).ok();
+    // A closed circle has one vertex, or none. Without its points a disc is as large as it is thick.
+    let along = |edge: &cadmpeg_ir::topology::Edge| -> Vec<[f64; 3]> {
+        let read = || {
+            let geometry = curves.get(edge.curve()?.as_str())?;
+            Some((context.as_ref()?, *geometry, edge.param_range()?.get()))
+        };
+        let Some((context, geometry, [from, to])) = read() else {
+            return Vec::new();
+        };
+        [0.25, 0.5, 0.75]
+            .into_iter()
+            .filter_map(|share| {
+                let parameter = from + (to - from) * share;
+                let at = cadmpeg_ir::eval::decode::curve_point(context, geometry, parameter);
+                let at = at.ok()?.get();
+                Some([at.x, at.y, at.z])
+            })
+            .collect()
+    };
+    let mut boxes: BTreeMap<&str, Corners> = BTreeMap::new();
+    for edge in &records.edges {
+        let body = meeting
+            .edges
+            .get(edge.id.as_str())
+            .and_then(|slots| meeting.rows.get(*slots.first()?))
+            .map(|(body, ..)| *body);
+        let Some(body) = body else {
+            continue;
+        };
+        let ends = edge
+            .vertices()
+            .filter_map(|vertex| vertices.get(vertex.as_str()).copied());
+        for at in ends.chain(along(edge)) {
+            let (low, high) = boxes
+                .entry(body)
+                .or_insert(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]));
+            for ((low, high), at) in low.iter_mut().zip(high.iter_mut()).zip(at) {
+                *low = low.min(at);
+                *high = high.max(at);
             }
-            at = above;
-        }
-        at
-    }
-    for slots in edges.values() {
-        for pair in slots.windows(2) {
-            let [a, b] = pair else { continue };
-            let one = match (rows.get(*a), rows.get(*b)) {
-                (Some((body, Some(first))), Some((other, Some(second)))) => {
-                    body == other && first.same(second)
-                }
-                _ => false,
-            };
-            if one {
-                let (a, b) = (root(&mut parent, *a), root(&mut parent, *b));
-                // The lower slot leads, so a chain never loops.
-                if let Some(up) = parent.get_mut(a.max(b)) {
-                    *up = a.min(b);
-                }
-            }
         }
     }
-    let mut counts: BTreeMap<String, (u64, u64)> = BTreeMap::new();
-    let mut unread: BTreeSet<&str> = BTreeSet::new();
-    for (slot, (body, carrier)) in rows.iter().enumerate() {
-        if carrier.is_none() {
-            unread.insert(*body);
+    boxes
+        .into_iter()
+        .map(|(body, (low, high))| {
+            let size = low
+                .iter()
+                .zip(high)
+                .map(|(a, b)| (b - a).powi(2))
+                .sum::<f64>();
+            (body, size.sqrt())
+        })
+        .collect()
+}
+
+/// Each body's [`MeasuredBody::joined_faces`].
+fn joined_counts(records: &Topology, meeting: &Meeting<'_>) -> BTreeMap<String, u64> {
+    let sizes = sizes(records, meeting);
+    let every = |slots: &[usize]| {
+        let faces: BTreeSet<usize> = slots.iter().copied().collect();
+        if faces.len() > JOINED_FACES_AT_EDGE {
+            return Vec::new();
         }
-        let count = counts.entry((*body).to_owned()).or_default();
-        count.1 = count.1.saturating_add(1);
-        if parent.get(slot) == Some(&slot) {
-            count.0 = count.0.saturating_add(1);
-        }
-    }
-    counts.retain(|body, _| !unread.contains(body.as_str()));
-    counts
+        let later = |a: usize| faces.range(a.saturating_add(1)..).map(move |b| (a, *b));
+        faces.iter().flat_map(|a| later(*a)).collect()
+    };
+    meeting
+        .counts(every, |body, (first, from), (second, to)| {
+            sizes
+                .get(body)
+                .is_some_and(|size| first.joins(second, (from, to), size * JOINED_SHARE))
+        })
+        .into_iter()
+        .map(|(body, (joined, _))| (body, joined))
+        .collect()
 }
 
 #[cfg(test)]

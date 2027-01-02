@@ -335,7 +335,11 @@ const OPEN_VOLUME: f64 = 1e-3;
 /// Whether the two agree in every measure of their shape, all of them known closely enough.
 fn same_shape(want: &MeasuredBody, got: &Replayed) -> bool {
     let faces = match (want.faces, got.faces) {
-        (Some((joined, stored)), Some(faces)) => (joined..=stored).contains(&faces),
+        // SolidCraft also joins faces that lie a little apart, so the source's count by that rule
+        // agrees as well. A step that only makes such faces doesn't show in it.
+        (Some((joined, stored)), Some(faces)) => {
+            (joined..=stored).contains(&faces) || want.joined_faces == Some(faces)
+        }
         _ => true,
     };
     // The mesh's own allowance is right to refute with. On a thin part it is larger than a hole,
@@ -369,13 +373,14 @@ fn diagonal((low, high): Corners) -> f64 {
 
 /// Whether the stored state proves that no hole was filled: every body agrees in shape, and
 /// both sides say its face count. A filled hole can be too small a volume to see. A count the
-/// source gives only as a range proves nothing: the missing face can be the hole's.
+/// source gives only as a range proves nothing: the missing face can be the hole's. The same goes
+/// for one that is lower when faces a little apart are joined.
 pub(crate) fn proves_holes(stored: &StoredStep, replayed: &[Replayed]) -> bool {
-    stored
-        .bodies
-        .iter()
-        .all(|body| body.faces.is_some_and(|(joined, stored)| joined == stored))
-        && replayed.iter().all(|body| body.faces.is_some())
+    stored.bodies.iter().all(|body| {
+        body.faces.is_some_and(|(joined, stored)| {
+            joined == stored && body.joined_faces.is_none_or(|faces| faces == stored)
+        })
+    }) && replayed.iter().all(|body| body.faces.is_some())
         && compare(stored, replayed) == Agreement::Matches { shape: true }
 }
 
@@ -831,6 +836,7 @@ fn together(bodies: &[&MeasuredBody]) -> Option<MeasuredBody> {
             inner: Some((low, high)),
         }),
         faces: None,
+        joined_faces: None,
         volume: Some((volume, volume_error)),
         centroid: Some((center, center_error)),
         volume_computing,
@@ -985,7 +991,10 @@ mod tests {
         stored.faces = Some((6, 7));
         assert!(!proves_holes(&state(&stored), &[replayed]));
         stored.faces = Some((6, 6));
-        assert!(proves_holes(&state(&stored), &[replayed]));
+        for (joined, proves) in [(None, true), (Some(6), true), (Some(5), false)] {
+            stored.joined_faces = joined;
+            assert_eq!(proves_holes(&state(&stored), &[replayed]), proves);
+        }
     }
 
     /// A block of 300 x 300 x 260 mm and a step that takes 10,000 mm³ from it.
@@ -1152,6 +1161,7 @@ mod tests {
                     inner: Some(bounds),
                 }),
                 faces: Some((6, 6)),
+                joined_faces: None,
                 volume: Some((1000.0, 0.001)),
                 centroid: Some(([x + 5.0, 5.0, 5.0], 1e-6)),
                 pieces: 1,
@@ -1221,6 +1231,7 @@ mod tests {
             id: "synthetic:body#unmeasured".to_owned(),
             bounds: None,
             faces: None,
+            joined_faces: None,
             volume: None,
             centroid: None,
             pieces: 1,
@@ -1275,6 +1286,12 @@ mod tests {
         // Nine stored faces, two of them pieces of one surface, count as eight or nine.
         want.faces = Some((8, 9));
         assert_eq!(against(std::slice::from_ref(&want), &[got]), SHAPE);
+        // Two more lie a little apart, and SolidCraft joins them. Only that very count agrees.
+        want.joined_faces = Some(6);
+        for (faces, agreement) in [(5, PLACE), (6, SHAPE), (7, PLACE), (8, SHAPE)] {
+            got.faces = Some(faces);
+            assert_eq!(against(std::slice::from_ref(&want), &[got]), agreement);
+        }
         // A free-form face leaves the count unknown.
         got.faces = None;
         assert_eq!(against(&[want], &[got]), SHAPE);
