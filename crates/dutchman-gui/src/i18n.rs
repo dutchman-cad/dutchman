@@ -118,6 +118,7 @@ texts! {
     PlainNote42 => "result.note_42",
     PlainNote43 => "result.note_43",
     PlainNote44 => "result.note_44",
+    PlainNote45 => "result.note_45",
     ResultReportFile => "result.reportfile",
     ResultJoinTitle => "result.jointitle",
     ResultJoinButton => "result.joinbutton",
@@ -1791,7 +1792,7 @@ pub(crate) fn result_text(source: &str) -> String {
 }
 
 fn result_text_in(locale: Locale, source: &str) -> String {
-    for id in [Text::PlainNote43, Text::PlainNote44] {
+    for id in [Text::PlainNote43, Text::PlainNote44, Text::PlainNote45] {
         if let Some(subject) = source
             .strip_suffix(text(Locale::En, id))
             .and_then(|prefix| prefix.strip_suffix(": "))
@@ -2145,6 +2146,7 @@ fn board_text_in(locale: Locale, source: &str) -> String {
         Text::PlainNote42,
         Text::PlainNote43,
         Text::PlainNote44,
+        Text::PlainNote45,
         Text::ResultReportFile,
         Text::ResultJoinTitle,
         Text::ResultJoinButton,
@@ -2254,8 +2256,12 @@ mod tests {
     }
 
     #[test]
-    fn hollow_notes_translate_the_sentence_and_keep_the_body_name() {
-        for id in [super::Text::PlainNote43, super::Text::PlainNote44] {
+    fn notes_about_a_body_translate_the_sentence_and_keep_its_name() {
+        for id in [
+            super::Text::PlainNote43,
+            super::Text::PlainNote44,
+            super::Text::PlainNote45,
+        ] {
             let source = format!(
                 "body Housing in part Block: {}",
                 super::text(super::Locale::En, id)

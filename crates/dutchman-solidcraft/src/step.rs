@@ -4,6 +4,7 @@ mod bounds;
 mod exterior;
 mod split;
 mod surfaces;
+mod wrapped;
 pub(crate) use split::split_sheet_edges;
 pub(crate) use surfaces::Item;
 pub(crate) use surfaces::{bare_items, holds_geometry, items, restate_items, MARK};
@@ -229,7 +230,22 @@ pub(crate) fn check_stored_solids(model: &Model, restated: bool, report: &mut Re
     let ordered = restated.then(|| exterior::first(&model.ir)).flatten();
     let ir = ordered.as_ref().unwrap_or(&model.ir);
     let answers = exterior::inside(ir);
+    let twice = if restated {
+        wrapped::covered_twice(model)
+    } else {
+        Default::default()
+    };
     for body in &ir.geometry.bodies {
+        if twice.contains(&body.id) {
+            note_stored_body(
+                model,
+                body,
+                Severity::Degraded,
+                "body.surface-covered-twice",
+                "a rounded face of it can be read inside out; volume and mass can be wrong; compare it with the original",
+                report,
+            );
+        }
         let (severity, code, detail) = match answers.get(&body.id) {
             Some(exterior::Inside::No) => (
                 Severity::Degraded,
@@ -243,22 +259,31 @@ pub(crate) fn check_stored_solids(model: &Model, restated: bool, report: &mut Re
             ),
             _ => continue,
         };
-        let subject = format!(
-            "body {} in part {}",
-            body.name.as_deref().unwrap_or(body.id.as_str()),
-            model.name
-        );
-        if report
-            .losses()
-            .iter()
-            .any(|loss| loss.code.as_deref() == Some(code) && loss.subject == subject)
-        {
-            continue;
-        }
-        report.saw(body.name.as_deref().unwrap_or(body.id.as_str()));
-        report.saw(&model.name);
-        report.push_coded_at(Stage::Write, severity, subject, code, detail);
+        note_stored_body(model, body, severity, code, detail, report);
     }
+}
+
+/// Reports `detail` about a stored body by name, once.
+fn note_stored_body(
+    model: &Model,
+    body: &cadmpeg_ir::topology::Body,
+    severity: Severity,
+    code: &'static str,
+    detail: &str,
+    report: &mut Report,
+) {
+    let name = body.name.as_deref().unwrap_or(body.id.as_str());
+    let subject = format!("body {name} in part {}", model.name);
+    if report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some(code) && loss.subject == subject)
+    {
+        return;
+    }
+    report.saw(name);
+    report.saw(&model.name);
+    report.push_coded_at(Stage::Write, severity, subject, code, detail);
 }
 
 /// The solids whose own cavities a STEP restatement loses.

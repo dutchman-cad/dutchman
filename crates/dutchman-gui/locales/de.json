@@ -495,6 +495,10 @@
     "source": "We couldn't tell whether a body's hollow lies inside it; compare it with the original.",
     "text": "Wir konnten nicht feststellen, ob der Hohlraum eines Körpers in ihm liegt; vergleiche ihn mit dem Original."
   },
+  "result.note_45": {
+    "source": "A rounded face of a body can be read inside out; volume and mass can be wrong, so compare it with the original.",
+    "text": "Eine gerundete Fläche eines Körpers kann verkehrt herum gelesen werden; Volumen und Masse können falsch sein. Vergleiche ihn mit dem Original."
+  },
   "result.reportfile": {
     "source": "Report this file…",
     "text": "Diese Datei melden…"
