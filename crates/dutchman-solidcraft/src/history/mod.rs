@@ -11390,7 +11390,105 @@ mod end_face_chain_tests {
         assert_eq!(mapping.features[0].status, FeatureStatus::Mapped);
     }
 
-    /// The drum has the extrude's circle at both ends, at 0 as recorded and at 40.
+    type Answer = Result<infer::Fit, String>;
+
+    /// What [`own_result`] makes of these answers for the recorded end of a drum and the other
+    /// one, whether it moved the extrude there, and how often it asked. The drum has the extrude's
+    /// circle at both ends, at 0 as recorded and at 40.
+    fn judge(recorded: Answer, other: Answer) -> (Answer, bool, usize) {
+        let mut history = base_face_chain().result.unwrap();
+        let height = |history: &History| {
+            let sketch = history.features.iter().find(|f| f["id"] == 2).unwrap();
+            sketch["plane"]["plane"]["origin"][2].as_f64().unwrap()
+        };
+        let face = history.blends[0].face.clone().unwrap();
+        let caps = face_profile::caps(&face, &drum_between(0.0, 40.0));
+        assert_eq!(caps.len(), 1);
+        let (mut moved, mut asked) = (false, 0);
+        let mut at_step = |history: &History| {
+            asked += 1;
+            if height(history).abs() < 1e-6 {
+                recorded.clone()
+            } else {
+                other.clone()
+            }
+        };
+        let fit = own_result(&mut history, Some(&face), &caps, &mut at_step, &mut moved);
+        assert_eq!(moved, height(&history) > 39.0);
+        (fit, moved, asked)
+    }
+
+    /// Answers every design with one bar of this volume and center.
+    #[derive(Debug)]
+    struct Bar(f64, f64);
+    impl crate::SolidCraftEvaluator for Bar {
+        fn evaluate(&self, _: &[u8], _: std::time::Duration, _: &str) -> Result<Value, String> {
+            let Self(volume, center) = self;
+            let row = json!({"volume_mm3": volume, "area_mm2": 105_000.0, "faces": 6,
+                "center_of_mass": [center, 25, 25], "measured_by": "smlib",
+                "bbox": {"min": [0, 0, 0], "max": [500, 50, 50]}});
+            Ok(json!({"timeline": [], "bodies": [row]}))
+        }
+        fn run(
+            &self,
+            _: &[u8],
+            _: &[Value],
+            _: std::time::Duration,
+            _: &str,
+        ) -> Result<Vec<Value>, String> {
+            Err("no commands are needed".to_owned())
+        }
+    }
+
+    /// The two ends give bars in one box, with volumes and centers nearer than a mesh tells apart.
+    #[test]
+    fn an_end_whose_measures_are_only_near_leaves_the_other_one() {
+        use dutchman_core::design_history::states::measures::{
+            MeasuredBody, StoredBox, StoredStep,
+        };
+        // The volume is stored with this error. Two measures of one bar may differ by 125 mm³.
+        let answer = |open: f64, volume: f64, center: f64| {
+            let bounds = ([0.0; 3], [500.0, 50.0, 50.0]);
+            let stored = StoredStep {
+                bodies: vec![MeasuredBody {
+                    id: "synthetic:body#bar".to_owned(),
+                    bounds: Some(StoredBox {
+                        outer: bounds,
+                        inner: Some(bounds),
+                    }),
+                    faces: Some((6, 6)),
+                    volume: Some((1_250_000.0, open)),
+                    centroid: Some(([250.0, 25.0, 25.0], 1e-6)),
+                    volume_computing: 0.0,
+                    pieces: 1,
+                    as_it_ends: false,
+                }],
+                counted: true,
+                complete: true,
+                may_be_short: false,
+            };
+            let time = std::time::Duration::from_secs(1);
+            let bar = Bar(volume, center);
+            let shown = crate::verify::states::shows(&bar, time, b"design", &stored, true);
+            crate::shown_fit(shown)
+        };
+        let right = || answer(0.1, 1_250_000.0, 250.0);
+        let near = || answer(0.1, 1_250_000.0, 250.5);
+        assert!(matches!(right(), Ok(infer::Fit::Matches(_))));
+        assert!(matches!(near(), Ok(infer::Fit::Differs(_))));
+        assert_eq!(judge(right(), near()), (right(), false, 2));
+        assert_eq!(judge(near(), right()), (right(), true, 2));
+        assert_eq!(judge(near(), near()), (near(), false, 2));
+        // The right end, off by less than the stored volume leaves open, can't be judged. So the
+        // other one, which happens to fit more closely, is not taken either.
+        let right = || answer(300.0, 1_250_200.0, 250.0);
+        let wrong = || answer(300.0, 1_250_080.0, 250.0);
+        assert!(right().is_err());
+        assert!(matches!(wrong(), Ok(infer::Fit::Matches(_))));
+        assert_eq!(judge(right(), wrong()), (right(), false, 1));
+        assert_eq!(judge(wrong(), right()), (right(), false, 2));
+    }
+
     #[test]
     fn measures_alone_keep_a_face_extrude_only_when_one_end_fits() {
         let measures = || {
@@ -11402,29 +11500,6 @@ mod end_face_chain_tests {
         let differs = || Ok(infer::Fit::Differs("another place".to_owned()));
         let unknown = || Err("SolidCraft gave no answer".to_owned());
         let surfaces = || Ok(matching(&History::default(), infer::MEASURE_BUDGET));
-        type Answer = Result<infer::Fit, String>;
-        let judge = |recorded: Answer, other: Answer| {
-            let mut history = base_face_chain().result.unwrap();
-            let height = |history: &History| {
-                let sketch = history.features.iter().find(|f| f["id"] == 2).unwrap();
-                sketch["plane"]["plane"]["origin"][2].as_f64().unwrap()
-            };
-            let face = history.blends[0].face.clone().unwrap();
-            let caps = face_profile::caps(&face, &drum_between(0.0, 40.0));
-            assert_eq!(caps.len(), 1);
-            let (mut moved, mut asked) = (false, 0);
-            let mut at_step = |history: &History| {
-                asked += 1;
-                if height(history).abs() < 1e-6 {
-                    recorded.clone()
-                } else {
-                    other.clone()
-                }
-            };
-            let fit = own_result(&mut history, Some(&face), &caps, &mut at_step, &mut moved);
-            assert_eq!(moved, height(&history) > 39.0);
-            (fit, moved, asked)
-        };
         assert_eq!(judge(measures(), differs()), (measures(), false, 2));
         assert_eq!(judge(differs(), measures()), (measures(), true, 2));
         assert_eq!(judge(differs(), differs()), (differs(), false, 2));

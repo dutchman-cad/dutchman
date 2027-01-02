@@ -19,6 +19,9 @@ pub(crate) struct Replayed {
     pub(crate) volume: f64,
     pub(crate) area: Option<f64>,
     pub(crate) centroid: Option<[f64; 3]>,
+    /// SolidCraft says that it measured the body on its exact surfaces. Before 0.40 it used a mesh
+    /// and said nothing.
+    pub(crate) exact: bool,
 }
 
 /// What comparing a step with the source's own state says.
@@ -184,6 +187,7 @@ pub(super) fn read(eval: &Eval) -> Option<Vec<Replayed>> {
                 volume: body.volume,
                 area: body.area,
                 centroid: super::evidence::vector(row.get("center_of_mass")),
+                exact: row.get("measured_by").and_then(Value::as_str) == Some("smlib"),
             })
         })
         .collect()
@@ -277,14 +281,31 @@ const DIFFERS: &str = "the replay differs: ";
 const ROUGHLY: &str = "the boxes of the bodies agree only roughly there";
 const ONLY_NEAR: &str = "the volumes or centers of mass of the bodies agree only roughly there";
 
-/// Whether a stored body whose volume and center of mass are known closely has none in the replay
-/// that agrees as closely. The mesh SolidCraft measures leaves more room before it refutes a shape
-/// for certain ([`conflict`]), so this tells a shape only from one that does agree.
+/// Whether a stored body whose volume and center of mass are known closely is none of the replayed
+/// ones, for certain. [`conflict`] leaves room for a mesh, so it can miss that. The replay has a
+/// body whenever this is asked.
 fn only_near(stored: &StoredStep, replayed: &[Replayed]) -> bool {
-    stored.bodies.iter().any(|want| {
-        let apart = |got: &Replayed| known_measures(want, got) && !same_measures(want, got);
-        !replayed.is_empty() && replayed.iter().all(apart)
+    let bodies = &stored.bodies;
+    bodies.iter().any(|want| {
+        let mut replayed = replayed.iter();
+        replayed.all(|got| measured_apart(want, got))
     })
+}
+
+/// Whether the volume or the center of mass of `got`, measured exactly, is further off the stored
+/// one than two measures of one shape and the error stated for the stored one allow together. The
+/// shape the error leaves open may be the right one. So may one that only a mesh measured.
+fn measured_apart(want: &MeasuredBody, got: &Replayed) -> bool {
+    let (Some((volume, open)), Some((at, error)), Some(to)) =
+        (want.volume, want.centroid, got.centroid)
+    else {
+        return false;
+    };
+    let (most, allowed) = measures_allowed(volume, got);
+    let volume_fits = within((volume - got.volume).abs(), most + open.max(0.0));
+    let off = super::center_distance(&at, &to);
+    let center_fits = within(off, allowed + error.max(0.0));
+    got.exact && known_measures(want, got) && !(volume_fits && center_fits)
 }
 
 /// Whether each stored body has a replayed one of its own with the same shape in the same box,
@@ -934,7 +955,7 @@ mod tests {
         }
         let bar = |end: f64, center: f64| {
             let row = serde_json::json!({"volume_mm3": 1_250_000.0, "area_mm2": 105_045.0,
-                "faces": 6, "center_of_mass": [center, 25, 25],
+                "faces": 6, "center_of_mass": [center, 25, 25], "measured_by": "smlib",
                 "bbox": {"min": [0, 0, 0], "max": [end, 50, 50]}});
             answer(vec![row], none())
         };
@@ -955,7 +976,8 @@ mod tests {
             half(step, 500.0);
             step.bodies[0].centroid = Some(([250.0, 25.0, 25.0], 1.0));
         };
-        refused(&bar(500.0, 250.5), loose, "closely enough");
+        // Further off than even that error, but a center known so loosely is not used here.
+        refused(&bar(500.0, 251.5), loose, "closely enough");
         for why in [ONLY_NEAR, ROUGHLY] {
             assert!(measured_difference(why));
         }
@@ -985,6 +1007,98 @@ mod tests {
         );
         let failed = serde_json::json!([{"name": "Fillet 2", "error": "no such edge"}]);
         refused(&answer(vec![cube(1000.0)], failed), |_| {}, "Fillet 2");
+    }
+
+    /// A 500 mm bar whose volume and center are stored with these errors, and its replay, off by
+    /// this much.
+    fn bar_off(errors: (f64, f64), off: (f64, f64)) -> (MeasuredBody, Replayed) {
+        let bounds = ([0.0; 3], [500.0, 50.0, 50.0]);
+        let (mut stored, mut replayed) = cube_at(0.0);
+        stored.bounds = Some(StoredBox {
+            outer: bounds,
+            inner: Some(bounds),
+        });
+        stored.volume = Some((1_250_000.0, errors.0));
+        stored.centroid = Some(([250.0, 25.0, 25.0], errors.1));
+        replayed.bounds = bounds;
+        replayed.volume = 1_250_000.0 + off.0;
+        replayed.area = Some(105_000.0);
+        replayed.centroid = Some([250.0 + off.1, 25.0, 25.0]);
+        (stored, replayed)
+    }
+
+    /// Two measures of this bar may differ by 125 mm³ and 0.1 mm.
+    #[test]
+    fn a_near_shape_is_another_one_only_beyond_the_errors_stated_for_it() {
+        let near = |errors: (f64, f64), off: (f64, f64), exact: bool| {
+            let (stored, mut replayed) = bar_off(errors, off);
+            replayed.exact = exact;
+            // The mesh's allowance can't tell them apart, and they don't agree closely.
+            let found = against(std::slice::from_ref(&stored), &[replayed]);
+            assert_eq!(found, PLACE, "{errors:?} {off:?}");
+            let step = StoredStep {
+                bodies: vec![stored],
+                ..StoredStep::default()
+            };
+            only_near(&step, &[replayed])
+        };
+        // The volume alone, and the center alone.
+        assert!(near((0.1, 1e-6), (400.0, 0.0), true));
+        assert!(near((0.1, 1e-6), (0.0, 0.5), true));
+        // Within what the source leaves open about the volume or the center, and beyond it.
+        assert!(!near((300.0, 1e-6), (400.0, 0.0), true));
+        assert!(near((300.0, 1e-6), (450.0, 0.0), true));
+        assert!(!near((0.1, 0.09), (0.0, 0.15), true));
+        assert!(near((0.1, 0.09), (0.0, 0.25), true));
+        // A volume left open too far is not used, even for a difference beyond its error.
+        assert!(!near((1300.0, 1e-6), (1500.0, 0.0), true));
+        // A mesh may be off by that much on the right shape.
+        assert!(!near((0.1, 1e-6), (400.0, 0.0), false));
+        assert!(!near((0.1, 1e-6), (0.0, 0.5), false));
+    }
+
+    #[test]
+    fn a_near_shape_is_told_apart_among_several_bodies() {
+        let step = |bodies: &[MeasuredBody]| StoredStep {
+            bodies: bodies.to_vec(),
+            ..StoredStep::default()
+        };
+        let ((first, one), (second, two)) = (cube_at(0.0), cube_at(50.0));
+        let off = Replayed {
+            volume: 1000.4,
+            ..two
+        };
+        let stored = [first.clone(), second.clone()];
+        assert_eq!(against(&stored, &[one, off]), PLACE);
+        // One stored body that no replayed one is settles it, though the other has its own.
+        assert!(only_near(&step(&stored), &[one, off]));
+        assert!(!only_near(&step(&stored), &[one, two]));
+        // A replayed body that can't be told from it may be it.
+        let mesh = Replayed {
+            exact: false,
+            ..off
+        };
+        assert!(!only_near(&step(&stored), &[one, mesh]));
+        // Each has its own, and only the volume of the first is not known.
+        let unknown = MeasuredBody {
+            volume: None,
+            ..first
+        };
+        assert!(!only_near(&step(&[unknown, second]), &[one, two]));
+    }
+
+    #[test]
+    fn only_a_body_measured_on_its_surfaces_is_exact() {
+        for (by, exact) in [(Some("smlib"), true), (Some("mesh"), false), (None, false)] {
+            let mut row = serde_json::json!({"volume_mm3": 1000.0, "faces": 6,
+                "center_of_mass": [5, 5, 5], "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}});
+            if let Some(by) = by {
+                row["measured_by"] = by.into();
+            }
+            let cli = Answer(Ok(serde_json::json!({"bodies": [row], "timeline": []})));
+            let bodies = replay(&cli, Duration::from_secs(1), b"design").unwrap();
+            assert_eq!(bodies[0].exact, exact, "{by:?}");
+        }
     }
 
     const PLACE: Agreement = Agreement::Matches { shape: false };
@@ -1049,6 +1163,7 @@ mod tests {
                 volume: 1000.0,
                 area: Some(600.0),
                 centroid: Some([x + 5.0, 5.0, 5.0]),
+                exact: true,
             },
         )
     }

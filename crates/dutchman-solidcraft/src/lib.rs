@@ -1148,18 +1148,9 @@ impl SolidCraftWriter {
                 }
                 // The state stored there can hold the bodies of other parts too, which are no
                 // measure for this one. The bodies of its own are measured for the whole design.
+                let none = || history::NO_RESULT_AFTER.to_owned();
                 match self.after_feature_shown(model, history, id, source, step, stored) {
-                    Some(Ok(())) => Ok(history::infer::Fit::Matches(history::infer::Measure {
-                        against: dutchman_core::InferredAgainst::StoredBodies,
-                        deviation: None,
-                    })),
-                    Some(Err(why)) if fit != Err(history::NO_RESULT_AFTER.to_owned()) => {
-                        if verify::states::measured_difference(&why) {
-                            Ok(history::infer::Fit::Differs(why))
-                        } else {
-                            Err(why)
-                        }
-                    }
+                    Some(shown) if shown.is_ok() || fit != Err(none()) => shown_fit(shown),
                     _ => fit,
                 }
             },
@@ -4237,6 +4228,21 @@ fn report_sketches(features: &[FeatureOutcome], report: &mut Report) {
                 feature.reason.clone().unwrap_or_default()
             },
         );
+    }
+}
+
+/// What `shown`, an answer of [`verify::states::shows`], says of the step it compares. An answer
+/// that leaves open what the replay is stays an error.
+fn shown_fit(shown: Result<(), String>) -> Result<history::infer::Fit, String> {
+    match shown {
+        Ok(()) => Ok(history::infer::Fit::Matches(history::infer::Measure {
+            against: dutchman_core::InferredAgainst::StoredBodies,
+            deviation: None,
+        })),
+        Err(why) if verify::states::measured_difference(&why) => {
+            Ok(history::infer::Fit::Differs(why))
+        }
+        Err(why) => Err(why),
     }
 }
 
