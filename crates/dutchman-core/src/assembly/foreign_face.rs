@@ -278,7 +278,7 @@ fn at_pick(
 }
 
 /// How the component a pick's `context` names lies in the component of the step now.
-fn now(
+pub(super) fn now(
     context: &Value,
     occurrence: &dyn Fn(&str) -> Option<Value>,
 ) -> Result<Placement3x4, &'static str> {

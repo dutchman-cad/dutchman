@@ -353,8 +353,9 @@ impl Lookup {
         let row = serde_json::to_value(&feature.definition).map_err(|err| err.to_string())?;
         let profile = row.pointer("/operation/value/profile");
         let axis = row.pointer("/operation/value/axis");
-        let only =
-            json!({"definition": {"operation": {"value": {"profile": profile, "axis": axis}}}});
+        let tools = row.pointer(super::picked_place::TOOLS_OF_STEP);
+        let only = json!({"definition": {"operation": {"value":
+            {"profile": profile, "axis": axis, "tools": tools}}}});
         Ok(references::of(&only, None, std::iter::empty::<&Value>())
             .into_iter()
             .filter_map(|reference| self.sketch_named(reference.target))

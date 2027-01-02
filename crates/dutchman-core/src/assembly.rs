@@ -28,6 +28,7 @@ mod sketch_instance;
 mod slicing;
 mod solidworks;
 mod solved_plane;
+pub(crate) mod standing_pick;
 mod stored_states;
 mod visiting;
 
@@ -5770,8 +5771,21 @@ fn slice(
                 .filter(|_| at_pick.is_none() && !idle(row))
                 .filter(|feature| matches!(picked_place::stated(feature), Some(Ok(_))))
             {
+                let at = picked_place::stated(feature).and_then(Result::ok);
+                let at = feature_owner(row)
+                    .and_then(|owner| across(&owner))
+                    .zip(at)
+                    .map(|(by, at)| compose(&by, &at));
+                // Where the current positions put the sketch at the stated place, nothing is lost.
+                let same = |sketch: &str| {
+                    at.zip(across(&builder(sketch).and_then(feature_owner)?))
+                        .map(|(at, now)| poses::close(&at, &now))
+                };
                 let sketches = lookup.profile_sketches(feature)?;
-                if sketches.iter().any(|sketch| !drawn_here(sketch)) {
+                if sketches
+                    .iter()
+                    .any(|sketch| !drawn_here(sketch) && same(sketch) != Some(true))
+                {
                     slices.leave_pick(id);
                 }
             }
@@ -12421,6 +12435,76 @@ mod tests {
                 assert_corner(&part, at);
             }
         }
+    }
+
+    /// Names for extrude `n` the step's own occurrence and that of its sketch, each by its place
+    /// along x, and states what they give, as a decode does.
+    fn pick_standing(wire: &mut Value, n: u32, own: f64, target: f64) {
+        pick_at(wire, n, [0.0; 3], false);
+        let path = |x: f64| {
+            let rows = wire["model"]["occurrences"].as_array().unwrap();
+            let row = rows
+                .iter()
+                .find(|row| transform(row).is_ok_and(|at| at[0][3] == x));
+            json!([{"occurrence": {"kind": "occurrence", "value": row.unwrap()["id"]}}])
+        };
+        let (own, target) = (path(own), path(target));
+        let step = &mut operation(wire, n)["value"];
+        step["native_options"]
+            .as_object_mut()
+            .unwrap()
+            .remove("f3d:ProfilePlacement");
+        let context = &mut step["profile"]["picks"]["value"][0]["context"]["value"];
+        context["own"] = own;
+        context["target"] = target;
+        let mut ir = crate::ir_wire::from_value(wire.clone()).unwrap();
+        standing_pick::record(&mut ir, &[]);
+        *wire = crate::ir_wire::to_value(&ir).unwrap();
+        assert!(operation(wire, n).to_string().contains("ProfilePlacement"));
+    }
+
+    #[test]
+    fn the_occurrences_a_pick_names_place_its_sketch() {
+        let stated = |places: &[f64], own: f64, edit: fn(&mut Value)| {
+            shared_square_part(0.0, places, false, |wire| {
+                pick_standing(wire, 1, own, 30.0);
+                wire["design"]["evaluations"] = json!([]);
+                edit(wire);
+            })
+        };
+        let part = stated(&[38.0], 38.0, |_| {});
+        assert!(takes(&part, 1));
+        assert_corner(&part, [-8.0, 0.0, 0.0]);
+        // Of two copies, the one the pick was made in.
+        for (own, corner) in [(538.0, -508.0), (938.0, -908.0)] {
+            let part = stated(&[538.0, 938.0], own, |_| {});
+            assert!(takes(&part, 1));
+            assert_corner(&part, [corner, 0.0, 0.0]);
+        }
+        // Another pose that takes the place of the stored one says nothing about the pick.
+        let part = stated(&[38.0], 38.0, |wire| {
+            for row in wire["model"]["occurrences"].as_array_mut().unwrap() {
+                if transform(row).is_ok_and(|at| at[0][3] == 30.0) {
+                    row["transform"][0][3] = json!(50.0);
+                }
+            }
+        });
+        assert!(takes(&part, 1));
+        assert_corner(&part, [-8.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_sketch_of_the_parts_component_named_in_another_copy_stops_the_step() {
+        use crate::design_history::tests as design;
+        let part = shared_square_part(0.0, &[38.0, 58.0], false, |wire| {
+            owner(wire, 4, Some(BLOCK));
+            pick_standing(wire, 1, 38.0, 58.0);
+        });
+        assert_corner(&part, [0.0; 3]);
+        assert_eq!(
+            refusal(&part, &design::feature_id(1)).as_deref(),
+            Some(picked_place::ELSEWHERE)
+        );
     }
 
     #[test]

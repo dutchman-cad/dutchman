@@ -286,7 +286,12 @@ fn add<'s>(
                 let evidence = part.states.evidence.get(id)?;
                 picked_place::proven(evidence, at, between, usual.as_slice())
             });
-            unproven |= at_pick.is_some() && drawn.is_none();
+            // Where the current positions put the sketch at the stated place, nothing is lost.
+            let same = at_pick
+                .zip(between)
+                .zip(usual.as_ref())
+                .is_some_and(|(((at, _), by), now)| super::poses::close(&compose(&by, at), now));
+            unproven |= at_pick.is_some() && drawn.is_none() && !same;
             (drawn.map(|(_, drawn)| drawn).or(usual), drawn.is_some())
         };
         let Some(movement) = movement else {

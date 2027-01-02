@@ -3,8 +3,10 @@
 //!
 //! Such a step can take its profile from a sketch of another component, and either component can
 //! have moved since. cadmpeg then states the frame of the sketch's component in the step's
-//! component at the pick. It holds for every pick of the profile and takes the place of the
-//! components' current positions.
+//! component at the pick. Where none has moved it only names the occurrences, and
+//! [`super::standing_pick`] states the same frame from them. The frame holds for every pick of the
+//! profile and takes the place of the components' current positions. The sketch curves that split
+//! a body have one of their own.
 //!
 //! The frame ends in the step's component. It places the sketch in the part only when that is
 //! the part's own component, or when the faces the step made show where it was then
@@ -38,6 +40,15 @@ use crate::placement::{compose, rigid, Placement3x4, IDENTITY};
 /// The name cadmpeg gives the frame.
 pub(super) const OPTION: &str = "f3d:ProfilePlacement";
 
+/// The name cadmpeg gives the same frame for the sketch curves that split a body.
+pub(super) const TOOL_OPTION: &str = "f3d:ToolPlacement";
+
+/// Where the picks of a split name what cuts.
+pub(super) const TOOLS: &str = "/mode/tools/tools";
+
+/// [`TOOLS`] in the definition of a step.
+pub(super) const TOOLS_OF_STEP: &str = "/operation/value/mode/tools/tools";
+
 /// The most steps a note names.
 const NAMED: usize = 3;
 
@@ -69,12 +80,17 @@ pub(super) fn stated(feature: &Feature) -> Option<Result<Placement3x4, &'static 
                 Err("it does not hold for the axis")
             })
         }
+        FeatureOperation::Split(split) => {
+            let option = split.native_options.get(TOOL_OPTION)?;
+            let tools = serde_json::to_value(split).ok()?;
+            takes_sketches(tools.pointer(TOOLS)?).then(|| read(option))
+        }
         _ => None,
     }
 }
 
 /// Whether every pick of `profile` names a sketch or a part of one.
-fn takes_sketches(profile: &Value) -> bool {
+pub(super) fn takes_sketches(profile: &Value) -> bool {
     let picks = profile.pointer("/picks/value").and_then(Value::as_array);
     picks.is_some_and(|picks| {
         !picks.is_empty()
@@ -88,7 +104,10 @@ fn takes_sketches(profile: &Value) -> bool {
                             | "sketch_entity"
                             | "feature_result"
                     )
-                )
+                ) || pick
+                    .pointer("/target/value/within/kind")
+                    .and_then(Value::as_str)
+                    == Some("sketch")
             })
     })
 }
@@ -135,6 +154,17 @@ pub(crate) fn forget(definition: &mut Value) {
     let Some(operation) = definition.pointer_mut("/operation/value") else {
         return;
     };
+    if operation.pointer(TOOLS).is_some_and(takes_sketches) {
+        let options = operation
+            .get_mut("native_options")
+            .and_then(Value::as_object_mut);
+        if options.is_some_and(|options| options.remove(TOOL_OPTION).is_some()) {
+            if let Some(tools) = operation.pointer_mut(TOOLS) {
+                forget_component(tools);
+            }
+        }
+        return;
+    }
     if !operation.get("profile").is_some_and(takes_sketches) {
         return;
     }
