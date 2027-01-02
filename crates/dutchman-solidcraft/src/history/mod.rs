@@ -4911,11 +4911,7 @@ fn map_into(
                         }
                     }
                 }
-                if !imported_body
-                    && !profiles_measured
-                    && whole_of_several(feature, &ctx)
-                    && !base::whole_sketch_is_stored(feature, source_losses)
-                {
+                if !imported_body && !profiles_measured && whole_of_several(feature, &ctx) {
                     history.unconfirmed.insert(id);
                 }
                 if let Some(why) = only_body(feature) {
@@ -11618,42 +11614,6 @@ mod tests {
         assert!(!waits("onshape", "apart"));
         assert!(waits("onshape", "nested"));
         assert!(waits("f3d", "apart"));
-    }
-
-    #[test]
-    fn a_whole_sketch_that_cadmpeg_compared_with_the_stored_profile_is_stated() {
-        let extrude = |id: &str| {
-            let mut row = feature(1, 0, "Cut", json!({"kind": "extrude", "value": {}}));
-            row["id"] = json!(id);
-            row
-        };
-        let note = |code: &str, detail: &str| dutchman_core::Loss {
-            severity: dutchman_core::Severity::Degraded,
-            subject: format!("sldprt/{code}"),
-            code: Some(format!("sldprt/{code}")),
-            detail: detail.into(),
-            stage: dutchman_core::Stage::Decode,
-        };
-        let stored = |id: &str, notes: &[dutchman_core::Loss]| {
-            base::whole_sketch_is_stored(&extrude(id), notes)
-        };
-        let id = "sldprt:model:feature#7:2";
-        assert!(stored(id, &[]));
-        assert!(!stored("f3d:model:feature#7:2", &[]));
-        for code in [
-            "design.extrude-profile-differs",
-            "design.extrude-profile-unchecked",
-            "design.profile-contour-unmatched",
-        ] {
-            let named = |feature: &str| note(code, &format!("1 extrudes: {feature} \"Cut\" (why)"));
-            assert!(!stored(id, &[named(id)]), "{code}");
-            // Another feature whose id starts the same.
-            assert!(stored(id, &[named("sldprt:model:feature#7:22")]), "{code}");
-            // A list that leaves features out can mean this one.
-            let long = note(code, "9 extrudes: sldprt:model:feature#7:22, and 8 more");
-            assert!(!stored(id, &[long]), "{code}");
-        }
-        assert!(stored(id, &[note("design.sketch-helper-left-out", id)]));
     }
 
     #[test]
