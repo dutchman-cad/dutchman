@@ -267,8 +267,9 @@ fn add<'s>(
         // Where the components as they are now put the sketch by the stated place.
         let now = at_pick.zip(between).map(|((at, _), by)| compose(&by, at));
         let (movement, by_frame) = if sketch_owner.as_deref() == Some(part.frame) {
+            // The step can have seen it in another copy of the part.
             let here = now.is_some_and(|now| super::poses::close(&now, &IDENTITY));
-            unproven |= at_pick.is_some() && !here;
+            unproven |= at_pick.is_some() && !here && part.here.is_none();
             (Some(IDENTITY), false)
         } else {
             let there = sketch_owner

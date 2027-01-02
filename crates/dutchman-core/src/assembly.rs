@@ -6424,6 +6424,11 @@ fn slice(
                 if !kept || taken.left_out.contains_key(&sketch) {
                     continue;
                 }
+                // It never moved in the part. But one placed more than once shows it at other places
+                // too, and the step can have seen it there.
+                if drawn_here(&sketch) && !in_part(row) && here_world.is_some() {
+                    continue;
+                }
                 let held = carried.get(&sketch).copied().unwrap_or(IDENTITY);
                 let unsure = match at {
                     Some(at) => {
@@ -12817,11 +12822,12 @@ mod tests {
     }
 
     #[test]
-    fn a_root_step_that_saw_the_parts_sketch_elsewhere_is_noted() {
-        // Block stands at 8, where the root's step saw its sketch, or saw it at 5.
-        for (at, noted) in [(8.0, steps(&[])), (5.0, steps(&[1]))] {
-            let place = First::Extrude(0.0);
-            let (part, found) = block_noting(place, &[8.0], false, false, None, |wire| {
+    fn a_root_step_that_can_have_seen_the_parts_sketch_in_another_copy_is_noted() {
+        // The root's step saw Block's sketch at 5. Block stands at 8: it moved since, and its
+        // sketch with it. With two copies, neither of them is where the step saw it.
+        for (places, noted) in [(&[8.0][..], steps(&[])), (&[8.0, 58.0], steps(&[1]))] {
+            let (at, place) = (5.0, First::Extrude(0.0));
+            let (part, found) = block_noting(place, places, false, false, None, |wire| {
                 owner(wire, 4, Some(BLOCK));
                 pick_from_root(wire, 1, [at, 0.0, 0.0], 0);
             });

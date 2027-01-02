@@ -1000,7 +1000,8 @@ The report names a step when its sketch isn't certain to be where it was
 
 - the position isn't a plain move and turn;
 - the part holds the sketch elsewhere than the position puts it, also for a suppressed or
-  rolled-back step;
+  rolled-back step. A step of another component that took the part's own sketch counts only when
+  the part is placed more than once;
 - the file doesn't show that the position is one in the step's own component, and no faces prove it;
 - there is no position and the pick names no component, but the design shows the two components
   elsewhere to each other than it stores them;
