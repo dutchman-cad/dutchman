@@ -1212,7 +1212,7 @@ pub(super) fn only_body(output: &Value, feature: &str, plan: &Plan) -> Option<On
 /// Whether a step whose target the reader could not read has only one body to change: every step
 /// before it is read, they make its part one body, and the finished part is one solid. The step
 /// itself states that it joins, cuts or intersects. An earlier cut that split the body is not seen
-/// here: the step then changes every piece, and only the check of the finished shape can tell.
+/// here, so the writer counts the bodies before the step ([`counts_on_one_body`]).
 fn takes_the_only_body(output: &Value, feature: &str, plan: &Plan) -> bool {
     output.get("body") == Some(&json!({"kind":"solid"}))
         && output.pointer("/boolean/targets")
@@ -1222,6 +1222,25 @@ fn takes_the_only_body(output: &Value, feature: &str, plan: &Plan) -> bool {
         && !has_input_state(feature, plan)
         && !other_components_may_build(feature, plan)
         && one_body_before(feature, plan)
+}
+
+/// Whether the step is written only because [`takes_the_only_body`] holds. The writer keeps it
+/// only where a replay of the steps before it ends with one body.
+pub(super) fn counts_on_one_body(operation: &Value, feature: &str, plan: &Plan) -> bool {
+    // These settle an unread target by rules of their own.
+    if matches!(kind(operation), Some("revolve" | "sweep" | "loft")) {
+        return false;
+    }
+    let Some(output) = operation.pointer("/value/output") else {
+        return false;
+    };
+    let boolean = output.get("boolean").unwrap_or(&Value::Null);
+    kind(boolean) == Some("apply")
+        && matches!(
+            boolean.get("op").and_then(kind),
+            Some("join" | "cut" | "intersect")
+        )
+        && takes_the_only_body(output, feature, plan)
 }
 
 /// The extrude whose faces a feature may name, and how far the fillets and chamfers between
@@ -9452,6 +9471,11 @@ mod only_body_tests {
             assert_eq!(extrude_op(&unread, "consumer", &part()), Ok(op));
             // The step states its operation, so it does not wait for a confirmation of its own.
             assert_eq!(only_body(&unread, "consumer", &part()), None);
+            // The writer counts the bodies before it instead.
+            let operation = json!({"kind":"extrude","value":{"output":unread.clone()}});
+            assert!(counts_on_one_body(&operation, "consumer", &part()));
+            let named = json!({"kind":"extrude","value":{"output":output(op, unidentified(1))}});
+            assert!(!counts_on_one_body(&named, "consumer", &part()));
 
             let refused = |mut plan: Plan| {
                 plan.after_possible_body.insert("consumer".into());

@@ -508,7 +508,9 @@ extrusions, revolutions, sweeps, lofts, coils, and solid primitives, and to heli
 
 When no state is stored before such an extrusion, coil, or joining helical sweep, its target is still the one body
 there, if every earlier step of the part is read, those steps make exactly one body, and the finished
-part is one solid. Otherwise the history stops at the step.
+part is one solid. An earlier cut can part that body without the source saying so, so SolidCraft also
+replays the steps before it and counts the bodies. If there isn't exactly one, or they can't be
+counted (with `--no-verify`, for example), the history stops before the step and the report says why.
 
 An extrusion or revolution whose target names a feature that made several bodies takes the bodies that the
 source's stored states show it changed, when they are as many as its targets and each target names
