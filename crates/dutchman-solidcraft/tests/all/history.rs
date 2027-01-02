@@ -11676,8 +11676,9 @@ fn solidcraft_leaves_out_the_instances_a_pattern_skips() {
 }
 
 /// The names of the copies of a pattern of the 10 mm cube's body that gives them `names`, each with
-/// the lower corner of its box, rounded.
-fn named_copies(cli: &Path, layout: Value, names: &[&str]) -> Vec<(String, [i64; 2])> {
+/// the lower corner of its box, rounded. With `step` the pattern repeats the step that made the
+/// cube instead.
+fn named_copies(cli: &Path, layout: Value, names: &[&str], step: bool) -> Vec<(String, [i64; 2])> {
     let (design, _) = written(&patterned(layout));
     let design = with_document(&design, |document| {
         let features = document["features"].as_array_mut().unwrap();
@@ -11685,8 +11686,10 @@ fn named_copies(cli: &Path, layout: Value, names: &[&str]) -> Vec<(String, [i64;
         block.unwrap()["body_names"] = json!(["Seed"]);
         let pattern = features.iter_mut().find(|row| row["type"] == "pattern");
         let pattern = pattern.unwrap();
-        pattern["features"] = json!([]);
-        pattern["bodies"] = json!(["Seed"]);
+        if !step {
+            pattern["features"] = json!([]);
+            pattern["bodies"] = json!(["Seed"]);
+        }
         pattern["body_names"] = json!(names);
     });
     let dir = tempfile::tempdir().unwrap();
@@ -11734,7 +11737,7 @@ fn solidcraft_leaves_the_name_of_a_skipped_copy_blank() {
             "symmetric": false},
         "omitted_instances": [[1, 1], [2, 0]]});
     assert_eq!(
-        named_copies(&cli, grid, &["P", "Q", "", "", "R"]),
+        named_copies(&cli, grid, &["P", "Q", "", "", "R"], false),
         copies(&[("P", [0, 30]), ("Q", [20, 0]), ("R", [40, 30])])
     );
     let around = json!({"kind": "circular",
@@ -11742,9 +11745,35 @@ fn solidcraft_leaves_the_name_of_a_skipped_copy_blank() {
         "axis_dir": {"x": 0.0, "y": 0.0, "z": 1.0},
         "angle": std::f64::consts::TAU, "count": 4, "omitted_instances": [[1]]});
     assert_eq!(
-        named_copies(&cli, around, &["", "P", "Q"]),
+        named_copies(&cli, around, &["", "P", "Q"], false),
         copies(&[("P", [-50, -10]), ("Q", [-20, -30])])
     );
+}
+
+#[test]
+fn solidcraft_names_the_copies_of_a_step_in_the_order_of_their_places() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let default = dutchman_solidcraft::SolidCraftVersion::default();
+    if default < dutchman_solidcraft::SolidCraftVersion::V0_69_0 {
+        return;
+    }
+    let grid = json!({"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+        "spacing": 20.0, "count": 2, "omitted_instances": [], "symmetric": false,
+        "second": {"direction": {"x": 0.0, "y": 1.0, "z": 0.0}, "spacing": 30.0, "count": 2,
+            "symmetric": false}});
+    let around = json!({"kind": "circular",
+        "axis_origin": {"x": -20.0, "y": 0.0, "z": 0.0},
+        "axis_dir": {"x": 0.0, "y": 0.0, "z": 1.0},
+        "angle": std::f64::consts::TAU, "count": 4});
+    for (layout, places) in [
+        (grid, [[0, 30], [20, 0], [20, 30]]),
+        (around, [[-30, 20], [-50, -10], [-20, -30]]),
+    ] {
+        let found = named_copies(&cli, layout, &["P", "Q", "R"], true);
+        let wanted = ["P", "Q", "R"].map(str::to_owned).into_iter().zip(places);
+        assert_eq!(found, wanted.collect::<Vec<_>>());
+    }
 }
 
 /// A 10 mm cube and a pattern of it at the points of a sketch turned about Y and 20 mm up,

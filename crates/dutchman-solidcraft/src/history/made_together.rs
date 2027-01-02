@@ -277,7 +277,12 @@ fn told_apart(feature: &Value) -> bool {
 
 /// Why nothing shows which of the bodies the step `step` made together is which.
 pub(super) fn untold(step: &str, ctx: &Context) -> String {
-    if !ctx.row("features", step).is_some_and(told_apart) {
+    let told = |row: &&Value| {
+        told_apart(row)
+            && !(operation_kind(row) == Some("pattern")
+                && super::pattern::repeats_other_step(operation(row), ctx))
+    };
+    if ctx.row("features", step).filter(told).is_none() {
         return NOT_YET.to_owned();
     }
     if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
@@ -315,9 +320,9 @@ pub(super) fn tell_apart(
     let (Some(maker), None) = (written.next(), written.next()) else {
         return;
     };
-    // A pattern of bodies adds its copies as new bodies. SolidCraft has to make as many as the
-    // source, or a solid without a name stays unnoticed.
-    let copies = super::pattern::copies(maker);
+    // A pattern of bodies, or of a step that made one, adds its copies as new bodies. SolidCraft
+    // has to make as many as the source, or a solid without a name stays unnoticed.
+    let copies = super::pattern::copies(maker, &history.features);
     match maker.get("operation").and_then(Value::as_str) {
         Some("new_body") => {}
         None if copies.is_some() => {}
@@ -1474,10 +1479,34 @@ pub(super) mod tests {
             told,
             (json!(["Body 2", "", "Body 1"]), found.clone(), false, 1)
         );
-        // SolidCraft would make another number of copies than the source, or repeats a step.
+        // A step that made one body is repeated as that body is.
         let mut step = pattern("3");
         step["features"] = json!(["Step"]);
         step["bodies"] = json!([]);
+        for (solids, names) in [
+            ([-50.0, 50.0], ["Body 1", "Body 2"]),
+            ([50.0, -50.0], ["Body 2", "Body 1"]),
+        ] {
+            let mut ctx = context(&source, &model);
+            ctx.unnamed_bodies = true;
+            let mut check = Solids(solids.to_vec(), 0);
+            let mut history = History::default();
+            history.features.push(
+                json!({"id": 9, "type": "extrude", "name": "Step", "operation": "new_body",
+                    "body_names": ["Seed"]}),
+            );
+            history.features.push(step.clone());
+            let feature = &model["features"][0];
+            tell_apart(feature, 1, false, &mut ctx, &mut history, &[], &mut check);
+            assert_eq!(history.features[1]["body_names"], json!(names));
+            let named = (name(&ctx, LEFT), name(&ctx, RIGHT));
+            assert_eq!(
+                (named, ctx.unnamed_bodies, check.1),
+                (found.clone(), false, 1)
+            );
+        }
+        // SolidCraft would make another number of copies than the source, or repeats a step that
+        // is not known to have made one body.
         for made in [pattern("4"), pattern("2"), step] {
             let told = run([-50.0, 50.0], made);
             assert_eq!(told, (Value::Null, (None, None), true, 0));
