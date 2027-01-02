@@ -1011,6 +1011,55 @@ fn adjacent_faces_of_one_surface_count_once() {
     assert_eq!(beside(0.0, true), ((6, 6), 6));
 }
 
+#[test]
+fn adjacent_round_faces_count_once_only_when_they_look_the_same_way() {
+    let ir = design(|_, _| Vec::new());
+    let wire = serde_json::to_value(&ir.geometry).unwrap();
+    let edges = |face: &Value| -> Vec<Value> {
+        let rows = |key: &str| wire[key].as_array().unwrap().iter();
+        let loops: Vec<&Value> = rows("loops")
+            .filter(|row| row["face"] == face["id"])
+            .map(|row| &row["id"])
+            .collect();
+        rows("coedges")
+            .filter(|row| loops.contains(&&row["owner_loop"]))
+            .map(|row| row["edge"].clone())
+            .collect()
+    };
+    let first = edges(&wire["faces"][0]);
+    let meets = |at: &usize| {
+        let other = edges(&wire["faces"][*at]);
+        other.iter().any(|edge| first.contains(edge))
+    };
+    let at = (1..6).find(meets).unwrap();
+    let xyz = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+    let (axis, side) = (xyz(0.0, 0.0, 1.0), xyz(1.0, 0.0, 0.0));
+    for surface in [
+        json!({"kind": "cylinder", "origin": xyz(1.0, 2.0, 0.0), "axis": axis,
+            "ref_direction": side, "radius": 5.0}),
+        json!({"kind": "cone", "origin": xyz(1.0, 2.0, 0.0), "axis": axis,
+            "ref_direction": side, "radius": 5.0, "ratio": 1.0, "half_angle": 0.5}),
+        json!({"kind": "sphere", "center": xyz(1.0, 2.0, 0.0), "axis": axis,
+            "ref_direction": side, "radius": 5.0}),
+    ] {
+        let count = |senses: [&str; 2]| {
+            let mut wire = wire.clone();
+            let id = "test:round:surface#0";
+            let row = json!({"id": id, "geometry": {"kind": "solved", "value": surface}});
+            wire["surfaces"].as_array_mut().unwrap().push(row);
+            for (face, sense) in [0, at].into_iter().zip(senses) {
+                wire["faces"][face]["surface"] = json!(id);
+                wire["faces"][face]["sense"] = json!(sense);
+            }
+            face_counts(&serde_json::from_value(wire).unwrap())[CUBE]
+        };
+        assert_eq!(count(["forward", "forward"]), (5, 6), "{surface}");
+        assert_eq!(count(["reversed", "reversed"]), (5, 6), "{surface}");
+        // The inside and the outside of one wall, which touch along an edge.
+        assert_eq!(count(["forward", "reversed"]), (6, 6), "{surface}");
+    }
+}
+
 /// Fails when a new pin words a loss about the states in a way that isn't understood here, or has
 /// a new code for one: the states would then quietly stop being used.
 #[test]
