@@ -2084,6 +2084,25 @@ pub fn board_model_text(report: &Value) -> Option<String> {
     board_model_text_with(report, &str::to_owned)
 }
 
+/// A part whose board names no 3D model, such as a mounting hole: nothing was looked for, so
+/// nothing was "not found".
+fn names_no_model(row: &Value) -> bool {
+    row.get("link")
+        .and_then(Value::as_str)
+        .is_none_or(|link| link.trim().is_empty())
+        && row.get("partial").and_then(Value::as_bool) != Some(true)
+}
+
+/// How many parts have no body because their board names no 3D model for them.
+fn parts_without_a_model(report: &Value) -> u64 {
+    let rows = report.get("board_missing_models").and_then(Value::as_array);
+    let count = rows
+        .into_iter()
+        .flatten()
+        .filter(|row| row.get("fallback").and_then(Value::as_str).is_none() && names_no_model(row));
+    u64::try_from(count.count()).unwrap_or(u64::MAX)
+}
+
 /// Format the board card using translated message templates.
 pub fn board_model_text_with(report: &Value, tr: &dyn Fn(&str) -> String) -> Option<String> {
     let sources = report.get("board_model_sources")?.as_object()?;
@@ -2118,8 +2137,8 @@ pub fn board_model_text_with(report: &Value, tr: &dyn Fn(&str) -> String) -> Opt
         (
             "standard",
             Some("standard"),
-            "part uses a stand-in body because its 3D model wasn't found",
-            "parts use stand-in bodies because their 3D models weren't found",
+            "part uses a stand-in body instead of its own 3D model",
+            "parts use stand-in bodies instead of their own 3D models",
             "stand-in body; KiCad model not found at",
         ),
         (
@@ -2130,7 +2149,10 @@ pub fn board_model_text_with(report: &Value, tr: &dyn Fn(&str) -> String) -> Opt
             "KiCad model not found at",
         ),
     ] {
-        let count = sources.get(key).and_then(Value::as_u64).unwrap_or(0);
+        let mut count = sources.get(key).and_then(Value::as_u64).unwrap_or(0);
+        if fallback.is_none() {
+            count = count.saturating_sub(parts_without_a_model(report));
+        }
         if count == 0 {
             continue;
         }
@@ -2142,17 +2164,23 @@ pub fn board_model_text_with(report: &Value, tr: &dyn Fn(&str) -> String) -> Opt
             tr(if count == 1 { singular } else { plural })
         ));
         if let Some(rows) = rows {
-            let matching = rows
-                .iter()
-                .filter(|row| row.get("fallback").and_then(Value::as_str) == fallback);
+            let matching = rows.iter().filter(|row| {
+                row.get("fallback").and_then(Value::as_str) == fallback
+                    && (fallback.is_some() || !names_no_model(row))
+            });
             for row in matching.clone().take(5) {
-                text.push_str(&format!(
-                    "\n    {} ({}): {} {}",
-                    row.get("designator").and_then(Value::as_str).unwrap_or(""),
-                    row.get("footprint").and_then(Value::as_str).unwrap_or(""),
-                    tr(detail),
-                    row.get("link").and_then(Value::as_str).unwrap_or("")
-                ));
+                let words = |key| row.get(key).and_then(Value::as_str).unwrap_or("").trim();
+                let part = match (words("designator"), words("footprint")) {
+                    (name, "") => name.to_owned(),
+                    ("", footprint) => footprint.to_owned(),
+                    (name, footprint) => format!("{name} ({footprint})"),
+                };
+                let why = if names_no_model(row) {
+                    tr("stand-in body; the board names no 3D model")
+                } else {
+                    format!("{} {}", tr(detail), words("link"))
+                };
+                text.push_str(&format!("\n    {part}: {why}"));
             }
             let remaining = matching.count().saturating_sub(5);
             if remaining > 0 {
@@ -2162,6 +2190,18 @@ pub fn board_model_text_with(report: &Value, tr: &dyn Fn(&str) -> String) -> Opt
                 ));
             }
         }
+    }
+    let bare = parts_without_a_model(report);
+    if bare > 0 {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        let words = if bare == 1 {
+            "part, such as a mounting hole, has no 3D model named in the board"
+        } else {
+            "parts, such as mounting holes, have no 3D model named in the board"
+        };
+        text.push_str(&format!("{bare} {}", tr(words)));
     }
     if text.is_empty() {
         text = report
@@ -2191,7 +2231,7 @@ pub fn board_models_need_folder(report: &Value) -> bool {
             .pointer("/board_model_sources/missing")
             .and_then(Value::as_u64)
             .unwrap_or(0)
-            > 0
+            > parts_without_a_model(report)
 }
 
 #[cfg(test)]
@@ -2236,7 +2276,7 @@ mod board_models_tests {
         .unwrap();
         let report = serde_json::json!({"board_model_sources":value["model_sources"],"board_missing_models":value["missing_models"],"kicad_install_found":value["kicad_install_found"]});
         let text = board_model_text(&report).unwrap();
-        assert!(text.contains("3 parts use stand-in bodies because their 3D models weren't found"));
+        assert!(text.contains("3 parts use stand-in bodies instead of their own 3D models"));
         assert!(text.contains("R1 (R_0603_1608Metric): stand-in body; KiCad model not found at ${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step"));
         assert!(board_models_need_folder(&report));
     }
@@ -2269,7 +2309,7 @@ mod board_models_tests {
             {"designator":"U1","footprint":"QFN","link":"chip.step","fallback":"standard"}
         ]});
         let card = board_model_text(&report).unwrap();
-        assert!(card.contains("1 part uses a stand-in body because its 3D model wasn't found\n    U1 (QFN): stand-in body; KiCad model not found at chip.step\n1 part was left out because its 3D model wasn't found\n    J1 (Connector): KiCad model not found at connector.step"));
+        assert!(card.contains("1 part uses a stand-in body instead of its own 3D model\n    U1 (QFN): stand-in body; KiCad model not found at chip.step\n1 part was left out because its 3D model wasn't found\n    J1 (Connector): KiCad model not found at connector.step"));
         let standin = report["board_missing_models"][1].clone();
         let omitted = report["board_missing_models"][0].clone();
         let mut rows = vec![standin; 7];
@@ -2278,13 +2318,44 @@ mod board_models_tests {
         report["board_model_sources"]["standard"] = serde_json::json!(7);
         report["board_model_sources"]["missing"] = serde_json::json!(8);
         let card = board_model_text(&report).unwrap();
-        assert!(card.contains("7 parts use stand-in bodies because their 3D models weren't found"));
+        assert!(card.contains("7 parts use stand-in bodies instead of their own 3D models"));
         assert!(card.contains("8 parts were left out because their 3D models weren't found"));
         assert_eq!(card.matches("    U1 (QFN):").count(), 5);
         assert_eq!(card.matches("    J1 (Connector):").count(), 5);
         assert!(card.contains("    and 2 more\n8 parts were left out"));
         assert!(card.ends_with("    and 3 more"));
         assert_eq!(report["board_missing_models"].as_array().unwrap().len(), 15);
+    }
+
+    #[test]
+    fn a_part_without_a_named_model_is_not_called_missing() {
+        let report = |missing: u64, rows: Value| {
+            serde_json::json!({
+                "board_model_sources": {"kicad": 0, "board": 11, "missing": missing, "standard": 1},
+                "board_missing_models": rows
+            })
+        };
+        let hole = serde_json::json!({"designator":"","footprint":"Hole","link":""});
+        let plain = serde_json::json!(
+            {"designator":"R1","footprint":"R0603","link":"","fallback":"standard"});
+        let lost = serde_json::json!({"designator":"","footprint":"Connector","link":"j.step"});
+
+        let only_a_hole = report(1, serde_json::json!([hole, plain]));
+        let card = board_model_text(&only_a_hole).unwrap();
+        assert!(card.contains("    R1 (R0603): stand-in body; the board names no 3D model\n"));
+        assert!(
+            card.ends_with("1 part, such as a mounting hole, has no 3D model named in the board")
+        );
+        assert!(!card.contains("left out"), "{card}");
+        assert!(!card.contains("not found at"), "{card}");
+        assert!(!board_models_need_folder(&only_a_hole));
+
+        let both = report(3, serde_json::json!([hole, hole, lost]));
+        let card = board_model_text(&both).unwrap();
+        assert!(card.contains("1 part was left out because its 3D model wasn't found"));
+        assert!(card.contains("\n    Connector: KiCad model not found at j.step\n"));
+        assert!(card.contains("2 parts, such as mounting holes, have no 3D model named"));
+        assert!(board_models_need_folder(&both));
     }
 
     #[test]
@@ -2297,7 +2368,7 @@ mod board_models_tests {
         ));
         assert!(text.contains("    U1 (QFN): stand-in body; KiCad model not found at ${KIPRJMOD}/3dmodels/Generic.3dshapes/chip.step"));
         assert!(!text.contains(BOARD_MODELS_HELP));
-        assert!(text.contains("1 part uses a stand-in body because its 3D model wasn't found"));
+        assert!(text.contains("1 part uses a stand-in body instead of its own 3D model"));
         let no_standins = serde_json::json!({"board_model_sources":{"kicad":2,"standard":0}});
         assert!(!board_model_text(&no_standins).unwrap().contains("stand-in"));
         assert!(!board_models_need_folder(&report));
@@ -2311,7 +2382,7 @@ mod board_models_tests {
         let plural = serde_json::json!({"board_model_sources":{"standard":2}});
         assert_eq!(
             board_model_text(&plural).unwrap(),
-            "2 parts use stand-in bodies because their 3D models weren't found"
+            "2 parts use stand-in bodies instead of their own 3D models"
         );
         let mut found = report.clone();
         found["kicad_install_found"] = serde_json::json!(true);

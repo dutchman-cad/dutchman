@@ -5966,7 +5966,16 @@ impl App {
                         index,
                         row,
                         file,
-                        self.has_app,
+                        if self.has_app {
+                            Opener::Found
+                        } else if matches!(
+                            self.checker,
+                            Err(dutchman_solidcraft::NoCli::NotFound(_))
+                        ) {
+                            Opener::NoSolidCraft
+                        } else {
+                            Opener::System
+                        },
                         running,
                         log,
                         self.rows.len(),
@@ -6819,6 +6828,17 @@ fn captured_step(ctx: &egui::Context, input: &Path) -> bool {
     })
 }
 
+/// What **Open in SolidCraft** on a result has to work with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opener {
+    /// The SolidCraft app itself.
+    Found,
+    /// SolidCraft is installed, but only the system knows which app opens the design.
+    System,
+    /// No SolidCraft at all, so the result also offers to get it.
+    NoSolidCraft,
+}
+
 /// One file's result: its status, what was written, and its losses.
 #[allow(clippy::too_many_arguments)]
 fn row_ui(
@@ -6827,7 +6847,7 @@ fn row_ui(
     index: usize,
     row: &Row,
     view: &FileView,
-    has_app: bool,
+    opener: Opener,
     running: bool,
     log: Option<(&Path, bool)>,
     files_total: usize,
@@ -6918,7 +6938,7 @@ fn row_ui(
                     let open = ui.button(crate::i18n::current_text(
                         crate::i18n::Text::OpenInSolidCraft,
                     ));
-                    let open = if has_app {
+                    let open = if opener == Opener::Found {
                         open
                     } else {
                         open.on_hover_text(crate::i18n::format(
@@ -6935,6 +6955,12 @@ fn row_ui(
                         .clicked()
                     {
                         action = Some(Action::Reveal(output.clone()));
+                    }
+                    if opener == Opener::NoSolidCraft {
+                        ui.hyperlink_to(
+                            crate::i18n::current_text(crate::i18n::Text::SolidCraftDownload),
+                            dutchman::json::SOLIDCRAFT_DOWNLOAD,
+                        );
                     }
                 }
             }
@@ -8414,7 +8440,7 @@ mod tests {
                             0,
                             &row,
                             &row.view(),
-                            true,
+                            Opener::Found,
                             false,
                             None,
                             1,
@@ -9138,6 +9164,65 @@ mod tests {
 
     #[test]
     #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn board_result_without_solidcraft_screenshots() {
+        use egui_kittest::kittest::Queryable;
+        let Some(dir) = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").map(PathBuf::from) else {
+            return;
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        for (theme, name) in [(egui::Theme::Light, "light"), (egui::Theme::Dark, "dark")] {
+            let input = PathBuf::from("/tmp/demo/board.kicad_pcb");
+            let output = PathBuf::from("/tmp/demo/Converted/board.sc");
+            let report = json!({
+                "ok": true, "mode": "import", "losses": [],
+                "input": {"path": input, "format": "kicad_pcb"},
+                "output": {"path": output},
+                "board_model_sources": {"board": 1, "missing": 2, "standard": 1},
+                "board_missing_models": [
+                    {"designator": "", "footprint": "MountingHole", "link": ""},
+                    {"designator": "", "footprint": "MountingHole", "link": ""},
+                    {"designator": "R1", "footprint": "R0603", "link": "", "fallback": "standard"}
+                ]
+            });
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1280.0, 800.0))
+                .build_eframe(move |cc| {
+                    crate::set_diagnostics_folder(PathBuf::from("/tmp/demo/diagnostics"));
+                    let mut app = App::new(cc);
+                    app.sync_state_path = None;
+                    app.preview_solidcraft(None);
+                    app.has_app = false;
+                    app.checker = Err(dutchman_solidcraft::NoCli::NotFound("Not found".into()));
+                    app.inputs = vec![input.clone()];
+                    app.size_inputs = Some(app.inputs.clone());
+                    app.out_dir = Some(PathBuf::from("/tmp/demo/Converted"));
+                    app.rows = vec![Row {
+                        input,
+                        output: Some(output),
+                        status: Status::Converted,
+                        progress: None,
+                        job: None,
+                        size: Some(100_000),
+                        report: Some(report),
+                    }];
+                    app.estimate_key = Some(app.current_estimate_key());
+                    app
+                });
+            h.ctx.set_theme(theme);
+            h.run_steps(16);
+            assert!(h.query_by_label("Download SolidCraft").is_some());
+            assert!(h
+                .query_by_label_contains("have no 3D model named in the board")
+                .is_some());
+            h.render()
+                .unwrap()
+                .save(dir.join(format!("board-without-solidcraft-{name}.png")))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
     fn result_row_german_screenshots() {
         use egui_kittest::kittest::Queryable;
         let Some(dir) = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").map(PathBuf::from) else {
@@ -9791,7 +9876,7 @@ mod tests {
                                 0,
                                 row,
                                 &row.view(),
-                                false,
+                                Opener::System,
                                 false,
                                 None,
                                 1,
@@ -10276,7 +10361,7 @@ mod tests {
                                     0,
                                     &row,
                                     &view,
-                                    true,
+                                    Opener::Found,
                                     false,
                                     None,
                                     1,
@@ -10368,7 +10453,7 @@ mod tests {
                     0,
                     &row,
                     &row.view(),
-                    true,
+                    Opener::Found,
                     false,
                     None,
                     1,
@@ -10450,6 +10535,38 @@ mod tests {
     }
 
     #[test]
+    fn a_result_offers_solidcraft_only_where_it_is_missing() {
+        use egui_kittest::kittest::Queryable;
+        for (opener, offered) in [
+            (Opener::Found, false),
+            (Opener::System, false),
+            (Opener::NoSolidCraft, true),
+        ] {
+            let row = Row {
+                input: PathBuf::from("design.f3d"),
+                output: Some(PathBuf::from("converted/design.sc")),
+                status: Status::Converted,
+                report: Some(json!({"ok": true, "mode": "import", "losses": []})),
+                progress: None,
+                job: None,
+                size: None,
+            };
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1000.0, 600.0))
+                .build_ui(|ui| {
+                    theme::install(ui.ctx());
+                    let p = *theme::palette(ui);
+                    let locale = crate::i18n::Locale::default();
+                    row_ui(ui, &p, 0, &row, &row.view(), opener, false, None, 1, locale);
+                });
+            harness.run_steps(4);
+            assert!(harness.query_by_label("Open in SolidCraft").is_some());
+            let link = harness.query_by_label("Download SolidCraft");
+            assert_eq!(link.is_some(), offered, "{opener:?}");
+        }
+    }
+
+    #[test]
     fn result_list_uses_shared_strings() {
         use egui_kittest::kittest::Queryable;
         let reports = [
@@ -10491,7 +10608,7 @@ mod tests {
                             index,
                             row,
                             &row.view(),
-                            true,
+                            Opener::Found,
                             false,
                             None,
                             1,
@@ -10644,7 +10761,7 @@ mod tests {
                         0,
                         &row,
                         &row.view(),
-                        true,
+                        Opener::Found,
                         false,
                         None,
                         1,

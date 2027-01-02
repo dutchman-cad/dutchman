@@ -90,7 +90,12 @@ fn board_programs_with_module(info: Option<&module::Info>, available: bool) -> O
             "pcbdoc" | "prjpcb" => "Altium",
             "kicad_pcb" => "KiCad",
             "circuit.json" | "tsx" => "tscircuit",
-            "zip" | "gerber" => "Gerber",
+            "zip" | "gerber" | "gbr" | "gbrjob" => "Gerber",
+            "brd" => "Eagle",
+            "cad" => "GenCAD",
+            "fz" | "fzz" => "Fritzing",
+            "json" => "EasyEDA",
+            "xml" => "IPC-2581",
             _ => extension.as_str(),
         };
         names.insert(name.to_owned());
@@ -233,6 +238,14 @@ mod tests {
         assert_eq!(
             board_programs_with_module(Some(&info), true).unwrap(),
             ["Eagle"]
+        );
+        // A program people know, not a file ending.
+        info.advertised_extensions = ["brd", "cad", "fz", "fzz", "gbr", "gbrjob", "json", "xml"]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(
+            board_programs_with_module(Some(&info), true).unwrap(),
+            ["Gerber", "Eagle", "EasyEDA", "Fritzing", "GenCAD", "IPC-2581"]
         );
         assert_eq!(
             board_line(crate::i18n::Locale::En, &fallback),
