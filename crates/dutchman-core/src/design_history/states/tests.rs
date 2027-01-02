@@ -1841,6 +1841,15 @@ fn another_wording_about_a_gap_proves_no_step_idle() {
         let losses = [(HELD, held(2)), (INFERRED, text.clone())];
         assert!(!second_is_idle(&ir, &feature_id(2), &losses), "{text}");
     }
+    // The next step doesn't store the state before itself, and cadmpeg takes another for it.
+    let next = feature_id(3);
+    let stores = format!("which feature {next} stores as the state before it");
+    let text = stated.replace(
+        &stores,
+        &format!("which is taken as the state before feature {next}"),
+    );
+    assert_ne!(text, stated);
+    assert!(!second_is_idle(&ir, &feature_id(2), &[(INFERRED, text)]));
     // The two places that name the step before don't agree.
     let base = format!("after feature {} is taken", feature_id(1));
     let text = stated.replace(&base, &format!("after feature {} is taken", feature_id(3)));
