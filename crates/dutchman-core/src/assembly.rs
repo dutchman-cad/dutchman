@@ -6829,6 +6829,7 @@ fn typed_part(
     for feature in &mut ir.design.features {
         let drawn = taken.drawn.get(feature.id.as_str());
         picked_place::settle(feature, drawn)?;
+        picked_place::settle_planes(feature, &kept)?;
         if let Some(row) = taken.datums.get(feature.id.as_str()) {
             *feature = serde_json::from_value(row.clone()).map_err(|err| err.to_string())?;
         }
@@ -10236,6 +10237,44 @@ mod tests {
                     design::feature_id(2)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_split_takes_over_a_plane_whose_pick_names_the_component() {
+        use crate::design_history::tests as design;
+        // Block is occurrence 0 and Layout 1. The pick names both, or Layout's alone.
+        let named = [
+            json!({"kind": "in_context", "value": {
+                "assembly": {"definition": "synthetic:fixture:definition#file"},
+                "own": path_to(0), "target": path_to(1)}}),
+            json!({"kind": "occurrence", "value": path_to(1)}),
+        ];
+        let split = |extra: usize, context: Option<&Value>| {
+            let mut model = split_by_another_plane(false, extra, None);
+            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+            let rows = wire["design"]["features"].as_array_mut().unwrap();
+            let id = design::feature_id(1);
+            let step = rows.iter_mut().find(|row| row["id"] == id).unwrap();
+            let tools = &mut step["definition"]["operation"]["value"]["mode"]["tools"];
+            let pick = &mut tools["inputs"][0]["reference"]["value"]["picks"]["value"][0];
+            if let Some(context) = context {
+                pick["context"] = context.clone();
+            }
+            model.ir = crate::ir_wire::from_value(wire).unwrap().into();
+            let (wire, _) = block_of(&model);
+            let plane = row_of(&wire["design"]["features"], &design::feature_id(2)).cloned();
+            let step = row_of(&wire["model"]["features"], &id).unwrap();
+            (plane, step["definition"]["value"].clone())
+        };
+        let (plane, step) = split(0, None);
+        assert_eq!(step["kind"], "split_body", "{step}");
+        for context in &named {
+            assert_eq!(split(0, Some(context)), (plane.clone(), step.clone()));
+            // Nothing says which copy of Layout the part should take the plane from.
+            let (plane, step) = split(1, Some(context));
+            assert!(plane.is_none());
+            assert_eq!(step["kind"], "native", "{step}");
         }
     }
 
