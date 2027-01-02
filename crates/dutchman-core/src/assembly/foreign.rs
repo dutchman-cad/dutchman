@@ -29,7 +29,8 @@ pub(super) struct Lookup {
     /// The group of every occurrence that a joint or a rigid group holds: they carry a movement on
     /// to one another, so those that share an occurrence have one group.
     groups: BTreeMap<String, usize>,
-    /// Whether a joint or a rigid group was not read at all: it can connect any two occurrences.
+    /// Whether a joint, a rigid group or a motion link was not read: it can connect any two
+    /// occurrences.
     open: bool,
     /// The occurrences the design states, whose identities the joints use.
     occurrences: BTreeSet<String>,
@@ -105,6 +106,10 @@ impl Lookup {
                 }
                 Some("native") if text("/operation/value/kind") == Some("f3d:Position") => {
                     lookup.movers.insert(id, None);
+                }
+                // It ties two joints, and doesn't say here which.
+                Some("native") if text("/operation/value/kind") == Some("f3d:MotionLink") => {
+                    lookup.open = true;
                 }
                 _ => {}
             }

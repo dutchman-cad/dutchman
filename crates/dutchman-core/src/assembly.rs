@@ -10641,9 +10641,11 @@ mod tests {
     #[test]
     fn a_later_joint_counts_only_when_it_connects_to_one_of_the_components() {
         let there = json!(TURNED);
-        for (first, unsure) in [
-            ("f3d:model:occurrence#20", false),
-            ("f3d:model:occurrence#0", true),
+        for (first, linked, unsure) in [
+            ("f3d:model:occurrence#20", false, false),
+            ("f3d:model:occurrence#0", false, true),
+            // A motion link can tie that joint to one of Block's.
+            ("f3d:model:occurrence#20", true, true),
         ] {
             // The joint takes the place of a step the fixtures build: they rebuild joints as
             // steps of another timeline.
@@ -10656,6 +10658,16 @@ mod tests {
                 .iter_mut()
                 .find(|row| row["id"] == step.as_str())
                 .unwrap()["definition"]["operation"] = joining(first, "f3d:model:occurrence#21");
+            if linked {
+                let other = crate::design_history::tests::feature_id(4);
+                wire["design"]["features"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|row| row["id"] == other.as_str())
+                    .unwrap()["definition"]["operation"] =
+                    crate::design_history::tests::native("f3d:MotionLink");
+            }
             let bare = "f3d:model:component#bare";
             let ids = ["f3d:model:occurrence#20", "f3d:model:occurrence#21"];
             let rows = wire["model"]["occurrences"].as_array_mut().unwrap();
@@ -10679,8 +10691,9 @@ mod tests {
             );
             let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap().into();
             let model = Model { ir, ..model };
-            assert_eq!(unsure_of_a_plane(&model), unsure, "{first}");
-            assert_eq!(limit_of(&model).unwrap() == resolved, unsure, "{first}");
+            assert_eq!(unsure_of_a_plane(&model), unsure, "{first} {linked}");
+            let stays = limit_of(&model).unwrap() == resolved;
+            assert_eq!(stays, unsure, "{first} {linked}");
         }
     }
 

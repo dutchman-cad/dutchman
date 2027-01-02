@@ -952,8 +952,8 @@ A plane whose component the design doesn't state also stays, without a note in t
 
 A later joint or captured position can have moved the components since. Joints count only when they
 connect to one of the two components, directly or through other joints and rigid groups, or when a
-side of one of them can't be read. Motion links (`f3d:MotionLink`) aren't read as connections, so a
-component that only a motion link moves gets no note. When the position isn't certain:
+side of one of them can't be read. Which joints a motion link (`f3d:MotionLink`) ties isn't read, so
+in a design with one, every later joint counts. When the position isn't certain:
 
 - **For a plane, axis, or point that is brought in,** the history stops at the step and the report
   says why. That is when either component is placed more than once, isn't placed, is scaled or
