@@ -5335,6 +5335,7 @@ fn a_fusion_step_that_changes_no_body_is_marked_and_still_projected() {
         ("move_faces", true),
         // These do something that no body shows.
         ("thread", false),
+        ("transform_bodies", false),
         ("place", false),
     ] {
         let step = json!({"kind":"unresolved","value":{"family":family,"native_options":{},

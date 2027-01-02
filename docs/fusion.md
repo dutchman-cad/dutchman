@@ -1948,7 +1948,8 @@ further. For a part of an assembly, the states of the whole design decide. The r
 the step as rebuilt, and says that SolidCraft won't bring it back when you edit an earlier step.
 This holds for every step that works on bodies only. A thread isn't one: it can state a thread on a
 face that stays the same. Nor is the placement of a component: the component would be missing
-without a word.
+without a word. A Move isn't one either: it can move a component, and the stored states can be equal
+all the same.
 
 A box, cylinder, cone, sphere, or torus can also go to a part that sits elsewhere or is placed
 several times. Every face of the one body it made must then lie exactly where the step's own
