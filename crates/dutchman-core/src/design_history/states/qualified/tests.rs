@@ -429,7 +429,8 @@ fn a_doubt_about_a_step_of_a_merged_design_is_found_for_that_step() {
     let steps = BTreeSet::from([first.to_owned(), second.to_owned()]);
     assert_eq!(inferred.unproven(first).inferred, steps);
     assert_eq!(*inferred.unproven(&feature_id(1)), Default::default());
-    // A wording that isn't known puts every step of the merged design in doubt, and no other.
+    // A wording that isn't known puts every step of a merged design in doubt, and none of the
+    // main one.
     let unknown = doubts(
         "f3d/history.state-inferred",
         &format!("scope {scope}: worded in another way."),
