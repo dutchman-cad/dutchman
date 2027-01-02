@@ -47,8 +47,9 @@ from the face, and outlines with curves other than lines, arcs, and circles can'
 this way.
 Newer cadmpeg versions read more kinds of steps, and say where they only assumed how: which region
 of its sketch a step uses, which way an extrude or revolve runs, where it ends or how it tapers,
-the side of a rib, the settings of a loft or of a pattern along a path, or the bend values of a
-sheet-metal rule. Such a step is mapped, and kept only when the result confirms it.
+about which axis a revolve turns, which faces or edges a step takes, the side of a rib, the settings
+of a loft or of a pattern along a path, or the bend values of a sheet-metal rule. Such a step is
+mapped, and kept only when the result confirms it.
 First, SolidCraft's replay up to the step is compared with the bodies the file stores right
 after it. There have to be as many, and their volume and center of mass may be off by no more
 than a thousandth of what the step itself changes, or a hundredth where faces aren't flat. So a
