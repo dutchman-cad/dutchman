@@ -3432,6 +3432,10 @@ fn found_faces<'a>(
             }
 
             // Its edges are the face's, no more and no fewer.
+            let listed: Vec<&ReplayedEdge> = edges
+                .iter()
+                .filter(|rebuilt| joins_face(&rebuilt.name, &candidate.name, faces))
+                .collect();
             let named: Vec<&ReplayedEdge> = edges
                 .iter()
                 .filter(|rebuilt| {
@@ -3482,7 +3486,9 @@ fn found_faces<'a>(
                 rims.edges.retain(|edge| !matches!(edge, Edge::Line { .. }));
                 bounds(&rims, &physical)
             } else {
-                bounds(face, &named)
+                // Where two parts of a body only touch, each has an edge of its own in the same
+                // place. The other part's is no side of this face when its own are all there.
+                bounds(face, &listed) || bounds(face, &named)
             };
             if bounded {
                 found.push((dot(outward, normal) < 0.0, (body_index, face_index)));
@@ -3770,6 +3776,70 @@ type Nearest<'a> = (
     &'a [ReplayedFace],
 );
 
+/// How the outline of a face differs from the `named` edges although each of its edges has one of
+/// them along it.
+fn edges_apart(face: &Boundary, named: &[&ReplayedEdge]) -> String {
+    let source = straight_runs(
+        face.edges
+            .iter()
+            .filter_map(|edge| match edge {
+                Edge::Line { start, end } => Some((*start, *end)),
+                _ => None,
+            })
+            .collect(),
+    );
+    let rebuilt = straight_runs(
+        named
+            .iter()
+            .filter(|edge| is_straight(edge))
+            .map(|edge| (edge.start, edge.end))
+            .collect(),
+    );
+    let apart = |(a, b): &(V3, V3), (c, d): &(V3, V3)| {
+        let gap = |p: V3, q: V3| norm(sub(p, q));
+        gap(*a, *c)
+            .max(gap(*b, *d))
+            .min(gap(*a, *d).max(gap(*b, *c)))
+    };
+    let most = source
+        .iter()
+        .filter_map(|side| {
+            rebuilt
+                .iter()
+                .map(|other| apart(side, other))
+                .min_by(f64::total_cmp)
+        })
+        .fold(0.0, f64::max);
+    let curved = (
+        face.edges
+            .iter()
+            .filter(|edge| !matches!(edge, Edge::Line { .. }))
+            .count(),
+        named.iter().filter(|edge| !is_straight(edge)).count(),
+    );
+    let mut differs = Vec::new();
+    if source.len() != rebuilt.len() {
+        differs.push(format!(
+            "{} straight sides against {}",
+            source.len(),
+            rebuilt.len()
+        ));
+    }
+    if curved.0 != curved.1 {
+        differs.push(format!("{} curved edges against {}", curved.0, curved.1));
+    }
+    if most > NEAR {
+        differs.push(format!("ends of straight sides up to {most:.6} mm apart"));
+    }
+    if differs.is_empty() {
+        differs.push("another area or other curves".to_owned());
+    }
+    format!(
+        "each of its edges has a rebuilt one along it, but the outlines differ: {}",
+        differs.join(", ")
+    )
+}
+
 /// Why a face is not among the rebuilt ones: the face on its plane nearest in area, and how its
 /// edges differ.
 fn not_found(face: &Boundary, nearest: Option<Nearest<'_>>) -> String {
@@ -3820,7 +3890,7 @@ fn not_found(face: &Boundary, nearest: Option<Nearest<'_>>) -> String {
                 theirs.join("; ")
             )
         }
-        None => "its edges all match".to_owned(),
+        None => edges_apart(face, &named),
     };
     format!(
         "{head}: the nearest face on its plane is {:.4} mm2 with {} rebuilt edges before joining collinear lines, and {detail}",
@@ -6197,6 +6267,49 @@ mod tests {
             let replay = named_replay(&mut edges, vec![flat_face("face")]);
             assert!(prove_selected(&proof, &replay, &mut Vec::new()).is_ok());
         }
+    }
+
+    #[test]
+    fn an_edge_of_another_part_that_lies_on_a_side_does_not_hide_the_face() {
+        // The body touches itself along the first side: another part has an edge there too.
+        let mut edges = replay_lines(&square_boundary(false));
+        for edge in &mut edges {
+            edge.name = "face|wall".to_owned();
+        }
+        let mut other = edges[0].clone();
+        other.name = "post|floor".to_owned();
+        edges.push(other);
+        let mut replay = Replay {
+            bodies: vec![("body".to_owned(), edges)],
+            faces: vec![vec![flat_face("face")]],
+        };
+        let proof = proof_of(square_boundary(false));
+        assert_eq!(
+            prove_selected(&proof, &replay, &mut Vec::new()),
+            Ok((false, vec![(0, 0)]))
+        );
+        // An edge of that part can't take the place of one that runs elsewhere.
+        let long = &mut replay.bodies[0].1[0];
+        let along = scale(sub(long.end, long.start), 0.1);
+        long.end = add(long.end, along);
+        long.mid = scale(add(long.start, long.end), 0.5);
+        long.length = norm(sub(long.end, long.start));
+        assert!(prove_selected(&proof, &replay, &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn a_refused_face_names_what_differs_in_its_outline() {
+        let face = square_boundary(false);
+        let edges = replay_lines(&face);
+        let mut named: Vec<&ReplayedEdge> = edges.iter().collect();
+        assert!(edges_apart(&face, &named).ends_with("differ: another area or other curves"));
+        // The rim of a hole that the source's face doesn't have.
+        let rim = rebuilt((1.0, 1.0), (1.5, 1.5), (2.0, 1.0));
+        named.push(&rim);
+        assert!(edges_apart(&face, &named).ends_with("differ: 0 curved edges against 1"));
+        named.pop();
+        named.push(&edges[0]);
+        assert!(edges_apart(&face, &named).ends_with("differ: 4 straight sides against 5"));
     }
 
     #[test]
