@@ -21,10 +21,14 @@ use cadmpeg_ir::design::refs::RecordRef;
 use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::geometry::SolvedSurfaceGeometry;
 use cadmpeg_ir::schema::EntitySchema;
-use cadmpeg_ir::topology::BodyKind;
+use cadmpeg_ir::topology::{BodyKind, Sense};
 use cadmpeg_ir::units::FinitePoint3;
 use cadmpeg_ir::CadIr;
-use cadmpeg_measure::value::{BoxKind, BoxValue, Quantity, Reading};
+use cadmpeg_measure::reason::UnavailableReason;
+use cadmpeg_measure::report::{
+    BodyMeasures, CarrierMeasures, CarrierParameters, FaceMeasures, RegionRule,
+};
+use cadmpeg_measure::value::{BoxKind, BoxValue, Candidate, Quantity, Reading, Scalar};
 use cadmpeg_measure::{MeasureInput, MeasureOptions, Measurer, Selection, WorkProfile};
 use serde_json::Value;
 
@@ -81,10 +85,30 @@ pub struct MeasuredBody {
     /// The part of the volume's error that comes from computing it. The rest is what the file
     /// leaves open: the tolerances it declares, and gaps and offsets between its faces and edges.
     pub volume_computing: f64,
+    /// The measures of a solid that has none of the above because a face takes its side from what
+    /// the file declares and nothing in the file confirms it.
+    pub declared: Option<Declared>,
     /// The number of separate pieces the body has.
     pub pieces: usize,
     /// The design ends with this body exactly as it is here: no later step changes it.
     pub as_it_ends: bool,
+}
+
+/// The measures of a solid when every face covers what the file declares. A loop on a closed
+/// surface like a torus bounds two regions, and only the direction stored with it says which one is
+/// the face. That is enough to agree with a shape known from elsewhere, and not to differ from one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Declared {
+    pub bounds: StoredBox,
+    /// The volume and the error stated for it, in cubic millimeters.
+    pub volume: (f64, f64),
+    /// The center of mass and the error stated for it, in millimeters.
+    pub centroid: ([f64; 3], f64),
+    /// The part of the volume's error that comes from computing it.
+    pub volume_computing: f64,
+    /// The least the volume changes when one or more of those faces cover the other region, in
+    /// cubic millimeters.
+    pub least_change: f64,
 }
 
 /// The bodies a design stores after one step.
@@ -1103,6 +1127,7 @@ fn measure(ir: &CadIr, records: Topology) -> Vec<MeasuredBody> {
                 volume: row.volume.filter(|_| solid),
                 centroid: row.centroid.filter(|_| solid),
                 volume_computing: row.volume_computing,
+                declared: row.declared.filter(|_| solid),
                 pieces: pieces.get(id).copied().unwrap_or(0),
                 as_it_ends: false,
             }
@@ -1117,23 +1142,50 @@ struct Row {
     volume: Option<(f64, f64)>,
     centroid: Option<([f64; 3], f64)>,
     volume_computing: f64,
+    declared: Option<Declared>,
 }
 
 fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
     let arena = DecodeArena::new();
     let context = DecodeContext::for_loaded_input(&arena, &DecodePolicy::service(), 0).ok()?;
-    let input = MeasureInput {
-        ir: document,
-        fidelity: None,
-        geometry_transferred: true,
+    let measure = |selection: &Selection| {
+        let input = MeasureInput {
+            ir: document,
+            fidelity: None,
+            geometry_transferred: true,
+        };
+        let options = MeasureOptions {
+            work: WorkProfile::Service,
+            ..MeasureOptions::default()
+        };
+        Measurer::new(input, options)
+            .measure(&context, selection)
+            .ok()
     };
-    let options = MeasureOptions {
-        work: WorkProfile::Service,
-        ..MeasureOptions::default()
-    };
-    let report = Measurer::new(input, options)
-        .measure(&context, &Selection::default())
-        .ok()?;
+    let report = measure(&Selection::default())?;
+    // cadmpeg lists the faces only when asked to, and few bodies need them.
+    let open: Vec<_> = report
+        .bodies()
+        .iter()
+        .filter(|row| row.volume().as_ref().and_then(withheld).is_some())
+        .filter_map(|row| {
+            let mut bodies = document.geometry.bodies.iter();
+            bodies.find(|body| body.id.as_str() == row.body())
+        })
+        .map(|body| body.id.clone())
+        .collect();
+    let detailed = (!open.is_empty())
+        .then(|| {
+            measure(&Selection {
+                bodies: open,
+                all_faces: true,
+                ..Selection::default()
+            })
+        })
+        .flatten();
+    let faces = detailed
+        .as_ref()
+        .map_or(&[][..], |report| report.faces().as_slice());
     Some(
         report
             .bodies()
@@ -1175,6 +1227,7 @@ fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
                         volume,
                         centroid,
                         volume_computing,
+                        declared: declared(row, faces, document),
                     },
                 )
             })
@@ -1182,14 +1235,128 @@ fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
     )
 }
 
+/// The measures of the body `row` when its volume is withheld because nothing confirms the side some
+/// of its `faces` declare. `None` when that is not all that stands against the volume.
+fn declared(row: &BodyMeasures, faces: &[FaceMeasures], document: &CadIr) -> Option<Declared> {
+    let volume = reading(withheld(row.volume().as_ref()?)?, Reading::FaceSense)?;
+    let center = reading(withheld(row.centroid().as_ref()?)?, Reading::FaceSense)?;
+    // cadmpeg looks for a gap in the boundary, and for a cavity turned inside out, only once every
+    // face is confirmed. A body of one shell has no cavity.
+    let gap = row.orientation().closure_flux().as_ref()?.face_sense();
+    let gap = gap.measured()?;
+    let allowed = gap.numeric_error().get() + gap.model_uncertainty().get();
+    if row.shells().len() != 1 || gap.value().value.get() > allowed {
+        return None;
+    }
+    let point = center.value().value.get();
+    Some(Declared {
+        bounds: box_value(row.bbox().measured()?.value()),
+        volume: (
+            volume.value().value.get(),
+            volume.numeric_error().get() + volume.model_uncertainty().get(),
+        ),
+        centroid: (
+            [point.x, point.y, point.z],
+            center.numeric_error().get() + center.model_uncertainty().get(),
+        ),
+        volume_computing: volume.numeric_error().get(),
+        least_change: least_change(row, faces, document)?,
+    })
+}
+
+/// Most faces of one body whose sides are open, for trying all their combinations.
+const MAX_OPEN_SIDES: usize = 12;
+
+/// The least that the volume of the body `row` changes when one or more of its unconfirmed faces
+/// cover the other region instead. The two regions of a closed surface make up all of it, and
+/// their normals point opposite ways, so each such face changes the volume by all that its surface
+/// encloses. `None` when a face is open for another reason, or its surface is not read here.
+fn least_change(row: &BodyMeasures, faces: &[FaceMeasures], document: &CadIr) -> Option<f64> {
+    let unconfirmed = row.orientation().unconfirmed();
+    let mut changes = Vec::new();
+    let own = faces
+        .iter()
+        .filter(|face| face.body().as_ref() == Some(row.body()));
+    for face in own {
+        if unconfirmed.contains(face.face()) {
+            let (volume, outward) = enclosed(face.carrier(), document)?;
+            let out = outward == (*face.sense() == Sense::Forward);
+            changes.push(if out { volume } else { -volume });
+        } else if face.orientation().consistent().is_none()
+            && !matches!(face.measures().region(), Some(RegionRule::WholeSurface))
+        {
+            return None;
+        }
+    }
+    if changes.is_empty() || changes.len() != unconfirmed.len() || changes.len() > MAX_OPEN_SIDES {
+        return None;
+    }
+    // The sums of every choice of them. The first is that of none.
+    let mut sums = vec![0.0];
+    for change in changes {
+        let more: Vec<f64> = sums.iter().map(|sum| sum + change).collect();
+        sums.extend(more);
+    }
+    let changed = sums.iter().skip(1).map(|sum: &f64| sum.abs());
+    Some(changed.fold(f64::INFINITY, f64::min))
+}
+
+/// The volume that the whole sphere or ring `carrier` encloses, and whether its own normal points
+/// out of it: a stored radius below zero turns the normal round.
+fn enclosed(carrier: &CarrierMeasures, document: &CadIr) -> Option<(f64, bool)> {
+    use std::f64::consts::PI;
+    let length = |quantity: &Quantity<Scalar>| Some(quantity.measured()?.value().value.get());
+    let (volume, stored) = match carrier.parameters() {
+        CarrierParameters::Sphere { radius, .. } => {
+            let radius = length(radius)?.abs();
+            (4.0 / 3.0 * PI * radius.powi(3), "radius")
+        }
+        CarrierParameters::Torus {
+            major_radius,
+            minor_radius,
+            ..
+        } => {
+            let (major, minor) = (length(major_radius)?, length(minor_radius)?.abs());
+            let volume = (major >= minor).then_some(2.0 * PI * PI * major * minor * minor)?;
+            (volume, "minor_radius")
+        }
+        _ => return None,
+    };
+    let mut surfaces = document.geometry.surfaces.iter();
+    let surface = surfaces.find(|surface| surface.id.as_str() == carrier.surface())?;
+    let stored = match surface.geometry.solved()? {
+        solved @ (SolvedSurfaceGeometry::Sphere(_) | SolvedSurfaceGeometry::Torus(_)) => {
+            serde_json::to_value(solved).ok()?.get(stored)?.as_f64()?
+        }
+        _ => return None,
+    };
+    (volume.is_finite() && volume > 0.0).then_some((volume, stored > 0.0))
+}
+
+/// The values a quantity would have, when only an unconfirmed orientation withholds it.
+fn withheld<T>(quantity: &Quantity<T>) -> Option<&[Candidate<T>]> {
+    match quantity {
+        Quantity::Unavailable(missing)
+            if missing.reason() == UnavailableReason::VolumeOrientationUnverified =>
+        {
+            Some(missing.candidates())
+        }
+        _ => None,
+    }
+}
+
+fn reading<T>(candidates: &[Candidate<T>], wanted: Reading) -> Option<&Candidate<T>> {
+    candidates.iter().find(|one| one.reading() == wanted)
+}
+
 /// The box as far as it is known; `None` when it rests on a face orientation nothing confirms,
 /// because the body can then reach outside it.
 fn stored_box(quantity: &Quantity<BoxValue>) -> Option<StoredBox> {
     let measured = quantity.measured()?;
-    if measured.reading() == Some(Reading::Declared) {
-        return None;
-    }
-    let value = measured.value();
+    (measured.reading() != Some(Reading::Declared)).then(|| box_value(measured.value()))
+}
+
+fn box_value(value: &BoxValue) -> StoredBox {
     let corner = |point: FinitePoint3| {
         let point = point.get();
         [point.x, point.y, point.z]
@@ -1201,7 +1368,7 @@ fn stored_box(quantity: &Quantity<BoxValue>) -> Option<StoredBox> {
             .boundary
             .map(|boundary| (corner(boundary.min), corner(boundary.max))),
     };
-    Some(StoredBox { outer, inner })
+    StoredBox { outer, inner }
 }
 
 /// The bodies the source states with all their regions and shells.
