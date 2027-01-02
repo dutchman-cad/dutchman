@@ -54,7 +54,8 @@
 //! does not say which; [`cuts`] takes the order that puts the chamfer where the source's body
 //! has it, as stored right after the chamfer ([`own_result`]) or else as the design ends with it:
 //! for a straight edge, its face on a planar face of that body, between that
-//! face's boundary edges; for a full circle between a plane square to its axis and a coaxial
+//! face's boundary edges, also where a face runs the other way beside the edge than its next edge
+//! does, if the body right after the chamfer shows it; for a full circle between a plane square to its axis and a coaxial
 //! cylinder, its two edges on circles of that body. SolidCraft takes the face facing up most
 //! first unless the chamfer is flipped, so the history then replays each body's chamfer and
 //! keeps whichever way puts its edges there, on that body and along its input edges
@@ -3287,7 +3288,8 @@ fn partition(
 /// either side of the edge, as SolidCraft rebuilt them before the chamfer, exactly one order must
 /// put the chamfer where the source's final body has it: its face on a planar face of that body,
 /// between boundary edges along both of its lines; or, around a full circle, both its edges on
-/// circles of that body. `faces` are each body's faces, in the order of `bodies`.
+/// circles of that body. Where a Fusion design stores the body right after the chamfer and neither
+/// order is there, each face is also tried on its far side of the edge ([`Unequal::settle`]). `faces` are each body's faces, in the order of `bodies`.
 pub(crate) fn cuts(
     unequal: &Unequal,
     inputs: &[Input],
@@ -3621,7 +3623,8 @@ fn chain_square(edge: &ReplayedEdge, edges: &[ReplayedEdge], faces: &[ReplayedFa
 }
 
 /// The directions, square to a straight `edge`, in which its two faces run away from it: those
-/// of the other edges at each of its ends. Both ends must give the same two.
+/// of the other edges at each of its ends. Both ends must give the same two. A face that goes on
+/// around the ends can run the other way beside the edge.
 fn sides(edge: &ReplayedEdge, edges: &[ReplayedEdge]) -> Option<[V3; 2]> {
     let along = unit(sub(edge.end, edge.start))?;
     let at = |vertex: V3| -> Option<[V3; 2]> {
@@ -3678,12 +3681,33 @@ impl Unequal {
         faces: &[SourceFace],
         circles: &[CutCircle],
     ) -> Result<Cut, String> {
-        let mut orders: Vec<Cut> = [(a, b), (b, a)]
-            .into_iter()
-            .filter(|(first, second)| self.follows_reference(input, *first, *second))
-            .filter_map(|(first, second)| self.cut(input, body, first, second))
-            .filter(|cut| cut.shown(faces, circles))
-            .collect();
+        // The cuts the source shows, each with whether it follows the reference face.
+        let shown = |a: V3, b: V3| {
+            [(a, b), (b, a)]
+                .into_iter()
+                .filter_map(|(first, second)| {
+                    let cut = self.cut(input, body, first, second)?;
+                    let follows = self.follows_reference(input, first, second);
+                    cut.shown(faces, circles).then_some((cut, follows))
+                })
+                .collect::<Vec<(Cut, bool)>>()
+        };
+        let near_sides = shown(a, b);
+        let follows = |(cut, follows): (Cut, bool)| follows.then_some(cut);
+        let neither = near_sides.is_empty();
+        let mut orders: Vec<Cut> = near_sides.into_iter().filter_map(follows).collect();
+        // A face that goes on around an end of the edge can have its next edge there run the other
+        // way than the face does beside the edge ([`sides`]). Only the body stored right after the
+        // chamfer tells then: in the finished one a later step can have taken the chamfer's face
+        // away and left one that only looks like it.
+        if neither && self.own.is_some() && !self.fillet && input.circle.is_none() {
+            let (back_a, back_b) = (scale(a, -1.0), scale(b, -1.0));
+            orders = [(back_a, b), (a, back_b), (back_a, back_b)]
+                .into_iter()
+                .flat_map(|(a, b)| shown(a, b))
+                .filter_map(follows)
+                .collect();
+        }
         // Equal offsets put the same lines on the faces either way round.
         let equal = self.fillet
             && matches!(self.second, Second::Distance(second)
@@ -7811,6 +7835,14 @@ mod tests {
         face([0.0, 9.0], [3.0, 10.0], x0)
     }
 
+    /// The faces of the body stored right after a chamfer.
+    fn own(faces: Vec<super::SourceFace>) -> Option<std::sync::Arc<super::Shown>> {
+        Some(std::sync::Arc::new(super::Shown {
+            faces,
+            circles: Vec::new(),
+        }))
+    }
+
     fn unequal(second: super::Second, faces: Vec<super::SourceFace>) -> super::Unequal {
         super::Unequal {
             distance: 1.0,
@@ -8121,12 +8153,6 @@ mod tests {
                 &[],
             )
         };
-        let own = |faces| {
-            Some(std::sync::Arc::new(super::Shown {
-                faces,
-                circles: Vec::new(),
-            }))
-        };
         // The finished body shows the top face first.
         let mut both = unequal(super::Second::Distance(3.0), vec![top_first(0.0)]);
         assert!(cuts(&both).is_ok());
@@ -8280,6 +8306,46 @@ mod tests {
             &[],
         );
         assert!(error.unwrap_err().contains("cannot be told apart"));
+    }
+
+    /// A wall goes on below a tab that ends in it. The wall's next edge at either end of the
+    /// edge between them runs down, and beside the edge the wall runs up.
+    #[test]
+    fn an_unequal_chamfer_is_also_found_where_a_face_runs_the_other_way_than_its_next_edge() {
+        let input = top_front(0.0);
+        let cuts = |faces| {
+            let mut chamfer = unequal(super::Second::Distance(3.0), Vec::new());
+            chamfer.own = own(faces);
+            let bodies = vec![cube("A", 0.0)];
+            super::cuts(&chamfer, std::slice::from_ref(&input), &bodies, &[])
+        };
+        let (tab_first, wall_first) = (
+            face([1.0, 10.0], [0.0, 13.0], 0.0),
+            face([0.0, 11.0], [3.0, 10.0], 0.0),
+        );
+        for (shown, points) in [
+            (&tab_first, [[5.0, 1.0, 10.0], [5.0, 0.0, 13.0]]),
+            (&wall_first, [[5.0, 0.0, 11.0], [5.0, 3.0, 10.0]]),
+        ] {
+            let found = cuts(vec![shown.clone()]).unwrap();
+            for (found, point) in found[0].points.iter().zip(points) {
+                assert!(super::near(*found, point), "{found:?}");
+            }
+        }
+        // What the next edges say comes first.
+        let found = cuts(vec![tab_first.clone(), top_first(0.0)]).unwrap();
+        assert!(
+            super::near(found[0].points[1], [5.0, 0.0, 7.0]),
+            "{found:?}"
+        );
+        // Two such faces leave the sides open.
+        let error = cuts(vec![tab_first.clone(), wall_first]).unwrap_err();
+        assert!(error.contains("both ways round"), "{error}");
+        // The finished body can show a lookalike, so it has no say here.
+        let finished = unequal(super::Second::Distance(3.0), vec![tab_first]);
+        let bodies = vec![cube("A", 0.0)];
+        let error = super::cuts(&finished, std::slice::from_ref(&input), &bodies, &[]).unwrap_err();
+        assert!(error.contains("no chamfer face"), "{error}");
     }
 
     /// A final body that shows the chamfer both ways round leaves the order open; the source's

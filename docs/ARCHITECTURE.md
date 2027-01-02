@@ -491,7 +491,10 @@ newer, a plane square to its axis and a coaxial cylinder of its radius; at a str
 chamfer that also runs along a curve, or of one beside a curve,
 on 0.46.1 or newer, two square planes, with every edge SolidCraft's tangent chain carries the chamfer on to square too (older targets name the release); as SolidCraft's replay reports them. Unequal distances and other angles
 map on straight edges when the source's body has the chamfer's face, as a Fusion design stores it
-right after the chamfer, or, where its states do not show for certain what the chamfer made of the body with its edge, as the design ends with it: the face order that puts it there, between that face's own boundary edges along the input edge, is taken. On a
+right after the chamfer, or, where its states do not show for certain what the chamfer made of the body with its edge, as the design ends with it: the face order that puts it there, between that face's own boundary edges along the input edge, is taken.
+Where a Fusion design stores the body right after the chamfer and neither order is there, the far
+side of each face is looked at too: a wall that goes on around a tab can run the other way beside
+the edge than its next edge does. Exactly one of these must then be there. On a
 full circle between such a plane and cylinder, the order is taken that puts both of the
 chamfer's edges on circles of that body. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
