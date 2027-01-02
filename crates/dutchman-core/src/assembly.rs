@@ -10599,6 +10599,38 @@ mod tests {
     }
 
     #[test]
+    fn a_cap_at_neither_place_of_a_plane_leaves_it_as_stated_and_named() {
+        // Moves every stated plane along x.
+        fn shift(value: &mut Value, by: f64) {
+            match value {
+                Value::Object(fields) => {
+                    if let Some(x) = fields
+                        .get_mut("resolved")
+                        .filter(|plane| plane.get("normal").is_some())
+                        .and_then(|plane| plane.pointer_mut("/origin/x"))
+                    {
+                        *x = json!(x.as_f64().unwrap() + by);
+                    }
+                    fields.values_mut().for_each(|value| shift(value, by));
+                }
+                Value::Array(values) => values.iter_mut().for_each(|value| shift(value, by)),
+                _ => {}
+            }
+        }
+        let mut there = IDENTITY;
+        there[0][3] = 30.0;
+        let (model, resolved) = up_to_a_plane(false, &json!(there), false, true);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        shift(&mut wire["design"]["features"], 500.0);
+        let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap().into();
+        let model = Model { ir, ..model };
+        let plane = limit_of(&model).unwrap();
+        let x = resolved["origin"]["x"].as_f64().unwrap() + 500.0;
+        assert!(near_mm(&plane["origin"]["x"], x), "{plane}");
+        assert!(unsure_of_a_plane(&model));
+    }
+
+    #[test]
     fn a_later_joint_counts_only_when_it_connects_to_one_of_the_components() {
         let there = json!(TURNED);
         for (first, unsure) in [

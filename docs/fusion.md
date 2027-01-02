@@ -961,7 +961,8 @@ component that only a motion link moves gets no note. When the position isn't ce
 - **For a plane whose solved position the step states,** the faces of the stored result decide,
   where they show it: a cap the step made on its end plane, or a mirror image of every flat and
   round face the mirror made. Otherwise the step keeps the stated position, and the report says
-  that it isn't certain (`history/foreign-plane-unsure`). When the step also uses a sketch of the
+  that it isn't certain (`history/foreign-plane-unsure`). So it does when an extrude from its
+  sketch left a cap at neither place. When the step also uses a sketch of the
   same component, the plane goes with that sketch instead, with the same note. The history stops
   only when the part or the other component is placed more than once and none of the places fits.
 - **When the two components are at one place now but can have been apart,** the position is used,
