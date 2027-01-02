@@ -250,10 +250,27 @@ impl<'a> Index<'a> {
         self.states.get()?.as_ref().ok()
     }
 
+    /// The occurrences the document has at another place than the source stores: where the
+    /// design was last shown, for example.
+    fn displaced(&self) -> BTreeSet<String> {
+        let rows = self.document.pointer("/model/occurrences");
+        rows.and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                let id = row.get("id")?.as_str()?;
+                let stored = self.rows.get(id).filter(|at| at.arena == "occurrences")?;
+                let now = super::transform(row).ok()?;
+                let stored = super::transform(stored.row).ok()?;
+                (!super::poses::close(&now, &stored)).then(|| id.to_owned())
+            })
+            .collect()
+    }
+
     /// The references of `ir`, the document this index was made from.
     pub fn lookup(&self, ir: &cadmpeg_ir::CadIr) -> Result<&super::foreign::Lookup, String> {
         self.lookup
-            .get_or_init(|| super::foreign::Lookup::new(ir))
+            .get_or_init(|| super::foreign::Lookup::new(ir, self.displaced()))
             .as_ref()
             .map_err(Clone::clone)
     }

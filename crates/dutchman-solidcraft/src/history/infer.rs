@@ -138,6 +138,24 @@ pub(crate) trait Host {
         Fit::Unknown
     }
 
+    /// The mapping of a timeline begins: what is allowed once for a history is allowed again.
+    fn start_history(&mut self) {}
+
+    /// The source steps with these ids pick bodies whose names were taken without a replay
+    /// ([`Host::assumes_match`]).
+    fn assumed_picks(&mut self, _steps: Vec<String>) {}
+
+    /// The bodies SolidCraft rebuilds right after the feature `after` of `prefix`, with their
+    /// edges and faces. The replay counts against `_allowed`. `Err` says why there is none.
+    fn rebuilt(
+        &mut self,
+        _prefix: &History,
+        _after: u64,
+        _allowed: super::made_together::Allowed,
+    ) -> Result<crate::verify::Replay, String> {
+        Err(super::made_together::NOT_ASKED.to_owned())
+    }
+
     /// Whether the two histories make the same solids. `None` when that was not measured.
     fn same_solids(&mut self, _one: &History, _other: &History) -> Option<bool> {
         None
@@ -1039,6 +1057,22 @@ struct Trial<'a> {
     prefix: History,
 }
 
+/// `history` as it can be replayed before the timeline is mapped to its end.
+pub(super) fn prefix(history: &History, ctx: &Context, params: &[Value]) -> History {
+    let mut prefix = history.clone();
+    prefix.params = params.to_vec();
+    prefix.next_id = ctx.next_id;
+    prefix.looks = ctx.looks.clone();
+    prefix.default_bodies = ctx.default_bodies.clone();
+    super::params::unsigned_dimensions(&mut prefix, ctx);
+    prefix.sheet_rules = ctx
+        .sheet_rules
+        .iter()
+        .map(super::sheet::SheetRule::value)
+        .collect();
+    prefix
+}
+
 impl<'a> Trial<'a> {
     fn map(
         candidate: &Value,
@@ -1087,20 +1121,11 @@ impl<'a> Trial<'a> {
         if let Some(fields) = mapped.as_object_mut() {
             fields.insert("name".to_owned(), json!(name));
         }
-        let mut prefix = history.clone();
-        prefix.features = preceding.clone();
-        prefix.features.extend(trial.extra.iter().cloned());
-        prefix.features.push(mapped.clone());
-        prefix.params = params.to_vec();
-        prefix.next_id = trial.next_id;
-        prefix.looks = trial.looks.clone();
-        prefix.default_bodies = trial.default_bodies.clone();
-        super::params::unsigned_dimensions(&mut prefix, &trial);
-        prefix.sheet_rules = trial
-            .sheet_rules
-            .iter()
-            .map(super::sheet::SheetRule::value)
-            .collect();
+        let mut written = history.clone();
+        written.features = preceding.clone();
+        written.features.extend(trial.extra.iter().cloned());
+        written.features.push(mapped.clone());
+        let prefix = prefix(&written, &trial, params);
         Some(Trial {
             ctx: trial,
             notes,

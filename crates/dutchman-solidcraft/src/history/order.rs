@@ -29,7 +29,8 @@ const SKETCH_LISTS: [&str; 3] = ["/sections", "/rails", "/path"];
 pub(crate) enum Reference<'a> {
     /// A sketch, by the id of its step.
     Sketch(u64),
-    /// A step that a pattern or a mirror repeats, by its name.
+    /// A step that a pattern or a mirror repeats, by its name. An assembly can write its id instead,
+    /// but only once the steps are in order.
     Step(&'a str),
     /// A body, by its name.
     Body(&'a str),

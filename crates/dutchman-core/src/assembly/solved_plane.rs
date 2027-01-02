@@ -35,12 +35,18 @@ const MAX_FACES: usize = 20_000;
 /// angle between their normals.
 const NEAR: f64 = 1e-6;
 
+/// How far, in millimeters, a cap has to be from a plane to show that the step didn't end there.
+/// Placements agree within less.
+const APART: f64 = 0.01;
+
 /// Why it isn't certain in whose coordinates a plane is.
 pub(super) const ELSEWHERE: &str =
     "the step states it at another place than the component it belongs to does";
 pub(super) const UNREAD: &str = "the design doesn't state where the component it belongs to has it";
 
 pub(super) const OFFSET: &str = "the distance the step keeps from it was not read";
+
+const CAPPED: &str = "the step left a flat face that is neither where it states the plane nor where the component has it now";
 
 /// Why a step stops whose plane no placement of the components puts where the step states it.
 pub(super) const REPEATED: &str = "one of the components is placed more than once, and nothing shows which of its places the step was made at";
@@ -297,8 +303,7 @@ pub(super) enum Verdict {
     /// It is right as it is.
     Stays,
     Moves(Placement3x4),
-    /// It moves with a sketch of its component that the step uses too, though that place isn't
-    /// certain, and why.
+    /// It moves to the place its component has now, though that isn't certain, and why.
     Follows(Placement3x4, String),
     /// It stays, but its place isn't certain, and why.
     Unsure(String),
@@ -359,15 +364,20 @@ pub(super) fn place(
     if moved_already {
         return Verdict::Unsure(OFFSET.to_owned());
     }
+    let contradicted = matches!((ways.as_slice(), faces), ([(_, there)], Some(faces))
+        if places.settled
+            && first.is_none()
+            && faces.end_elsewhere(used.role, [&used.plane, there], drawn.as_ref()));
     match (ways.as_slice(), first, second) {
-        ([(by, _)], _, _) if places.settled => return Verdict::Moves(*by),
+        ([(by, _)], _, _) if places.settled && !contradicted => return Verdict::Moves(*by),
         (_, Some((by, _)), None) if !shown(&used.plane) => return Verdict::Moves(*by),
         _ => {}
     }
-    if places.settled && !ways.iter().any(|(_, plane)| here(plane)) {
+    if places.settled && !contradicted && !ways.iter().any(|(_, plane)| here(plane)) {
         return Verdict::Stops(REPEATED.to_owned());
     }
-    let why = places.why.clone().unwrap_or_else(|| REPEATED.to_owned());
+    let why = if contradicted { CAPPED } else { REPEATED };
+    let why = places.why.clone().unwrap_or_else(|| why.to_owned());
     match ways.as_slice() {
         [(by, plane)] if places.follows && !here(plane) => Verdict::Follows(*by, why),
         _ => Verdict::Unsure(why),
@@ -532,6 +542,52 @@ impl Faces {
         self.show(role, plane, drawn)
     }
 
+    /// The planes of the flat faces the step made along `plane`, each once.
+    fn caps(&self, plane: &Plane) -> Vec<&Plane> {
+        let mut caps: Vec<&Plane> = Vec::new();
+        for face in &self.made {
+            if let Face::Plane(face) = face {
+                // A cut can split an old face and give a piece a new identity.
+                let left = self
+                    .old
+                    .iter()
+                    .any(|old| matches!(old, Face::Plane(old) if old.on(face)));
+                if !left && face.along(plane) && !caps.iter().any(|cap| cap.on(face)) {
+                    caps.push(face);
+                }
+            }
+        }
+        caps
+    }
+
+    /// Whether an extrude that starts on its sketch, whose plane is `drawn`, left a cap that is
+    /// neither its start nor at one of the `places` its end can have.
+    fn end_elsewhere(&self, role: Role, places: [&Plane; 2], drawn: Option<&Plane>) -> bool {
+        let (
+            Role::Limit {
+                from_sketch: true,
+                straight: true,
+            },
+            Some(drawn),
+        ) = (role, drawn)
+        else {
+            return false;
+        };
+        let at = |cap: &Plane, plane: &Plane| {
+            cap.along(plane)
+                && cap
+                    .origin
+                    .zip(plane.origin)
+                    .is_none_or(|(a, b)| dot(minus(a, b), plane.normal).abs() <= APART)
+        };
+        places
+            .into_iter()
+            // Such a plane can hold a side face.
+            .filter(|plane| dot(plane.normal, drawn.normal).abs() > NEAR)
+            .flat_map(|plane| self.caps(plane))
+            .any(|cap| !at(cap, drawn) && !places.iter().any(|plane| at(cap, plane)))
+    }
+
     /// Whether the step did what its `role` says at `plane`. `drawn` is the plane of its sketch.
     fn show(&self, role: Role, plane: &Plane, drawn: Option<&Plane>) -> bool {
         match (role, plane.origin) {
@@ -549,19 +605,7 @@ impl Faces {
                 if straight && dot(plane.normal, drawn.normal).abs() <= NEAR {
                     return false;
                 }
-                let mut caps: Vec<&Plane> = Vec::new();
-                for face in &self.made {
-                    if let Face::Plane(face) = face {
-                        // A cut can split an old face and give a piece a new identity.
-                        let left = self
-                            .old
-                            .iter()
-                            .any(|old| matches!(old, Face::Plane(old) if old.on(face)));
-                        if !left && face.along(plane) && !caps.iter().any(|cap| cap.on(face)) {
-                            caps.push(face);
-                        }
-                    }
-                }
+                let caps = self.caps(plane);
                 // One cap alone can be the other end of the step.
                 let told = if from_sketch {
                     !plane.on(drawn)
@@ -992,6 +1036,21 @@ mod tests {
             let result = faces(made, &[]);
             let found = place(used, Some(at(5.0)), &sure, drawn, Some(&result));
             assert_eq!(found, expected, "{made:?} {drawn:?}");
+        }
+        // A cap at neither place shows that the components have moved since. Without one, nothing
+        // does: a cut can run out of the body.
+        for (made, drawn, expected) in [
+            (
+                &[0.0, 20.0][..],
+                at(0.0),
+                Verdict::Unsure(CAPPED.to_owned()),
+            ),
+            (&[0.0], at(0.0), moves.clone()),
+            (&[0.0, 35.001], at(0.0), moves.clone()),
+        ] {
+            let result = faces(made, &[]);
+            let found = place(&end, Some(at(5.0)), &sure, Some(drawn), Some(&result));
+            assert_eq!(found, expected, "{made:?}");
         }
         // The plane is square to the sketch, so a side face can lie on it.
         let upright = Plane::new([0.0; 3], [0.0, 1.0, 0.0]);

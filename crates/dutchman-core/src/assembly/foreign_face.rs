@@ -20,6 +20,7 @@ use super::primitive_frame::{field, unit, Vector};
 use super::profile_frame::{moved, turned};
 use super::solved_plane::{Faces, Plane};
 use super::{picked_place, transform, MAX_DEPTH};
+use crate::design_history::chained_ends;
 use crate::design_history::foreign_limits::{self, END_PLACEMENTS, START_PLACEMENT};
 use crate::placement::{compose, Placement3x4, IDENTITY};
 
@@ -32,6 +33,8 @@ const NO_OWN_PLACE: &str = "the design doesn't state one place for the step's ow
 const NO_PLACE: &str = "the design doesn't state where its component is";
 const UNCONFIRMED: &str =
     "the file doesn't show that the two components were where they are now when it was picked";
+const UNOWNED: &str =
+    "the file doesn't show that the place it states for the pick is one in the step's component";
 const OPEN: &str = "the file doesn't settle which face it is, or which way the step runs to it";
 
 /// A face of another component that a step starts or ends at.
@@ -139,8 +142,8 @@ fn faces(definition: &Value) -> Vec<Face<'_>> {
             kind.and_then(Value::as_str) == Some(if *start { "faces" } else { "to_geometry" })
         })
         .filter_map(|(_, at, start)| {
-            let picks = definition.pointer(at)?.pointer("/picks/value")?;
-            let [pick] = picks.as_array()?.as_slice() else {
+            let picks = chained_ends::named(definition.pointer(at)?.get("picks")?)?;
+            let [pick] = picks.as_slice() else {
                 return None;
             };
             Some(Face {
@@ -204,11 +207,13 @@ pub(super) fn place(
             let Some(plane) = plane_of(&limit.surface) else {
                 return Verdict::Stops(NOT_FLAT.to_owned());
             };
-            let (unplaced, unnamed) = if limit.start {
-                (doubts.start_place, doubts.start_face)
+            let (unplaced, unnamed, unowned) = if limit.start {
+                (doubts.start_place, doubts.start_face, doubts.start_owner)
             } else {
-                (doubts.end_place, doubts.end_face)
+                (doubts.end_place, doubts.end_face, doubts.end_owner)
             };
+            // A place the file states settles where the component was, but not in whose
+            // coordinates that is.
             let (by, unplaced) = match at_pick(feature, definition, limits, limit) {
                 Err(why) => return Verdict::Stops(why.to_owned()),
                 Ok(Some(by)) => (by, false),
@@ -217,17 +222,16 @@ pub(super) fn place(
                     Ok(by) => (by, unplaced),
                 },
             };
-            let why = match (unplaced, unnamed) {
-                (false, false) => None,
-                (true, false) => Some(UNCONFIRMED.to_owned()),
-                (false, true) => Some(OPEN.to_owned()),
-                (true, true) => Some(format!("{UNCONFIRMED}, and {OPEN}")),
-            };
-            // A cap the step made there settles both: which plane, and where.
-            let why = why.filter(|_| {
-                !plane.by(&by).zip(faces).is_some_and(|(there, faces)| {
-                    faces.show_limit(limit.on_sketch, &there, drawn.as_ref())
-                })
+            let why: Vec<&str> = [(unplaced, UNCONFIRMED), (unowned, UNOWNED), (unnamed, OPEN)]
+                .into_iter()
+                .filter_map(|(held, why)| held.then_some(why))
+                .collect();
+            // A cap the step made there settles all: which plane, and where.
+            let why = Some(why.join(", and ")).filter(|why| {
+                !why.is_empty()
+                    && !plane.by(&by).zip(faces).is_some_and(|(there, faces)| {
+                        faces.show_limit(limit.on_sketch, &there, drawn.as_ref())
+                    })
             });
             Verdict::Moves(by, why)
         })
@@ -320,12 +324,35 @@ fn down(
             .ok_or(NO_PLACE)?;
         // An occurrence can hold those inside it at other places than their own component does.
         let overrides = row.get("overrides").and_then(Value::as_array);
-        if n + 1 < steps.len() && overrides.is_some_and(|rows| !rows.is_empty()) {
+        let inside = steps.get(n.saturating_add(1)..).unwrap_or_default();
+        if overrides.is_some_and(|rows| rows.iter().any(|held| moves(held, inside))) {
             return Err(NO_PLACE);
         }
         at = compose(&at, &transform(&row).map_err(|_| NO_PLACE)?);
     }
     Ok(at)
+}
+
+/// Whether what an occurrence states of one `held` inside it can change the place of the last of
+/// the occurrences `inside` it on a path.
+fn moves(held: &Value, inside: &[Value]) -> bool {
+    let named = |step: &Value| Some(step.pointer("/occurrence/value")?.as_str()?.to_owned());
+    let path = held.get("path").and_then(Value::as_array);
+    let path = path.and_then(|path| path.iter().map(named).collect::<Option<Vec<_>>>());
+    let Some(path) = path.filter(|path| !path.is_empty()) else {
+        return !inside.is_empty();
+    };
+    let on_path = path.len() <= inside.len()
+        && path
+            .iter()
+            .zip(inside)
+            .all(|(held, step)| named(step).as_ref() == Some(held));
+    let only_shown = held.as_object().is_some_and(|fields| {
+        fields.iter().all(|(field, value)| {
+            matches!(field.as_str(), "path" | "visible" | "grounded") || value.is_null()
+        })
+    });
+    on_path && !only_shown
 }
 
 /// Puts the limits of the steps in `design` into the part whose component is `own`, each with its
@@ -365,7 +392,16 @@ fn put(definition: &mut Value, limit: &Limit, by: &Placement3x4, own: &str) -> O
     if let Some(axis) = u_axis {
         fields.insert("u_axis".to_owned(), xyz(axis));
     }
-    *definition.pointer_mut(limit.at)? = foreign_limits::placed_pick(&surface, own);
+    let placed = foreign_limits::placed_pick(&surface, own);
+    let selection = definition.pointer_mut(limit.at)?;
+    if chained_ends::picked_alone(selection.get("picks")?).is_none() {
+        *selection = placed;
+        return Some(());
+    }
+    // The projection still has to see that the faces beside the pick are left out.
+    let seeds = selection.pointer_mut("/picks/value/terms/0/seeds")?;
+    *seeds = placed.pointer("/picks/value")?.clone();
+    *selection.get_mut("at")? = placed.get("at")?.clone();
     Some(())
 }
 
@@ -408,6 +444,13 @@ mod tests {
             "inner" => (at(2.0), json!([])),
             "again" => (at(40.0), json!([])),
             "changed" => (at(1.0), json!([{"path": []}])),
+            "moving" => (
+                at(1.0),
+                json!([
+                    {"path": path(&["middle", "inner"]), "transform": at(9.0)},
+                    {"path": path(&["again"]), "visible": false, "transform": null},
+                ]),
+            ),
             "scaled" => (
                 json!([
                     [2.0, 0.0, 0.0, 0.0],
@@ -435,8 +478,22 @@ mod tests {
             Ok([10.0, 7.0, 0.0])
         );
         assert_eq!(origin(&within(&["changed"])), Ok([1.0, 0.0, 0.0]));
-        for steps in [&["outer", "gone"][..], &["changed", "inner"]] {
+        for steps in [
+            &["outer", "gone"][..],
+            &["changed", "inner"],
+            &["moving", "middle", "inner"],
+            &["moving", "middle", "inner", "again"],
+        ] {
             assert_eq!(origin(&within(steps)), Err(NO_PLACE), "{steps:?}");
+        }
+        // Only an occurrence on the path counts, and only its place.
+        for (steps, x) in [
+            (&["moving", "middle"][..], 6.0),
+            (&["moving", "inner"], 3.0),
+            (&["moving", "middle", "again"], 46.0),
+            (&["moving", "again"], 41.0),
+        ] {
+            assert_eq!(origin(&within(steps)), Ok([x, 0.0, 0.0]), "{steps:?}");
         }
         assert_eq!(origin(&within(&["scaled"])), Err(SCALED));
         let native = json!({"kind": "occurrence", "value": [{"occurrence":
@@ -513,6 +570,48 @@ mod tests {
     }
 
     #[test]
+    fn an_end_at_a_face_and_its_neighbors_moves_and_still_needs_a_proof() {
+        use crate::design_history::tests as design;
+        let (_, surface) = made();
+        let seed = json!({"target": {"kind": "native", "value": {}},
+            "context": {"kind": "occurrence", "value": path(&["middle"])},
+            "witness": {"curves": [], "surface": surface}});
+        let picks = json!({"kind": "rule", "value": {"terms": [{"rule": {"kind": "explicit"},
+            "seeds": [seed], "propagation": {"kind": "connected", "value": {}}}]}});
+        let step = design::extrude(
+            1,
+            Some(json!({"kind": "between", "start": {"kind": "at_origin"},
+                "end": {"kind": "to_geometry", "value": {"target": {"at": {"kind": "input"},
+                    "picks": picks}}}})),
+            design::new_body(),
+        );
+        let mut definition = json!({"operation": step});
+        let found = limits(&definition);
+        let [limit] = found.as_slice() else {
+            panic!("{found:?}");
+        };
+        let by = now(&limit.context, &row).unwrap();
+        put(&mut definition, limit, &by, "own").unwrap();
+        let mut read = json!({"features": [{"id": "f3d:a", "definition": definition}]});
+        chained_ends::settle(&mut read);
+        let step = &read["features"][0];
+        assert_eq!(step["neighbors_left_out"], true);
+        let target = &step["definition"]["operation"]["value"]["span"]["end"]["value"]["target"];
+        let x = surface["origin"]["x"].as_f64().unwrap() + 5.0;
+        assert_eq!(*target, {
+            let mut moved = surface.clone();
+            moved["origin"]["x"] = json!(x);
+            let mut picked = foreign_limits::placed_pick(&moved, "own");
+            // The place is written anew, the same numbers in another form.
+            picked["picks"]["value"][0]["witness"]["surface"] =
+                target["picks"]["value"][0]["witness"]["surface"].clone();
+            picked
+        });
+        let placed = &target["picks"]["value"][0]["witness"]["surface"]["origin"]["x"];
+        assert!((placed.as_f64().unwrap() - x).abs() < 1e-9, "{placed}");
+    }
+
+    #[test]
     fn a_cap_on_the_moved_plane_settles_what_the_reader_left_open() {
         let (faces, surface) = made();
         let drawn = Plane::new([-300.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
@@ -531,7 +630,7 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         };
-        for doubts in ["end place", "end face"] {
+        for doubts in ["end place", "end face", "end owner"] {
             // `middle` stands at x = 5, `inner` at x = 2.
             assert_eq!(verdict("middle", doubts, Some(&faces)), None, "{doubts}");
             assert!(verdict("inner", doubts, Some(&faces)).is_some(), "{doubts}");

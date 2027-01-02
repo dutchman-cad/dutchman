@@ -399,7 +399,11 @@ fn vertex_pick(input: &Value) -> Result<&Value, String> {
     else {
         return Err(refused.into());
     };
-    super::ops::refuse_stated(pick, &["target", "native", "witness", "resolved"], &[])?;
+    super::ops::refuse_stated(
+        pick,
+        &["target", "native", "witness", "resolved", "context"],
+        &[],
+    )?;
     if pick
         .get("resolved")
         .is_some_and(|v| !v.is_null() && v != &json!([]))
@@ -410,6 +414,9 @@ fn vertex_pick(input: &Value) -> Result<&Value, String> {
 }
 
 /// The signed distance of a limit's one stored vertex from the profile plane, along its normal.
+///
+/// A pick with a context is a vertex of another component. Its witness is in the coordinates of
+/// that component, so only the resolved position, which is in the step's own, places it.
 fn vertex_distance(limit: &Value, origin: [f64; 3], normal: [f64; 3]) -> Result<f64, String> {
     let refused = "its limit construction is not supported yet";
     let construction = payload(limit);
@@ -422,12 +429,16 @@ fn vertex_distance(limit: &Value, origin: [f64; 3], normal: [f64; 3]) -> Result<
         .get("inputs")
         .and_then(Value::as_array)
         .ok_or(refused)?;
-    let witnessed = inputs
+    let mut picks = inputs
         .iter()
         .filter_map(|input| input.pointer("/reference/value/picks/value"))
         .filter_map(Value::as_array)
-        .flatten()
-        .any(|pick| pick.pointer("/witness/point").is_some_and(|v| !v.is_null()));
+        .flatten();
+    let elsewhere = picks
+        .clone()
+        .any(|pick| pick.get("context").is_some_and(super::ops::stated));
+    let witnessed = !elsewhere
+        && picks.any(|pick| pick.pointer("/witness/point").is_some_and(|v| !v.is_null()));
     // Without a witness, only the position the source resolved the vertex to places it.
     let resolved = construction.get("resolved").filter(|v| !v.is_null());
     if !witnessed && resolved.is_none() {
@@ -455,9 +466,10 @@ fn vertex_distance(limit: &Value, origin: [f64; 3], normal: [f64; 3]) -> Result<
             .and_then(super::json::vector)
             .ok_or(refused)?
     } else {
-        if pick
-            .and_then(|pick| pick.get("witness"))
-            .is_some_and(|v| !v.is_null())
+        if !elsewhere
+            && pick
+                .and_then(|pick| pick.get("witness"))
+                .is_some_and(|v| !v.is_null())
         {
             return Err(refused.into());
         }
@@ -866,10 +878,10 @@ fn pinned_plane(
     Ok(json!({"kind": PINNED_PLANE, "plane": plane.row}))
 }
 
-/// The picks an extent's face selection lists: the named picks, or the result the source
+/// The picks a face selection of an extent or a profile lists: the named picks, or the result the source
 /// states for a rule. A rule whose result is not stated, or that also removes or extends
 /// faces, is not read from its seeds.
-fn listed_picks(picks: &Value) -> Result<Option<&Vec<Value>>, String> {
+pub(super) fn listed_picks(picks: &Value) -> Result<Option<&Vec<Value>>, String> {
     match kind(picks) {
         Some("named") => Ok(picks.get("value").and_then(Value::as_array)),
         Some("rule") => {
@@ -1284,6 +1296,19 @@ pub(super) fn mark_unsettled_offsets(
     Ok(())
 }
 
+/// Whether an end at an object lies at the farthest of the places where the profile meets the
+/// object along the travel (`true`), or at the nearest (`false`). `None` when it is not stated.
+pub(super) fn stated_far(limit: &Value) -> Result<Option<bool>, &'static str> {
+    limit
+        .get("far")
+        .map(|far| {
+            super::json::literal(far)
+                .and_then(Value::as_bool)
+                .ok_or("the far setting of its end is not resolved, so it is not supported yet")
+        })
+        .transpose()
+}
+
 /// [`extrude_between`] where every face has to be read with its bounds.
 #[cfg(test)]
 pub(super) fn extrude_selected(
@@ -1321,8 +1346,12 @@ pub(super) fn extrude_between(
     let side = |limit: &Value| -> Result<Value, String> {
         if kind(limit) == Some("to_offset_surface") {
             let value = payload(limit);
-            return Ok(json!({"termination": {"kind": "to_offset_surface",
-                "faces": value.get("faces"), "distance": value.get("distance")}}));
+            let mut termination = json!({"kind": "to_offset_surface",
+                "faces": value.get("faces"), "distance": value.get("distance")});
+            if let (Some(far), Some(fields)) = (value.get("far"), termination.as_object_mut()) {
+                fields.insert("far".into(), far.clone());
+            }
+            return Ok(json!({"termination": termination}));
         }
         if matches!(kind(limit), Some("to_plane" | "to_point")) {
             let construction = payload(limit);
@@ -1422,7 +1451,8 @@ pub(super) fn extrude_between(
             };
         }
         let body = payload(limit);
-        super::ops::refuse_stated(body, &["target", "offset", "extend"], &[])?;
+        super::ops::refuse_stated(body, &["target", "offset", "extend", "far"], &[])?;
+        let far = stated_far(body)?;
         let extend = match body.get("extend") {
             None => false,
             Some(value) => super::json::literal(value)
@@ -1446,6 +1476,8 @@ pub(super) fn extrude_between(
                 ))
             }
         };
+        // One plane is met at one place, so either value of `far` ends there. Several pinned faces
+        // are read as one plane only where they all lie on it.
         if kind(&face) == Some("datum_plane") {
             if offset != 0.0 {
                 return Err("an offset from a datum plane limit is not supported yet".into());
@@ -1467,8 +1499,8 @@ pub(super) fn extrude_between(
             }
             return Ok(json!({"termination":termination}));
         }
-        if body.get("offset").is_none() && !extend {
-            Ok(json!({"termination":{"kind":"to_shape","target":face}}))
+        let mut termination = if body.get("offset").is_none() && !extend {
+            json!({"kind":"to_shape","target":face})
         } else {
             // The writer needs to know what the length is measured along.
             let mut termination = json!({"kind":"to_face","face":face,"offset":offset});
@@ -1482,8 +1514,14 @@ pub(super) fn extrude_between(
                     fields.insert("extend".into(), json!(true));
                 }
             }
-            Ok(json!({"termination":termination}))
+            termination
+        };
+        // Whether the face is flat is known where its geometry is read, so the writer decides
+        // whether the place matters.
+        if let (Some(far), Some(fields)) = (far, termination.as_object_mut()) {
+            fields.insert("far".into(), json!(far));
         }
+        Ok(json!({"termination":termination}))
     };
     if kind(start) == Some("at_origin") {
         Ok((json!({"kind":"one_sided","side":side(stop)?}), false))
@@ -1924,6 +1962,90 @@ mod object_tests {
             .unwrap_err()
             .contains("far"));
     }
+
+    /// An end at an object with these picks, and with `far` where it is stated.
+    fn object(picks: usize, far: Option<Value>) -> Value {
+        let picks = vec![json!({"target":{"kind":"native"}}); picks];
+        let mut object = json!({"kind":"to_geometry","value":{"target":{
+            "at":{"kind":"input"},"picks":{"kind":"named","value":picks}}}});
+        if let Some(far) = far {
+            object["value"]["far"] = far;
+        }
+        object
+    }
+
+    fn literal_far(far: bool) -> Option<Value> {
+        Some(json!({"kind":"literal","value":far}))
+    }
+
+    #[test]
+    fn a_stated_place_reaches_the_writer_on_its_own_side() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let face = json!({"kind":"faces","value":["face"]});
+        let project = |start: Value, end: Value| {
+            let span = json!({"kind":"between","start":start,"end":end});
+            extrude_selected(&span, &binder, |_| Ok(face.clone())).map(|(row, _)| row)
+        };
+        let origin = || json!({"kind":"at_origin"});
+        let plain = project(origin(), object(1, None)).unwrap();
+        assert_eq!(
+            plain["side"]["termination"],
+            json!({"kind":"to_shape","target":face})
+        );
+        for far in [true, false] {
+            for (start, end) in [
+                (origin(), object(1, literal_far(far))),
+                (object(1, literal_far(far)), origin()),
+            ] {
+                let mut row = project(start, end).unwrap();
+                let fields = row["side"]["termination"].as_object_mut().unwrap();
+                assert_eq!(fields.remove("far"), Some(json!(far)));
+                assert_eq!(row, plain);
+            }
+            let row = project(object(1, literal_far(far)), object(1, None)).unwrap();
+            assert_eq!(row["second"]["termination"]["far"], far);
+            assert!(row["first"]["termination"].get("far").is_none());
+            let row = project(object(1, None), object(1, literal_far(far))).unwrap();
+            assert_eq!(row["first"]["termination"]["far"], far);
+            assert!(row["second"]["termination"].get("far").is_none());
+        }
+        for malformed in [
+            json!(null),
+            json!(true),
+            json!({"kind":"literal","value":"far"}),
+            json!({"kind":"parameter","value":"test:design:parameter#1"}),
+        ] {
+            let why = project(origin(), object(1, Some(malformed))).unwrap_err();
+            assert!(why.contains("far setting"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_stated_place_on_one_plane_changes_nothing() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let plane = json!({"origin":{"x":0.0,"y":0.0,"z":7.0},"normal":{"x":0.0,"y":0.0,"z":1.0},
+            "u_axis":{"x":1.0,"y":0.0,"z":0.0}});
+        for resolved in [
+            json!({"kind":PINNED_PLANE,"plane":plane}),
+            json!({"kind":"datum_plane","value":plane}),
+        ] {
+            let project = |picks: usize, far: Option<Value>| {
+                let span = json!({"kind":"between","start":{"kind":"at_origin"},
+                    "end":object(picks, far)});
+                extrude_selected(&span, &binder, |_| Ok(resolved.clone())).map(|(row, _)| row)
+            };
+            let plain = project(1, None).unwrap();
+            assert_eq!(plain["side"]["termination"]["kind"], "to_plane");
+            // Several faces reach this point as one plane only where they all lie on it.
+            for picks in [1, 2] {
+                for far in [None, literal_far(true), literal_far(false)] {
+                    assert_eq!(project(picks, far).unwrap(), plain);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1943,6 +2065,13 @@ mod constructed_limit_tests {
         assert_eq!(
             row["side"]["termination"],
             json!({"kind": "to_offset_surface", "faces": faces, "distance": 3.0})
+        );
+        let mut placed = span.clone();
+        placed["end"]["value"]["far"] = json!(true);
+        let (row, _) = extrude_selected(&placed, &binder, |_| Err("not a face".into())).unwrap();
+        assert_eq!(
+            row["side"]["termination"],
+            json!({"kind": "to_offset_surface", "faces": faces, "distance": 3.0, "far": true})
         );
     }
 
@@ -2065,6 +2194,29 @@ mod constructed_limit_tests {
         configured["end"]["value"]["resolved_in"] =
             json!({"test:design:configuration#1":construction["resolved"]});
         assert!(extrude_selected(&configured, &binder, |_| Ok(Value::Null)).is_err());
+    }
+
+    /// How cadmpeg states a FreeCAD pad up to a datum plane with an offset (cadmpeg #4559): the
+    /// stated position already holds the offset, which must not count again.
+    #[test]
+    fn a_datum_plane_limit_with_an_offset_ends_at_its_stated_position() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let span = json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"to_plane","value":{"inputs":[{
+                "role":{"subject":"whole","relation":{"kind":"offset"}},
+                "reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{
+                    "kind":"named","value":[{"target":{"kind":"datum",
+                        "value":{"feature":"test:design:feature#1"}}}]}}},
+                "value":{"kind":"length","value":{"kind":"literal","value":2.0}}}],
+                "after":[],"resolved_in":{},"resolved":{"origin":{"x":0,"y":0,"z":12},
+                    "normal":{"x":0,"y":0,"z":1},"x_axis":{"x":1,"y":0,"z":0}}}}});
+        let (row, _) = extrude_selected(&span, &binder, |_| Err("no face".into())).unwrap();
+        let termination = &row["side"]["termination"];
+        assert_eq!(termination["kind"], "to_plane");
+        assert_eq!(termination["plane"]["origin"]["z"], 12);
+        assert!(termination.get("offset").is_none());
+        assert!(termination.get("source").is_none());
     }
 
     #[test]
@@ -2927,6 +3079,35 @@ mod vertex_tests {
             &|c| c["resolved_in"] = json!({"test:design:configuration#1":{"x":0,"y":0,"z":1}})
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_vertex_of_another_component_is_where_the_step_resolved_it() {
+        let run = |context: Value, resolved: Value| {
+            let mut limit = point(99.0);
+            let pick = &mut limit["value"]["inputs"][0]["reference"]["value"]["picks"]["value"][0];
+            pick["target"] = json!({"kind":"native","value":{}});
+            pick["context"] = context;
+            limit["value"]["resolved"] = resolved;
+            let span = json!({"kind":"between","start":{"kind":"at_origin"},"end":limit});
+            vertex_span(&span, [0.0; 3], [0.0, 0.0, 1.0], false)
+        };
+        let occurrence = json!({"kind":"occurrence","value":[
+            {"occurrence":{"kind":"occurrence","value":"test:model:occurrence#2"}}]});
+        let resolved = json!({"x":7.0,"y":-4.0,"z":13.0});
+        // A SolidWorks part made in an assembly picks through that assembly.
+        let assembly = json!({"kind":"in_context","value":{
+            "assembly":{"definition":"test:model:product-definition#1"}}});
+        for context in [occurrence.clone(), assembly] {
+            let (mapped, _) = run(context, resolved.clone()).unwrap();
+            assert_eq!(mapped["end"]["value"]["value"], 13.0);
+        }
+        // The witness is in the other component's coordinates, so it is no substitute.
+        let why = run(occurrence, Value::Null).unwrap_err();
+        assert_eq!(why, NO_VERTEX_POSITION);
+        // The witness of a vertex of the step's own component still comes first.
+        let (mapped, _) = run(Value::Null, resolved).unwrap();
+        assert_eq!(mapped["end"]["value"]["value"], 99.0);
     }
 
     #[test]

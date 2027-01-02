@@ -1867,6 +1867,11 @@ fn conic(geometry: &Value) -> Result<(P2, P2, P2, f64), String> {
 /// A bounded parabola or hyperbola, or a weighted spline that is one conic, as chords and the
 /// most they leave it: what [`spline_boundary`] gives for other splines.
 pub(super) fn conic_boundary(geometry: &Value) -> Option<(Vec<P2>, f64)> {
+    conic_outline(geometry, SPLINE_CHORD)
+}
+
+/// [`conic_boundary`] with chords within `tolerance` of the curve.
+pub(super) fn conic_outline(geometry: &Value, tolerance: f64) -> Option<(Vec<P2>, f64)> {
     let (start, apex, end, rho) = match geometry.get("kind")?.as_str()? {
         "parabola" | "hyperbola" => conic(geometry).ok()?,
         "nurbs" => rational_conic(geometry.get("curve"))?,
@@ -1878,7 +1883,7 @@ pub(super) fn conic_boundary(geometry: &Value) -> Option<(Vec<P2>, f64)> {
     while let Some(([a, q, b], weight, depth)) = pending.pop() {
         // With a positive weight the arc lies in the triangle of its poles.
         let bound = off_chord(q, a, b);
-        if bound <= SPLINE_CHORD {
+        if bound <= tolerance {
             points.push(b);
             error = error.max(bound);
             if points.len() > 2048 {
@@ -2119,8 +2124,23 @@ fn uniform(knots: &[f64], order: usize, tolerance: f64) -> bool {
 /// maximum pole distance to its chord bounds the entire span's chord error.
 /// Subdivision preserves the curve and makes this bound tighter.
 pub(super) fn spline_boundary(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
-    let (points, _, error) = spline_chords(curve, SPLINE_CHORD)?;
+    spline_boundary_within(curve, SPLINE_CHORD)
+}
+
+/// [`spline_boundary`] with chords that may lie `tolerance` from the spline: a long one with many
+/// bends needs too many finer ones.
+pub(super) fn spline_boundary_within(
+    curve: Option<&Value>,
+    tolerance: f64,
+) -> Option<(Vec<P2>, f64)> {
+    let (points, _, error) = spline_chords(curve, tolerance)?;
     Some((points, error + 2.0 * COINCIDENT))
+}
+
+/// Points along a spline whose chords lie within `tolerance` of it, and how far they do.
+pub(super) fn spline_outline(curve: Option<&Value>, tolerance: f64) -> Option<(Vec<P2>, f64)> {
+    let (points, _, error) = spline_chords(curve, tolerance)?;
+    Some((points, error))
 }
 
 /// How far the chords of [`spline_boundary`] may lie from the spline.

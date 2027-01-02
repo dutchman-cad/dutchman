@@ -5,11 +5,15 @@
 //! it puts the surface into the part ([`placed_pick`]) and the projection takes it from there.
 //! A pick no slice placed stops its step: its surface would lie in the wrong coordinates.
 
+use std::collections::{BTreeSet, HashMap};
+
 use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::options::NativeOptions;
 use cadmpeg_ir::report::loss::LossNote;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
+
+use super::chained_ends;
 
 /// Where the component of the face was in the extrude's component at the pick, when that is not
 /// where it is now: for a start, and for the end of either side.
@@ -31,28 +35,46 @@ pub(crate) struct Doubts {
     /// Which face it is: the reader took it by its name alone.
     pub start_face: bool,
     pub end_face: bool,
+    /// Whether the place stated at the pick is one in the step's own component.
+    pub start_owner: bool,
+    pub end_owner: bool,
 }
 
 const START_PLACE: &str = "start place";
 const END_PLACE: &str = "end place";
 const START_FACE: &str = "start face";
 const END_FACE: &str = "end face";
+const START_OWNER: &str = "start owner";
+const END_OWNER: &str = "end owner";
+
+/// What the reader calls a start and an end whose stated place it couldn't show to be in the
+/// component of the step.
+const HOLDERS: [&str; 2] = [
+    "the component that holds the start face",
+    "the component that holds a target of the extent",
+];
+
+/// What a loss can leave open of a limit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Place,
+    Face,
+    Owner,
+}
 
 /// What a loss leaves open of a step's limits.
 struct Open<'a> {
     message: &'a str,
-    /// Whether it is the place of the face, or else the face itself.
-    place: bool,
-    /// Which limits it is about, as [`side_of`] reads them.
-    sides: Vec<Option<bool>>,
+    /// Each with the limit it is about, as [`side_of`] reads it.
+    parts: Vec<(Part, Option<bool>)>,
 }
 
 /// Reads a loss. The code decides what is open. Only the operands that an operation leaves
-/// unstated share one code, and one text can list several. So there an operand has to be a
-/// placement, and not that of the profile, which has rules of its own, and it alone says which
-/// limit is meant: the others can be about another one.
+/// unstated share one code, and one text can list several. So there an operand has to be one of
+/// the [`HOLDERS`] or a placement, and not that of the profile, which has rules of its own, and it
+/// alone says which limit is meant: the others can be about another one.
 fn read<'a>(code: &str, message: &'a str) -> Option<Open<'a>> {
-    let (place, sides) = match code {
+    let parts = match code {
         // The faces of a profile share the code. They are no limit.
         "f3d/feature.face-recipe-own-name-assumed"
             if side_of(message).is_none() && words(message).any(|word| word == "profile") =>
@@ -60,25 +82,30 @@ fn read<'a>(code: &str, message: &'a str) -> Option<Open<'a>> {
             return None
         }
         "f3d/feature.face-recipe-own-name-assumed"
-        | "f3d/feature.extrude-target-direction-assumed" => (false, vec![side_of(message)]),
+        | "f3d/feature.extrude-target-direction-assumed" => vec![(Part::Face, side_of(message))],
         "f3d/feature.design-operand-omitted" => {
             let operands = message
                 .split_once(" does not state ")
                 .map_or(message, |(_, operands)| operands);
-            let placements = operands.split(", ").filter(|operand| {
-                operand.contains("placement")
+            let operands = operands.trim_end_matches('.').split(", ");
+            let parts = operands.filter_map(|operand| {
+                let part = if HOLDERS.contains(&operand) {
+                    Part::Owner
+                } else if operand.contains("placement")
                     && !operand.contains("profile")
                     && !operand.contains("ketch")
+                {
+                    Part::Place
+                } else {
+                    return None;
+                };
+                Some((part, side_of(operand)))
             });
-            (true, placements.map(side_of).collect())
+            parts.collect()
         }
         _ => return None,
     };
-    (!sides.is_empty()).then_some(Open {
-        message,
-        place,
-        sides,
-    })
+    (!parts.is_empty()).then_some(Open { message, parts })
 }
 
 /// The words of a loss, without the punctuation after them.
@@ -110,10 +137,9 @@ impl Sides {
         let picks = |at: &str| {
             let picks = operation
                 .pointer(at)
-                .and_then(|at| at.pointer("/picks/value"));
-            let picks = picks
-                .and_then(Value::as_array)
-                .map_or(&[][..], Vec::as_slice);
+                .and_then(|at| at.get("picks"))
+                .and_then(chained_ends::named)
+                .unwrap_or_default();
             let named = picks
                 .iter()
                 .filter(|pick| pick.get("context").is_some_and(|value| !value.is_null()));
@@ -153,18 +179,21 @@ pub(crate) fn record(ir: &mut CadIr, losses: &[LossNote]) {
     if found.is_empty() {
         return;
     }
+    // The losses by every word in them: one of these is the step.
+    let mut by_word: HashMap<&str, BTreeSet<usize>> = HashMap::new();
+    for (at, open) in found.iter().enumerate() {
+        for word in words(open.message) {
+            by_word.entry(word).or_default().insert(at);
+        }
+    }
     for feature in &mut ir.design.features {
-        let id = feature.id.as_str();
+        let Some(about) = by_word.get(feature.id.as_str()) else {
+            continue;
+        };
         let FeatureOperation::Extrude(extrude) = &mut feature.definition.operation else {
             continue;
         };
-        let about: Vec<&Open<'_>> = found
-            .iter()
-            .filter(|open| words(open.message).any(|word| word == id))
-            .collect();
-        if about.is_empty() {
-            continue;
-        }
+        let about: Vec<&Open<'_>> = about.iter().filter_map(|at| found.get(*at)).collect();
         let Ok(operation) = serde_json::to_value(&*extrude) else {
             continue;
         };
@@ -184,20 +213,26 @@ pub(crate) fn record(ir: &mut CadIr, losses: &[LossNote]) {
 fn doubts_of(sides: &Sides, about: &[&Open<'_>]) -> Vec<&'static str> {
     let mut doubts = Vec::new();
     for open in about {
-        for side in &open.sides {
-            for (start, place_doubt, face_doubt) in [
-                (true, START_PLACE, START_FACE),
-                (false, END_PLACE, END_FACE),
+        for (part, side) in &open.parts {
+            for (start, place_doubt, face_doubt, owner_doubt) in [
+                (true, START_PLACE, START_FACE, START_OWNER),
+                (false, END_PLACE, END_FACE, END_OWNER),
             ] {
                 let (faces, named) = sides.at(start);
-                let held = match (open.place, *side) {
+                let held = match (part, *side) {
                     // A face that names no component can still lie in another copy of its own.
-                    (true, Some(side)) => side == start,
+                    (Part::Place, Some(side)) => side == start,
                     // Without a side it can be about every face, so that no doubt is lost.
-                    (true, None) => faces > 0,
-                    (false, side) => named > 0 && side.is_none_or(|side| side == start),
+                    (Part::Place, None) => faces > 0,
+                    (Part::Face | Part::Owner, side) => {
+                        named > 0 && side.is_none_or(|side| side == start)
+                    }
                 };
-                let doubt = if open.place { place_doubt } else { face_doubt };
+                let doubt = match part {
+                    Part::Place => place_doubt,
+                    Part::Face => face_doubt,
+                    Part::Owner => owner_doubt,
+                };
                 if held && !doubts.contains(&doubt) {
                     doubts.push(doubt);
                 }
@@ -221,6 +256,8 @@ pub(crate) fn doubts(operation: &Value) -> Doubts {
         end_place: held(END_PLACE),
         start_face: held(START_FACE),
         end_face: held(END_FACE),
+        start_owner: held(START_OWNER),
+        end_owner: held(END_OWNER),
     }
 }
 
@@ -229,13 +266,13 @@ pub(crate) fn doubts(operation: &Value) -> Doubts {
 pub(crate) fn forget(operation: &mut Value, start: bool, end: bool) {
     let mut left = doubts(operation);
     if start {
-        (left.start_place, left.start_face) = (false, false);
+        (left.start_place, left.start_face, left.start_owner) = (false, false, false);
         if let Some(options) = options_of(operation) {
             options.remove(START_PLACEMENT);
         }
     }
     if end {
-        (left.end_place, left.end_face) = (false, false);
+        (left.end_place, left.end_face, left.end_owner) = (false, false, false);
         if let Some(options) = options_of(operation) {
             for key in END_PLACEMENTS {
                 options.remove(key);
@@ -247,6 +284,8 @@ pub(crate) fn forget(operation: &mut Value, start: bool, end: bool) {
         (left.end_place, END_PLACE),
         (left.start_face, START_FACE),
         (left.end_face, END_FACE),
+        (left.start_owner, START_OWNER),
+        (left.end_owner, END_OWNER),
     ]
     .into_iter()
     .filter_map(|(held, doubt)| held.then_some(doubt))
@@ -345,6 +384,17 @@ mod tests {
             LossTaxonomy::GeometryNotTransferred,
         );
         LossNote::new(code.unwrap(), message)
+    }
+
+    #[test]
+    fn a_face_picked_with_its_neighbors_counts_as_a_face() {
+        let mut selection = face(true);
+        selection["picks"] = json!({"kind": "rule", "value": {"terms": [{
+            "rule": {"kind": "explicit"}, "seeds": selection["picks"]["value"],
+            "propagation": {"kind": "connected", "value": {}}}]}});
+        let operation =
+            json!({"span": {"end": {"kind": "to_geometry", "value": {"target": selection}}}});
+        assert_eq!(Sides::of(&operation).end, (1, 1));
     }
 
     /// A pick of a face, of another component when `elsewhere`.
