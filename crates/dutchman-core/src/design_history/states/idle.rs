@@ -15,13 +15,15 @@ use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::topology::Face;
 
 use super::hole_change::{lacks_records, saved_wires};
+use super::qualified::Bridge;
 use super::{body_records, same_shape, too_large, BodyRecords, Place, StateIndex};
 
 impl<'a> StateIndex<'a> {
     /// The records of the saved edges that `feature` added, when the stored states prove that it
     /// changed nothing else: the same bodies with the same records and names, each of the same
     /// owner, and the same placements. `None` is no proof: a state that is missing, stale,
-    /// ambiguous or only inferred, one that leaves bodies out, or a difference.
+    /// ambiguous or only inferred, one that leaves bodies out, or a difference. An inferred state
+    /// counts where the next step stores it ([`Self::shown_by_next`]).
     pub(in crate::design_history) fn idle(&self, feature: &str) -> Option<BTreeSet<String>> {
         let place = self.outputs.places.get(feature)?;
         let scope = place.scope;
@@ -29,11 +31,12 @@ impl<'a> StateIndex<'a> {
             let mut stored = self.evaluations.states_at(scope, at);
             stored.any(|evaluation| evaluation.content.is_none())
         });
+        let shown = self.shown_by_next(feature, place);
         // A step without a state of its own is given the one before it.
         if unstated
             || self.evaluations.any_stale(scope)
-            || self.doubts.stores_no_state(feature)
-            || self.may_miss_a_change(feature, place)
+            || shown.is_none() && self.doubts.stores_no_state(feature)
+            || self.may_miss_a_change(feature, place, shown)
         {
             return None;
         }
@@ -41,6 +44,14 @@ impl<'a> StateIndex<'a> {
         let (after, at) = self.step_state_from(place, true).ok()?;
         // A state stored only after a later step is not this step's own.
         if at.is_some_and(|at| at != place.after) {
+            return None;
+        }
+        let bodies = before
+            .records()
+            .bodies
+            .iter()
+            .chain(&after.records().bodies);
+        if shown.is_some_and(|bridge| !bridge.covers(bodies.map(|body| body.id.as_str()))) {
             return None;
         }
         // Most steps change a face, which shows without reading every record.
@@ -86,20 +97,60 @@ impl<'a> StateIndex<'a> {
                 .and_then(|evaluation| self.resolve(evaluation))
                 .is_some_and(|after| !lacks_records(after.state.records()))
         };
-        !self.may_miss_a_change(feature, place)
+        !self.may_miss_a_change(feature, place, None)
             && self.equal_around(place, self.before_sketches(place))
             && read_whole()
             && !self.rests_on_assumed(feature)
     }
 
+    /// What the reader says of `feature` when it only inferred the state after it, but the file
+    /// stores both states around it: the step directly before it stores the one after itself, and
+    /// the step directly after it the one before itself. Nothing else can then have made the
+    /// change between the two. Any other member of the timeline in between could have, and a step
+    /// that is suppressed or rolled back can store a state from before a later edit.
+    fn shown_by_next(&self, feature: &str, place: &Place<'a>) -> Option<&Bridge> {
+        let bridge = self.doubts.bridge(feature)?;
+        let scope = place.scope;
+        let base = self.outputs.places.get(&bridge.base)?;
+        let next = self.outputs.places.get(&bridge.next)?;
+        let same_timeline = [base, next].into_iter().all(|other| {
+            other.scope.definition == scope.definition && other.timeline == place.timeline
+        });
+        let stored = [&place.before, &place.after]
+            .into_iter()
+            .all(|at| self.evaluations.only(scope, at).is_some());
+        if scope.definition.as_str() != bridge.scope
+            || !same_timeline
+            || base.after != place.before
+            || next.before != place.after
+            || !stored
+        {
+            return None;
+        }
+        let histories = crate::design_history::histories(&self.ir.design)?;
+        let history = histories
+            .iter()
+            .find(|history| history.definition == bridge.scope)?;
+        let built = |step: &String| {
+            let mut features = self.ir.design.features.iter();
+            let found = features.find(|feature| feature.id.as_str() == step);
+            !history.rolled_back.contains(step)
+                && found.is_some_and(|found| {
+                    let configuration = scope.active_configuration.as_ref();
+                    matches!(self.ir.is_stateless(&found.id, configuration), Ok(false))
+                })
+        };
+        (built(&bridge.base) && built(&bridge.next)).then_some(bridge)
+    }
+
     /// Whether the states around `feature` can be equal although it changed a body, for what the
-    /// reader says of them.
-    fn may_miss_a_change(&self, feature: &str, place: &Place<'a>) -> bool {
+    /// reader says of them besides `shown`.
+    fn may_miss_a_change(&self, feature: &str, place: &Place<'a>, shown: Option<&Bridge>) -> bool {
         !self.usable(feature)
             || self
                 .doubts
                 .may_hide_change(feature, place.scope.definition.as_str())
-            || self.rests_on_unproven(feature, place)
+            || self.rests_on_unproven_but(feature, place, shown)
     }
 }
 

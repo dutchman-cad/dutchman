@@ -1942,6 +1942,21 @@ neither do states that leave bodies out or hold a body that was read only in par
 are the current ones in many states, so equal ones prove nothing by themselves. The history also
 stops as before when anything else in the design refers to the step or to an edge saved with it.
 
+One inferred state does count: that of a step that stores none, or none in the history that
+changes there, when the next step stores it as the state before itself. cadmpeg then says that no
+timeline item joins the states between the two steps around it. That proves the step idle only when
+all of this holds:
+
+- The loss names this step alone, and the two steps it names around it are the ones directly before
+  and after it in the same timeline, with nothing in between, not even a sketch.
+- Neither of those two is suppressed or rolled back. Such a step can hold a state from before a
+  later edit.
+- Every body in both states belongs to the one stored history that the loss is about. The loss says
+  nothing of a change in another history.
+- No other loss puts one of the three steps, the timeline, or the owner of an unnamed body in doubt.
+
+In any other wording, the history stops at the step as before.
+
 A step that was rebuilt and then fails a check against SolidCraft is left out the same way. The
 history is then built and checked again from the start, and the first result stands if that gets no
 further. For a part of an assembly, the states of the whole design decide. The report doesn't count

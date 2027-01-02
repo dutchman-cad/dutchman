@@ -1693,6 +1693,298 @@ fn a_state_the_reader_filled_in_does_not_prove_a_step_idle() {
     }
 }
 
+/// What cadmpeg says where the states of the history `BREP.1.smbh` don't meet between two steps.
+fn gap(steps: &[u32], base: u32, next: u32) -> String {
+    let steps: Vec<String> = steps.iter().map(|step| feature_id(*step)).collect();
+    let (base, next) = (feature_id(base), feature_id(next));
+    format!(
+        "scope {SCOPE}: the states after features {} are inferred: no timeline item joins the states of Asset[Active]/Breps.BlobParts/BREP.1.smbh after state 1284 of feature {base} up to state 1285, which feature {next} stores as the state before it; the first item after feature {base} is taken to hold the change of those states.",
+        steps.join(", ")
+    )
+}
+
+/// What cadmpeg says of a step that stores no state.
+fn held(step: u32) -> String {
+    format!(
+        "scope {SCOPE}: features {} store no history state: the state after each is taken to be the state that each history holds at it, as such an item changes no history.",
+        feature_id(step)
+    )
+}
+
+/// The first step, the second one without a state of its own, and `later`, with equal states
+/// after the first two.
+fn unstored_second(later: Vec<Value>, rollback: Option<u32>) -> CadIr {
+    let mut features = vec![
+        feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+        feature(2, "Hole", extrude(2, Some(blind(2.0)), cut())),
+    ];
+    features.extend(later);
+    let sketches = (1..).zip(&features).map(|(n, _)| square_sketch(n, n));
+    let sketches = sketches.collect();
+    let ir = design_only(features, sketches, rollback);
+    let cube = elsewhere(&ir);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, 1, &cube), state(2, 2, &cube)]);
+    crate::ir_wire::from_str(&wire.to_string()).unwrap()
+}
+
+fn cut_step(n: u32) -> Value {
+    feature(n, "Later", extrude(n, Some(blind(1.0)), cut()))
+}
+
+/// `ir` with each of `texts` replaced in its ids.
+fn renamed(ir: &CadIr, texts: &[(&str, &str)]) -> CadIr {
+    let mut wire = crate::ir_wire::to_value(ir).unwrap().to_string();
+    for (from, to) in texts {
+        wire = wire.replace(from, to);
+    }
+    crate::ir_wire::from_str(&wire).unwrap()
+}
+
+/// Whether the second step is idle with these losses. Without any it is.
+fn second_is_idle(ir: &CadIr, step: &str, losses: &[(&str, String)]) -> bool {
+    let mut index = super::StateIndex::new(ir);
+    assert!(index.idle(step).is_some());
+    let mut report = crate::Report::default();
+    for (code, detail) in losses {
+        report.push_coded(crate::Severity::Info, "history", *code, detail.clone());
+    }
+    index.doubt(super::Doubts::read(report.losses(), ir));
+    index.idle(step).is_some()
+}
+
+const HELD: &str = "f3d/history.state-held";
+const INFERRED: &str = "f3d/history.state-inferred";
+
+#[test]
+fn a_step_whose_state_the_next_step_stores_is_idle_where_nothing_else_is_in_doubt() {
+    let ir = unstored_second(vec![cut_step(3)], None);
+    let timeline = ir.design.scopes[0].roots[0].as_str().to_owned();
+    let idle = |losses: &[(&str, String)]| second_is_idle(&ir, &feature_id(2), losses);
+    let proven = [(HELD, held(2)), (INFERRED, gap(&[2], 1, 3))];
+    assert!(idle(&proven));
+    // Each loss alone: the next step's state proves the step idle, and no state proves nothing.
+    assert!(idle(&proven[1..]));
+    assert!(!idle(&proven[..1]));
+    let taken = |step: u32| {
+        format!(
+            "scope {SCOPE}: the state after feature {} is taken to be state 7 of a/BREP.1.smbh: x.",
+            feature_id(step)
+        )
+    };
+    let unread = |side: &str, step: u32| {
+        format!(
+            "scope {SCOPE}: the state {side} feature {} is not stated: x.",
+            feature_id(step)
+        )
+    };
+    let second_gap = gap(&[2], 1, 3).replace("BREP.1.", "BREP.2.");
+    for (code, detail) in [
+        (INFERRED, taken(1)),
+        (INFERRED, taken(2)),
+        (INFERRED, taken(3)),
+        (INFERRED, gap(&[3], 2, 4)),
+        (INFERRED, second_gap),
+        (INFERRED, format!("scope {SCOPE}: worded in another way.")),
+        (HELD, held(1)),
+        (HELD, held(3)),
+        ("f3d/history.state-unread", unread("after", 1)),
+        ("f3d/history.state-unread", unread("after", 2)),
+        ("f3d/history.state-unread", unread("after", 3)),
+        ("f3d/history.state-unread", unread("before", 3)),
+        (
+            "f3d/history.state-tail-assumed",
+            format!("scope {SCOPE}: no timeline position joins the states 8, 9 of a/BREP.1.smbh, which it stores after state 7 of feature {}. x.", feature_id(1)),
+        ),
+        (
+            "f3d/history.state-body-omitted",
+            format!("scope {SCOPE}: the states after its timeline items omit the bodies synthetic:lost:body#0 of the head of a/BREP.1.smbh: x."),
+        ),
+        (
+            "f3d/history.record-framing-failed",
+            "An ASM history span remains opaque because record framing failed: x.".to_owned(),
+        ),
+        (
+            "f3d/history.rollback-unread",
+            format!("timeline {timeline}: rollback marker not read"),
+        ),
+        (
+            "f3d/assembly.component-body-owner-unresolved",
+            "2 bodies have no known owner.".to_owned(),
+        ),
+        (
+            "f3d/feature.timeline-null-slot-assumed",
+            "Timeline x contains a null slot before a readable item; y.".to_owned(),
+        ),
+    ] {
+        let mut losses = proven.to_vec();
+        losses.push((code, detail.clone()));
+        assert!(!idle(&losses), "{detail}");
+    }
+}
+
+#[test]
+fn another_wording_about_a_gap_proves_no_step_idle() {
+    let ir = unstored_second(vec![cut_step(3)], None);
+    let stated = gap(&[2], 1, 3);
+    for (from, to) in [
+        ("no timeline item joins", "no known item joins"),
+        ("stores as the state before it", "is taken to follow"),
+        ("the first item after", "an item after"),
+        (" those states.", " those states, or of another history."),
+        ("state 1284", "state x"),
+        ("state 1284", "state 1286"),
+        ("/BREP.1.smbh", "/MESH.1.smbh"),
+    ] {
+        let text = stated.replace(from, to);
+        assert_ne!(text, stated);
+        let losses = [(HELD, held(2)), (INFERRED, text.clone())];
+        assert!(!second_is_idle(&ir, &feature_id(2), &losses), "{text}");
+    }
+    // The two places that name the step before don't agree.
+    let base = format!("after feature {} is taken", feature_id(1));
+    let text = stated.replace(&base, &format!("after feature {} is taken", feature_id(3)));
+    assert_ne!(text, stated);
+    assert!(!second_is_idle(&ir, &feature_id(2), &[(INFERRED, text)]));
+}
+
+#[test]
+fn only_the_step_directly_between_the_two_stored_states_is_idle() {
+    let mut suppressed = cut_step(3);
+    suppressed["suppressed"] = json!({"kind": "literal", "value": true});
+    let sketch = json!({"kind": "sketch", "value": sketch_id(3)});
+    let sketch = feature(3, "Section", sketch);
+    for (case, later, rollback, text, idle) in [
+        ("between", vec![cut_step(3)], None, gap(&[2], 1, 3), true),
+        (
+            "two steps",
+            vec![cut_step(3), cut_step(4)],
+            None,
+            gap(&[2, 3], 1, 4),
+            false,
+        ),
+        (
+            "a step between that the text leaves out",
+            vec![cut_step(3), cut_step(4)],
+            None,
+            gap(&[2], 1, 4),
+            false,
+        ),
+        (
+            "a sketch between",
+            vec![sketch, cut_step(4)],
+            None,
+            gap(&[2], 1, 4),
+            false,
+        ),
+        (
+            "not the step before",
+            vec![cut_step(3), cut_step(4)],
+            None,
+            gap(&[2], 4, 3),
+            false,
+        ),
+        (
+            "a suppressed step after",
+            vec![suppressed],
+            None,
+            gap(&[2], 1, 3),
+            false,
+        ),
+        (
+            "a step after that is rolled back",
+            vec![cut_step(3)],
+            Some(3),
+            gap(&[2], 1, 3),
+            false,
+        ),
+    ] {
+        let ir = unstored_second(later, rollback);
+        let losses = [(HELD, held(2)), (INFERRED, text)];
+        assert_eq!(second_is_idle(&ir, &feature_id(2), &losses), idle, "{case}");
+    }
+}
+
+#[test]
+fn states_that_differ_across_a_gap_prove_no_step_idle() {
+    let ir = unstored_second(vec![cut_step(3)], None);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let mut after = elsewhere(&ir);
+    change(&mut after, "unit cube");
+    wire["design"]["evaluations"][1] = state(2, 2, &after);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut index = super::StateIndex::new(&ir);
+    index.doubt(doubts(&ir, INFERRED, &gap(&[2], 1, 3)));
+    assert_eq!(index.idle(&feature_id(2)), None);
+}
+
+#[test]
+fn a_gap_of_one_history_proves_nothing_where_a_body_is_of_another() {
+    let plain = unstored_second(vec![cut_step(3)], None);
+    let losses = [(HELD, held(2)), (INFERRED, gap(&[2], 1, 3))];
+    for (history, idle) in [("1.smbh", true), ("2.smbh", false)] {
+        let space = format!("f3d:brep/{history}/earlier:");
+        let ir = renamed(&plain, &[("synthetic:earlier:", &space)]);
+        assert_eq!(
+            second_is_idle(&ir, &feature_id(2), &losses),
+            idle,
+            "{history}"
+        );
+    }
+    // One body of each: the step can have changed the other one.
+    let own = elsewhere(&plain).to_string();
+    let [mut both, other] = ["1", "2"].map(|n| {
+        let space = format!("f3d:brep/{n}.smbh/earlier:");
+        serde_json::from_str::<Value>(&own.replace("synthetic:earlier:", &space)).unwrap()
+    });
+    for (arena, rows) in other.as_object().unwrap() {
+        let rows = rows.as_array().unwrap().iter().cloned();
+        both[arena].as_array_mut().unwrap().extend(rows);
+    }
+    let mut wire = crate::ir_wire::to_value(&plain).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, 1, &both), state(2, 2, &both)]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    assert!(!second_is_idle(&ir, &feature_id(2), &losses));
+}
+
+/// cadmpeg writes the ids of a merged design with the place it has in the whole.
+#[test]
+fn a_gap_in_a_merged_design_is_read_with_the_ids_of_that_design() {
+    const PLACE: &str = "f3d:part.f3d@";
+    let plain = unstored_second(vec![cut_step(3)], None);
+    let steps = format!("{PLACE}design:feature#");
+    let rename = |text: &str| text.replace("test:design:feature#", &steps);
+    let step = rename(&feature_id(2));
+    for (space, scope, idle) in [
+        (format!("{PLACE}brep/1.smbh/earlier:"), SCOPE, true),
+        (format!("{PLACE}brep:"), SCOPE, true),
+        (format!("{PLACE}brep/2.smbh/earlier:"), SCOPE, false),
+        (
+            "f3d:other.f3d@brep/1.smbh/earlier:".to_owned(),
+            SCOPE,
+            false,
+        ),
+        ("f3d:brep/1.smbh/earlier:".to_owned(), SCOPE, false),
+        // The step is of another scope than the one the text is about.
+        (
+            format!("{PLACE}brep/1.smbh/earlier:"),
+            "test:design:product-definition#2",
+            false,
+        ),
+    ] {
+        let ir = renamed(
+            &plain,
+            &[
+                ("test:design:feature#", &steps),
+                ("synthetic:earlier:", &space),
+            ],
+        );
+        let gap = rename(&gap(&[2], 1, 3)).replace(SCOPE, scope);
+        let losses = [(INFERRED, format!("xref part.f3d: {gap}"))];
+        assert_eq!(second_is_idle(&ir, &step, &losses), idle, "{space} {scope}");
+    }
+}
+
 #[test]
 fn a_rewritten_body_of_another_component_is_refused() {
     let ir = history(|_, _| Vec::new());

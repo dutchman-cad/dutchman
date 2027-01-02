@@ -131,6 +131,7 @@ const FEWEST_KEPT_STATES: usize = 4;
 
 pub(super) use hole_change::{HoleChange, NoChange};
 pub(super) use pasted::{Paste, SEVERAL};
+use qualified::Bridge;
 pub(crate) use qualified::Doubts;
 
 /// A body only a stored state of the history holds.
@@ -1935,6 +1936,16 @@ impl<'a> StateIndex<'a> {
     /// than the one stored there. Only for readings that a wrong state would turn into a wrong
     /// step: [`Self::rests_on_assumed`] asks less.
     fn rests_on_unproven(&self, feature: &str, place: &Place<'a>) -> bool {
+        self.rests_on_unproven_but(feature, place, None)
+    }
+
+    /// [`Self::rests_on_unproven`], without what the reader says in `shown`.
+    fn rests_on_unproven_but(
+        &self,
+        feature: &str,
+        place: &Place<'a>,
+        shown: Option<&Bridge>,
+    ) -> bool {
         let unproven = self.doubts.unproven(feature);
         if unproven.all {
             return true;
@@ -1959,15 +1970,22 @@ impl<'a> StateIndex<'a> {
         {
             return true;
         }
-        !unproven.inferred.is_empty()
+        let bridged = unproven.bridged.iter();
+        let bridged = bridged.filter(|bridge| Some(*bridge) != shown);
+        let inferred: Vec<&String> = unproven
+            .inferred
+            .iter()
+            .chain(bridged.map(|bridge| &bridge.step))
+            .collect();
+        !inferred.is_empty()
             && [false, true].into_iter().any(|side| {
                 let Ok((_, Some(at))) = self.step_state_from(place, side) else {
                     return false;
                 };
                 let at = rank(&at);
-                unproven
-                    .inferred
+                inferred
                     .iter()
+                    .copied()
                     .any(|step| after(step).is_some_and(|inferred| Some(inferred) == at))
             })
     }

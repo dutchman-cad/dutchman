@@ -12246,11 +12246,23 @@ mod tests {
     }
 
     /// Block's cut follows a step of Other, which the part Block leaves out. Its state then
-    /// stands after Block's own sketch there, without what the reader said of it.
+    /// stands after Block's own sketch there, without what the reader said of it. Where the file
+    /// stores no state for the cut, the step after it can store the one before itself.
     #[test]
     fn a_part_has_an_idle_step_only_where_the_whole_design_shows_it() {
         use crate::design_history::tests as design;
-        for (inferred, idle) in [(false, true), (true, false)] {
+        const INFERRED: &str = "f3d/history.state-inferred";
+        let taken = "the state after feature f3d:design:feature#3 is taken to be state 7 of a/BREP.1.smbh: x.";
+        let held = "features f3d:design:feature#4 store no history state: the state after each is taken to be the state that each history holds at it, as such an item changes no history.";
+        let gap = "the states after features f3d:design:feature#4 are inferred: no timeline item joins the states of a/BREP.1.smbh after state 7 of feature f3d:design:feature#3 up to state 8, which feature f3d:design:feature#5 stores as the state before it; the first item after feature f3d:design:feature#3 is taken to hold the change of those states.";
+        let held = ("f3d/history.state-held", held);
+        for (losses, idle) in [
+            (vec![], true),
+            (vec![(INFERRED, taken)], false),
+            (vec![held], false),
+            (vec![held, (INFERRED, gap)], true),
+            (vec![held, (INFERRED, gap), (INFERRED, taken)], false),
+        ] {
             let extrude =
                 |sketch, boolean| design::extrude(sketch, Some(design::blind(2.0)), boolean);
             let ir = design::scopes(
@@ -12263,11 +12275,13 @@ mod tests {
                     ),
                     design::feature(3, "Theirs", extrude(3, design::new_body())),
                     design::feature(4, "Missed", extrude(2, design::cut())),
+                    design::feature(5, "Next", extrude(5, design::cut())),
                 ],
                 vec![
                     design::square_sketch(1, 1),
                     design::square_sketch(2, 2),
                     design::square_sketch(3, 3),
+                    design::square_sketch(5, 5),
                 ],
                 &[],
             );
@@ -12275,7 +12289,7 @@ mod tests {
             let mut model = component_histories(ir, "other", true, 0);
             let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
             let definitions = wire["model"]["product_definitions"].clone();
-            for (at, owner) in [(0, 0), (1, 0), (2, 1), (3, 0)] {
+            for (at, owner) in [(0, 0), (1, 0), (2, 1), (3, 0), (4, 0)] {
                 wire["design"]["features"][at]["component"] = definitions[owner]["id"].clone();
             }
             let root = json!("synthetic:fixture:definition#file");
@@ -12293,29 +12307,29 @@ mod tests {
                         "removed": [], "names": [], "owners": {}, "members": {},
                         "instance_bodies": [], "poses": []}}})
             };
-            wire["design"]["evaluations"] =
-                json!([state(1, &before), state(3, &cube), state(4, &cube)]);
+            wire["design"]["evaluations"] = json!([
+                state(1, &before),
+                state(3, &cube),
+                state(4, &cube),
+                state(5, &cube)
+            ]);
             let text = wire
                 .to_string()
                 .replace("test:design:feature#", "f3d:design:feature#");
             *model.ir = crate::test_products::read(&serde_json::from_str(&text).unwrap());
-            if inferred {
-                let mut report = Report::default();
-                report.push_coded(
-                    Severity::Info,
-                    "history",
-                    "f3d/history.state-inferred",
-                    "scope synthetic:fixture:definition#file: the state after feature f3d:design:feature#3 is taken to be state 7 of a/BREP.1.smbh: x.",
-                );
-                model.ir.read_doubts(report.losses());
+            let mut report = Report::default();
+            for (code, text) in &losses {
+                let text = format!("scope synthetic:fixture:definition#file: {text}");
+                report.push_coded(Severity::Info, "history", *code, text);
             }
+            model.ir.read_doubts(report.losses());
             let marked = |ir: &crate::ModelIr| {
                 let history = ir.history();
                 let rows = history.rows().unwrap()["features"].as_array().unwrap();
                 let row = rows.iter().find(|row| row["name"] == "Missed").unwrap();
                 crate::design_history::idle_steps::is_marked(row)
             };
-            assert_eq!(marked(&model.ir), idle, "whole, inferred {inferred}");
+            assert_eq!(marked(&model.ir), idle, "whole, {losses:?}");
             let (assembly, _) = local_components_with_threads(
                 &model,
                 &BTreeMap::new(),
@@ -12330,7 +12344,7 @@ mod tests {
                 .iter()
                 .find(|part| part.name == "Block")
                 .unwrap();
-            assert_eq!(marked(&part.ir), idle, "part, inferred {inferred}");
+            assert_eq!(marked(&part.ir), idle, "part, {losses:?}");
         }
     }
 
