@@ -3791,6 +3791,12 @@ through unchanged is checked in its stored order. The check compares how far the
 shells reach: a shell stored as a hollow that lies in the notch of an L-shaped solid
 counts as inside.
 
+A stored body with a face on an ellipse turned about one of its own axes has a
+`body.surface-covered-twice` loss at stage `write`, with severity `degraded`, when the STEP
+text has to hold the whole ellipse because the source doesn't say which half it means.
+SolidCraft can then read the face inside out, so volume and mass can be wrong. The loss names
+the body and part, and the result is partial (exit code 3).
+
 Preflight's existing `detail` field includes observed usage, the ceiling, and
 the CLI option for byte, time, feature count, and decoder resource budget stops.
 Byte and feature observations can be lower bounds after an early stop. Decoder

@@ -165,6 +165,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "body.surface-covered-twice",
+        "A rounded face of a body can be read inside out; volume and mass can be wrong, so compare it with the original.",
+        Shown::Yes,
+    ),
+    coded(
         "history/modeled-thread-retained",
         "A modeled thread was kept in the shape but is not an editable thread feature yet.",
         Shown::Yes,
@@ -363,7 +368,9 @@ pub fn plain_view(
     // sentence too, so front ends cannot fold several bodies into one anonymous warning.
     let summary = if matches!(
         code,
-        Some("body.cavity-not-inside" | "body.cavity-inside-unknown")
+        Some(
+            "body.cavity-not-inside" | "body.cavity-inside-unknown" | "body.surface-covered-twice"
+        )
     ) {
         format!("{subject}: {}", row.sentence)
     } else {
@@ -532,8 +539,12 @@ mod tests {
     }
 
     #[test]
-    fn hollow_notes_keep_each_bodys_name_in_the_plain_sentence() {
-        for code in ["body.cavity-not-inside", "body.cavity-inside-unknown"] {
+    fn notes_about_a_body_keep_its_name_in_the_plain_sentence() {
+        for code in [
+            "body.cavity-not-inside",
+            "body.cavity-inside-unknown",
+            "body.surface-covered-twice",
+        ] {
             let note = view(
                 Some(code),
                 "body Housing in part Block",

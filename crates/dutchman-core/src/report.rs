@@ -2302,7 +2302,12 @@ impl Report {
         said.extend(
             self.losses
                 .iter()
-                .filter(|loss| loss.code.as_deref() == Some("body.cavity-not-inside"))
+                .filter(|loss| {
+                    matches!(
+                        loss.code.as_deref(),
+                        Some("body.cavity-not-inside" | "body.surface-covered-twice")
+                    )
+                })
                 .map(|loss| format!("{}: {}.", loss.subject, loss.detail)),
         );
         let left_out = self
